@@ -480,13 +480,21 @@ local function _rtltree_path_mode()
 	return "cwd"
 end
 
--- Display form of a node's file (the server sends absolute file:// URIs).
+-- Local path of a node's file (the server sends absolute file:// URIs).
+local function _rtltree_fname(file)
+	return file:match("^file://") and vim.uri_to_fname(file) or file
+end
+
+-- Comparable form of a path: normalized, case-folded on Windows.
+local function _rtltree_path_key(path)
+	path = vim.fs.normalize(path)
+	return vim.fn.has("win32") == 1 and path:lower() or path
+end
+
+-- Display form of a node's file.
 -- `cache` memoizes the "project" root lookup per directory for one render.
 local function _rtltree_display_path(file, mode, cache)
-	local path = file
-	if path:match("^file://") then
-		path = vim.uri_to_fname(path)
-	end
+	local path = _rtltree_fname(file)
 	if mode == "absolute" then
 		return path
 	elseif mode == "tail" then
@@ -639,7 +647,7 @@ local function _rtltree_jump(split_cmd)
 		vim.notify("[LazyVerilog] no definition for this node", vim.log.levels.WARN)
 		return
 	end
-	local path = data.file:gsub("^file://", "")
+	local path = _rtltree_fname(data.file)
 
 	local function place_cursor()
 		-- Server lines are 1-based, with 0/nil meaning "unknown".  Columns are
@@ -864,13 +872,13 @@ _rtltree_sync = function(bufnr)
 
 	local current_path = vim.api.nvim_buf_get_name(bufnr)
 	if current_path == "" then return end
+	current_path = _rtltree_path_key(current_path)
 
 	vim.api.nvim_buf_clear_namespace(_rtltree.bufnr, _rtltree.hl_ns, 0, -1)
 
 	for i, data in ipairs(_rtltree.line_data) do
 		if data.file and data.file ~= "" then
-			local data_path = data.file:gsub("^file://", "")
-			if data_path == current_path then
+			if _rtltree_path_key(_rtltree_fname(data.file)) == current_path then
 				vim.api.nvim_buf_add_highlight(
 					_rtltree.bufnr, _rtltree.hl_ns, "CursorLine", i - 1, 0, -1
 				)

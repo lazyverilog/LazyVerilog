@@ -93,16 +93,26 @@ local function check_rtltree(dir)
 		local r = b and tree_rows(b)[2]
 		return r and r.hl.LazyVerilogRtlTreeFile
 	end
-	local span = file_span("cwd", dir)
-	if span ~= "[sub.sv]" then return "rtltree.path=cwd: expected [sub.sv], got " .. tostring(span) end
-	span = file_span("absolute", dir)
-	if not (span or ""):match("^%[/.*/sub%.sv%]$") then
-		return "rtltree.path=absolute: expected an absolute path, got " .. tostring(span)
+	-- Resolved, normalized and (on Windows) case-folded: temp dirs may differ
+	-- in case or 8.3 short names, and Windows paths use `\`.
+	local function path_key(p)
+		p = vim.fs.normalize(vim.fn.resolve(vim.fn.fnamemodify(p, ":p")))
+		return vim.fn.has("win32") == 1 and p:lower() or p
 	end
-	span = file_span("tail", "/")
-	if span ~= "[sub.sv]" then return "rtltree.path=tail: expected [sub.sv], got " .. tostring(span) end
+	local function check_paths()
+		local span = file_span("cwd", dir)
+		if span ~= "[sub.sv]" then return "rtltree.path=cwd: expected [sub.sv], got " .. tostring(span) end
+		span = file_span("absolute", dir)
+		if not (span and span:match("^%[.*%]$") and path_key(span:sub(2, -2)) == path_key(dir .. "/sub.sv")) then
+			return "rtltree.path=absolute: expected [" .. dir .. "/sub.sv], got " .. tostring(span)
+		end
+		span = file_span("tail", "/")
+		if span ~= "[sub.sv]" then return "rtltree.path=tail: expected [sub.sv], got " .. tostring(span) end
+	end
+	local path_err = check_paths()
 	cfg.rtltree.path = nil
 	vim.cmd("cd " .. vim.fn.fnameescape(orig_cwd))
+	if path_err then return path_err end
 
 	buf = open_tree(top, "RtlTree align")
 	if not buf then return "RtlTree align: no tree buffer" end
