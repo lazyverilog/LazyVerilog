@@ -28,6 +28,11 @@ Each item is read exactly like one line of a filelist (below), with paths relati
 `file://` paths all work. Items are read in order, and that order is the compile order: put
 packages first. A file listed twice keeps its first place.
 
+Write paths with forward slashes, or as single-quoted literal strings (`'rtl\top.sv'`). In a
+double-quoted TOML string a backslash starts an escape, so `"rtl\top.sv"` silently becomes
+`rtl<tab>op.sv`. Keep one filelist line per item: a `#` comment inside a multi-line string ends the
+whole item, not just its line.
+
 ## File extensions
 
 A project that names files `.sverilog`, `.vp` or `.inc` lists them, like VCS
