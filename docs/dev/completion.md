@@ -372,15 +372,20 @@ Returns structural snippets. Activate only when prefix is empty or matches snipp
 
 Returns `lsCompletionItemKind::Snippet`.
 
-### FileProvider
+### `include files
 
-Accepts: `IncludeFile`
+`IncludeFile` is answered before any provider runs, by `include_file_items()`; it
+reads no index, AST or snapshot.  Candidates, first source wins for an equal
+inserted path: the including file's directory, the `+incdir+` directories of its
+project (`ProjectParseInputs::for_path()`), then filelist headers of the same
+project or of none.  Headers sort before subdirectories, subdirectories before
+sources.  A subdirectory item carries `editor.action.triggerSuggest`; `/` is not
+a trigger character because it also starts every comment.
 
-Scans only explicit header files (`.svh`, `.vh`) that appear in the configured
-`.f` filelist.
-
-LazyVerilog intentionally does not interpret `+incdir+` for completion. If a
-header should be suggested, list that header file itself in the `.f` filelist.
+Listings are cached per directory (one `directory_iterator` pass, 2500 entries
+at most, a larger directory skipped whole) and dropped only by a watcher
+create/delete in that directory or a config reload.  New subdirectories are not
+reported by the extension-based watcher globs.
 
 ---
 
