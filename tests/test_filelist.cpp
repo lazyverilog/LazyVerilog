@@ -388,6 +388,51 @@ TEST_CASE("filelist: source globs keep only Verilog and SystemVerilog files",
     CHECK(result.files.empty());
 }
 
+TEST_CASE("filelist: source globs keep the project's own source extensions",
+          "[filelist][glob]") {
+    // #215: [design].source_extensions is what a source glob keeps.
+    const auto root = make_temp_dir("lv_filelist_glob_source_ext");
+    write_text(root / "rtl/top.sverilog", "");
+    write_text(root / "rtl/core.sv", "");
+    write_text(root / "rtl/defs.svh", "");
+    write_text(root / "top.vc", "rtl/*\n");
+
+    Config cfg;
+    cfg.design.vcode = "top.vc";
+    auto result = load_vcode(root, cfg);
+    CHECK(result.files == std::vector<std::string>{norm(root / "rtl/core.sv")});
+
+    cfg.design.source_extensions = {".sv", ".sverilog"};
+    result = load_vcode(root, cfg);
+    CHECK(result.files ==
+          std::vector<std::string>{norm(root / "rtl/core.sv"), norm(root / "rtl/top.sverilog")});
+}
+
+TEST_CASE("filelist: classify_hdl_path and the watched extension union", "[filelist]") {
+    DesignConfig design;
+    CHECK(classify_hdl_path(std::string_view("a/top.sv"), design) == HdlFileKind::Source);
+    CHECK(classify_hdl_path(std::string_view("a/defs.svi"), design) == HdlFileKind::Header);
+    CHECK(classify_hdl_path(std::string_view("a/files.vf"), design) == HdlFileKind::Filelist);
+    CHECK(classify_hdl_path(std::string_view("a/top.sverilog"), design) == HdlFileKind::Other);
+    // The dot anchors the suffix, and a bare extension is not a file of that kind.
+    CHECK(classify_hdl_path(std::string_view("a/top.vv"), design) == HdlFileKind::Other);
+    CHECK(classify_hdl_path(std::string_view(".sv"), design) == HdlFileKind::Other);
+    design.source_extensions = {".sverilog"};
+    CHECK(classify_hdl_path(fs::path("a") / "top.sverilog", design) == HdlFileKind::Source);
+    CHECK(classify_hdl_path(fs::path("a") / "top.sv", design) == HdlFileKind::Other);
+#ifdef _WIN32
+    CHECK(classify_hdl_path(std::string_view("A/TOP.SVERILOG"), design) == HdlFileKind::Source);
+#else
+    CHECK(classify_hdl_path(std::string_view("A/TOP.SVERILOG"), design) == HdlFileKind::Other);
+#endif
+
+    const std::vector<std::string> defaults{".f", ".sv", ".svh", ".svi", ".v", ".vf", ".vh"};
+    CHECK(watched_extensions() == defaults);
+    auto with_custom = watched_extensions({".sverilog", ".sv"});
+    CHECK(with_custom.size() == defaults.size() + 1);
+    CHECK(std::find(with_custom.begin(), with_custom.end(), ".sverilog") != with_custom.end());
+}
+
 TEST_CASE("filelist: bracket sets, ranges and negation", "[filelist][glob]") {
     const auto root = make_temp_dir("lv_filelist_glob_bracket");
     for (const char* name : {"u0.sv", "u1.sv", "u2.sv", "ua.sv", "u].sv"})

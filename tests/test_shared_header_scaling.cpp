@@ -856,7 +856,7 @@ TEST_CASE("header shard: a file-scope class lives only in the header's shard",
     CancellationToken tok;
     const auto state = analyzer.get_state(user_uri);
     REQUIRE(state != nullptr);
-    const auto list = engine.complete(params, *state, analyzer, tok);
+    const auto list = engine.complete(params, *state, analyzer, tok, DesignConfig{});
     CHECK(std::any_of(list.items.begin(), list.items.end(),
                       [](const lsCompletionItem& item) { return item.label == "data"; }));
 }

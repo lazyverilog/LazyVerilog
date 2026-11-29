@@ -1,6 +1,8 @@
 [design]
 vcode = "demo/vcode.f"
 define = ["RTL_SIM"]   # preprocessor defines passed to slang for parsing
+source_extensions = [".sv", ".v"]          # design sources (default)
+header_extensions = [".svh", ".vh", ".svi"] # `include headers (default)
 
 [compilation]
 background_compilation = false # run semantic compilation in background workers (slower, richer diagnostics)

@@ -347,6 +347,30 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
             }
             append_string_array(d, "define", "[design].define", cfg.design.define,
                                 value_errors);
+            // Replace the defaults, unlike define: listing ".sv" is how a
+            // project keeps it.  Any bad entry keeps the defaults whole.
+            const auto read_extensions = [&](const char* key, std::vector<std::string>& dst) {
+                const std::string path = std::string("[design].") + key;
+                std::vector<std::string> list;
+                const size_t errors_before = value_errors.size();
+                append_string_array(d, key, path, list, value_errors);
+                if (!(*d)[key] || value_errors.size() != errors_before)
+                    return;
+                if (list.empty()) {
+                    value_errors.push_back(path + ": empty array, expected extensions such as \".sv\"");
+                    return;
+                }
+                for (size_t i = 0; i < list.size(); ++i) {
+                    if (list[i].size() < 2 || list[i][0] != '.') {
+                        value_errors.push_back(path + "[" + std::to_string(i) + "]: \"" + list[i] +
+                                               "\" must start with '.', e.g. \".sv\"");
+                        return;
+                    }
+                }
+                dst = std::move(list);
+            };
+            read_extensions("source_extensions", cfg.design.source_extensions);
+            read_extensions("header_extensions", cfg.design.header_extensions);
         }
 
         // [compilation]

@@ -251,9 +251,12 @@ costs zero metadata calls per keystroke.
 
 The trade is explicit: a client that does not deliver watched-file events keeps
 serving cached header text until the project configuration changes or the server
-restarts.  Only extensions in `kWatchedSourceExtensions` are cached — that array
+restarts.  Only watched extensions are cached: `watched_extensions()` (the defaults,
+every project's `[design].source_extensions`/`header_extensions`, and `.f`/`.vf`)
 is also what builds the watcher glob registration in `server.cpp`, so a path the
-client is not asked to watch is one the cache refuses to hold.
+client is not asked to watch is one the cache refuses to hold.  The server
+recomputes the union when projects are folded and re-registers the watchers only
+when it changes.
 
 ## Reusing shards across launches
 

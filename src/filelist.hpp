@@ -3,7 +3,9 @@
 #include "config.hpp"
 
 #include <filesystem>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct VcodeResult {
@@ -27,6 +29,40 @@ struct VcodeResult {
     /// this set to break `-f` cycles; carrying it out costs the copy.
     std::vector<std::string> filelists;
 };
+
+/// What a path is to the server, by its file name's suffix (#215).
+enum class HdlFileKind { Other, Source, Header, Filelist };
+
+/// Filelists are recognized by these whatever a project configures.
+inline const std::vector<std::string> kFilelistExtensions{".f", ".vf"};
+
+/// Whether @p path ends in one of @p extensions (each with its dot, and the
+/// name has to be longer than the extension).  Case-insensitive on Windows
+/// only, as filelist wildcards are.  No allocation: it runs per watcher event
+/// and per cached header.
+bool has_any_extension(std::string_view path, const std::vector<std::string>& extensions);
+bool has_any_extension(const std::filesystem::path& path,
+                       const std::vector<std::string>& extensions);
+
+/// The one source-vs-header-vs-filelist decision, from @p design's
+/// source_extensions / header_extensions.  Pass the file's project config
+/// (config_for(uri)->design); a file in no project, or in an implicit one,
+/// gets DesignConfig{}'s defaults.
+template <class Path>
+HdlFileKind classify_hdl_path(const Path& path, const DesignConfig& design) {
+    if (has_any_extension(path, design.source_extensions))
+        return HdlFileKind::Source;
+    if (has_any_extension(path, design.header_extensions))
+        return HdlFileKind::Header;
+    if (has_any_extension(path, kFilelistExtensions))
+        return HdlFileKind::Filelist;
+    return HdlFileKind::Other;
+}
+
+/// What the client is asked to watch: @p project_extensions (every project's
+/// source and header extensions), the defaults and the filelists'.  Sorted and
+/// unique, so two unions compare equal exactly when they watch the same globs.
+std::vector<std::string> watched_extensions(std::set<std::string> project_extensions = {});
 
 std::string resolve_vcode_path(const std::filesystem::path& root, const Config& config);
 VcodeResult load_vcode(const std::filesystem::path& root, const Config& config);

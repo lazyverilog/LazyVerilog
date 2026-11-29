@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 using cli_process::run_command;
@@ -266,6 +267,44 @@ std::string registered_file_watchers(const fs::path& server_bin) {
     return result.stdout_text;
 }
 
+/// Open buffers from a project with its own `[design].source_extensions` (#215)
+/// and from one with the defaults, after `initialized` registered the watchers.
+/// Returns the server's stdout.
+std::string watchers_after_opening(const fs::path& server_bin,
+                                   const std::vector<std::string>& uris) {
+    static int counter = 0;
+    const fs::path input = fs::temp_directory_path() /
+                           ("lazyverilog-config-watchers-ext-" +
+                            std::to_string(cli_process::current_process_id()) + "-" +
+                            std::to_string(counter++) + ".jsonrpc");
+    {
+        std::ofstream out(input, std::ios::binary);
+        out << frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+                     R"("processId":1,"capabilities":{"textDocument":{}}}})");
+        out << frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})");
+        for (const auto& uri : uris) {
+            out << frame(
+                R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+                R"("uri":")" + uri +
+                R"(","languageId":"systemverilog","version":1,)"
+                R"("text":"module t;\nendmodule\n"}}})");
+        }
+        out << frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
+    }
+    const auto result = run_command(server_bin, "< " + shell_quote(input));
+    fs::remove(input);
+    expect_clean_exit(result, "the server exits cleanly after re-registering watchers");
+    return result.stdout_text;
+}
+
+size_t count_of(const std::string& haystack, const std::string& needle) {
+    size_t count = 0;
+    for (auto pos = haystack.find(needle); pos != std::string::npos;
+         pos = haystack.find(needle, pos + needle.size()))
+        ++count;
+    return count;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -372,6 +411,37 @@ int main(int argc, char** argv) {
                "the file watcher registration covers lazyverilog.toml");
         expect(contains(out, R"(**/*.sv)"),
                "the file watcher registration still covers source files");
+    }
+
+    // A project's own extensions join the watcher globs (#215).  The first
+    // registration, at `initialized`, knows no project; opening one with
+    // `.sverilog` sources re-registers once, and nothing else does: not a
+    // second buffer of that project, not a project with the default extensions.
+    {
+        const fs::path work = fs::temp_directory_path() /
+                              ("lazyverilog-config-root-ext-" +
+                               std::to_string(cli_process::current_process_id()));
+        fs::remove_all(work);
+        const auto make_project = [&](const std::string& name, const std::string& toml) {
+            fs::create_directories(work / name / "rtl");
+            std::ofstream(work / name / "lazyverilog.toml") << toml;
+            return work / name;
+        };
+        const auto custom = make_project(
+            "custom", "[design]\nsource_extensions = [\".sv\", \".sverilog\"]\n");
+        const auto plain = make_project("plain", "[design]\n");
+
+        const auto out = watchers_after_opening(
+            server_bin, {path_to_uri(custom / "rtl" / "a.sv"),
+                         path_to_uri(custom / "rtl" / "b.sv"),
+                         path_to_uri(plain / "rtl" / "c.sv")});
+        expect(contains(out, R"(**/*.sverilog)"),
+               "a project's source_extensions join the file watcher registration");
+        expect(count_of(out, R"("client/registerCapability")") == 2,
+               "the watchers are registered at initialized and once more for the new extension");
+        expect(count_of(out, R"("client/unregisterCapability")") == 1,
+               "the old watcher registration is dropped once, when the extensions change");
+        fs::remove_all(work);
     }
 
     // Formatter options are per file too, not only the two capability switches.

@@ -10,6 +10,10 @@ struct DesignConfig {
     // At most one of `vcode` and `vcode_lines` is set.
     std::vector<std::string> vcode_lines;
     std::vector<std::string> define; // preprocessor defines
+    // What the server treats as a design source or a header, by file name
+    // suffix (#215); see classify_hdl_path() in filelist.hpp.
+    std::vector<std::string> source_extensions{".sv", ".v"};
+    std::vector<std::string> header_extensions{".svh", ".vh", ".svi"};
 };
 
 struct CompilationConfig {

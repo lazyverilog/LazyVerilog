@@ -578,6 +578,54 @@ TEST_CASE("config: [design].vcode takes a filelist path or a list of filelist li
     CHECK(cfg.design.vcode_lines.empty());
 }
 
+TEST_CASE("config: [design] source and header extensions replace the defaults", "[config]") {
+    // #215.  Any bad entry keeps the defaults whole.
+    auto errors_of = [](const std::string& toml, Config& cfg) {
+        ConfigWarning detail;
+        std::string warning;
+        cfg = load_config(make_temp_toml(toml), &warning, &detail);
+        return detail.validation_errors;
+    };
+    const std::vector<std::string> default_sources{".sv", ".v"};
+    const std::vector<std::string> default_headers{".svh", ".vh", ".svi"};
+    Config cfg;
+    CHECK(errors_of("[design]\n", cfg).empty());
+    CHECK(cfg.design.source_extensions == default_sources);
+    CHECK(cfg.design.header_extensions == default_headers);
+
+    CHECK(errors_of("[design]\nsource_extensions = [\".sv\", \".sverilog\"]\n"
+                    "header_extensions = [\".svh\", \".vinc\"]\n",
+                    cfg)
+              .empty());
+    CHECK(cfg.design.source_extensions == std::vector<std::string>{".sv", ".sverilog"});
+    CHECK(cfg.design.header_extensions == std::vector<std::string>{".svh", ".vinc"});
+
+    auto errors = errors_of("[design]\nsource_extensions = [\".sv\", \"v\"]\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0] == "[design].source_extensions[1]: \"v\" must start with '.', e.g. \".sv\"");
+    CHECK(cfg.design.source_extensions == default_sources);
+
+    errors = errors_of("[design]\nheader_extensions = [\".\"]\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].starts_with("[design].header_extensions[0]: \".\" must start with '.'"));
+    CHECK(cfg.design.header_extensions == default_headers);
+
+    errors = errors_of("[design]\nsource_extensions = []\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].starts_with("[design].source_extensions: empty array"));
+    CHECK(cfg.design.source_extensions == default_sources);
+
+    errors = errors_of("[design]\nheader_extensions = [\".svh\", 1]\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0] == "[design].header_extensions[1]: expected string, got integer");
+    CHECK(cfg.design.header_extensions == default_headers);
+
+    errors = errors_of("[design]\nsource_extensions = \".sv\"\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0] == "[design].source_extensions: expected array of strings, got string");
+    CHECK(cfg.design.source_extensions == default_sources);
+}
+
 TEST_CASE("config: a malformed file reports its line and column", "[config]") {
     // load_config() reads the file itself now instead of handing the path to
     // toml::parse_file() after a separate exists() -- the stat answered nothing

@@ -721,6 +721,8 @@ bool LazyVerilogServer::fold_project_root(const std::filesystem::path& source_ro
     // not come from here.
     auto config = load_config(source_root);
     auto vcode = load_vcode(source_root, config);
+    for (const auto* list : {&config.design.source_extensions, &config.design.header_extensions})
+        project_extensions_.insert(list->begin(), list->end());
 
     const auto append_new = [](std::vector<std::string>& into,
                                const std::vector<std::string>& from) {
@@ -804,6 +806,14 @@ void LazyVerilogServer::apply_project_inputs() {
     analyzer_.set_project_compilation_inputs(project_compilation_inputs_);
     analyzer_.set_project_config(project_defines_, project_include_dirs_, project_files_,
                                  index_cache_storage_, project_file_sizes_);
+    // A project with its own extensions (#215) changes what the client has to
+    // watch.  Once per fold batch, never per request.
+    if (auto watched = watched_extensions(project_extensions_); watched != watched_extensions_) {
+        watched_extensions_ = std::move(watched);
+        analyzer_.set_watched_extensions(watched_extensions_);
+        if (file_watchers_registered_)
+            register_file_watchers(true);
+    }
     configure_background_compiler();
     schedule_background_compilation();
 }
@@ -823,6 +833,7 @@ void LazyVerilogServer::reload_all_projects() {
     project_file_set_.clear();
     project_compilation_inputs_.clear();
     project_filelists_.clear();
+    project_extensions_.clear();
 
     // The prefetch root first, then every root discovered since.  Which one
     // leads is arbitrary but must be *stable*: fold order decides the order of
@@ -1009,7 +1020,11 @@ void LazyVerilogServer::register_file_watchers(bool replace) {
     // A client watches under the workspace folders it has when the
     // registration arrives (Neovim's _watchfiles.lua reads them there, once),
     // so a folder added later goes unwatched.  `replace` drops the old
-    // registration and makes a new one that covers every current folder.
+    // registration and makes a new one that covers every current folder, or
+    // the extensions a newly folded project adds.  (Dynamic registration is
+    // only ruled out for folding/inlay hints; watchers have always used it.)
+    std::lock_guard<std::recursive_mutex> projects_lock(projects_mutex_);
+    file_watchers_registered_ = true;
     std::lock_guard<std::mutex> outbound_lock(outbound_mutex_);
     if (replace) {
         try {
@@ -1033,8 +1048,8 @@ void LazyVerilogServer::register_file_watchers(bool replace) {
         // Built from the same list OpenParseHeaderCache caches by: an
         // extension the client is not asked to watch is one nothing would
         // ever report a change for.
-        for (const auto ext : kWatchedSourceExtensions)
-            reg.registerOptions.watchers.push_back({"**/*" + std::string(ext)});
+        for (const auto& ext : watched_extensions_)
+            reg.registerOptions.watchers.push_back({"**/*" + ext});
         // The config itself.  ProjectRootResolver's freshness windows say
         // they are a backstop and that "the client's watcher fires
         // invalidate()" for a config that appears or moves -- but no
@@ -2187,7 +2202,9 @@ void LazyVerilogServer::register_handlers() {
                 return rsp;
             }
             CancellationToken tok;
-            rsp.result = impl_->completion_engine.complete(req.params, *state, analyzer_, tok);
+            rsp.result = impl_->completion_engine.complete(
+                req.params, *state, analyzer_, tok,
+                config_for(req.params.textDocument.uri.raw_uri_)->design);
         } catch (const CompletionCancelled&) {
             rsp.result = CompletionList{};
         } catch (const std::exception& e) {

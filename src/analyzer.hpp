@@ -1,5 +1,6 @@
 #pragma once
 #include "document_state.hpp"
+#include "filelist.hpp"
 #include "index_cache.hpp"
 #include "parse_inputs.hpp"
 #include "syntax_index.hpp"
@@ -181,24 +182,6 @@ private:
     }
 };
 
-/// File extensions the server asks the client to watch for on-disk changes.
-///
-/// Single source of truth: server.cpp turns these into the
-/// workspace/didChangeWatchedFiles glob registration, and OpenParseHeaderCache
-/// refuses to cache anything outside the list, because outside it nothing would
-/// ever tell the cache its text went stale.
-inline constexpr std::string_view kWatchedSourceExtensions[] = {
-    ".sv", ".v", ".svh", ".vh", ".f", ".vf", ".svi",
-};
-
-inline bool is_watched_source_path(std::string_view path) {
-    for (const auto ext : kWatchedSourceExtensions) {
-        if (path.size() > ext.size() && path.ends_with(ext))
-            return true;
-    }
-    return false;
-}
-
 /// Text of headers an *open buffer* `include`s, kept across keystrokes.
 ///
 /// didChange builds a fresh SourceManager per document snapshot, so without this
@@ -227,9 +210,9 @@ inline bool is_watched_source_path(std::string_view path) {
 /// because the plugin sends a workspace folder (Neovim drops the registration
 /// from a client with none); Neovim 0.10 on Linux does not offer dynamic
 /// registration for it at all, so there this caveat is the normal case.  Only
-/// the extensions in kWatchedSourceExtensions are cached, so a path nothing
-/// watches is simply re-read every keystroke as it was before this cache
-/// existed.
+/// the watched extensions (set_extensions(), the same list the server registers
+/// watcher globs from) are cached, so a path nothing watches is simply re-read
+/// every keystroke as it was before this cache existed.
 struct OpenParseHeaderCache {
     /// Same budget as HeaderTextCache, for the same reason: a design whose
     /// headers exceed it keeps the ones seen first and the win is partial.
@@ -281,10 +264,9 @@ struct OpenParseHeaderCache {
     }
 
     void store(const std::string& path, std::string_view text) {
-        if (!is_watched_source_path(path))
-            return;
         std::lock_guard<std::mutex> lock(mutex);
-        if (texts.contains(path) || bytes + text.size() > kMaxBytes)
+        if (!has_any_extension(std::string_view(path), extensions) || texts.contains(path) ||
+            bytes + text.size() > kMaxBytes)
             return;
         bytes += text.size();
         texts.emplace(path, Entry{std::make_shared<const std::string>(text), nullptr});
@@ -306,9 +288,24 @@ struct OpenParseHeaderCache {
         bytes = 0;
     }
 
+    /// Cache only paths ending in @p watched; drops what no longer does, since
+    /// nothing would report its change any more.
+    void set_extensions(std::vector<std::string> watched) {
+        std::lock_guard<std::mutex> lock(mutex);
+        extensions = std::move(watched);
+        std::erase_if(texts, [&](const auto& entry) {
+            if (has_any_extension(std::string_view(entry.first), extensions))
+                return false;
+            bytes -= entry.second.text->size();
+            return true;
+        });
+    }
+
     mutable std::mutex mutex;
     std::unordered_map<std::string, Entry> texts;
     size_t bytes{0};
+    /// watched_extensions() until the server says otherwise.
+    std::vector<std::string> extensions = watched_extensions();
 };
 
 struct SymbolInfo {
@@ -698,6 +695,12 @@ class Analyzer {
     /// inside opened files and explicit filelist sources can resolve library
     /// headers without parsing every header as a separate top-level extra file.
     void set_include_dirs(const std::vector<std::string>& include_dirs);
+
+    /// The extensions the client watches (watched_extensions()); only those
+    /// headers are kept across keystrokes, see OpenParseHeaderCache.
+    void set_watched_extensions(std::vector<std::string> extensions) {
+        open_parse_header_texts_.set_extensions(std::move(extensions));
+    }
 
     /// Return extra files from .f filelist.
     std::vector<std::string> extra_files() const;

@@ -15,6 +15,21 @@ Without a `lazyverilog.toml`, the server indexes the workspace folder. See
 }
 ```
 
+## Other file extensions
+
+The extension starts for `.sv`, `.svh`, `.v` and `.vh` files. For a project's own extensions
+(see [`[design].source_extensions`](../design/index.md#file-extensions)), map them to a language
+in `settings.json`:
+
+```json
+{
+  "files.associations": {
+    "*.sverilog": "systemverilog",
+    "*.vp": "verilog"
+  }
+}
+```
+
 ## Install from a VSIX
 
 If the Marketplace version is not available yet, download the `.vsix` from the latest

@@ -126,7 +126,7 @@ TEST_CASE("completion: filters by prefix after non-ASCII text on the same line",
         CancellationToken tok;
         auto state = analyzer.get_state(uri);
         REQUIRE(state != nullptr);
-        return engine.complete(params, *state, analyzer, tok);
+        return engine.complete(params, *state, analyzer, tok, DesignConfig{});
     };
 
     const auto ascii = probe(kAsciiPad, "file:///tmp/lvpos_comp_ascii.sv");

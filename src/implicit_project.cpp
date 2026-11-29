@@ -1,5 +1,6 @@
 #include "implicit_project.hpp"
 
+#include "filelist.hpp"
 #include "project_root.hpp"
 #include "string_utils.hpp"
 
@@ -88,12 +89,6 @@ bool is_skipped_directory_name(std::string_view name) {
         return true;
     return std::any_of(std::begin(kSuffixes), std::end(kSuffixes),
                        [&](std::string_view suffix) { return name.ends_with(suffix); });
-}
-
-bool is_source_extension(std::string_view ext) { return ext == ".sv" || ext == ".v"; }
-
-bool is_header_extension(std::string_view ext) {
-    return ext == ".svh" || ext == ".vh" || ext == ".svi";
 }
 
 /// What the `.gitignore` files from the root down to one directory exclude.
@@ -237,10 +232,13 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
         };
 
         for (const auto& entry : files) {
-            const auto ext = entry.path().extension().string();
-            const bool source = is_source_extension(ext);
-            if (!source && !is_header_extension(ext))
+            // No toml, so the built-in [design] extensions.
+            static const DesignConfig defaults;
+            const auto kind = classify_hdl_path(entry.path(), defaults);
+            const bool source = kind == HdlFileKind::Source;
+            if (!source && kind != HdlFileKind::Header)
                 continue;
+            const auto ext = entry.path().extension().string();
             if (contains(rules->extensions, ext) || excluded(relative_of(entry)))
                 continue;
             if (!source) {
