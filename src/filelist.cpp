@@ -136,6 +136,14 @@ template <class Char>
 bool ends_with_extension(std::basic_string_view<Char> name, std::string_view ext) {
     if (name.size() <= ext.size())
         return false;
+    // A file named just the extension ("rtl/.sv") is not one of that kind.
+    const Char before = name[name.size() - ext.size() - 1];
+    if (before == Char('/'))
+        return false;
+#ifdef _WIN32
+    if (before == Char('\\'))
+        return false;
+#endif
     const auto tail = name.substr(name.size() - ext.size());
     // Bytes widen unsigned, so a UTF-8 byte folds the same on both sides.
     const auto widen = [](auto c) {

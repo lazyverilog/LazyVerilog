@@ -417,6 +417,9 @@ TEST_CASE("filelist: classify_hdl_path and the watched extension union", "[filel
     // The dot anchors the suffix, and a bare extension is not a file of that kind.
     CHECK(classify_hdl_path(std::string_view("a/top.vv"), design) == HdlFileKind::Other);
     CHECK(classify_hdl_path(std::string_view(".sv"), design) == HdlFileKind::Other);
+    CHECK(classify_hdl_path(std::string_view("rtl/.sv"), design) == HdlFileKind::Other);
+    CHECK(classify_hdl_path(fs::path("rtl") / ".svh", design) == HdlFileKind::Other);
+    CHECK(classify_hdl_path(std::string_view("rtl/x.sv"), design) == HdlFileKind::Source);
     design.source_extensions = {".sverilog"};
     CHECK(classify_hdl_path(fs::path("a") / "top.sverilog", design) == HdlFileKind::Source);
     CHECK(classify_hdl_path(fs::path("a") / "top.sv", design) == HdlFileKind::Other);

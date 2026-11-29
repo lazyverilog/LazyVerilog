@@ -361,11 +361,23 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                     return;
                 }
                 for (size_t i = 0; i < list.size(); ++i) {
-                    if (list[i].size() < 2 || list[i][0] != '.') {
-                        value_errors.push_back(path + "[" + std::to_string(i) + "]: \"" + list[i] +
-                                               "\" must start with '.', e.g. \".sv\"");
-                        return;
-                    }
+                    const std::string& ext = list[i];
+                    const auto bad = [&](const char* why) {
+                        value_errors.push_back(path + "[" + std::to_string(i) + "]: \"" + ext +
+                                               "\" " + why);
+                    };
+                    if (ext.empty() || ext[0] != '.')
+                        return bad("must start with '.', e.g. \".sv\"");
+                    if (ext.size() == 1)
+                        return bad("needs a name after '.', e.g. \".sv\"");
+                    // Matched literally here, but sent as the watcher glob
+                    // "**/*" + ext: no glob syntax, separators or blanks.
+                    if (std::any_of(ext.begin(), ext.end(), [](unsigned char c) {
+                            return c <= 0x20 || c == 0x7f ||
+                                   std::string_view("*?[]{}/\\,").find(c) != std::string_view::npos;
+                        }))
+                        return bad("may not contain wildcards, brackets, braces, slashes, "
+                                   "commas, whitespace or control characters");
                 }
                 dst = std::move(list);
             };
