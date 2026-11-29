@@ -1073,6 +1073,8 @@ void LazyVerilogServer::invalidate_config_cache() {
     // moving means the tree has been rearranged, which is exactly when a
     // remembered path resolution can have stopped being true.
     invalidate_normalized_path_cache();
+    // And `include completion's directory listings, under the same rule.
+    invalidate_include_dir_listings();
     {
         std::lock_guard<std::mutex> lock(config_cache_mutex_);
         config_cache_.clear();
@@ -1719,11 +1721,11 @@ void LazyVerilogServer::register_handlers() {
                 // path up as a project source, found nothing, and dropped it.
                 // A filelist rewritten by a branch switch or a generator was
                 // invisible for the rest of the session.
+                const auto normalized = normalize_filesystem_path(path);
                 bool is_filelist = false;
                 {
                     std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
-                    is_filelist =
-                        project_filelists_.contains(normalize_filesystem_path(path).string());
+                    is_filelist = project_filelists_.contains(normalized.string());
                 }
                 if (is_filelist) {
                     config_changed = true;
@@ -1739,8 +1741,11 @@ void LazyVerilogServer::register_handlers() {
                 // file cannot, so a save does not land here: clearing the memo
                 // on every change would make each keystroke's successor re-walk
                 // the project.
-                if (change.type != lsFileChangeType::Changed)
+                if (change.type != lsFileChangeType::Changed) {
                     tree_layout_changed = true;
+                    // The one listing that can now be wrong is the parent's.
+                    invalidate_include_dir_listing(normalized.parent_path());
+                }
             }
 
             // Once per batch, not once per event.  A branch switch reports

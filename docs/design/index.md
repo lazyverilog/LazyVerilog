@@ -46,7 +46,7 @@ header_extensions = [".svh", ".vh", ".svi", ".inc"]
 
 Each list replaces its default, so keep the defaults you still use. Every entry starts with `.`; a
 list with a bad entry, or an empty one, is reported and the defaults stay. The lists decide which
-files a wildcard source entry keeps, which files `` `include "`` completion offers, and which files
+files a wildcard source entry keeps, which files `` `include "`` completion offers (headers first, then sources), and which files
 the editor is asked to watch for changes on disk (every project's extensions together). On Windows
 they match ignoring case. Filelists are always `.f` and `.vf`. A project without a
 `lazyverilog.toml` uses the defaults.

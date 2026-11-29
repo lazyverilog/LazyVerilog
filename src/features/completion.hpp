@@ -5,6 +5,7 @@
 #include "LibLsp/lsp/textDocument/completion.h"
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -69,8 +70,6 @@ struct CompletionContext {
     // file with `import uvm_pkg::*` makes UVM package members appear
     // everywhere in the merged design index.
     std::vector<ImportEntry> visible_imports;
-    // Header paths from the design filelist (populated for IncludeFile context)
-    std::vector<std::string> header_files;
 };
 
 // ── Cancellation ─────────────────────────────────────────────────────────────
@@ -140,3 +139,13 @@ class CompletionEngine {
 std::shared_ptr<const DocumentState>
 completion_document_state(const Analyzer& analyzer, const lsTextDocumentPositionParams& params,
                           std::chrono::milliseconds budget = std::chrono::milliseconds(150));
+
+/// `include completion's directory listings (#214), cached per directory.
+///
+/// Drop the listing of @p dir: the parent of a path the watcher reports
+/// created or deleted.  Never for a change event.
+void invalidate_include_dir_listing(const std::filesystem::path& dir);
+/// Drop every listing: a config reload.
+void invalidate_include_dir_listings();
+/// Test hook: directories listed so far, cache misses only.
+size_t include_dir_listing_count();

@@ -3440,3 +3440,239 @@ TEST_CASE("completion: backtick cost does not grow with the project's macro coun
     CHECK(miss_ratio < 4.0);
     CHECK(edit_ratio < 4.0);
 }
+
+
+// ── `include "…" files (#214) ─────────────────────────────────────────────────
+
+namespace {
+
+const std::string kIncludeLine = "`include \"";
+
+/// Complete at the end of `include "<typed> in a fresh buffer at @p path.
+CompletionList complete_include(CompletionEngine& engine, Analyzer& analyzer,
+                                const std::string& path, const std::string& typed = "",
+                                const DesignConfig& design = {}) {
+    const std::string uri = uri_from_path(path);
+    const std::string text = kIncludeLine + typed + "\nmodule top;\nendmodule\n";
+    analyzer.open(uri, text);
+    const int col = static_cast<int>(kIncludeLine.size() + typed.size());
+    return complete_at(engine, analyzer, uri, 0, col, design);
+}
+
+const lsCompletionItem* include_item(const CompletionList& list, const std::string& label) {
+    const auto* item = find_item(list, label);
+    if (item) {
+        REQUIRE(item->textEdit);
+        REQUIRE(item->sortText);
+    }
+    return item;
+}
+
+} // namespace
+
+TEST_CASE("completion: `include offers the file's directory and its +incdir+",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-dirs");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/local.svh", "");
+    tree.write("rtl/agent.sv", "");
+    tree.write("inc/defs.svh", "");
+    tree.write("inc/sub/deep.vh", "");
+    tree.write("inc/notes.txt", "");
+    tree.write("inc/.hidden.svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs({(tree.root / "inc").string()});
+
+    const auto all = complete_include(engine, analyzer, top);
+    const auto* local = include_item(all, "local.svh");
+    const auto* defs = include_item(all, "defs.svh"); // reachable only through +incdir+
+    const auto* agent = include_item(all, "agent.sv");
+    const auto* sub = include_item(all, "sub/");
+    REQUIRE(local);
+    REQUIRE(defs);
+    REQUIRE(agent);
+    REQUIRE(sub);
+    CHECK_FALSE(has_label(all, "notes.txt"));
+    CHECK_FALSE(has_label(all, ".hidden.svh"));
+    CHECK_FALSE(has_label(all, "deep.vh")); // one level deep
+    CHECK(defs->textEdit->newText == "defs.svh\"");
+    CHECK(defs->textEdit->range.start.character == static_cast<int>(kIncludeLine.size()));
+    // Headers, then directories, then sources -- in the list and for the client.
+    CHECK(index_of_label(all, "defs.svh") < index_of_label(all, "sub/"));
+    CHECK(index_of_label(all, "sub/") < index_of_label(all, "agent.sv"));
+    CHECK(*defs->sortText < *sub->sortText);
+    CHECK(*sub->sortText < *agent->sortText);
+    CHECK(sub->kind == lsCompletionItemKind::Folder);
+    CHECK(sub->textEdit->newText == "sub/");
+    REQUIRE(sub->command);
+    CHECK(sub->command->command == "editor.action.triggerSuggest");
+
+    // "sub/" lists that subdirectory of each base; the edit replaces it all.
+    const auto inside = complete_include(engine, analyzer, top, "sub/");
+    const auto* deep = include_item(inside, "deep.vh");
+    REQUIRE(deep);
+    CHECK(deep->textEdit->newText == "sub/deep.vh\"");
+    CHECK(deep->textEdit->range.start.character == static_cast<int>(kIncludeLine.size()));
+    CHECK(*deep->filterText == "sub/deep.vh");
+    CHECK_FALSE(has_label(inside, "defs.svh"));
+
+    // A typed name narrows the list.
+    const auto typed = complete_include(engine, analyzer, top, "de");
+    CHECK(has_label(typed, "defs.svh"));
+    CHECK_FALSE(has_label(typed, "local.svh"));
+}
+
+TEST_CASE("completion: `include keeps the first of two equal paths", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-dedupe");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/defs.svh", "");
+    const auto incdir_copy = tree.write("inc/defs.svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs({(tree.root / "inc").string()});
+    analyzer.set_extra_files({incdir_copy});
+    analyzer.wait_for_background_index_idle();
+
+    CHECK(count_label(complete_include(engine, analyzer, top), "defs.svh") == 1);
+}
+
+TEST_CASE("completion: `include uses the project's own extensions", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-ext");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("inc/regs.vinc", "");
+    tree.write("inc/defs.svh", "");
+    tree.write("inc/agent.sv", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs({(tree.root / "inc").string()});
+
+    DesignConfig design;
+    design.header_extensions = {".vinc"};
+    const auto list = complete_include(engine, analyzer, top, "", design);
+    CHECK(has_label(list, "regs.vinc"));
+    CHECK_FALSE(has_label(list, "defs.svh"));
+    CHECK(index_of_label(list, "regs.vinc") < index_of_label(list, "agent.sv"));
+}
+
+TEST_CASE("completion: `include does not offer another project's filelist headers",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-projects");
+    tree.write("a/lazyverilog.toml", "[design]\n");
+    tree.write("b/lazyverilog.toml", "[design]\n");
+    const auto own = tree.write("a/hdr/own.svh", "");
+    const auto other = tree.write("b/hdr/other.svh", "");
+    const auto shared = tree.write("shared/common.svh", "");
+    const auto top = tree.write("a/top.sv", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    index_project(analyzer, {own, other, shared});
+
+    const auto list = complete_include(engine, analyzer, top);
+    CHECK(has_label(list, "own.svh"));
+    CHECK(has_label(list, "common.svh")); // under no project: admitted
+    CHECK_FALSE(has_label(list, "other.svh"));
+}
+
+TEST_CASE("completion: `include listings follow watcher creates and deletes",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-watch");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("inc/old.svh", "");
+    // As the server holds them: the +incdir+ as configured, the event's path
+    // normalized (didChangeWatchedFiles).
+    const auto inc = tree.root / "inc";
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs({inc.string()});
+    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+
+    // Cached: a file appearing on disk is not seen until the watcher says so.
+    tree.write("inc/new.svh", "");
+    CHECK_FALSE(has_label(complete_include(engine, analyzer, top), "new.svh"));
+    invalidate_include_dir_listing(normalize_filesystem_path(inc / "new.svh").parent_path());
+    CHECK(has_label(complete_include(engine, analyzer, top), "new.svh"));
+
+    std::filesystem::remove(inc / "old.svh");
+    invalidate_include_dir_listing(normalize_filesystem_path(inc / "old.svh").parent_path());
+    const auto after = complete_include(engine, analyzer, top);
+    CHECK_FALSE(has_label(after, "old.svh"));
+    CHECK(has_label(after, "new.svh"));
+}
+
+TEST_CASE("completion: `include skips a directory over the entry cap",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-cap");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("small/kept.svh", "");
+    std::filesystem::create_directories(tree.root / "big");
+    for (int i = 0; i <= 2500; ++i) // one past the cap
+        std::ofstream(tree.root / "big" / ("h" + std::to_string(i) + ".svh"));
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs({(tree.root / "big").string(), (tree.root / "small").string()});
+    const auto list = complete_include(engine, analyzer, top);
+    CHECK(has_label(list, "kept.svh"));
+    CHECK_FALSE(has_label(list, "h0.svh")); // skipped whole, not truncated
+}
+
+namespace {
+
+/// Fastest warm `include completion over @p dirs +incdir+ directories holding
+/// @p headers headers between them, and how many directories it listed.
+std::pair<double, size_t> fastest_include_completion_ms(const std::string& name, int dirs,
+                                                        int headers, int runs) {
+    ScratchTree tree(name);
+    const auto top = tree.write("rtl/top.sv", "");
+    std::vector<std::string> incdirs;
+    for (int d = 0; d < dirs; ++d)
+        incdirs.push_back((tree.root / ("inc" + std::to_string(d))).string());
+    for (int h = 0; h < headers; ++h)
+        tree.write("inc" + std::to_string(h % dirs) + "/h" + std::to_string(h) + ".svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_include_dirs(incdirs);
+    // The headers and top.sv itself, from its own directory.
+    const size_t items = static_cast<size_t>(headers) + 1;
+    REQUIRE(complete_include(engine, analyzer, top).items.size() == items);
+    const size_t listed = include_dir_listing_count();
+    double best = 1e9;
+    for (int i = 0; i < runs; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto list = complete_at(engine, analyzer, uri_from_path(top), 0,
+                                      static_cast<int>(kIncludeLine.size()));
+        best = std::min(best, std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - start).count());
+        REQUIRE(list.items.size() == items);
+    }
+    return {best, include_dir_listing_count() - listed};
+}
+
+} // namespace
+
+TEST_CASE("completion: warm `include cost does not grow with the +incdir+ count",
+          "[completion][include][scaling]") {
+    constexpr int kHeaders = 256;
+    constexpr int kRuns = 15;
+    // The same 256 headers, in one directory or spread over 256.
+    const auto [one, one_relisted] =
+        fastest_include_completion_ms("lazyverilog-include-scaling-1", 1, kHeaders, kRuns);
+    const auto [many, many_relisted] =
+        fastest_include_completion_ms("lazyverilog-include-scaling-n", kHeaders, kHeaders, kRuns);
+    const double ratio = many / one;
+    std::cout << "\n[include completion scaling] " << kHeaders << " headers in 1 -> " << kHeaders
+              << " +incdir+: " << one << " -> " << many << " ms (ratio " << ratio << ")\n";
+    // Only the first completion lists a directory.
+    CHECK(one_relisted == 0);
+    CHECK(many_relisted == 0);
+    // A cache lookup per directory: ~1.4-3 here.  Re-listing each one per
+    // request is what this guards against, and costs an order of magnitude more.
+    CHECK(ratio < 4.0);
+}

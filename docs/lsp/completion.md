@@ -13,7 +13,7 @@ ahead of the filelist, and enum literals and matching signals first on the right
 | Members | `.` after a name | Class fields and methods, struct fields, module or interface ports and modports |
 | Package scope | `::` | Members of that package only |
 | Macros | `` ` `` | Macros visible in the current file, and every macro defined in its project. Function-like ones insert a snippet |
-| Includes | manual completion (`<C-x><C-o>`, `Ctrl+Space`) inside `` `include "..." `` | `.svh` and `.vh` files from the filelist |
+| Includes | manual completion (`<C-x><C-o>`, `Ctrl+Space`) inside `` `include "..." `` | Headers, subdirectories, then sources from the file's directory and its project's `+incdir+` directories, plus headers its filelist names. See [Includes](#includes) |
 
 ```systemverilog
 m_fifo u_fifo (
@@ -21,6 +21,19 @@ m_fifo u_fifo (
     .i_data(|)   // typing `.` here lists the remaining ports
 );
 ```
+
+## Includes
+
+`` `include " `` offers, in this order of sources, the files in the including file's own directory,
+in each `+incdir+` directory of that file's project, and the headers its project's filelist names.
+Headers (`[design].header_extensions`) come first, then subdirectories, then sources
+(`source_extensions`, for UVM's `` `include "my_agent.sv" ``). Accepting `sub/` lists that directory
+next, and the inserted text is the path relative to the directory it was found in.
+
+Each directory is listed once and cached. The cache follows files the editor reports created or
+deleted, and a config change clears it. A subdirectory created after the first listing is not
+reported, so it appears after the next config change or restart. A directory with more than 2500
+entries is skipped.
 
 ## Package members
 

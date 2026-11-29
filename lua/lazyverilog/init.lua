@@ -429,6 +429,21 @@ function M.setup(user_config)
 	vim.lsp.commands["lazyverilog.autowire"] = function(_cmd, _ctx)
 		M.autowire()
 	end
+
+	-- `include "sub/" folder items carry VS Code's command to reopen the menu
+	-- (#214).  Neovim has no such command; without one it reports an error on
+	-- accept.  Kept if another plugin already defines it.
+	vim.lsp.commands["editor.action.triggerSuggest"] = vim.lsp.commands["editor.action.triggerSuggest"]
+		or function()
+			vim.schedule(function()
+				local ok, cmp = pcall(require, "cmp")
+				if ok then
+					cmp.complete()
+				elseif vim.lsp.completion and vim.lsp.completion.get then
+					vim.lsp.completion.get()
+				end
+			end)
+		end
 end
 
 --- Expose the resolved config for inspection / testing.
