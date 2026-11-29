@@ -696,6 +696,15 @@ TEST_CASE("filelist: ** through a link back to an ancestor ends and does not dup
             ec.clear();
     }
 #endif
+    // Removed on every exit: a looping link left in the temp tree is one a
+    // later remove_all() follows forever.  fs::remove() takes only the link.
+    struct RemoveLink {
+        fs::path link;
+        ~RemoveLink() {
+            std::error_code remove_ec;
+            fs::remove(link, remove_ec);
+        }
+    } remove_link{root / "rtl/sub/loop"};
     if (ec)
         SKIP("cannot create a directory link here: " << ec.message());
     write_text(root / "top.vc", "rtl/**/*.sv\n");

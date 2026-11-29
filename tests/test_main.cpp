@@ -8,6 +8,7 @@
 
 #include "cli_process.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -25,10 +26,13 @@ public:
 
     void testRunStarting(Catch::TestRunInfo const&) override {
         namespace fs = std::filesystem;
+        // PID and start time: a PID is reused, and a directory a crashed run
+        // left behind (a looping junction in it, say) must never be inherited
+        // and remove_all()'d by the next process that gets the same PID.
+        const auto started = std::chrono::system_clock::now().time_since_epoch();
         dir_ = fs::temp_directory_path() /
-               ("lazyverilog-tests-" + std::to_string(cli_process::current_process_id()));
-        std::error_code ec;
-        fs::remove_all(dir_, ec);
+               ("lazyverilog-tests-" + std::to_string(cli_process::current_process_id()) + "-" +
+                std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(started).count()));
         fs::create_directories(dir_);
 #ifdef _WIN32
         // GetTempPathW (temp_directory_path) reads TMP first.  Wide, so a
