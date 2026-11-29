@@ -21,9 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      # Only the two designs the corpus uses; the other tests/rtl submodules are large.
-      - name: Fetch corpus submodules
-        run: git submodule update --init --depth 1 tests/rtl/cva6 tests/rtl/ibex
+      # Only the two designs the corpus uses; the other corpora are large.
+      - name: Fetch corpora
+        run: scripts/fetch-corpora.sh cva6 ibex
 
       - name: Configure
         run: cmake -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=address,undefined

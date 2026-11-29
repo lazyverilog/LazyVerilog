@@ -199,9 +199,9 @@ require("lazy").setup({
   spec = {
     {
       "lazyverilog/LazyVerilog",
-      -- LazyVerilog keeps large RTL corpora as test submodules.  End users do
-      -- not need those corpora when installing the Neovim plugin, so match the
-      -- installation page and tell lazy.nvim not to fetch submodules.
+      -- Releases up to v2.2.1 kept large RTL corpora as test submodules.  Match
+      -- the installation page, which keeps this so those versions install
+      -- without them; newer versions have no submodules.
       submodules = false,
       -- The installation page uses ft-based lazy loading for normal editing:
       --   ft = { "systemverilog", "verilog" }

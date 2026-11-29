@@ -14,3 +14,13 @@ docs/public/videos
 # Formatter bug-hunt round reports (local working notes)
 /FORMAT_BUG_FIX*
 /FORMATTER_BUG.*
+
+# RTL corpora fetched by scripts/fetch-corpora.sh (pinned in tests/rtl/corpora.lock)
+/tests/rtl/Cores-VeeR-EL2/
+/tests/rtl/black-parrot/
+/tests/rtl/caliptra-rtl/
+/tests/rtl/cv32e40p/
+/tests/rtl/cva6/
+/tests/rtl/ibex/
+/tests/rtl/opentitan/
+/demo/uvm-core/

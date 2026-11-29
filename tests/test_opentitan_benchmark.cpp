@@ -55,7 +55,8 @@ std::vector<std::string> collect_opentitan_sv_files(const std::filesystem::path&
 TEST_CASE("benchmark: OpenTitan initial parse/index wall time", "[.benchmark][opentitan]") {
     const auto repo_root = find_repo_root_with_opentitan();
     if (!repo_root) {
-        WARN("tests/rtl/opentitan is unavailable; skipping OpenTitan benchmark");
+        WARN("tests/rtl/opentitan is unavailable (scripts/fetch-corpora.sh opentitan); "
+             "skipping OpenTitan benchmark");
         return;
     }
 

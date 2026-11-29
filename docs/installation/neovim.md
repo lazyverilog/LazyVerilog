@@ -5,12 +5,19 @@ With [`lazy.nvim`](https://github.com/folke/lazy.nvim):
 ```lua
 {
   "lazyverilog/LazyVerilog",
-  submodules = false,
+  submodules = false, -- only needed for v2.2.1 and older
   ft = { "systemverilog", "verilog" },
   config = function()
     require("lazyverilog").setup()
   end,
 }
+```
+
+With Neovim 0.12's built-in [`vim.pack`](https://neovim.io/doc/user/pack.html#vim.pack):
+
+```lua
+vim.pack.add({ "https://github.com/lazyverilog/LazyVerilog" })
+require("lazyverilog").setup()
 ```
 
 Open a `.sv` file. The first launch downloads the server.

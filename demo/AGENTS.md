@@ -10,7 +10,7 @@ Manual testing fixtures for live Neovim plugin development.
 | `memory.sv` | Sub-module: single-port SRAM — used to test autoinst, autowire, hover |
 | `memory_top.sv` | Top-level instantiating `memory` — primary demo file for interactive testing |
 | `params.svh` | Shared parameter/define header included by demo modules |
-| `vcode.f` | `.f` filelist pointing to demo SV files (loaded via `lazyverilog.toml` `[design].vcode`) |
+| `vcode.f` | `.f` filelist pointing to demo SV files (loaded via `lazyverilog.toml` `[design].vcode`); its `uvm-core/` and OpenTitan entries need `scripts/fetch-corpora.sh uvm-core opentitan` |
 
 ## Rules
 - These files exist for **manual** Neovim testing, not automated pytest runs

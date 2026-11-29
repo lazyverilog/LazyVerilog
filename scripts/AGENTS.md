@@ -12,6 +12,12 @@ here benchmarks or debugs the server, and nothing here is part of the build.
 |-----------|---------|
 | `translate-readme/` | Translates `README.md` into `docs/i18n/README.<lang>.md` with the Claude Agent SDK |
 
+## Files
+
+| File | Purpose |
+|------|---------|
+| `fetch-corpora.sh` | Shallow-fetches the RTL corpora pinned in `tests/rtl/corpora.lock` (all, or by name: `scripts/fetch-corpora.sh cva6 ibex`). Bump a corpus by editing its SHA there |
+
 ## For AI Agents
 
 ### translate-readme

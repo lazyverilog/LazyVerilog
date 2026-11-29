@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the rtl1k corpus (cva6 + ibex, ~950 .sv files, no verification code) as one
-# lazyverilog project in <out>.  Needs the tests/rtl/cva6 and tests/rtl/ibex submodules.
+# lazyverilog project in <out>.  Needs tests/rtl/cva6 and tests/rtl/ibex
+# (scripts/fetch-corpora.sh cva6 ibex).
 # Same recipe as "Reproducing" in docs/dev/review-2026-09.md.
 #
 #   tools/make_rtl1k.sh <repo> <out>

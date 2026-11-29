@@ -1,0 +1,11 @@
+# RTL corpora for benchmarks, fuzzing and formatter sweeps; not part of the build.
+# Fetch with scripts/fetch-corpora.sh [name ...].  One line per corpus:
+# <path from repo root> <git url> <pinned commit>
+tests/rtl/Cores-VeeR-EL2 https://github.com/chipsalliance/Cores-VeeR-EL2.git 561a1bb0d548881058529c1107b08396358f8822
+tests/rtl/black-parrot https://github.com/black-parrot/black-parrot.git 05ef10db21254c0b54fac4439a08de8329b05699
+tests/rtl/caliptra-rtl https://github.com/chipsalliance/caliptra-rtl.git e527a0780a35d9bf464fbacfb009f0a0b52f83c0
+tests/rtl/cv32e40p https://github.com/openhwgroup/cv32e40p.git 6033d2b1be3295ec774d17ac4cf226faacfdeb08
+tests/rtl/cva6 https://github.com/openhwgroup/cva6.git 1ca5e47d67fd9e22e22559a180295780fef2e3a1
+tests/rtl/ibex https://github.com/lowRISC/ibex.git f45407744572b2db9b04db1a7ba7cfb95a0fc811
+tests/rtl/opentitan https://github.com/lowRISC/opentitan.git c80a5ef267d3e126134c0c3dd04d37a1974af564
+demo/uvm-core https://github.com/accellera-official/uvm-core.git 78c06547a2a0a29b3dc9dcafae62b75b2ff61544

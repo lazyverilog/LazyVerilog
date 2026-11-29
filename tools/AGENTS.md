@@ -23,7 +23,7 @@ Developer utilities for benchmarking and debugging the lazyverilog server. Not p
 
 ### Working In This Directory
 - `lsp_proxy.py` is useful for tracing raw LSP traffic during development
-- Benchmark scripts require the OpenTitan RTL submodule (`tests/rtl/opentitan/`)
+- Benchmark scripts require the OpenTitan RTL corpus (`tests/rtl/opentitan/`; `scripts/fetch-corpora.sh opentitan`)
 - `index-bench` reproduces LSP startup cost without an editor: it loads `lazyverilog.toml`,
   runs one full project index, and waits for the published snapshot.  Combine with
   `LAZYVERILOG_TRACE_PERF=1` for per-file timings.

@@ -1250,6 +1250,7 @@ Unchanged from round 7.
 
 ```bash
 cmake --build build -j$(nproc)
+scripts/fetch-corpora.sh opentitan                   # the corpus is not a submodule any more
 tools/startup_bench.py tests/rtl/opentitan            # needs a lazyverilog.toml + .f
 tools/startup_bench.py tests/rtl/opentitan --cpus 0
 
