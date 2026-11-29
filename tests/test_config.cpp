@@ -607,8 +607,22 @@ TEST_CASE("config: [design] source and header extensions replace the defaults", 
 
     errors = errors_of("[design]\nheader_extensions = [\".\"]\n", cfg);
     REQUIRE(errors.size() == 1);
-    CHECK(errors[0].starts_with("[design].header_extensions[0]: \".\" must start with '.'"));
+    CHECK(errors[0] == "[design].header_extensions[0]: \".\" needs a name after '.', e.g. \".sv\"");
     CHECK(cfg.design.header_extensions == default_headers);
+
+    // Each entry becomes the watcher glob "**/*" + ext, so no glob syntax.
+    for (const char* bad : {".s*", ".s?", ".[sv]", ".{sv,v}", ".a/b", ".a\\\\b", ".a,b",
+                            ".a b", ".a\\tb"}) {
+        INFO(bad);
+        errors = errors_of(std::string("[design]\nsource_extensions = [\".sv\", \"") + bad +
+                               "\"]\n",
+                           cfg);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].starts_with("[design].source_extensions[1]: "));
+        CHECK(errors[0].ends_with("may not contain wildcards, brackets, braces, slashes, "
+                                  "commas, whitespace or control characters"));
+        CHECK(cfg.design.source_extensions == default_sources);
+    }
 
     errors = errors_of("[design]\nsource_extensions = []\n", cfg);
     REQUIRE(errors.size() == 1);

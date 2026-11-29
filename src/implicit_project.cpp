@@ -139,7 +139,8 @@ std::shared_ptr<const IgnoreRules> read_gitignore(const IgnoreRules& inherited,
         if (!has_glob) {
             (is_anchored ? anchored : rules->dir_names).emplace_back(line);
         } else if (!is_anchored && !dir_only && line.starts_with("*.") &&
-                   line.substr(1).find_first_of("*?[") == std::string_view::npos) {
+                   line.substr(2).find_first_of("*?[.") == std::string_view::npos) {
+            // One extension only, so the suffix match below is the extension's.
             rules->extensions.emplace_back(line.substr(1));
         }
     }
@@ -238,8 +239,8 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
             const bool source = kind == HdlFileKind::Source;
             if (!source && kind != HdlFileKind::Header)
                 continue;
-            const auto ext = entry.path().extension().string();
-            if (contains(rules->extensions, ext) || excluded(relative_of(entry)))
+            // Case-folded on Windows, as classify_hdl_path is.
+            if (has_any_extension(entry.path(), rules->extensions) || excluded(relative_of(entry)))
                 continue;
             if (!source) {
                 header_dirs.insert(normalize_filesystem_path(current.dir).string());

@@ -37,7 +37,7 @@ enum class HdlFileKind { Other, Source, Header, Filelist };
 inline const std::vector<std::string> kFilelistExtensions{".f", ".vf"};
 
 /// Whether @p path ends in one of @p extensions (each with its dot, and the
-/// name has to be longer than the extension).  Case-insensitive on Windows
+/// file name has to be longer than the extension: "rtl/.sv" is not a source).  Case-insensitive on Windows
 /// only, as filelist wildcards are.  No allocation: it runs per watcher event
 /// and per cached header.
 bool has_any_extension(std::string_view path, const std::vector<std::string>& extensions);

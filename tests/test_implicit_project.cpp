@@ -147,12 +147,15 @@ TEST_CASE("implicit scan order does not depend on directory listing order",
 TEST_CASE("implicit scan honours .gitignore directory names and extensions",
           "[implicit-project]") {
     ScanTree tree("gitignore");
-    tree.write(".gitignore", "# generated\ngen/\n/scratch\n*.bak.sv\n!keep/\nsrc/deep/path\n");
+    tree.write(".gitignore",
+               "# generated\ngen/\n/scratch\n*.bak.sv\n*.v\n!keep/\nsrc/deep/path\n");
     tree.write("rtl/top.sv");
     tree.write("rtl/gen/auto.sv");
     tree.write("scratch/try.sv");
     tree.write("rtl/scratch/kept.sv");
     tree.write("rtl/old.bak.sv");
+    // Excluded on Windows by the folded "*.v"; elsewhere ".V" is no source.
+    tree.write("rtl/LEGACY.V");
     tree.write("rtl/sub/.gitignore", "local/\n");
     tree.write("rtl/sub/local/x.sv");
     tree.write("local/y.sv");

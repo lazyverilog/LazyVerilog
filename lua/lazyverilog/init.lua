@@ -206,8 +206,29 @@ function M.setup(user_config)
 	-- below.  An extension Neovim has no rule for is "systemverilog"; the server
 	-- parses every file the same way whatever its filetype.
 	local known_filetype = { sv = "systemverilog", svh = "systemverilog", v = "verilog", vh = "verilog" }
+	local extensions = _cfg.extensions or {}
+	local valid = type(extensions) == "table"
+	if valid then
+		for k, ext in pairs(extensions) do
+			if type(k) ~= "number" or type(ext) ~= "string" or ext:gsub("^%.", "") == "" then
+				valid = false
+				break
+			end
+		end
+	end
+	if not valid then
+		extensions = config.defaults.extensions
+		if not M._warned_extensions then
+			M._warned_extensions = true
+			vim.notify(
+				"[LazyVerilog] extensions must be a list of non-empty strings such as "
+					.. '{ "sv", "v" }; using the default list.',
+				vim.log.levels.ERROR
+			)
+		end
+	end
 	local extension_filetypes, extension_patterns = {}, {}
-	for _, ext in ipairs(_cfg.extensions or {}) do
+	for _, ext in ipairs(extensions) do
 		ext = ext:gsub("^%.", "")
 		extension_filetypes[ext] = known_filetype[ext] or "systemverilog"
 		table.insert(extension_patterns, "*." .. ext)
@@ -269,17 +290,20 @@ function M.setup(user_config)
 		desc     = "Start lazyverilog LSP server",
 	})
 
-	vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "BufWinEnter" }, {
-		group    = "LazyVerilog",
-		pattern  = extension_patterns,
-		callback = function(ev)
-			-- A completely clean Neovim profile may not have filetype detection turned
-			-- on yet.  Start from the filename as a fallback so release smoke tests and
-			-- minimal user configs still attach the LSP.
-			start_for_buffer(ev.buf)
-		end,
-		desc     = "Start lazyverilog LSP server for SV/V filenames",
-	})
+	-- An empty pattern list would mean "*": no extensions, no filename autocmds.
+	if #extension_patterns > 0 then
+		vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "BufWinEnter" }, {
+			group    = "LazyVerilog",
+			pattern  = extension_patterns,
+			callback = function(ev)
+				-- A completely clean Neovim profile may not have filetype detection turned
+				-- on yet.  Start from the filename as a fallback so release smoke tests and
+				-- minimal user configs still attach the LSP.
+				start_for_buffer(ev.buf)
+			end,
+			desc     = "Start lazyverilog LSP server for SV/V filenames",
+		})
+	end
 
 	-- Attach immediately to buffers whose FileType event already fired before this
 	-- plugin was loaded.  This is the normal path when lazy.nvim loads the plugin
@@ -293,14 +317,16 @@ function M.setup(user_config)
 	-- server formats there only when [format].enable_format_on_save is set.
 
 	-- Sync RtlTree highlight when switching to an RTL buffer.
-	vim.api.nvim_create_autocmd("BufEnter", {
-		group    = "LazyVerilog",
-		pattern  = extension_patterns,
-		callback = function()
-			_rtltree_sync(vim.api.nvim_get_current_buf())
-		end,
-		desc     = "Sync RtlTree highlight with current buffer",
-	})
+	if #extension_patterns > 0 then
+		vim.api.nvim_create_autocmd("BufEnter", {
+			group    = "LazyVerilog",
+			pattern  = extension_patterns,
+			callback = function()
+				_rtltree_sync(vim.api.nvim_get_current_buf())
+			end,
+			desc     = "Sync RtlTree highlight with current buffer",
+		})
+	end
 
 	-- Notify the server when the project config is saved from Neovim.  The LSP
 	-- module also installs a libuv watcher for external mtime/content changes,
