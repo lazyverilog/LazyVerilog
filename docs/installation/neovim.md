@@ -1,5 +1,8 @@
 # Install for Neovim
 
+Requires **Neovim 0.11 or newer**. The plugin uses the `client:request()` LSP API added in 0.11; on 0.10 its
+commands (`:RtlTree`, `:Interface`, `:Connect`, …) fail, and `setup()` stops with an error.
+
 With [`lazy.nvim`](https://github.com/folke/lazy.nvim):
 
 ```lua

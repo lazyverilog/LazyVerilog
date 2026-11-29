@@ -185,6 +185,14 @@ end
 
 ---@param user_config? table
 function M.setup(user_config)
+	-- The plugin calls the LSP client with the method syntax (client:request) that
+	-- Neovim 0.11 introduced; on 0.10 every command would fail later with an
+	-- obscure argument error, so refuse up front with a clear message.
+	if vim.fn.has("nvim-0.11") ~= 1 then
+		vim.notify("[LazyVerilog] requires Neovim 0.11 or newer (running "
+			.. tostring(vim.version()) .. ")", vim.log.levels.ERROR)
+		return
+	end
 	_cfg = config.resolve(user_config)
 
 	-- A user may install LazyVerilog as an ft-lazy plugin:

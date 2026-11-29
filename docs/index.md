@@ -31,6 +31,8 @@ Both editors download the matching `lazyverilog-lsp` server on first use.
 
 ### Neovim
 
+Requires **Neovim 0.11 or newer**.
+
 With [`lazy.nvim`](https://github.com/folke/lazy.nvim):
 
 ```lua
