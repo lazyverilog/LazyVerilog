@@ -463,8 +463,11 @@ function M.setup(user_config)
 		or function()
 			vim.schedule(function()
 				local ok, cmp = pcall(require, "cmp")
+				local ok_blink, blink = pcall(require, "blink.cmp")
 				if ok then
 					cmp.complete()
+				elseif ok_blink and type(blink.show) == "function" then
+					pcall(blink.show)
 				elseif vim.lsp.completion and vim.lsp.completion.get then
 					vim.lsp.completion.get()
 				end
