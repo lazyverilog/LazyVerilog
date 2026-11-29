@@ -2,10 +2,13 @@
 
 #include "config.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct VcodeResult {
@@ -63,6 +66,15 @@ HdlFileKind classify_hdl_path(const Path& path, const DesignConfig& design) {
 /// source and header extensions), the defaults and the filelists'.  Sorted and
 /// unique, so two unions compare equal exactly when they watch the same globs.
 std::vector<std::string> watched_extensions(std::set<std::string> project_extensions = {});
+
+/// Which directory @p dir is, however it is spelled: (volume, file index) on
+/// Windows, (st_dev, st_ino) elsewhere.  Every link to it -- a symlink, a bind
+/// mount, or a Windows junction, which MinGW's libstdc++ reports as a plain
+/// directory and fs::canonical() does not resolve -- has the same identity, so
+/// a walk keyed by it ends where a link leads back to an ancestor.  nullopt when
+/// @p dir cannot be opened.  One handle open (Windows) or stat() per call, the
+/// same order as the fs::canonical() it replaces.
+std::optional<std::pair<uint64_t, uint64_t>> directory_identity(const std::filesystem::path& dir);
 
 std::string resolve_vcode_path(const std::filesystem::path& root, const Config& config);
 VcodeResult load_vcode(const std::filesystem::path& root, const Config& config);
