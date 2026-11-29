@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -200,20 +201,56 @@ TEST_CASE("implicit project mode names round-trip", "[implicit-project]") {
     CHECK_FALSE(parse_implicit_project_mode("on").has_value());
 }
 
-#ifndef _WIN32
 TEST_CASE("implicit scan does not follow a symlinked directory", "[implicit-project]") {
     ScanTree tree("symlink");
     ScanTree outside("symlink-outside");
     tree.write("rtl/top.sv");
     outside.write("elsewhere.sv");
-    fs::create_directory_symlink(outside.root, tree.root / "linked");
-    fs::create_directory_symlink(tree.root, tree.root / "rtl" / "loop");
+    std::vector<fs::path> links;
+    // Removed before the trees: a link left behind, a junction above all, is
+    // one remove_all() could follow.  fs::remove() takes only the link.
+    struct RemoveLinks {
+        std::vector<fs::path>& links;
+        ~RemoveLinks() {
+            std::error_code ec;
+            for (const auto& link : links)
+                fs::remove(link, ec);
+        }
+    } remove_links{links};
+    const auto link = [&](const fs::path& target, const fs::path& at) {
+        std::error_code ec;
+        fs::create_directory_symlink(target, at, ec);
+#ifdef _WIN32
+        // A symlink needs a privilege a junction does not, and MinGW's
+        // libstdc++ reports a junction as a plain directory.
+        if (ec) {
+            const auto command =
+                "mklink /J \"" + at.string() + "\" \"" + target.string() + "\" >NUL";
+            if (std::system(command.c_str()) == 0 && fs::exists(at))
+                ec.clear();
+        }
+#endif
+        if (!ec)
+            links.push_back(at);
+        return !ec;
+    };
+    if (!link(outside.root, tree.root / "linked") || !link(tree.root, tree.root / "rtl" / "loop"))
+        SKIP("cannot create a directory link here");
 
     auto scan = scan_implicit_root(tree.root);
 
+    CHECK_FALSE(scan.over_limit);
+#ifdef _WIN32
+    // MinGW's libstdc++ reports either link as a plain directory, so it is
+    // walked into; the loop back to the root still ends, without a duplicate.
+    CHECK(std::count(scan.files.begin(), scan.files.end(), tree.indexed("rtl/top.sv")) == 1);
+    CHECK(std::none_of(scan.files.begin(), scan.files.end(), [](const std::string& file) {
+        return file.find("loop") != std::string::npos;
+    }));
+#else
     CHECK(scan.files == std::vector<std::string>{tree.indexed("rtl/top.sv")});
-}
 #endif
+}
 
 // Scan cost has to stay linear in the tree: a structurally identical tree
 // twice the size takes about twice as long, never quadratically longer.

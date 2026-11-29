@@ -15,6 +15,18 @@
 #include <vector>
 #include <unordered_set>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 namespace {
 
 static std::optional<size_t> find_filelist_slash_comment(std::string_view line) {
@@ -296,13 +308,15 @@ constexpr size_t kMaxGlobstarDepth = 64;
 struct GlobWalk {
     const std::vector<std::filesystem::path::string_type>& segments;
     std::vector<std::filesystem::path>& out;
-    /// Directories a `**` has already walked, by (segment index, canonical
-    /// path).  Not every runtime reports a link as one -- libc++ on Windows
-    /// sees a junction as a plain directory, MinGW's libstdc++ every symlink --
-    /// and a link back to an ancestor would otherwise repeat the subtree under
-    /// a new spelling at every level, once per link: duplicate sources at
-    /// best, an exponential walk at worst.  The same holds for a bind mount.
-    std::set<std::pair<size_t, std::filesystem::path>> visited;
+    /// Directories a `**` has already walked, by (segment index,
+    /// directory_identity()).  Not every runtime reports a link as one --
+    /// libc++ on Windows sees a junction as a plain directory, MinGW's
+    /// libstdc++ every symlink and junction, and its fs::canonical() leaves a
+    /// junction unresolved -- and a link back to an ancestor would otherwise
+    /// repeat the subtree under a new spelling at every level, once per link:
+    /// duplicate sources at best, a walk to the path-length limit at worst.
+    /// The same holds for a bind mount.
+    std::set<std::pair<size_t, std::pair<uint64_t, uint64_t>>> visited;
 };
 
 void glob_walk(GlobWalk& walk, const std::filesystem::path& base, size_t index,
@@ -316,9 +330,8 @@ void glob_walk(GlobWalk& walk, const std::filesystem::path& base, size_t index,
     }
     const auto& segment = segments[index];
     if (is_globstar(segment)) {
-        std::error_code canonical_ec;
-        auto canonical = fs::canonical(base, canonical_ec);
-        if (canonical_ec || !walk.visited.emplace(index, std::move(canonical)).second)
+        const auto identity = directory_identity(base);
+        if (!identity || !walk.visited.emplace(index, *identity).second)
             return;
         // Zero directories ...
         glob_walk(walk, base, index + 1);
@@ -759,6 +772,33 @@ std::vector<std::string> watched_extensions(std::set<std::string> project_extens
          {&defaults.source_extensions, &defaults.header_extensions, &kFilelistExtensions})
         project_extensions.insert(list->begin(), list->end());
     return {project_extensions.begin(), project_extensions.end()};
+}
+
+std::optional<std::pair<uint64_t, uint64_t>> directory_identity(const std::filesystem::path& dir) {
+#ifdef _WIN32
+    // Without FILE_FLAG_OPEN_REPARSE_POINT the open follows a junction or
+    // symlink, so the handle is the directory it leads to.
+    const HANDLE handle =
+        CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    BY_HANDLE_FILE_INFORMATION info;
+    const bool ok = GetFileInformationByHandle(handle, &info) != 0;
+    CloseHandle(handle);
+    if (!ok)
+        return std::nullopt;
+    return std::pair<uint64_t, uint64_t>{
+        info.dwVolumeSerialNumber,
+        (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+#else
+    struct stat st;
+    if (::stat(dir.c_str(), &st) != 0)
+        return std::nullopt;
+    return std::pair<uint64_t, uint64_t>{static_cast<uint64_t>(st.st_dev),
+                                         static_cast<uint64_t>(st.st_ino)};
+#endif
 }
 
 std::string resolve_vcode_path(const std::filesystem::path& root, const Config& config) {

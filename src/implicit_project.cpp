@@ -174,10 +174,18 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     std::vector<std::pair<std::string, uintmax_t>> sources;
     std::set<std::string> header_dirs;
     size_t entries = 0;
+    // Directories already listed, by directory_identity().  A link is not
+    // followed (below), but MinGW's libstdc++ reports a symlink or junction as
+    // a plain directory, so one back to an ancestor would otherwise repeat the
+    // tree under a longer spelling at every level until the path limit.
+    std::set<std::pair<uint64_t, uint64_t>> listed;
 
     while (!stack.empty()) {
         auto current = std::move(stack.back());
         stack.pop_back();
+        const auto identity = directory_identity(current.dir);
+        if (!identity || !listed.insert(*identity).second)
+            continue;
 
         // The whole directory is listed before anything in it is kept: a
         // lazyverilog.toml anywhere in the listing makes the directory an
