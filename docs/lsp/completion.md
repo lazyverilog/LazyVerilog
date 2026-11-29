@@ -28,12 +28,14 @@ m_fifo u_fifo (
 in each `+incdir+` directory of that file's project, and the headers its project's filelist names.
 Headers (`[design].header_extensions`) come first, then subdirectories, then sources
 (`source_extensions`, for UVM's `` `include "my_agent.sv" ``). Accepting `sub/` lists that directory
-next, and the inserted text is the path relative to the directory it was found in.
+next, and the inserted text is the path relative to the directory it was found in. Accepting a file
+also replaces the rest of the path up to the closing `"`, so an auto-closed quote is not doubled.
 
 Each directory is listed once and cached. The cache follows files the editor reports created or
-deleted, and a config change clears it. A subdirectory created after the first listing is not
-reported, so it appears after the next config change or restart. A directory with more than 2500
-entries is skipped.
+deleted, and a config change clears it. Opening or saving a file the cached listing lacks also
+refreshes that directory, for editors that report no file changes. A subdirectory created after
+the first listing is not reported, so it appears after the next config change or restart. A
+directory with more than 2500 entries is skipped.
 
 ## Package members
 

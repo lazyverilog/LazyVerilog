@@ -42,6 +42,27 @@ static void backward_skip_ws(const std::string& text, size_t& pos) {
         --pos;
 }
 
+/// How far an `include path is looked for either side of the cursor: a huge
+/// one-line netlist must not make every completion scan its line.
+static constexpr size_t kIncludePathScanBytes = 512;
+
+/// The offset just past the opening '"' when @p offset is inside an
+/// `include "… path on its line, else nullopt.
+static std::optional<size_t> include_path_start(const std::string& text, size_t offset) {
+    const size_t floor = offset > kIncludePathScanBytes ? offset - kIncludePathScanBytes : 0;
+    size_t quote = offset;
+    while (quote > floor && text[quote - 1] != '"' && text[quote - 1] != '\n')
+        --quote;
+    if (quote == 0 || text[quote - 1] != '"')
+        return std::nullopt;
+    size_t tmp = quote - 1;
+    backward_skip_ws(text, tmp);
+    const std::string kw = backward_read_word(text, tmp);
+    if (kw == "include" && tmp > 0 && text[tmp - 1] == '`')
+        return quote;
+    return std::nullopt;
+}
+
 static std::optional<std::string> type_of_value(const SyntaxIndex& index,
                                                  const std::string& scope,
                                                  const std::string& name);
@@ -2987,6 +3008,7 @@ namespace {
 struct IncludeDirListing {
     std::vector<std::string> files;
     std::vector<std::string> dirs;
+    bool over_cap = false; // skipped whole: see kIncludeDirEntryCap
 };
 
 /// A directory with more entries than this is skipped whole, not truncated:
@@ -3000,11 +3022,27 @@ constexpr size_t kIncludeDirEntryCap = 2500;
 // shortcut: the watcher globs are by extension, so a new subdirectory (or a file
 // no project's extensions match) is not reported and its parent's listing misses
 // it until a config reload; upgrade by also watching directories if that bites.
+//
+// Windows: the key is the spelling, so a typed "Sub/" for an on-disk "sub" lists
+// fine (the filesystem ignores case) but is keyed apart from the watcher's
+// canonical "sub" and misses its invalidation until a config reload.
 struct IncludeDirCache {
+    /// Above this many directories (missing ones included) the map is dropped
+    /// rather than grown, as NormalizedPathCache::kMaxEntries.
+    static constexpr size_t kMaxEntries = 1u << 14;
+
+    using Key = std::filesystem::path::string_type;
+    /// Lets note_include_dir_file() look a parent up by string_view, unallocated.
+    struct KeyHash {
+        using is_transparent = void;
+        size_t operator()(std::basic_string_view<Key::value_type> s) const {
+            return std::hash<std::basic_string_view<Key::value_type>>{}(s);
+        }
+    };
+
     std::mutex mutex;
     // Keyed by the native spelling: no UTF-16 -> UTF-8 conversion per lookup.
-    std::unordered_map<std::filesystem::path::string_type,
-                       std::shared_ptr<const IncludeDirListing>>
+    std::unordered_map<Key, std::shared_ptr<const IncludeDirListing>, KeyHash, std::equal_to<>>
         by_dir;
     // Bumped by every invalidation, so a listing that raced one is not stored.
     uint64_t generation = 0;
@@ -3024,16 +3062,26 @@ IncludeDirCache& include_dir_cache() {
 std::filesystem::path::string_type include_dir_key(const std::filesystem::path& base,
                                                    std::string_view dir_part) {
     auto key = base.native();
+    bool dots = false;
     // Segment by segment, so "sub/", "sub" and "sub//" are one directory.
     for (size_t start = 0; start < dir_part.size();) {
         size_t end = dir_part.find_first_of("/\\", start);
         if (end == std::string_view::npos)
             end = dir_part.size();
         if (end > start) {
+            const auto segment = dir_part.substr(start, end - start);
+            dots = dots || segment == "." || segment == "..";
             key.push_back(std::filesystem::path::preferred_separator);
-            key += std::filesystem::path(dir_part.substr(start, end - start)).native();
+            key += std::filesystem::path(segment).native();
         }
         start = end + 1;
+    }
+    // "../common/" must key as the watcher's normalized parent does; only then
+    // is the path API worth paying for.
+    if (dots) {
+        key = std::filesystem::path(key).lexically_normal().native();
+        if (key.size() > 1 && (key.back() == '/' || key.back() == '\\'))
+            key.pop_back();
     }
     return key;
 }
@@ -3052,7 +3100,9 @@ list_include_dir(const std::filesystem::path::string_type& key) {
             std::cerr << "[lazyverilog] `include completion skips "
                       << std::filesystem::path(key).string() << ": over "
                       << kIncludeDirEntryCap << " entries\n";
-            return std::make_shared<IncludeDirListing>();
+            auto skipped = std::make_shared<IncludeDirListing>();
+            skipped->over_cap = true;
+            return skipped;
         }
         std::string name = it->path().filename().string();
         if (name.empty() || name.front() == '.') // .git, .cache
@@ -3068,7 +3118,8 @@ list_include_dir(const std::filesystem::path::string_type& key) {
 /// The listing of each of @p keys, in order.  One lock for all hits, since a
 /// warm request asks for every +incdir+; misses are listed outside it.
 std::vector<std::shared_ptr<const IncludeDirListing>>
-include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys) {
+include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys,
+                     const CancellationToken& tok) {
     auto& cache = include_dir_cache();
     std::vector<std::shared_ptr<const IncludeDirListing>> listings(keys.size());
     uint64_t generation = 0;
@@ -3082,12 +3133,17 @@ include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys
     for (size_t i = 0; i < keys.size(); ++i) {
         if (listings[i])
             continue;
+        if (tok.cancelled)
+            throw CompletionCancelled{};
         listings[i] = list_include_dir(keys[i]);
         std::lock_guard<std::mutex> lock(cache.mutex);
         ++cache.listings;
         // Not stored when an invalidation ran meanwhile: it may be about this one.
-        if (cache.generation == generation)
-            listings[i] = cache.by_dir.try_emplace(keys[i], listings[i]).first->second;
+        if (cache.generation != generation)
+            continue;
+        if (cache.by_dir.size() >= IncludeDirCache::kMaxEntries)
+            cache.by_dir.clear();
+        listings[i] = cache.by_dir.try_emplace(keys[i], listings[i]).first->second;
     }
     return listings;
 }
@@ -3097,19 +3153,32 @@ include_dir_listings(const std::vector<std::filesystem::path::string_type>& keys
 std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
                                                  const CompletionContext& ctx,
                                                  const Analyzer& analyzer,
-                                                 const DesignConfig& design) {
+                                                 const DesignConfig& design,
+                                                 const CancellationToken& tok) {
     const std::string_view typed = ctx.prefix;
+#ifdef _WIN32
+    const size_t slash = typed.find_last_of("/\\");
+#else
     const size_t slash = typed.rfind('/');
+#endif
     const std::string dir_part(slash == std::string_view::npos ? std::string_view{}
                                                                : typed.substr(0, slash + 1));
     const std::string_view name_part =
         slash == std::string_view::npos ? typed : typed.substr(slash + 1);
 
     // Replaces everything typed inside the quotes, so "sub/x" becomes
-    // "sub/x.svh" rather than "sub/sub/x.svh".
+    // "sub/x.svh" rather than "sub/sub/x.svh".  A file also replaces what
+    // follows the cursor through the closing quote -- an editor's auto-closed
+    // one, or the rest of a path being changed -- so it does not end up doubled;
+    // a folder keeps that quote, since completion goes on inside it.
     lsRange range;
     range.start = lsPosition(ctx.line, ctx.col - lsp_column_width(typed));
     range.end = lsPosition(ctx.line, ctx.col);
+    lsRange folder_range = range;
+    if (ctx.include_closing_quote) {
+        folder_range.end.character += *ctx.include_closing_quote;
+        range.end.character = folder_range.end.character + 1;
+    }
 
     std::vector<lsCompletionItem> items;
     std::unordered_set<std::string> seen; // the inserted text: the first source wins
@@ -3120,7 +3189,7 @@ std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
         std::string text = dir_part;
         text += name;
         lsTextEdit edit;
-        edit.range = range;
+        edit.range = folder ? folder_range : range;
         edit.newText = text + (folder ? "/" : "\"");
         if (!seen.insert(edit.newText).second)
             return;
@@ -3154,7 +3223,9 @@ std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
     keys.reserve(bases.size());
     for (const auto& base : bases)
         keys.push_back(include_dir_key(base, dir_part));
-    for (const auto& listing : include_dir_listings(keys)) {
+    for (const auto& listing : include_dir_listings(keys, tok)) {
+        if (tok.cancelled)
+            throw CompletionCancelled{};
         for (const auto& name : listing->files) {
             const auto kind = classify_hdl_path(std::string_view(name), design);
             if (kind == HdlFileKind::Header || kind == HdlFileKind::Source)
@@ -3165,19 +3236,27 @@ std::vector<lsCompletionItem> include_file_items(const DocumentState& state,
     }
 
     // Headers the filelist names, by file name as before: only the file's own
-    // project's, and those under no project, the rule references use.
+    // project's, and those under no project, the rule references use.  Asked
+    // per directory, never by path prefix: a nested project's headers sit under
+    // the outer root and are not its own.  The resolver answers by directory,
+    // so headers sharing one ask it once.
     if (dir_part.empty()) {
-        const std::string root =
-            inputs ? inputs->project_root_for(state.normalized_path).string() : std::string{};
-        for (const auto& path : analyzer.extra_files()) {
+        const auto root =
+            inputs ? inputs->project_root_for(state.normalized_path) : std::filesystem::path{};
+        const auto files = analyzer.extra_files();
+        std::unordered_map<std::string_view, bool> admitted; // views into files
+        for (const auto& path : files) {
             if (classify_hdl_path(std::string_view(path), design) != HdlFileKind::Header)
                 continue;
-            const bool under_root = path.size() > root.size() &&
-                                    path.compare(0, root.size(), root) == 0 &&
-                                    (path[root.size()] == '/' || path[root.size()] == '\\');
-            if (!root.empty() && !under_root) {
-                const std::string owner = inputs->project_root_for(path).string();
-                if (!owner.empty() && owner != root)
+            if (!root.empty()) {
+                const std::string_view view(path);
+                const auto [it, fresh] =
+                    admitted.try_emplace(view.substr(0, view.find_last_of("/\\")), true);
+                if (fresh) {
+                    const auto owner = inputs->project_root_for(path);
+                    it->second = owner.empty() || owner == root;
+                }
+                if (!it->second)
                     continue;
             }
             add(std::filesystem::path(path).filename().string(), false, '0');
@@ -3198,6 +3277,38 @@ void invalidate_include_dir_listing(const std::filesystem::path& dir) {
     std::lock_guard<std::mutex> lock(cache.mutex);
     ++cache.generation;
     cache.by_dir.erase(key);
+}
+
+void note_include_dir_file(const std::string& uri) {
+    auto& cache = include_dir_cache();
+    {
+        // The usual answer, and it costs one uncontended lock: no listing yet.
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.by_dir.empty())
+            return;
+    }
+    // As the watcher handler spells the parent (memoized).
+    const auto file = normalize_filesystem_path(path_from_file_uri(uri));
+    const auto& native = file.native();
+#ifdef _WIN32
+    const size_t sep = native.find_last_of(L"/\\");
+#else
+    const size_t sep = native.rfind('/');
+#endif
+    if (sep == std::filesystem::path::string_type::npos || sep + 1 >= native.size() ||
+        native[sep + 1] == '.') // dot files are never listed
+        return;
+    // Looked up by view: nothing is allocated for a directory never listed.
+    const std::basic_string_view<std::filesystem::path::value_type> dir(native.data(), sep);
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto it = cache.by_dir.find(dir);
+    if (it == cache.by_dir.end() || it->second->over_cap)
+        return;
+    const auto& files = it->second->files;
+    if (std::binary_search(files.begin(), files.end(), file.filename().string()))
+        return;
+    ++cache.generation;
+    cache.by_dir.erase(it);
 }
 
 void invalidate_include_dir_listings() {
@@ -3228,6 +3339,9 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
         --pos;
     const char before = pos > 0 ? latest->text[pos - 1] : '\0';
     if (before != '.' && before != ':' && before != '`')
+        return latest;
+    // `include "defs. -- a path, answered without the tree.
+    if (before == '.' && include_path_start(latest->text, pos))
         return latest;
     // Waiting only pays when the parse can land inside the budget, counted
     // from the oldest edit still unparsed: a file whose last parse took longer,
@@ -3715,20 +3829,17 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
 
     // --- `include "dir/na| ------------------------------------------------
     // First: a path holds '/' and '.', which end the identifier prefix below.
-    {
-        size_t quote = offset;
-        while (quote > 0 && text[quote - 1] != '"' && text[quote - 1] != '\n')
-            --quote;
-        if (quote > 0 && text[quote - 1] == '"') {
-            size_t tmp = quote - 1;
-            backward_skip_ws(text, tmp);
-            const std::string kw = backward_read_word(text, tmp);
-            if (kw == "include" && tmp > 0 && text[tmp - 1] == '`') {
-                ctx.kind = CompletionContextKind::IncludeFile;
-                ctx.prefix = text.substr(quote, offset - quote);
-                return ctx;
+    if (const auto start = include_path_start(text, offset)) {
+        ctx.kind = CompletionContextKind::IncludeFile;
+        ctx.prefix = text.substr(*start, offset - *start);
+        const size_t limit = std::min(text.size(), offset + kIncludePathScanBytes);
+        for (size_t end = offset; end < limit && text[end] != '\n'; ++end)
+            if (text[end] == '"') {
+                ctx.include_closing_quote =
+                    lsp_column_width(std::string_view(text).substr(offset, end - offset));
+                break;
             }
-        }
+        return ctx;
     }
 
     ctx.current_scope_name = infer_current_scope(state, index, offset, line);
@@ -3972,7 +4083,7 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
     }
     // A path, not a symbol: nothing below applies, and none of it should run.
     if (ctx.kind == CompletionContextKind::IncludeFile) {
-        result.items = include_file_items(state, ctx, analyzer, design);
+        result.items = include_file_items(state, ctx, analyzer, design, tok);
         return result;
     }
     // Imports and macros do come from the current file's cached dynamic index:

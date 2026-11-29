@@ -2273,7 +2273,7 @@ TEST_CASE("completion: generic identifier completion avoids extra-file modules",
     std::filesystem::remove(extra_path);
 }
 
-TEST_CASE("completion: FileProvider returns svh from extra files", "[completion]") {
+TEST_CASE("completion: `include offers svh from extra files", "[completion]") {
     const auto header_path =
         std::filesystem::temp_directory_path() / "my_params.svh";
     {
@@ -2301,7 +2301,7 @@ TEST_CASE("completion: FileProvider returns svh from extra files", "[completion]
     std::filesystem::remove(header_path);
 }
 
-TEST_CASE("completion: FileProvider offers the project's own header extensions",
+TEST_CASE("completion: `include offers the filelist's own header extensions",
           "[completion]") {
     // #215: [design].header_extensions decides what `include completion offers.
     const auto dir = std::filesystem::temp_directory_path() / "lv_completion_header_ext";
@@ -3448,12 +3448,13 @@ namespace {
 
 const std::string kIncludeLine = "`include \"";
 
-/// Complete at the end of `include "<typed> in a fresh buffer at @p path.
+/// Complete at the end of `include "<typed> in a fresh buffer at @p path, with
+/// @p after following the cursor on the same line.
 CompletionList complete_include(CompletionEngine& engine, Analyzer& analyzer,
                                 const std::string& path, const std::string& typed = "",
-                                const DesignConfig& design = {}) {
+                                const DesignConfig& design = {}, const std::string& after = "") {
     const std::string uri = uri_from_path(path);
-    const std::string text = kIncludeLine + typed + "\nmodule top;\nendmodule\n";
+    const std::string text = kIncludeLine + typed + after + "\nmodule top;\nendmodule\n";
     analyzer.open(uri, text);
     const int col = static_cast<int>(kIncludeLine.size() + typed.size());
     return complete_at(engine, analyzer, uri, 0, col, design);
@@ -3620,6 +3621,150 @@ TEST_CASE("completion: `include skips a directory over the entry cap",
     const auto list = complete_include(engine, analyzer, top);
     CHECK(has_label(list, "kept.svh"));
     CHECK_FALSE(has_label(list, "h0.svh")); // skipped whole, not truncated
+}
+
+
+TEST_CASE("completion: `include replaces through an auto-closed quote", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-quote");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/defs.svh", "");
+    tree.write("rtl/sub/deep.vh", "");
+    const int col = static_cast<int>(kIncludeLine.size());
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    // `include "|" -- the editor closed the quote: a file consumes it, a folder
+    // keeps it for what is completed inside.
+    const auto closed = complete_include(engine, analyzer, top, "", {}, "\"");
+    const auto* defs = include_item(closed, "defs.svh");
+    const auto* sub = include_item(closed, "sub/");
+    REQUIRE(defs);
+    REQUIRE(sub);
+    CHECK(defs->textEdit->newText == "defs.svh\"");
+    CHECK(defs->textEdit->range.start.character == col);
+    CHECK(defs->textEdit->range.end.character == col + 1);
+    CHECK(sub->textEdit->newText == "sub/");
+    CHECK(sub->textEdit->range.end.character == col);
+
+    // `include "|old.svh" -- the rest of the old path goes too.
+    const auto editing = complete_include(engine, analyzer, top, "", {}, "old.svh\"");
+    defs = include_item(editing, "defs.svh");
+    sub = include_item(editing, "sub/");
+    REQUIRE(defs);
+    REQUIRE(sub);
+    CHECK(defs->textEdit->range.end.character == col + 8);
+    CHECK(sub->textEdit->range.end.character == col + 7);
+
+    // No closing quote on the line: nothing past the cursor is replaced.
+    const auto open = complete_include(engine, analyzer, top, "", {}, " // note");
+    defs = include_item(open, "defs.svh");
+    REQUIRE(defs);
+    CHECK(defs->textEdit->range.end.character == col);
+}
+
+TEST_CASE("completion: `include does not offer a nested project's filelist headers",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-nested");
+    tree.write("a/lazyverilog.toml", "[design]\n");
+    tree.write("a/sub/lazyverilog.toml", "[design]\n");
+    const auto own = tree.write("a/hdr/own.svh", "");
+    const auto nested = tree.write("a/sub/hdr/nested.svh", "");
+    const auto top = tree.write("a/top.sv", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    index_project(analyzer, {own, nested});
+
+    const auto list = complete_include(engine, analyzer, top);
+    CHECK(has_label(list, "own.svh"));
+    CHECK_FALSE(has_label(list, "nested.svh")); // under a/, but a/sub's own
+}
+
+TEST_CASE("completion: a `include \"../dir/\" listing follows the watcher", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-dotdot");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("common/a.svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    REQUIRE(has_label(complete_include(engine, analyzer, top, "../common/"), "a.svh"));
+    REQUIRE(has_label(complete_include(engine, analyzer, top, "./../common/"), "a.svh"));
+    tree.write("common/b.svh", "");
+    invalidate_include_dir_listing(
+        normalize_filesystem_path(tree.root / "common" / "b.svh").parent_path());
+    CHECK(has_label(complete_include(engine, analyzer, top, "../common/"), "b.svh"));
+    CHECK(has_label(complete_include(engine, analyzer, top, "./../common/"), "b.svh"));
+}
+
+TEST_CASE("completion: `include listings follow didOpen and didSave of a file they lack",
+          "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-open");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/old.svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+
+    // A file the listing has: nothing is dropped, nothing listed again.
+    note_include_dir_file(uri_from_path(tree.root / "rtl" / "old.svh"));
+    const size_t listed = include_dir_listing_count();
+    REQUIRE(has_label(complete_include(engine, analyzer, top), "old.svh"));
+    CHECK(include_dir_listing_count() == listed);
+
+    // One it lacks (created with no watcher event): its directory is listed again.
+    const auto fresh = tree.write("rtl/fresh.svh", "");
+    CHECK_FALSE(has_label(complete_include(engine, analyzer, top), "fresh.svh"));
+    note_include_dir_file(uri_from_path(fresh));
+    CHECK(has_label(complete_include(engine, analyzer, top), "fresh.svh"));
+}
+
+TEST_CASE("completion: `include context looks back a bounded distance", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-bounded");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/defs.svh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    CHECK(has_label(complete_include(engine, analyzer, top, "de"), "defs.svh"));
+    // Past the scan window the quote is not seen: no directory listing.
+    CHECK_FALSE(has_label(complete_include(engine, analyzer, top, std::string(600, 'x')),
+                          "defs.svh"));
+}
+
+#ifdef _WIN32
+TEST_CASE("completion: `include accepts a backslash on Windows", "[completion][include]") {
+    ScratchTree tree("lazyverilog-completion-include-backslash");
+    const auto top = tree.write("rtl/top.sv", "");
+    tree.write("rtl/sub/deep.vh", "");
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const auto list = complete_include(engine, analyzer, top, "sub\\");
+    const auto* deep = include_item(list, "deep.vh");
+    REQUIRE(deep);
+    CHECK(deep->textEdit->newText == "sub\\deep.vh\"");
+}
+#endif
+
+// `include "defs. -- a '.' that is a path, not a member access.
+TEST_CASE("completion: a '.' in an `include path does not wait for the parse",
+          "[completion][include][handle]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_include_dot.sv";
+    analyzer.open(uri, "module top;\nendmodule\n");
+    const std::string after = "`include \"defs.\nmodule top;\nendmodule\n";
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, after);
+    const auto start = std::chrono::steady_clock::now();
+    auto state = completion_document_state(analyzer, completion_params_after(uri, after,
+                                                                             "`include \"defs."),
+                                           std::chrono::seconds(30));
+    const auto waited = std::chrono::steady_clock::now() - start;
+    analyzer.set_parse_paused(false);
+    REQUIRE(state != nullptr);
+    CHECK(state->tree == nullptr);
+    CHECK(waited < std::chrono::seconds(10));
 }
 
 namespace {

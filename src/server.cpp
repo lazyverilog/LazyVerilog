@@ -26,6 +26,7 @@
 #include "LibLsp/lsp/textDocument/did_change.h"
 #include "LibLsp/lsp/textDocument/did_close.h"
 #include "LibLsp/lsp/textDocument/did_open.h"
+#include "LibLsp/lsp/textDocument/did_save.h"
 #include "LibLsp/lsp/workspace/did_change_configuration.h"
 #include "LibLsp/lsp/workspace/did_change_watched_files.h"
 #include "LibLsp/lsp/workspace/didChangeWorkspaceFolders.h"
@@ -1364,6 +1365,9 @@ void LazyVerilogServer::register_handlers() {
             sync_opts.openClose = true;
             sync_opts.change = lsTextDocumentSyncKind::Incremental;
             sync_opts.willSaveWaitUntil = true;
+            // didSave only for `include completion's directory listings, for a
+            // client that reports no watcher events (#214); no text is sent.
+            sync_opts.save = lsSaveOptions{};
             caps.textDocumentSync = std::make_pair(optional<lsTextDocumentSyncKind>{},
                                                    optional<lsTextDocumentSyncOptions>(sync_opts));
 
@@ -1810,6 +1814,7 @@ void LazyVerilogServer::register_handlers() {
             // so without this a session started outside a project would index
             // whatever the server's working directory happened to hold.
             discover_project_for(td.uri.raw_uri_);
+            note_include_dir_file(td.uri.raw_uri_);
             analyzer_.enqueue_parse(td.uri.raw_uri_, td.text);
             document_versions_[td.uri.raw_uri_] = td.version;
             {
@@ -1856,6 +1861,17 @@ void LazyVerilogServer::register_handlers() {
             }
         } catch (const std::exception& e) {
             std::cerr << "[lazyverilog] didChange error: " << e.what() << "\n";
+        }
+    });
+
+    // ── textDocument/didSave ──────────────────────────────────────────────────
+    // A file saved for the first time exists only now; a client without
+    // watcher events says so here alone.
+    ep.registerHandler([&](const Notify_TextDocumentDidSave::notify& note) {
+        try {
+            note_include_dir_file(note.params.textDocument.uri.raw_uri_);
+        } catch (const std::exception& e) {
+            std::cerr << "[lazyverilog] didSave error: " << e.what() << "\n";
         }
     });
 

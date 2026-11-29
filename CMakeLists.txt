@@ -795,4 +795,10 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(inlay-refresh-smoke PROPERTIES TIMEOUT 120)
+    add_test(
+        NAME include-completion-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/include_completion_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(include-completion-smoke PROPERTIES TIMEOUT 120)
 endif()

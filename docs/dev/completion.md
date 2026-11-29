@@ -377,15 +377,30 @@ Returns `lsCompletionItemKind::Snippet`.
 `IncludeFile` is answered before any provider runs, by `include_file_items()`; it
 reads no index, AST or snapshot.  Candidates, first source wins for an equal
 inserted path: the including file's directory, the `+incdir+` directories of its
-project (`ProjectParseInputs::for_path()`), then filelist headers of the same
-project or of none.  Headers sort before subdirectories, subdirectories before
-sources.  A subdirectory item carries `editor.action.triggerSuggest`; `/` is not
-a trigger character because it also starts every comment.
+project (`ProjectParseInputs::for_path()`), then filelist headers whose
+`project_root_for()` is the file's own root or none (asked once per header
+directory, never by path prefix, so a nested project's headers stay out).  Headers sort before subdirectories,
+subdirectories before sources.  A subdirectory item carries
+`editor.action.triggerSuggest`; `/` is not a trigger character because it also
+starts every comment.  A file item's edit also replaces what follows the cursor
+up to and including the closing `"` on the line (an auto-closed quote, the rest
+of a path being changed); a folder item stops before that quote.  On Windows a
+typed `\` separates directories too.
+
+The context is found by scanning at most 512 bytes either side of the cursor,
+and `completion_document_state()` does not wait for a parse after a `.` inside
+an include path.
 
 Listings are cached per directory (one `directory_iterator` pass, 2500 entries
-at most, a larger directory skipped whole) and dropped only by a watcher
-create/delete in that directory or a config reload.  New subdirectories are not
-reported by the extension-based watcher globs.
+at most, a larger directory skipped whole; at most 16384 directories, then the
+cache is dropped) and dropped by a watcher create/delete in that directory, a
+config reload, or a `didOpen`/`didSave` of a file its parent's cached listing
+lacks (one hash lookup, for clients that send no watcher events; `didSave` is
+advertised for this alone).  Keys are the spelling: a `./` or `../` segment is
+folded lexically, but on Windows a typed `Sub/` for `sub` keys apart from the
+watcher's path.  New subdirectories are not reported by the extension-based
+watcher globs.  `tools/include_completion_smoke.py` (ctest
+`include-completion-smoke`) drives this through the server.
 
 ---
 
@@ -632,7 +647,7 @@ Build in this order to get value at each step:
 | 9 | `PackageScopeProvider` | `pkg::` completion filtered to symbols indexed under that package |
 | 10 | `ParameterProvider` | `#(.param` completion |
 | 11 | `EnumProvider` + type-aware ranking | `state <= IDLE` |
-| 12 | `FileProvider` | `` `include "`` |
+| 12 | `include_file_items()` | `` `include "`` |
 | 13 | `completionItem/resolve` | Lazy documentation |
 | 14 | Async + cancellation | Responsiveness at scale |
 | 15 | Recency ranking (LRU cache) | Polish |
@@ -665,7 +680,7 @@ Do not skip Phase 1–3. They are the scaffolding everything else plugs into.
 |----------|------------------|
 | File has 500 syntax errors | Fall through to token-stream context, return identifiers + keywords |
 | Cursor inside block comment | Return empty list (detect by token kind `BlockComment`) |
-| Cursor inside string literal | Return empty list or FileProvider only (for `include "`) |
+| Cursor inside string literal | Return empty list, or `include_file_items()` only (for `include "`) |
 | Module not found in index | `NamedPortProvider` returns empty; `IdentifierProvider` covers it |
 | Unknown `scope_name` in `obj.` | `MemberProvider` returns empty; no fallback to all-symbols |
 | Cancellation during provider loop | Throw `CompletionCancelled`, return empty response with `$/cancelRequest` acknowledgement |

@@ -59,6 +59,9 @@ struct CompletionContext {
     KeywordContextKind keyword_context{KeywordContextKind::General};
     int line{0};            // 0-based cursor line
     int col{0};             // 0-based cursor column
+    // IncludeFile: UTF-16 columns from the cursor to the closing '"' on the
+    // same line, when there is one (an editor's auto-closed quote).
+    std::optional<int> include_closing_quote;
     // Port/parameter names already wired in the current instantiation (NamedPort / Parameter)
     std::unordered_set<std::string> connected_ports;
     // Macro names visible from the current document's preprocessing context.
@@ -145,6 +148,10 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
 /// Drop the listing of @p dir: the parent of a path the watcher reports
 /// created or deleted.  Never for a change event.
 void invalidate_include_dir_listing(const std::filesystem::path& dir);
+/// didOpen/didSave of @p uri, for clients that send no watcher events: drop
+/// its parent's listing when that listing lacks the file.  One lookup, never a
+/// directory scan; nothing is normalized while no listing is cached.
+void note_include_dir_file(const std::string& uri);
 /// Drop every listing: a config reload.
 void invalidate_include_dir_listings();
 /// Test hook: directories listed so far, cache misses only.
