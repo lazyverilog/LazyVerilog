@@ -29,6 +29,8 @@ rtl/alu.sv
 +incdir+rtl/include
 ```
 
+Or write those lines in `lazyverilog.toml` itself: `vcode = ["rtl/top.sv", "rtl/alu.sv", "+incdir+rtl/include"]`.
+
 See [Design & filelist](../design/index.md) for the filelist syntax and
 [Configuration](../configuration.md) for every option.
 

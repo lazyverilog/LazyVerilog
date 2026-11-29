@@ -24,6 +24,7 @@ CliProject resolve_cli_project(const std::filesystem::path& start,
         // to wherever lazyverilog.toml happened to be found".
         project.config.design.vcode =
             std::filesystem::absolute(filelist_override).lexically_normal().string();
+        project.config.design.vcode_lines.clear();
     }
 
     return project;

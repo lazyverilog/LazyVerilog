@@ -508,7 +508,7 @@ use_named_arguments = "yes"
     CHECK(warning_detail.column == 0);
     CHECK(warning_detail.validation_errors.size() >= 25);
 
-    CHECK(has_error("[design].vcode: expected string, got boolean"));
+    CHECK(has_error("[design].vcode: expected string or array of strings, got boolean"));
     CHECK(has_error("[design].define[1]: expected string, got integer"));
     CHECK(has_error("[design].define[2]: expected string, got boolean"));
     CHECK(has_error("[compilation].background_compilation: expected boolean, got string"));
@@ -540,6 +540,42 @@ use_named_arguments = "yes"
     CHECK(cfg.autoff.register_pattern.empty());
     CHECK(cfg.autofunc.indent_size == 4);
     CHECK(cfg.autofunc.use_named_arguments == true);
+}
+
+TEST_CASE("config: [design].vcode takes a filelist path or a list of filelist lines",
+          "[config]") {
+    // #218.  A string keeps its meaning (a filelist path); an array is lines.
+    auto errors_of = [](const std::string& toml, Config& cfg) {
+        ConfigWarning detail;
+        std::string warning;
+        cfg = load_config(make_temp_toml(toml), &warning, &detail);
+        return detail.validation_errors;
+    };
+    Config cfg;
+    CHECK(errors_of("[design]\nvcode = \"rtl/top.sv\"\n", cfg).empty());
+    CHECK(cfg.design.vcode == "rtl/top.sv");
+    CHECK(cfg.design.vcode_lines.empty());
+
+    CHECK(errors_of("[design]\nvcode = [\"+incdir+inc\", \"rtl/*.sv\", \"-f ip.f\"]\n", cfg)
+              .empty());
+    CHECK(cfg.design.vcode.empty());
+    CHECK(cfg.design.vcode_lines ==
+          std::vector<std::string>{"+incdir+inc", "rtl/*.sv", "-f ip.f"});
+
+    auto errors = errors_of("[design]\nvcode = [\"a.sv\", 1]\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0] == "[design].vcode[1]: expected string, got integer");
+    CHECK(cfg.design.vcode_lines == std::vector<std::string>{"a.sv"});
+
+    errors = errors_of("[design]\nvcode = []\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].starts_with("[design].vcode: empty array"));
+
+    errors = errors_of("[design]\nvcode = 3\n", cfg);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0] == "[design].vcode: expected string or array of strings, got integer");
+    CHECK(cfg.design.vcode.empty());
+    CHECK(cfg.design.vcode_lines.empty());
 }
 
 TEST_CASE("config: a malformed file reports its line and column", "[config]") {

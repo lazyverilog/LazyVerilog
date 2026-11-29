@@ -572,6 +572,113 @@ void add_include_dir(VcodeLoader& loader, std::string dir) {
         loader.result.include_dirs.push_back(std::move(dir));
 }
 
+void load_vcode_file(const std::filesystem::path& filelist, VcodeLoader& loader);
+
+/// One logical filelist line: comments stripped, then every token handled.
+/// Paths resolve against @p dir; @p origin names the line's source in warnings.
+/// Shared by .f files and the inline `[design].vcode = [...]` lines (#218).
+void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
+                     const std::filesystem::path& origin, VcodeLoader& loader) {
+    // Strip // and # comments
+    if (auto pos = find_filelist_slash_comment(line))
+        line.erase(*pos);
+    if (auto pos = line.find('#'); pos != std::string::npos)
+        line.erase(pos);
+
+    auto item = trim_copy(line);
+    if (item.empty())
+        return;
+
+    const auto tokens = tokenize_filelist_line(item);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const auto& token = tokens[i];
+        if (token.empty())
+            continue;
+
+        // Nested filelists:
+        //   -f child.f
+        //   -F child.f
+        //   -fchild.f
+        //   -Fchild.f
+        //   -f=child.f
+        // Paths are resolved relative to the filelist that contains the -f.
+        if (token == "-f" || token == "-F") {
+            if (i + 1 < tokens.size()) {
+                for (const auto& nested :
+                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Filelist))
+                    load_vcode_file(nested, loader);
+            }
+            continue;
+        }
+        if ((token.starts_with("-f") || token.starts_with("-F")) && token.size() > 2) {
+            std::string_view nested_text(token);
+            nested_text.remove_prefix(2);
+            if (nested_text.starts_with("="))
+                nested_text.remove_prefix(1);
+            if (!nested_text.empty()) {
+                for (const auto& nested :
+                     resolve_filelist_entry(base_dir, nested_text, GlobKind::Filelist))
+                    load_vcode_file(nested, loader);
+                continue;
+            }
+        }
+
+        // Recognize simulator-style include-directory entries in the
+        // filelist. The directory is not parsed as a source file; it is
+        // passed to slang's SourceManager so explicit source files can
+        // resolve `include "...".
+        //
+        // Supported forms:
+        //   +incdir+rtl/include
+        //   +incdir+/abs/include
+        //   +incdir+dir_a+dir_b
+        if (token.starts_with("+incdir+")) {
+            std::string_view rest(token);
+            rest.remove_prefix(std::string_view("+incdir+").size());
+            while (!rest.empty()) {
+                const auto plus = rest.find('+');
+                auto dir_text =
+                    plus == std::string_view::npos ? rest : rest.substr(0, plus);
+                if (!dir_text.empty()) {
+                    for (const auto& dir : resolve_filelist_entry(base_dir, dir_text,
+                                                                  GlobKind::Directory))
+                        add_include_dir(loader, dir.string());
+                }
+                if (plus == std::string_view::npos)
+                    break;
+                rest.remove_prefix(plus + 1);
+            }
+            continue;
+        }
+
+        // `-v file.v` names a Verilog library source file.  Index it as a
+        // source file because it can contain module/package declarations
+        // needed by navigation and lint.
+        if (token == "-v") {
+            if (i + 1 < tokens.size()) {
+                for (const auto& file :
+                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Source))
+                    add_file_checked(loader, file, origin);
+            }
+            continue;
+        }
+
+        // Skip other compiler options / flags.  Some options have a
+        // following non-source argument; consume those explicitly so they
+        // are not accidentally treated as source paths.
+        if (token.starts_with("-")) {
+            if (option_takes_non_source_argument(token) && i + 1 < tokens.size())
+                ++i;
+            continue;
+        }
+        if (token.starts_with("+"))
+            continue;
+
+        for (const auto& file : resolve_filelist_entry(base_dir, token, GlobKind::Source))
+            add_file_checked(loader, file, origin);
+    }
+}
+
 void load_vcode_file(const std::filesystem::path& filelist, VcodeLoader& loader) {
     const auto normalized_filelist =
         std::filesystem::absolute(filelist).lexically_normal().string();
@@ -602,104 +709,7 @@ void load_vcode_file(const std::filesystem::path& filelist, VcodeLoader& loader)
             logical_line.clear();
         }
 
-        // Strip // and # comments
-        if (auto pos = find_filelist_slash_comment(line))
-            line.erase(*pos);
-        if (auto pos = line.find('#'); pos != std::string::npos)
-            line.erase(pos);
-
-        auto item = trim_copy(line);
-        if (item.empty())
-            continue;
-
-        const auto tokens = tokenize_filelist_line(item);
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            const auto& token = tokens[i];
-            if (token.empty())
-                continue;
-
-            // Nested filelists:
-            //   -f child.f
-            //   -F child.f
-            //   -fchild.f
-            //   -Fchild.f
-            //   -f=child.f
-            // Paths are resolved relative to the filelist that contains the -f.
-            if (token == "-f" || token == "-F") {
-                if (i + 1 < tokens.size()) {
-                    for (const auto& nested :
-                         resolve_filelist_entry(filelist_dir, tokens[++i], GlobKind::Filelist))
-                        load_vcode_file(nested, loader);
-                }
-                continue;
-            }
-            if ((token.starts_with("-f") || token.starts_with("-F")) && token.size() > 2) {
-                std::string_view nested_text(token);
-                nested_text.remove_prefix(2);
-                if (nested_text.starts_with("="))
-                    nested_text.remove_prefix(1);
-                if (!nested_text.empty()) {
-                    for (const auto& nested :
-                         resolve_filelist_entry(filelist_dir, nested_text, GlobKind::Filelist))
-                        load_vcode_file(nested, loader);
-                    continue;
-                }
-            }
-
-            // Recognize simulator-style include-directory entries in the
-            // filelist. The directory is not parsed as a source file; it is
-            // passed to slang's SourceManager so explicit source files can
-            // resolve `include "...".
-            //
-            // Supported forms:
-            //   +incdir+rtl/include
-            //   +incdir+/abs/include
-            //   +incdir+dir_a+dir_b
-            if (token.starts_with("+incdir+")) {
-                std::string_view rest(token);
-                rest.remove_prefix(std::string_view("+incdir+").size());
-                while (!rest.empty()) {
-                    const auto plus = rest.find('+');
-                    auto dir_text =
-                        plus == std::string_view::npos ? rest : rest.substr(0, plus);
-                    if (!dir_text.empty()) {
-                        for (const auto& dir : resolve_filelist_entry(filelist_dir, dir_text,
-                                                                      GlobKind::Directory))
-                            add_include_dir(loader, dir.string());
-                    }
-                    if (plus == std::string_view::npos)
-                        break;
-                    rest.remove_prefix(plus + 1);
-                }
-                continue;
-            }
-
-            // `-v file.v` names a Verilog library source file.  Index it as a
-            // source file because it can contain module/package declarations
-            // needed by navigation and lint.
-            if (token == "-v") {
-                if (i + 1 < tokens.size()) {
-                    for (const auto& file :
-                         resolve_filelist_entry(filelist_dir, tokens[++i], GlobKind::Source))
-                        add_file_checked(loader, file, filelist);
-                }
-                continue;
-            }
-
-            // Skip other compiler options / flags.  Some options have a
-            // following non-source argument; consume those explicitly so they
-            // are not accidentally treated as source paths.
-            if (token.starts_with("-")) {
-                if (option_takes_non_source_argument(token) && i + 1 < tokens.size())
-                    ++i;
-                continue;
-            }
-            if (token.starts_with("+"))
-                continue;
-
-            for (const auto& file : resolve_filelist_entry(filelist_dir, token, GlobKind::Source))
-                add_file_checked(loader, file, filelist);
-        }
+        load_vcode_line(std::move(line), filelist_dir, filelist, loader);
     }
 }
 
@@ -716,11 +726,19 @@ std::string resolve_vcode_path(const std::filesystem::path& root, const Config& 
 }
 
 VcodeResult load_vcode(const std::filesystem::path& root, const Config& config) {
-    if (config.design.vcode.empty())
+    if (config.design.vcode.empty() && config.design.vcode_lines.empty())
         return {};
 
     VcodeLoader loader;
-    load_vcode_file(std::filesystem::path(resolve_vcode_path(root, config)), loader);
+    if (!config.design.vcode.empty()) {
+        load_vcode_file(std::filesystem::path(resolve_vcode_path(root, config)), loader);
+    } else {
+        // Inline lines: read in order, as lines of a filelist next to the toml.
+        const auto dir = std::filesystem::absolute(root).lexically_normal();
+        const auto origin = dir / "lazyverilog.toml";
+        for (const auto& line : config.design.vcode_lines)
+            load_vcode_line(line, dir, origin, loader);
+    }
     // Sorted, so two launches over one tree report them in one order; the set
     // they come from is unordered.
     loader.result.filelists.assign(loader.visited_filelists.begin(),
