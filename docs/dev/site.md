@@ -77,7 +77,9 @@ accent color as large text, so `theme/custom.css` sets exactly one variable,
 `assets/lazyverilog_logo.png` and `vscode/assets/lazyverilog_icon.png`, which stay the source of
 truth. The script also makes the black plate behind the LV letters and the wordmark transparent in `logo.webp` and
 `og.png`, and paints the white "Lazy" the purple of "Verilog";
-the README uses that file too.
+the README uses that file too. `docs/scripts/smooth-logo-edges.py` then smooths the cut-out edges of
+`logo.webp` (the hard-threshold cut left stair-stepped fur) and draws a thin outline; rerun it after
+`make-derived.py`.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install pillow==12.3.0
