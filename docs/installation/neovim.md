@@ -36,7 +36,7 @@ require("lazyverilog").setup({
 | `inlay_hints` | `true` | Show inlay hints |
 | `on_attach` | `nil` | `function(client, bufnr)` run after the plugin's own attach setup |
 | `capabilities` | `nil` | Client capabilities passed to `vim.lsp.start()` |
-| `rtltree` | `nil` | `{ show_instance_name = ..., show_file = ... }` overrides `[rtltree]` for the [RtlTree](../rtl-tree/index.md) window |
+| `rtltree` | `{ align = false, path = "cwd" }` | [RtlTree](../rtl-tree/index.md) window: `align` lines up the `[file]` column; `path` shows files as `"cwd"`, `"project"`, `"tail"` or `"absolute"`; `show_instance_name` / `show_file` (unset by default) override `[rtltree]` |
 
 `root_markers` is no longer used: the server finds the nearest `lazyverilog.toml` itself. Passing it
 shows one warning and is otherwise ignored.
