@@ -5,7 +5,10 @@
 #include <vector>
 
 struct DesignConfig {
-    std::string vcode;               // .f filelist path
+    std::string vcode;               // .f filelist path (`vcode = "x.f"`)
+    // `vcode = [...]`: each item is one filelist line, relative to the toml.
+    // At most one of `vcode` and `vcode_lines` is set.
+    std::vector<std::string> vcode_lines;
     std::vector<std::string> define; // preprocessor defines
 };
 

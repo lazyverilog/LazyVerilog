@@ -11,8 +11,20 @@ define = ["RTL_SIM"]
 
 | Section | Option | Type | Description |
 |---------|--------|------|-------------|
-| `design` | `vcode` | string | Filelist path, relative to `lazyverilog.toml` |
+| `design` | `vcode` | string or string[] | A string is a filelist path, relative to `lazyverilog.toml`. An array is the filelist's lines, written in the toml itself |
 | `design` | `define` | string[] | Preprocessor defines for every design file |
+
+Or list the files in `lazyverilog.toml` itself, with no separate filelist:
+
+```toml
+[design]
+vcode = ["+incdir+rtl/include", "rtl/pkg/*.sv", "rtl/**/*.sv", "-f ip/vendor.f"]
+```
+
+Each item is read exactly like one line of a filelist (below), with paths relative to
+`lazyverilog.toml`, so `+incdir+`, `-f`/`-F`, `-v`, wildcards, environment variables and
+`file://` paths all work. Items are read in order, and that order is the compile order: put
+packages first. A file listed twice keeps its first place.
 
 ## Filelist format
 
@@ -74,8 +86,8 @@ warning. Only the entry as written is a pattern: the filelist's own directory, a
 variables in the path segments before the first wildcard, are taken literally. A pattern ending in
 `/` matches directories only. If a pattern matches nothing but a file is literally named that way
 (`top[0].sv`), that file is used. Matches are found when the filelist
-is loaded; a file created later is picked up when a `.f`/`.vf` filelist of the project or
-`lazyverilog.toml` changes on disk.
+(or an array `vcode`) is loaded; a file created later is picked up when a `.f`/`.vf` filelist of
+the project or `lazyverilog.toml` changes on disk.
 
 **UVM library.** List the package file and put the headers on an include path. `uvm_pkg.sv` is
 indexed, and its `` `include `` lines resolve through the include directory, so you do not list every

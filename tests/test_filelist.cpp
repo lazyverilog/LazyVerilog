@@ -674,3 +674,58 @@ TEST_CASE("filelist: Windows globs ignore case, as the filesystem does", "[filel
     REQUIRE(result.files.size() == 1);
 }
 #endif
+
+TEST_CASE("filelist: inline [design].vcode lines are read like filelist lines, in order",
+          "[filelist][glob]") {
+    // #218: `vcode = [...]` puts the filelist's lines in lazyverilog.toml itself.
+    // Each item is one line, relative to the toml's directory, in array order.
+    const auto root = make_temp_dir("lv_filelist_inline_lines");
+    write_text(root / "rtl/pkg/a_pkg.sv", "");
+    write_text(root / "rtl/b.sv", "");
+    write_text(root / "rtl/sub/c.sv", "");
+    write_text(root / "lib/l.v", "");
+    fs::create_directories(root / "rtl/include");
+    write_text(root / "ip/vendor.f", "v.sv\n+incdir+vinc\n");
+    write_text(root / "ip/v.sv", "");
+    fs::create_directories(root / "ip/vinc");
+
+    Config cfg;
+    cfg.design.vcode_lines = {"+incdir+rtl/include", "rtl/pkg/*.sv", "rtl/**/*.sv",
+                              "-f ip/vendor.f",      "// a comment", "-v lib/l.v # library"};
+    const auto result = load_vcode(root, cfg);
+
+    // The package first, as listed; the globstar does not list it twice.
+    REQUIRE(result.files.size() == 5);
+    CHECK(result.files[0] == norm(root / "rtl/pkg/a_pkg.sv"));
+    CHECK(result.files[1] == norm(root / "rtl/b.sv"));
+    CHECK(result.files[2] == norm(root / "rtl/sub/c.sv"));
+    CHECK(result.files[3] == norm(root / "ip/v.sv"));
+    CHECK(result.files[4] == norm(root / "lib/l.v"));
+    REQUIRE(result.include_dirs.size() == 2);
+    CHECK(result.include_dirs[0] == norm(root / "rtl/include"));
+    CHECK(result.include_dirs[1] == norm(root / "ip/vinc"));
+    // Only real filelists are watched; the toml is watched on its own.
+    REQUIRE(result.filelists.size() == 1);
+    CHECK(result.filelists[0] == norm(root / "ip/vendor.f"));
+}
+
+TEST_CASE("filelist: a lazyverilog.toml with inline vcode lines loads its project",
+          "[filelist]") {
+    // The path a project takes in the server: load_config() then load_vcode().
+    const auto root = make_temp_dir("lv_filelist_inline_toml");
+    write_text(root / "rtl/top.sv", "");
+    write_text(root / "rtl/pkg.sv", "");
+    write_text(root / "lazyverilog.toml",
+               "[design]\nvcode = [\"rtl/pkg.sv\", \"rtl/*.sv\"]\n");
+
+    std::string warning;
+    const auto cfg = load_config(root, &warning);
+    CHECK(warning.empty());
+    CHECK(cfg.design.vcode.empty());
+    const auto result = load_vcode(root, cfg);
+
+    REQUIRE(result.files.size() == 2);
+    CHECK(result.files[0] == norm(root / "rtl/pkg.sv"));
+    CHECK(result.files[1] == norm(root / "rtl/top.sv"));
+    CHECK(result.filelists.empty());
+}

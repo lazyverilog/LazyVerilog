@@ -42,7 +42,9 @@ On startup, initialization with a workspace root, or
 `workspace/didChangeConfiguration`, the server:
 
 1. reads `lazyverilog.toml`
-2. resolves `[design].vcode` relative to the config root
+2. resolves `[design].vcode` relative to the config root (a string is a filelist
+   path; an array is that filelist's lines, read in order as if from a filelist
+   beside `lazyverilog.toml`)
 3. reads the filelist source paths and `+incdir+` entries
 4. applies defines, include directories, and filelist entries with one
    `Analyzer::set_project_config(...)` transaction

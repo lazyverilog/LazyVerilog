@@ -331,7 +331,20 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
 
         // [design]
         if (auto d = tbl["design"].as_table()) {
-            read_string(d, "vcode", "[design].vcode", cfg.design.vcode, value_errors);
+            // A string names a filelist; an array is the filelist's lines (#218).
+            if (const toml::node_view vcode = (*d)["vcode"]; const auto* lines = vcode.as_array()) {
+                append_string_array(d, "vcode", "[design].vcode", cfg.design.vcode_lines,
+                                    value_errors);
+                if (lines->empty())
+                    value_errors.push_back("[design].vcode: empty array, expected a filelist "
+                                           "path or at least one filelist line");
+            } else if (vcode && !vcode.as_string()) {
+                value_errors.seen.insert(vcode.node());
+                push_type_error(value_errors, "[design].vcode", "string or array of strings",
+                                *vcode.node());
+            } else {
+                read_string(d, "vcode", "[design].vcode", cfg.design.vcode, value_errors);
+            }
             append_string_array(d, "define", "[design].define", cfg.design.define,
                                 value_errors);
         }
