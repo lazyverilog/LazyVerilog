@@ -40,8 +40,7 @@ textDocument/completion request
         ├─► ParameterProvider
         ├─► MacroProvider
         ├─► EnumProvider
-        ├─► SnippetProvider
-        └─► FileProvider
+        └─► SnippetProvider
 ```
 
 The engine is the only entry point. Providers never communicate with each other. The server registers providers at startup; new providers need no changes outside `completion.cpp`.
