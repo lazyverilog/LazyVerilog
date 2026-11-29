@@ -1,5 +1,7 @@
 # Usage in Neovim
 
+Requires **Neovim 0.11 or newer**.
+
 ```bash
 nvim path/to/rtl.sv
 ```

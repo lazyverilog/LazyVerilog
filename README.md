@@ -233,3 +233,5 @@ What LazyVerilog currently supports:
 ## 🚀 Getting Started
 
 Installation, usage, and configuration for Neovim and VS Code: **https://lazyverilog.github.io**
+
+Requirements: **Neovim 0.11 or newer** for the Neovim plugin; VS Code needs no extra setup.
