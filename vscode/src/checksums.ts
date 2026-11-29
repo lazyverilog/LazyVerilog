@@ -1,13 +1,13 @@
 // SHA-256 checksums keyed by version then platform.
 // Updated by CI alongside lua/lazyverilog/checksums.lua.
 export const RELEASE_CHECKSUMS: Record<string, Record<string, string>> = {
-  "v2.2.1": {
-    "linux-x64": "48451855dfee48b1c77b7a7d746fbeee98a7b53dda6a6f2e806e491d46b0e4c6",
-    "linux-arm64": "93bace6ae9c03f5cebf3a55bf8f5014b7cd4a8250b9f020348b36f8b2da3486c",
-    "linux-x64-static": "58575272124e571193a3c17cd864c3f90840611133e102186e6bfd64afb752f7",
-    "linux-arm64-static": "1f5ee155505b1cfac7a91b14628ac217625909ad813c79ef3a87e6675e67a843",
-    "darwin-x64": "c95624235fadeac24cfb84f4f8401850d50b7e72cb2c03e2688f22f5e74a166e",
-    "darwin-arm64": "81e6eb6f6d7600c076b5584a6762035962348d2fa605f2bcace591258e645c9f",
-    "windows-x64": "31a8ff05d5eefafa86b88cbd5866686b0514393068c4e47fb56164dba0aae5ed",
+  "v2.3.0": {
+    "linux-x64": "627c8fdfef0880224a71a7a4717e8a37dcb3676e093738ef13427e8dea50313f",
+    "linux-arm64": "776480c25c9f9645bd1ab07219539f625272e891432120e186fdb3eb2e2cfd87",
+    "linux-x64-static": "fe2db6eba26c2c684c4db4db97a0a68373166d8290bc7736d4a4f6bb1cbad1f1",
+    "linux-arm64-static": "c01cbed0297aaab9a9b36ef96779a81f532d2d23e3de50331dbaa47521372f80",
+    "darwin-x64": "e31d0cef225cb746a9164829fb020f3a6cbf102051b2c7888aa38d2753006340",
+    "darwin-arm64": "1f6c8ad9c6325a9bd9777ed1d78f5a1589a289b3f4d6746444d4df88287350cf",
+    "windows-x64": "c7e757fc40cc76547c2b39737ca90597d6e39cfbbdcdda4891ff6a7d18fef188",
   },
 };
