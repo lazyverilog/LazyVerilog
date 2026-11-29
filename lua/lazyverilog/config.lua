@@ -14,6 +14,11 @@ M.defaults = {
 	-- File types handled by this LSP.
 	filetypes = { "systemverilog", "verilog" },
 
+	-- File extensions (no dot needed) given a filetype and attached on open.
+	-- Add a project's own, e.g. "sverilog", next to [design].source_extensions
+	-- in lazyverilog.toml; the server only sees buffers the plugin attaches.
+	extensions = { "sv", "svh", "v", "vh" },
+
 	-- No root_markers.  The server finds the project itself, by walking up from
 	-- each opened file to the nearest lazyverilog.toml -- the same way clangd
 	-- finds compile_commands.json.  An editor-side marker list could only
@@ -91,6 +96,8 @@ function M.resolve(user)
 		)
 	end
 	local cfg = vim.tbl_deep_extend("force", M.defaults, user)
+	-- A list replaces the default list; deep_extend would merge it by index.
+	cfg.extensions = user.extensions or cfg.extensions
 	return cfg
 end
 

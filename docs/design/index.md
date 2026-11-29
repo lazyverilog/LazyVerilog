@@ -13,6 +13,8 @@ define = ["RTL_SIM"]
 |---------|--------|------|-------------|
 | `design` | `vcode` | string or string[] | A string is a filelist path, relative to `lazyverilog.toml`. An array is the filelist's lines, written in the toml itself |
 | `design` | `define` | string[] | Preprocessor defines for every design file |
+| `design` | `source_extensions` | string[] | File name extensions of design sources. Default `[".sv", ".v"]` |
+| `design` | `header_extensions` | string[] | File name extensions of `` `include `` headers. Default `[".svh", ".vh", ".svi"]` |
 
 Or list the files in `lazyverilog.toml` itself, with no separate filelist:
 
@@ -25,6 +27,28 @@ Each item is read exactly like one line of a filelist (below), with paths relati
 `lazyverilog.toml`, so `+incdir+`, `-f`/`-F`, `-v`, wildcards, environment variables and
 `file://` paths all work. Items are read in order, and that order is the compile order: put
 packages first. A file listed twice keeps its first place.
+
+## File extensions
+
+A project that names files `.sverilog`, `.vp` or `.inc` lists them, like VCS
+`+systemverilogext+` or Verilator `+libext+`:
+
+```toml
+[design]
+source_extensions = [".sv", ".v", ".sverilog"]
+header_extensions = [".svh", ".vh", ".svi", ".inc"]
+```
+
+Each list replaces its default, so keep the defaults you still use. Every entry starts with `.`; a
+list with a bad entry, or an empty one, is reported and the defaults stay. The lists decide which
+files a wildcard source entry keeps, which files `` `include "`` completion offers, and which files
+the editor is asked to watch for changes on disk (every project's extensions together). On Windows
+they match ignoring case. Filelists are always `.f` and `.vf`. A project without a
+`lazyverilog.toml` uses the defaults.
+
+The editor decides which files reach the server: add the extensions to the Neovim plugin's
+[`extensions`](../installation/neovim.md#options) or to VS Code's
+[`files.associations`](../installation/vscode.md#other-file-extensions).
 
 ## Filelist format
 
@@ -78,7 +102,7 @@ rtl/u[0-3].sv             # [abc], [a-z], [!a-z]
 ```
 
 `**` matches zero or more directories. Matches are sorted by path. A wildcard source or `-v` entry
-keeps only `.sv` and `.v` files, so `rtl/*` and `rtl/**` skip READMEs and headers (headers are
+keeps only source files (`.sv` and `.v`, or [`source_extensions`](#file-extensions)), so `rtl/*` and `rtl/**` skip READMEs and headers (headers are
 reached through `` `include ``); `-f` and `+incdir+` patterns are not filtered. A wildcard does not match a
 leading `.` unless the pattern starts with one, and `**` skips hidden directories, does not follow
 directory symlinks or junctions, and never walks one directory twice. On Windows matching ignores case. A pattern that matches nothing adds nothing, without a

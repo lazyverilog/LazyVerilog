@@ -57,6 +57,8 @@ TEST_CASE("implicit scan collects sources and skips tool output", "[implicit-pro
     tree.write("rtl/top.sv");
     tree.write("rtl/legacy.v");
     tree.write("rtl/notes.txt");
+    // No toml, so no [design].source_extensions: the defaults only (#215).
+    tree.write("rtl/custom.sverilog");
     tree.write(".git/hooks/x.sv");
     tree.write(".cache/lazyverilog/y.sv");
     tree.write("build/gen.sv");

@@ -201,14 +201,18 @@ function M.setup(user_config)
 	-- already-open matching buffers.  Keep the extension mapping here as well so
 	-- a clean Neovim profile that has no SystemVerilog filetype rules still gets
 	-- a usable filetype before the LazyVerilog autocmds run.
-	vim.filetype.add({
-		extension = {
-			sv  = "systemverilog",
-			svh = "systemverilog",
-			v   = "verilog",
-			vh  = "verilog",
-		},
-	})
+	--
+	-- `extensions` (#215) feeds both the mapping and the filename autocmds
+	-- below.  An extension Neovim has no rule for is "systemverilog"; the server
+	-- parses every file the same way whatever its filetype.
+	local known_filetype = { sv = "systemverilog", svh = "systemverilog", v = "verilog", vh = "verilog" }
+	local extension_filetypes, extension_patterns = {}, {}
+	for _, ext in ipairs(_cfg.extensions or {}) do
+		ext = ext:gsub("^%.", "")
+		extension_filetypes[ext] = known_filetype[ext] or "systemverilog"
+		table.insert(extension_patterns, "*." .. ext)
+	end
+	vim.filetype.add({ extension = extension_filetypes })
 
 	local function is_lazyverilog_filetype(ft)
 		for _, configured in ipairs(_cfg.filetypes or {}) do
@@ -267,7 +271,7 @@ function M.setup(user_config)
 
 	vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile", "BufWinEnter" }, {
 		group    = "LazyVerilog",
-		pattern  = { "*.sv", "*.svh", "*.v", "*.vh" },
+		pattern  = extension_patterns,
 		callback = function(ev)
 			-- A completely clean Neovim profile may not have filetype detection turned
 			-- on yet.  Start from the filename as a fallback so release smoke tests and
@@ -291,7 +295,7 @@ function M.setup(user_config)
 	-- Sync RtlTree highlight when switching to an RTL buffer.
 	vim.api.nvim_create_autocmd("BufEnter", {
 		group    = "LazyVerilog",
-		pattern  = { "*.sv", "*.svh", "*.v", "*.vh" },
+		pattern  = extension_patterns,
 		callback = function()
 			_rtltree_sync(vim.api.nvim_get_current_buf())
 		end,
@@ -425,16 +429,6 @@ function M.setup(user_config)
 	vim.lsp.commands["lazyverilog.autowire"] = function(_cmd, _ctx)
 		M.autowire()
 	end
-
-	-- Also register .sv / .svh / .v file-type detection if not already present.
-	vim.filetype.add({
-		extension = {
-			sv  = "systemverilog",
-			svh = "systemverilog",
-			v   = "verilog",
-			vh  = "verilog",
-		},
-	})
 end
 
 --- Expose the resolved config for inspection / testing.

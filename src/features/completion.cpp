@@ -2974,7 +2974,7 @@ class SnippetProvider : public CompletionProvider {
     }
 };
 
-// FileProvider: .svh/.vh header files listed in the design filelist.
+// FileProvider: header files ([design].header_extensions) listed in the design filelist.
 class FileProvider : public CompletionProvider {
   public:
     bool accepts(const CompletionContext& ctx) const override {
@@ -3720,7 +3720,8 @@ void CompletionEngine::rank_and_sort(std::vector<lsCompletionItem>& items,
 CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& params,
                                            const DocumentState& state,
                                            const Analyzer& analyzer,
-                                           const CancellationToken& tok) const {
+                                           const CancellationToken& tok,
+                                           const DesignConfig& design) const {
     CompletionList result;
     result.isIncomplete = false;
 
@@ -3758,8 +3759,7 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
 
     if (ctx.kind == CompletionContextKind::IncludeFile) {
         for (const auto& p : analyzer.extra_files()) {
-            const std::string ext = std::filesystem::path(p).extension().string();
-            if (ext == ".svh" || ext == ".vh")
+            if (classify_hdl_path(std::string_view(p), design) == HdlFileKind::Header)
                 ctx.header_files.push_back(p);
         }
     }

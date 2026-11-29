@@ -205,6 +205,15 @@ class LazyVerilogServer {
     /// included, as normalized absolute paths.  What
     /// workspace/didChangeWatchedFiles compares a reported `.f` against.
     std::set<std::string> project_filelists_;
+    /// Every folded project's source and header extensions; with the defaults
+    /// they make `watched_extensions_`, recomputed in apply_project_inputs().
+    std::set<std::string> project_extensions_;
+    /// What the file watcher registration and OpenParseHeaderCache use.  Kept
+    /// here so a reload re-registers only when the union actually changed.
+    std::vector<std::string> watched_extensions_ = watched_extensions();
+    /// Set once `initialized` registered the watchers; before that a change
+    /// in the union only updates the list the first registration reads.
+    bool file_watchers_registered_ = false;
 
     /// Implicit projects; see implicit_project.hpp.  Mode and excludes are
     /// settled at initialize.

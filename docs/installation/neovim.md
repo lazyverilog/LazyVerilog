@@ -39,6 +39,7 @@ require("lazyverilog").setup({
 | `cmd` | auto | Use this server binary instead of `PATH` or the managed download |
 | `cmd_args` | `{}` | Extra server arguments, e.g. `{ "--implicit-project=off" }` |
 | `filetypes` | `{ "systemverilog", "verilog" }` | File types the server attaches to |
+| `extensions` | `{ "sv", "svh", "v", "vh" }` | File extensions given a filetype and attached on open. An extension other than these four becomes `systemverilog`. Replaces the default list, so list all you use, e.g. `{ "sv", "svh", "v", "vh", "sverilog" }` with [`[design].source_extensions`](../design/index.md#file-extensions) |
 | `folding` | `true` | Fold from the server's folding ranges |
 | `inlay_hints` | `true` | Show inlay hints |
 | `on_attach` | `nil` | `function(client, bufnr)` run after the plugin's own attach setup |

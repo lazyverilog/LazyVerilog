@@ -62,14 +62,15 @@ static std::pair<int, int> pos_after(const std::string& text, std::string_view n
 }
 
 static CompletionList complete_at(CompletionEngine& engine, Analyzer& analyzer,
-                                   const std::string& uri, int line, int col) {
+                                   const std::string& uri, int line, int col,
+                                   const DesignConfig& design = {}) {
     lsTextDocumentPositionParams params;
     params.textDocument.uri.raw_uri_ = uri;
     params.position = lsPosition(line, col);
     CancellationToken tok;
     auto state = analyzer.get_state(uri);
     REQUIRE(state != nullptr);
-    return engine.complete(params, *state, analyzer, tok);
+    return engine.complete(params, *state, analyzer, tok, design);
 }
 
 struct SyntheticUvmFixture {
@@ -1796,7 +1797,7 @@ TEST_CASE("completion: a member access typed just now waits for its parse",
     CHECK(state->text == after);
 
     CancellationToken tok;
-    auto result = engine.complete(params, *state, analyzer, tok);
+    auto result = engine.complete(params, *state, analyzer, tok, DesignConfig{});
     CHECK(has_label(result, "max_len"));
     CHECK_FALSE(has_label(result, "module"));
 }
@@ -2298,6 +2299,37 @@ TEST_CASE("completion: FileProvider returns svh from extra files", "[completion]
     CHECK(!has_label(result, "completion_file.sv"));
 
     std::filesystem::remove(header_path);
+}
+
+TEST_CASE("completion: FileProvider offers the project's own header extensions",
+          "[completion]") {
+    // #215: [design].header_extensions decides what `include completion offers.
+    const auto dir = std::filesystem::temp_directory_path() / "lv_completion_header_ext";
+    std::filesystem::create_directories(dir);
+    const auto custom = dir / "regs.vinc";
+    const auto standard = dir / "defs.svh";
+    for (const auto& path : {custom, standard})
+        std::ofstream(path) << "// header\n";
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.set_extra_files({custom.string(), standard.string()});
+    analyzer.wait_for_background_index_idle();
+
+    const std::string uri = "file:///tmp/completion_header_ext.sv";
+    analyzer.open(uri, "module top;\nendmodule\n`include \"\n");
+
+    const auto defaults = complete_at(engine, analyzer, uri, 2, 10);
+    CHECK(has_label(defaults, "defs.svh"));
+    CHECK_FALSE(has_label(defaults, "regs.vinc"));
+
+    DesignConfig design;
+    design.header_extensions = {".vinc"};
+    const auto configured = complete_at(engine, analyzer, uri, 2, 10, design);
+    CHECK(has_label(configured, "regs.vinc"));
+    CHECK_FALSE(has_label(configured, "defs.svh"));
+
+    std::filesystem::remove_all(dir);
 }
 
 // ── Member access across the open-buffer / project-shard boundary ─────────────

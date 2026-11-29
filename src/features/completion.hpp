@@ -69,7 +69,7 @@ struct CompletionContext {
     // file with `import uvm_pkg::*` makes UVM package members appear
     // everywhere in the merged design index.
     std::vector<ImportEntry> visible_imports;
-    // .svh/.vh paths from the design filelist (populated for IncludeFile context)
+    // Header paths from the design filelist (populated for IncludeFile context)
     std::vector<std::string> header_files;
 };
 
@@ -105,11 +105,13 @@ class CompletionEngine {
   public:
     CompletionEngine();
 
-    /// Build the completion list for the given cursor position.
+    /// Build the completion list for the given cursor position.  @p design is
+    /// the file's project's [design] (config_for(uri)): which files are headers.
     CompletionList complete(const lsTextDocumentPositionParams& params,
                             const DocumentState& state,
                             const Analyzer& analyzer,
-                            const CancellationToken& tok) const;
+                            const CancellationToken& tok,
+                            const DesignConfig& design) const;
 
   private:
     std::vector<std::unique_ptr<CompletionProvider>> providers_;

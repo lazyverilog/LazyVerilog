@@ -113,6 +113,48 @@ TEST_CASE("open header cache: a watcher-reported header change is picked up", "[
     CHECK_FALSE(has_value_named(analyzer, project.module_uri(), "CACHED_MARK"));
 }
 
+TEST_CASE("open header cache: only watched extensions are kept", "[sync]") {
+    // #215: a header with a project's own extension is cached once the server
+    // watches that extension, and dropped again when it no longer does.
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog-open-header-ext";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto header = dir / "marker.vinc";
+    const auto write_header = [&](const std::string& marker) {
+        std::ofstream(header, std::ios::binary) << "localparam int " << marker << " = 1;\n";
+    };
+    const auto module_text = [](const std::string& port) {
+        return "module blk (input logic " + port + ");\n`include \"marker.vinc\"\nendmodule\n";
+    };
+    const std::string uri = "file://" + (dir / "blk.sv").string();
+    std::ofstream(dir / "blk.sv", std::ios::binary) << module_text("clk_i");
+
+    Analyzer analyzer;
+    write_header("FIRST_MARK");
+    analyzer.open(uri, module_text("clk_i"));
+    REQUIRE(has_value_named(analyzer, uri, "FIRST_MARK"));
+    // Not watched: re-read on the next keystroke.
+    write_header("OTHER_MARK");
+    analyzer.change(uri, module_text("clk"));
+    CHECK(has_value_named(analyzer, uri, "OTHER_MARK"));
+
+    // Watched: kept across keystrokes, as for .svh.
+    analyzer.set_watched_extensions(watched_extensions({".vinc"}));
+    analyzer.change(uri, module_text("clk_j"));
+    REQUIRE(has_value_named(analyzer, uri, "OTHER_MARK"));
+    write_header("THIRD_MARK");
+    analyzer.change(uri, module_text("clk_k"));
+    CHECK(has_value_named(analyzer, uri, "OTHER_MARK"));
+
+    // No longer watched: the cached text is dropped.
+    analyzer.set_watched_extensions(watched_extensions());
+    analyzer.change(uri, module_text("clk_l"));
+    CHECK(has_value_named(analyzer, uri, "THIRD_MARK"));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 TEST_CASE("open header cache: closing a header drops its pre-session text", "[sync]") {
     HeaderProject project("close");
     Analyzer analyzer;

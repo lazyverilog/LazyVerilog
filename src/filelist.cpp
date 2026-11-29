@@ -132,17 +132,31 @@ NativeChar glob_fold(NativeChar c) {
 #endif
 }
 
-/// The extensions a source glob keeps.  The same set an implicit project
-/// indexes (`src/implicit_project.cpp`): headers are reached through
-/// `include, and compiling one on its own would define its contents twice.
-bool is_source_glob_match(const std::filesystem::path& path) {
-    auto ext = path.extension().native();
-#ifdef _WIN32
-    for (auto& c : ext)
-        c = glob_fold(c);
-#endif
-    return ext == std::filesystem::path(".sv").native() ||
-           ext == std::filesystem::path(".v").native();
+template <class Char>
+bool ends_with_extension(std::basic_string_view<Char> name, std::string_view ext) {
+    if (name.size() <= ext.size())
+        return false;
+    const auto tail = name.substr(name.size() - ext.size());
+    // Bytes widen unsigned, so a UTF-8 byte folds the same on both sides.
+    const auto widen = [](auto c) {
+        if constexpr (sizeof(c) == 1)
+            return static_cast<NativeChar>(static_cast<unsigned char>(c));
+        else
+            return static_cast<NativeChar>(c);
+    };
+    for (size_t i = 0; i < ext.size(); ++i) {
+        if (glob_fold(widen(tail[i])) != glob_fold(widen(ext[i])))
+            return false;
+    }
+    return true;
+}
+
+template <class Char>
+bool ends_with_any_extension(std::basic_string_view<Char> name,
+                             const std::vector<std::string>& extensions) {
+    return std::any_of(extensions.begin(), extensions.end(), [&](const std::string& ext) {
+        return ends_with_extension(name, std::string_view(ext));
+    });
 }
 
 /// Match @p c against the bracket expression starting at @p pattern[open]
@@ -393,7 +407,8 @@ size_t find_first_glob_segment(std::string_view text) {
 /// the caller's missing-file warning behaves as it always has.  A wildcard entry
 /// resolves to the existing paths of @p kind it matches, sorted; none is fine.
 std::vector<std::filesystem::path> resolve_filelist_entry(
-    const std::filesystem::path& filelist_dir, std::string_view text, GlobKind kind) {
+    const std::filesystem::path& filelist_dir, std::string_view text, GlobKind kind,
+    const DesignConfig& design) {
     namespace fs = std::filesystem;
     const auto glob_at = find_first_glob_segment(text);
     if (glob_at == std::string_view::npos)
@@ -405,7 +420,10 @@ std::vector<std::filesystem::path> resolve_filelist_entry(
         std::error_code ec;
         if (kind == GlobKind::Directory || directories_only)
             return kind == GlobKind::Directory && fs::is_directory(path, ec);
-        if (kind == GlobKind::Source && !is_source_glob_match(path))
+        // Headers are reached through `include, and compiling one on its own
+        // would define its contents twice.
+        if (kind == GlobKind::Source &&
+            classify_hdl_path(path, design) != HdlFileKind::Source)
             return false;
         return fs::is_regular_file(path, ec);
     };
@@ -524,6 +542,8 @@ bool option_takes_non_source_argument(std::string_view option) {
 }
 
 struct VcodeLoader {
+    /// The project's [design], for which files a source glob keeps.
+    const DesignConfig* design;
     VcodeResult result;
     std::unordered_set<std::string> visited_filelists;
     std::unordered_set<std::string> seen_files;
@@ -605,7 +625,7 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
         if (token == "-f" || token == "-F") {
             if (i + 1 < tokens.size()) {
                 for (const auto& nested :
-                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Filelist))
+                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Filelist, *loader.design))
                     load_vcode_file(nested, loader);
             }
             continue;
@@ -617,7 +637,7 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
                 nested_text.remove_prefix(1);
             if (!nested_text.empty()) {
                 for (const auto& nested :
-                     resolve_filelist_entry(base_dir, nested_text, GlobKind::Filelist))
+                     resolve_filelist_entry(base_dir, nested_text, GlobKind::Filelist, *loader.design))
                     load_vcode_file(nested, loader);
                 continue;
             }
@@ -641,7 +661,8 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
                     plus == std::string_view::npos ? rest : rest.substr(0, plus);
                 if (!dir_text.empty()) {
                     for (const auto& dir : resolve_filelist_entry(base_dir, dir_text,
-                                                                  GlobKind::Directory))
+                                                                  GlobKind::Directory,
+                                                                  *loader.design))
                         add_include_dir(loader, dir.string());
                 }
                 if (plus == std::string_view::npos)
@@ -657,7 +678,7 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
         if (token == "-v") {
             if (i + 1 < tokens.size()) {
                 for (const auto& file :
-                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Source))
+                     resolve_filelist_entry(base_dir, tokens[++i], GlobKind::Source, *loader.design))
                     add_file_checked(loader, file, origin);
             }
             continue;
@@ -674,7 +695,7 @@ void load_vcode_line(std::string line, const std::filesystem::path& base_dir,
         if (token.starts_with("+"))
             continue;
 
-        for (const auto& file : resolve_filelist_entry(base_dir, token, GlobKind::Source))
+        for (const auto& file : resolve_filelist_entry(base_dir, token, GlobKind::Source, *loader.design))
             add_file_checked(loader, file, origin);
     }
 }
@@ -715,6 +736,23 @@ void load_vcode_file(const std::filesystem::path& filelist, VcodeLoader& loader)
 
 } // namespace
 
+bool has_any_extension(std::string_view path, const std::vector<std::string>& extensions) {
+    return ends_with_any_extension(path, extensions);
+}
+
+bool has_any_extension(const std::filesystem::path& path,
+                       const std::vector<std::string>& extensions) {
+    return ends_with_any_extension(NativeView(path.native()), extensions);
+}
+
+std::vector<std::string> watched_extensions(std::set<std::string> project_extensions) {
+    const DesignConfig defaults;
+    for (const auto* list :
+         {&defaults.source_extensions, &defaults.header_extensions, &kFilelistExtensions})
+        project_extensions.insert(list->begin(), list->end());
+    return {project_extensions.begin(), project_extensions.end()};
+}
+
 std::string resolve_vcode_path(const std::filesystem::path& root, const Config& config) {
     if (config.design.vcode.empty())
         return {};
@@ -729,7 +767,7 @@ VcodeResult load_vcode(const std::filesystem::path& root, const Config& config) 
     if (config.design.vcode.empty() && config.design.vcode_lines.empty())
         return {};
 
-    VcodeLoader loader;
+    VcodeLoader loader{&config.design};
     if (!config.design.vcode.empty()) {
         load_vcode_file(std::filesystem::path(resolve_vcode_path(root, config)), loader);
     } else {
