@@ -1,3 +1,5 @@
 out/
 node_modules/
 *.vsix
+# Copied from the repository README by `npm run package`.
+README.md

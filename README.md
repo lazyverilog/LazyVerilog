@@ -31,17 +31,17 @@
 <p align="center">
   <b>English</b>
   ·
-  <a href="docs/i18n/README.ko.md">한국어</a>
+  <a href="https://github.com/lazyverilog/LazyVerilog/blob/main/docs/i18n/README.ko.md">한국어</a>
 </p>
 
 <p align="center">
-  <a href="#-demo">Demo</a>
+  <a href="#demo">Demo</a>
   ·
-  <a href="#-comparison">Comparison</a>
+  <a href="#comparison">Comparison</a>
   ·
-  <a href="#-features">Features</a>
+  <a href="#features">Features</a>
   ·
-  <a href="#-getting-started">Getting Started</a>
+  <a href="#getting-started">Getting Started</a>
 </p>
 
 
@@ -59,6 +59,8 @@
 </p>
 
 &nbsp;
+
+<a name="demo"></a>
 
 ## 🎬 Demo
 
@@ -176,6 +178,8 @@
 
 &nbsp;
 
+<a name="comparison"></a>
+
 ## ⚖️ Comparison
 
 Comparison of LazyVerilog and the two most commonly used open-source SystemVerilog LSP:
@@ -206,6 +210,8 @@ Comparison of LazyVerilog and the two most commonly used open-source SystemVeril
 
 &nbsp;
 
+<a name="features"></a>
+
 ## 📊 Features
 
 What LazyVerilog currently supports:
@@ -229,6 +235,8 @@ What LazyVerilog currently supports:
 | Project-local config | ✅ | Full customization available by `lazyverilog.toml` at project root |
 
 &nbsp;
+
+<a name="getting-started"></a>
 
 ## 🚀 Getting Started
 

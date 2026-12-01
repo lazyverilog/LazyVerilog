@@ -127,7 +127,7 @@
     "bundle": "esbuild src/extension.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --outfile=out/extension.js --sourcemap",
     "bundle:release": "esbuild src/extension.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --outfile=out/extension.js --minify",
     "watch": "esbuild src/extension.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --outfile=out/extension.js --sourcemap --watch",
-    "package": "vsce package --no-dependencies",
+    "package": "node -e \"require('fs').copyFileSync('../README.md', 'README.md')\" && vsce package --no-dependencies --baseContentUrl https://github.com/lazyverilog/LazyVerilog/blob/main --baseImagesUrl https://raw.githubusercontent.com/lazyverilog/LazyVerilog/main",
     "lint": "tsc --noEmit -p ."
   },
   "dependencies": {
