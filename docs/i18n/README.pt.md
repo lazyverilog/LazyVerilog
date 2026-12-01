@@ -1,7 +1,7 @@
-> Esta é uma tradução automática gerada pelo Claude. A versão em inglês ([README.md](../../README.md)) é a referência oficial.
+> Esta é uma tradução automática gerada pelo Claude; a versão original em inglês ([README.md](../../README.md)) é a referência autoritativa.
 
 <p align="center">
-  <img src="../../docs/public/logo.webp" alt="Logo do LazyVerilog" width="260">
+  <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
 </p>
 
 <h1 align="center">⚡ LazyVerilog</h1>
@@ -17,43 +17,43 @@
 
 <p align="center">
   <a href="https://github.com/lazyverilog/LazyVerilog/stargazers">
-    <img alt="Estrelas no GitHub" src="https://img.shields.io/github/stars/lazyverilog/LazyVerilog?style=for-the-badge&logo=starship&label=%E2%AD%90%20Stars&color=ffd166&labelColor=2b2d42">
+    <img alt="GitHub stars" src="https://img.shields.io/github/stars/lazyverilog/LazyVerilog?style=for-the-badge&logo=starship&label=%E2%AD%90%20Stars&color=ffd166&labelColor=2b2d42">
   </a>
   <a href="https://github.com/lazyverilog/LazyVerilog/releases/latest">
-    <img alt="Última release" src="https://img.shields.io/github/v/release/lazyverilog/LazyVerilog?style=for-the-badge&logo=github">
+    <img alt="Latest release" src="https://img.shields.io/github/v/release/lazyverilog/LazyVerilog?style=for-the-badge&logo=github">
   </a>
   <a href="https://github.com/lazyverilog/LazyVerilog/issues">
-    <img alt="Issues no GitHub" src="https://img.shields.io/github/issues/lazyverilog/LazyVerilog?style=for-the-badge">
+    <img alt="GitHub issues" src="https://img.shields.io/github/issues/lazyverilog/LazyVerilog?style=for-the-badge">
   </a>
   <a href="https://github.com/sponsors/kjoonha">
-    <img alt="Patrocine kjoonha" src="https://img.shields.io/badge/Sponsor-kjoonha-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=2b2d42">
+    <img alt="Sponsor kjoonha" src="https://img.shields.io/badge/Sponsor-kjoonha-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=2b2d42">
   </a>
 </p>
 
 <p align="center">
   <b>English</b>
   ·
-  <a href="../../docs/i18n/README.ko.md">한국어</a>
+  <a href="https://github.com/lazyverilog/LazyVerilog/blob/main/docs/i18n/README.ko.md">한국어</a>
 </p>
 
 <p align="center">
-  <a href="#-demonstração">Demonstração</a>
+  <a href="#demo">Demonstração</a>
   ·
-  <a href="#-comparação">Comparação</a>
+  <a href="#comparison">Comparação</a>
   ·
-  <a href="#-funcionalidades">Funcionalidades</a>
+  <a href="#features">Recursos</a>
   ·
-  <a href="#-primeiros-passos">Primeiros passos</a>
+  <a href="#getting-started">Primeiros passos</a>
 </p>
 
 
 <p align="center">
   O LazyVerilog é um LSP de SystemVerilog escrito em C++ com suporte a neovim e vscode.
-  Ele oferece formatação, linting, navegação, hover, autocompletar, inlay hints e code actions de RTL para projetos SystemVerilog reais.
+  Ele oferece formatação, linting, navegação, hover, autocomplete, inlay hints e code actions de RTL para projetos SystemVerilog reais.
 </p>
 
 <p align="center">
-  <img src="../../assets/videos/AutoInst.gif" alt="Auto-instanciação: gera uma instância de módulo com suas portas conectadas" width="720">
+  <img src="../../assets/videos/AutoInst.gif" alt="Auto-instantiation: generate a module instance with its ports connected" width="720">
 </p>
 
 <p align="center">
@@ -62,33 +62,35 @@
 
 &nbsp;
 
+<a name="demo"></a>
+
 ## 🎬 Demonstração
 
 <details>
 <summary><b>🎨 Formatação</b></summary>
 
-![Formatação](../../assets/videos/Format.gif)
+![Formatting](../../assets/videos/Format.gif)
 
 </details>
 
 <details>
 <summary><b>🚨 Diagnósticos de lint</b></summary>
 
-![Diagnósticos de lint](../../assets/videos/lint_diagnostics.png)
+![Lint diagnostics](../../assets/videos/lint_diagnostics.png)
 
 </details>
 
 <details>
-<summary><b>⚡ Autocompletar</b></summary>
+<summary><b>⚡ Autocomplete</b></summary>
 
-![Autocompletar](../../assets/videos/AutoComplete.gif)
+![Auto-complete](../../assets/videos/AutoComplete.gif)
 
 </details>
 
 <details>
 <summary><b>🌳 Árvore de RTL</b></summary>
 
-![Árvore de RTL](../../assets/videos/RtlTree.gif)
+![RTL tree](../../assets/videos/RtlTree.gif)
 
 </details>
 
@@ -102,21 +104,21 @@
 <details>
 <summary><b>🧭 Ir para a definição</b></summary>
 
-![Ir para a definição](../../assets/videos/GoToDef.gif)
+![Go to definition](../../assets/videos/GoToDef.gif)
 
 </details>
 
 <details>
-<summary><b>🔗 Conexão de interface</b></summary>
+<summary><b>🔗 Conexão de interfaces</b></summary>
 
-![Conexão de interface](../../assets/videos/InterfaceConnect.gif)
+![Interface connect](../../assets/videos/InterfaceConnect.gif)
 
 </details>
 
 <details>
 <summary><b>🧩 Auto-instanciação</b></summary>
 
-![Auto-instanciação](../../assets/videos/AutoInst.gif)
+![Auto-instantiation](../../assets/videos/AutoInst.gif)
 
 </details>
 
@@ -151,36 +153,38 @@
 <details>
 <summary><b>🔍 Localizar referências</b></summary>
 
-![Localizar referências](../../assets/videos/get_reference.gif)
+![Find references](../../assets/videos/get_reference.gif)
 
 </details>
 
 <details>
 <summary><b>✏️ Renomear</b></summary>
 
-![Renomear](../../assets/videos/rename.gif)
+![Rename](../../assets/videos/rename.gif)
 
 </details>
 
 <details>
 <summary><b>🔭 Símbolos do workspace</b></summary>
 
-![Símbolos do workspace](../../assets/videos/workspace_symbols.gif)
+![Workspace symbols](../../assets/videos/workspace_symbols.gif)
 
 </details>
 
 <details>
-<summary><b>📝 Ajuda de assinatura</b></summary>
+<summary><b>📝 Signature help</b></summary>
 
-![Ajuda de assinatura](../../assets/videos/sig_help.gif)
+![Signature help](../../assets/videos/sig_help.gif)
 
 </details>
 
 &nbsp;
 
+<a name="comparison"></a>
+
 ## ⚖️ Comparação
 
-Comparação entre o LazyVerilog e os dois LSP de SystemVerilog open-source mais utilizados:
+Comparação entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mais usados:
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
  e [`svlangserver`](https://github.com/imc-trading/svlangserver).
 
@@ -195,24 +199,26 @@ Comparação entre o LazyVerilog e os dois LSP de SystemVerilog open-source mais
 | Localizar referências | ✅ | ✅ | ❌ |
 | Renomear | ✅ | ❌ | ❌ |
 | Hover | ✅ | ⚠️ | ✅ |
-| Autocompletar | ✅ | ❌ | ✅ |
-| Ajuda de assinatura | ✅ | ❌ | ✅ |
+| Autocomplete | ✅ | ❌ | ✅ |
+| Signature help | ✅ | ❌ | ✅ |
 | Inlay hints | ✅ | ❌ | ❌ |
 | Símbolos | ✅ | ✅ | ✅ |
 | Autofix de lint | ✅ (`--fix`) | ✅ | ❌ |
 | Geração de código RTL | ✅ | ❌ | ❌ |
-| Visualização da hierarquia de RTL | ✅ | ❌ | ✅ |
+| Visualização de hierarquia RTL | ✅ | ❌ | ✅ |
 | Interface e conexão | ✅ | ❌ | ❌ |
 
-⚠️ indica suporte parcial ou experimental.
+⚠️ significa suporte parcial ou experimental.
 
 &nbsp;
 
-## 📊 Funcionalidades
+<a name="features"></a>
+
+## 📊 Recursos
 
 O que o LazyVerilog suporta atualmente:
 
-| Funcionalidade | Status | Observações |
+| Recurso | Status | Observações |
 |---------|--------|-------|
 | Formatação | ✅ | Configurável via `lazyverilog.toml` |
 | Diagnósticos de lint | ✅ | Diagnósticos de parse, diagnósticos semânticos opcionais e regras de lint/estilo configuráveis |
@@ -220,18 +226,22 @@ O que o LazyVerilog suporta atualmente:
 | Ir para a definição | ✅ | Módulos, instâncias, portas, argumentos nomeados, símbolos e macros |
 | Localizar referências | ✅ | Símbolos e macros nos arquivos abertos e nos arquivos de projeto configurados |
 | Renomear símbolo | ✅ | Melhor esforço em todos os arquivos do projeto |
-| Hover | ✅ | Detalhes de símbolos para módulos, portas, sinais, parâmetros, typedefs, subrotinas e macros |
-| Autocompletar | ✅ | Sugestões sensíveis ao contexto |
-| Ajuda de assinatura | ✅ | Funções e tasks |
-| Inlay hints | ✅ | Direção das portas na instanciação |
-| Símbolos do documento | ✅ | Outline do arquivo atual |
+| Hover | ✅ | Detalhes de símbolos para módulos, portas, sinais, parâmetros, typedefs, sub-rotinas e macros |
+| Autocomplete | ✅ | Sugestões sensíveis ao contexto |
+| Signature help | ✅ | Funções e tasks |
+| Inlay hints | ✅ | Direções das portas na instanciação |
+| Símbolos do documento | ✅ | Estrutura (outline) do arquivo atual |
 | Símbolos do workspace | ✅ | Módulos, interfaces, packages, classes e métodos; funções, tasks e typedefs; consultas `pkg::name` |
 | Árvore de RTL | ✅ | Hierarquia de instanciação de módulos |
 | Auto-instanciação / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diversas Code Actions para geração de RTL |
-| Configuração local do projeto | ✅ | Personalização completa por meio do `lazyverilog.toml` na raiz do projeto |
+| Configuração local do projeto | ✅ | Personalização completa via `lazyverilog.toml` na raiz do projeto |
 
 &nbsp;
 
-## 🚀 Primeiros Passos
+<a name="getting-started"></a>
+
+## 🚀 Primeiros passos
 
 Instalação, uso e configuração para Neovim e VS Code: **https://lazyverilog.github.io**
+
+Requisitos: **Neovim 0.11 ou mais recente** para o plugin do Neovim; o VS Code não precisa de configuração adicional.

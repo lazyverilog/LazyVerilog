@@ -1,4 +1,4 @@
-> 本文档为 Claude 自动翻译生成，英文原文 [README.md](../../README.md) 为权威版本。
+> 本文档由 Claude 自动翻译生成，英文原文 [README.md](../../README.md) 为权威版本。
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -7,7 +7,7 @@
 <h1 align="center">⚡ LazyVerilog</h1>
 
 <p align="center">
-  <b>面向 RTL 开发的快速、实用的 SystemVerilog LSP。</b>
+  <b>面向 RTL 编码的快速、实用的 SystemVerilog LSP。</b>
 </p>
 
 <p align="center">
@@ -31,27 +31,25 @@
 </p>
 
 <p align="center">
-  <a href="../../README.md">English</a>
+  <b>English</b>
   ·
-  <a href="../../docs/i18n/README.ko.md">한국어</a>
-  ·
-  <b>简体中文</b>
+  <a href="https://github.com/lazyverilog/LazyVerilog/blob/main/docs/i18n/README.ko.md">한국어</a>
 </p>
 
 <p align="center">
-  <a href="#-演示">演示</a>
+  <a href="#demo">演示</a>
   ·
-  <a href="#-对比">对比</a>
+  <a href="#comparison">对比</a>
   ·
-  <a href="#-功能特性">功能特性</a>
+  <a href="#features">功能</a>
   ·
-  <a href="#-快速开始">快速开始</a>
+  <a href="#getting-started">快速上手</a>
 </p>
 
 
 <p align="center">
   LazyVerilog 是一个用 C++ 编写的 SystemVerilog LSP，支持 neovim 和 vscode。
-  它为真实的 SystemVerilog 项目提供格式化、lint、代码导航、悬浮提示、自动补全、内联提示以及 RTL 代码操作。
+  它为真实的 SystemVerilog 项目提供格式化、lint、代码导航、悬停提示、自动补全、内联提示以及 RTL 代码操作。
 </p>
 
 <p align="center">
@@ -63,6 +61,8 @@
 </p>
 
 &nbsp;
+
+<a name="demo"></a>
 
 ## 🎬 演示
 
@@ -109,7 +109,7 @@
 </details>
 
 <details>
-<summary><b>🔗 Interface 连接</b></summary>
+<summary><b>🔗 接口连接</b></summary>
 
 ![Interface connect](../../assets/videos/InterfaceConnect.gif)
 
@@ -137,7 +137,7 @@
 </details>
 
 <details>
-<summary><b>💡 悬浮提示</b></summary>
+<summary><b>💡 悬停提示</b></summary>
 
 ![Hover](../../assets/videos/hover.gif)
 
@@ -180,23 +180,25 @@
 
 &nbsp;
 
+<a name="comparison"></a>
+
 ## ⚖️ 对比
 
 LazyVerilog 与两款最常用的开源 SystemVerilog LSP 的对比：
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
-和 [`svlangserver`](https://github.com/imc-trading/svlangserver)。
+ 和 [`svlangserver`](https://github.com/imc-trading/svlangserver)。
 
 | | ⚡ LazyVerilog | Verible LS | svlangserver |
 |---|---|---|---|
-| UVM、class、package | ✅ | ⚠️ | ❌ |
+| UVM、类、package | ✅ | ⚠️ | ❌ |
 | 运行时 | C++ | C++ | Node.js |
 | 解析器 | slang | Verible | 自研索引器 |
-| 诊断 | 语法解析、lint、语义 | 语法解析、lint | Verilator |
-| 格式化 | ✅ | ✅ | 依赖 Verible |
+| 诊断 | 解析、lint、语义 | 解析、lint | Verilator |
+| 格式化 | ✅ | ✅ | 通过 Verible |
 | 跳转到定义 | ✅ | ✅ | ✅ |
 | 查找引用 | ✅ | ✅ | ❌ |
 | 重命名 | ✅ | ❌ | ❌ |
-| 悬浮提示 | ✅ | ⚠️ | ✅ |
+| 悬停提示 | ✅ | ⚠️ | ✅ |
 | 自动补全 | ✅ | ❌ | ✅ |
 | 签名帮助 | ✅ | ❌ | ✅ |
 | 内联提示 | ✅ | ❌ | ❌ |
@@ -204,36 +206,42 @@ LazyVerilog 与两款最常用的开源 SystemVerilog LSP 的对比：
 | Lint 自动修复 | ✅ (`--fix`) | ✅ | ❌ |
 | RTL 代码生成 | ✅ | ❌ | ❌ |
 | RTL 层次视图 | ✅ | ❌ | ✅ |
-| Interface 与连接 | ✅ | ❌ | ❌ |
+| 接口与连接 | ✅ | ❌ | ❌ |
 
 ⚠️ 表示部分支持或处于实验阶段。
 
 &nbsp;
 
-## 📊 功能特性
+<a name="features"></a>
+
+## 📊 功能
 
 LazyVerilog 目前支持的功能：
 
 | 功能 | 状态 | 说明 |
 |---------|--------|-------|
 | 格式化 | ✅ | 可通过 `lazyverilog.toml` 配置 |
-| Lint 诊断 | ✅ | 语法解析诊断、可选的语义诊断，以及可配置的 lint/风格规则 |
+| Lint 诊断 | ✅ | 解析诊断、可选的语义诊断，以及可配置的 lint/风格规则 |
 | Lint 快速修复 | ⚠️ | 补全缺失的 `default`、添加 `automatic` 生命周期 |
-| 跳转到定义 | ✅ | module、实例、端口、命名参数、符号和宏 |
+| 跳转到定义 | ✅ | 模块、实例、端口、具名参数、符号和宏 |
 | 查找引用 | ✅ | 在已打开文件和已配置的项目文件中查找符号与宏 |
-| 重命名符号 | ✅ | 在项目文件范围内尽力重命名 |
-| 悬浮提示 | ✅ | 显示 module、端口、信号、parameter、typedef、子程序和宏的符号详情 |
+| 重命名符号 | ✅ | 在项目文件范围内尽力而为 |
+| 悬停提示 | ✅ | 显示模块、端口、信号、参数、typedef、子程序和宏的符号详情 |
 | 自动补全 | ✅ | 上下文感知的自动补全 |
-| 签名帮助 | ✅ | function 和 task |
+| 签名帮助 | ✅ | 函数和任务 |
 | 内联提示 | ✅ | 实例化时显示端口方向 |
 | 文档符号 | ✅ | 当前文件的大纲 |
-| 工作区符号 | ✅ | module、interface、package、class 及其方法；function、task 和 typedef；支持 `pkg::name` 查询 |
-| RTL 层次树 | ✅ | module 实例化层次结构 |
-| 自动实例化 / 自动连线 / 自动端口列表 / 自动 function / 自动 FF | ✅ | 用于 RTL 生成的各类 Code Action |
-| 项目级配置 | ✅ | 通过项目根目录下的 `lazyverilog.toml` 完全自定义 |
+| 工作区符号 | ✅ | 模块、接口、package、类及方法；函数、任务和 typedef；支持 `pkg::name` 形式的查询 |
+| RTL 层次树 | ✅ | 模块实例化层次结构 |
+| 自动实例化 / 自动连线 / 自动端口列表 / 自动函数 / 自动触发器 | ✅ | 用于 RTL 代码生成的各类 Code Action |
+| 项目级配置 | ✅ | 通过项目根目录下的 `lazyverilog.toml` 进行完全自定义 |
 
 &nbsp;
 
-## 🚀 快速开始
+<a name="getting-started"></a>
 
-Neovim 和 VS Code 的安装、使用与配置说明：**https://lazyverilog.github.io**
+## 🚀 快速上手
+
+Neovim 与 VS Code 的安装、使用和配置说明：**https://lazyverilog.github.io**
+
+环境要求：Neovim 插件需要 **Neovim 0.11 或更新版本**；VS Code 无需额外配置。
