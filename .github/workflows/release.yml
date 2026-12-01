@@ -140,44 +140,15 @@ jobs:
             | "./lazyverilog-lsp-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}" \
             | grep -q '"serverInfo"'
 
-      - name: Generate checksums
-        shell: bash
-        run: |
-          # Single python invocation over every asset path (rather than one per
-          # binary inside the loop above) so this heredoc's indentation stays
-          # flush with the rest of the run block regardless of binary count.
-          suffix="${{ matrix.executable_suffix }}"
-          assets=()
-          for binary_name in lazyverilog-lsp lazyverilog-fmt lazyverilog-lint lazyverilog-rtltree; do
-            assets+=("${binary_name}-${{ inputs.version }}-${{ matrix.platform }}${suffix}")
-          done
-          # The manylinux containers have python3 but no `python`.
-          "$(command -v python3 || command -v python)" - "${assets[@]}" <<'PY'
-          import hashlib
-          import pathlib
-          import sys
-
-          for arg in sys.argv[1:]:
-              path = pathlib.Path(arg)
-              digest = hashlib.sha256(path.read_bytes()).hexdigest()
-              pathlib.Path(str(path) + ".sha256").write_text(
-                  f"{digest}  {path.name}\n", encoding="utf-8"
-              )
-          PY
-
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: lazyverilog-release-${{ inputs.version }}-${{ matrix.platform }}
           path: |
             lazyverilog-lsp-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}
-            lazyverilog-lsp-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}.sha256
             lazyverilog-fmt-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}
-            lazyverilog-fmt-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}.sha256
             lazyverilog-lint-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}
-            lazyverilog-lint-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}.sha256
             lazyverilog-rtltree-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}
-            lazyverilog-rtltree-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.executable_suffix }}.sha256
 
   publish:
     needs: [build]
@@ -199,6 +170,7 @@ jobs:
       - name: Update version and checksum lock
         run: |
           python3 - "${{ inputs.version }}" <<'PY'
+          import hashlib
           import pathlib
           import re
           import sys
@@ -227,15 +199,12 @@ jobs:
           for platform in platforms:
               suffix = ".exe" if platform.startswith("windows-") else ""
               asset = release_dir / f"lazyverilog-lsp-{version}-{platform}{suffix}"
-              checksum = release_dir / f"lazyverilog-lsp-{version}-{platform}{suffix}.sha256"
               if not asset.is_file():
                   raise SystemExit(f"missing release artifact: {asset}")
-              if not checksum.is_file():
-                  raise SystemExit(f"missing checksum artifact: {checksum}")
-              digest = checksum.read_text(encoding="utf-8").split()[0].lower()
-              if not re.fullmatch(r"[0-9a-f]{64}", digest):
-                  raise SystemExit(f"invalid SHA-256 digest in {checksum}: {digest!r}")
-              checksums[platform] = digest
+              # Hash the exact bytes uploaded below. GitHub records the same
+              # SHA-256 as each release asset's digest, so no .sha256 files
+              # are published.
+              checksums[platform] = hashlib.sha256(asset.read_bytes()).hexdigest()
 
           pathlib.Path("lua/lazyverilog/version.lua").write_text(
               f'return "{version}"\n', encoding="utf-8"
