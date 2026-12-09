@@ -164,6 +164,29 @@ if(_pp_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: a macro argument like `A(7a`b) looped forever.  The implicit concat of
+# 7 and a made slang also try a + `b, which re-lexes into the same two tokens,
+# yet counted `b as a newly formed macro, so argument pre-expansion never
+# ended and memory grew without bound (found by the nightly fuzz).  Treat a
+# concat that re-lexes into the same two tokens as no concat.  Upstream:
+# https://github.com/MikePopoloski/slang/issues/2207 (PR #2208); drop this
+# once the pinned slang has it.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" _pm_source)
+string(FIND "${_pm_source}" "lazyverilog patch: concat that joins nothing" _pm_done)
+if(_pm_done EQUAL -1)
+    set(_pm_old "                                      right, results)) {\n            return false;\n        }\n\n        targetBuf.pop_back();")
+    string(FIND "${_pm_source}" "${_pm_old}" _pm_at)
+    if(_pm_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's macro concat loop; re-derive the patch.")
+    endif()
+    string(REPLACE "${_pm_old}"
+           "                                      right, results)) {\n            return false;\n        }\n\n        // lazyverilog patch: concat that joins nothing is no concat.\n        if (results.size() == 2 && results[0].rawText() == targetBuf.back().rawText() &&\n            results[1].rawText() == right.rawText()) {\n            return false;\n        }\n\n        targetBuf.pop_back();"
+           _pm_source "${_pm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" "${_pm_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: readHeader() builds a std::filesystem::path from the include name,
 # which throws on Windows when the name does not convert (malformed UTF-8 on
 # MinGW, a character outside the ANSI code page on MSVC).  Nothing above
