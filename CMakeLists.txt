@@ -71,7 +71,7 @@ set(SLANG_INCLUDE_INSTALL OFF CACHE BOOL "Skip slang install targets" FORCE)
 FetchContent_Declare(
     slang
     GIT_REPOSITORY https://github.com/MikePopoloski/slang.git
-    GIT_TAG        v12.1
+    GIT_TAG        v12.2
 )
 FetchContent_MakeAvailable(slang)
 
