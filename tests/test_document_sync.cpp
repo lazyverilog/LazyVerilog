@@ -708,6 +708,17 @@ TEST_CASE("doc sync: an unterminated include name keeps its last character", "[s
     CHECK(quoted_whole_name);
 }
 
+TEST_CASE("doc sync: a macro argument concat that joins nothing parses", "[sync]") {
+    // slang re-lexed a + `b into the same two tokens but counted `b as a new
+    // macro, so argument expansion of `A(7a`b) never ended and memory grew
+    // without bound (found by the nightly fuzz; slang issue #2207).
+    Analyzer a;
+    a.open(kUri, "`define A(n) n\nmodule m;\n`A(7a`b)\nendmodule\n");
+    const auto state = a.get_state(kUri);
+    REQUIRE(state != nullptr);
+    CHECK_FALSE(state->parse_diagnostics.empty());
+}
+
 TEST_CASE("doc sync: an unconvertible include name is reported, not thrown", "[sync]") {
     // Windows' std::filesystem::path throws on a name that does not convert;
     // slang's readHeader is patched to report it as an unopened include.
