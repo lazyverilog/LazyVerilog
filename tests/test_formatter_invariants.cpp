@@ -287,19 +287,10 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 // With no minimum widths, an aligned column on consecutive lines must touch
 // at least one of its members: padding every member is wasted width.
 void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
-    // target column -> (last line seen, run start line, smallest slack in
-    // run, distance of the column from the run's indent)
-    struct Run { int target, last, start, slack, field; };
+    // target column -> (last line seen, run start line, smallest slack in run)
+    struct Run { int target, last, start, slack; };
     std::map<int, Run> runs;
     std::vector<Run> done;
-    auto indent_of = [&](int line) {
-        const size_t lead = r.lines[line].find_first_not_of(" \t");
-        return lead == std::string::npos ? 0 : static_cast<int>(lead);
-    };
-    // var_declaration's type field is one width across the file, set by its
-    // widest keyword: a run padded on every line is still tight when the
-    // same field, as far from its own line's indent, is touched elsewhere.
-    std::map<int, int> field_slack;
     // A line holding only a comment does not end a run: `// .rst(rst),`
     // between two connections leaves them one column.
     std::vector<bool> code_line(r.lines.size(), false);
@@ -319,25 +310,21 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         // An aligned column keeps at least one blank from what precedes it
         // (`.d (`, `clk ;`), whatever the token's own spacing asks for.
         // A token that hugs what precedes it (`S1 =3'd4,` with
-        // assignment_operator_spacing = "before") is touched too: clamp, or
-        // its -1 hides the 0 that marks a touched type field below.
+        // assignment_operator_spacing = "before") is touched too.
         const int slack = std::max(0, gap_before(r, i) - std::max(d.spaces_before, 1));
         const int line = r.trace.line[i];
-        const int field = a.target_column - indent_of(line);
-        const auto fs = field_slack.find(field);
-        field_slack[field] = fs == field_slack.end() ? slack : std::min(fs->second, slack);
         auto it = runs.find(a.target_column);
         if (it != runs.end() && adjacent(it->second.last, line)) {
             it->second.last = line;
             it->second.slack = std::min(it->second.slack, slack);
         } else {
             if (it != runs.end()) done.push_back(it->second);
-            runs[a.target_column] = {a.target_column, line, line, slack, field};
+            runs[a.target_column] = {a.target_column, line, line, slack};
         }
     }
     for (const auto& [target, run] : runs) done.push_back(run);
     for (const Run& run : done) {
-        if (run.slack <= 0 || run.last == run.start || field_slack[run.field] == 0)
+        if (run.slack <= 0 || run.last == run.start)
             continue;
         rep.add("align-loose", f, c, run.start,
                 "column " + std::to_string(run.target) + " padded by " + std::to_string(run.slack) +

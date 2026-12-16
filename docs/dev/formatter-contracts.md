@@ -33,7 +33,7 @@ libraries: macOS once ran other configs than Linux and Windows.
 | throws | `format_source()` does not throw (token-stream safety) |
 | not-idempotent | formatting the output again changes nothing |
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
-| align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it. `var_declaration`'s type field is one width for the whole file, so a run also counts as touched when the same field (as far from its own line's indent) is touched on another line |
+| align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `line_length` when its `(` is inside the limit |
 
 `align-miss` makes AlignPass keep its promises: an aligner sets a column only

@@ -697,8 +697,8 @@ logic [7:0]                         data                          ;
 logic                               valid                         ;
 
 // align = true, section1..3_min_width = 1, section4_min_width = 0
-logic [7:0] data  ;
-logic       valid ;
+logic [7:0] data ;
+logic       valid;
 
 // align = false
 logic [7:0] data;
@@ -709,26 +709,24 @@ logic valid;
 
 ### `section1_min_width` .. `section4_min_width`
 
-Minimum character width for each section.
+Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
+is as wide as its widest text in the group of consecutive declarations, or its minimum if that is wider.
 
-`section1_min_width = 0` (the default) selects a simpler mode. Only the type column is lined up across
-the group. The dimension and name sections are each padded to their own minimum width, line by line, so
-names and `=` line up only when every dimension and name fits in that width. A section whose width is
-`0` gets no padding at all, and the `;` is not aligned. Set `section1_min_width` to `1` or more to line
-up every section, the `=` and the `;` across the group.
+The names of one declaration (`valid, ready`) share the name section. When nothing follows the names, the
+`;` column starts right after the widest of them, with no extra space. In a group with initializers or
+unpacked dimensions, the `;` lines up after that trailing section.
 
 ```systemverilog
 // align = true, section1_min_width = 0, section2_min_width = 8, section3_min_width = 8
-logic    [7:0]   data    = 1;
-logic            valid   ;
-int      [15:0]  a_very_long_name_x = 0;
-packet_t         p       ;
-
-// align = true, section1_min_width = 1, section2_min_width = 8, section3_min_width = 8
 logic    [7:0]   data               = 1;
 logic            valid                 ;
 int      [15:0]  a_very_long_name_x = 0;
 packet_t         p                     ;
+
+// align = true, section1..4_min_width = 0
+logic    [7:0] data        ;
+logic          valid, ready;
+packet_t       p           ;
 ```
 
 ```toml

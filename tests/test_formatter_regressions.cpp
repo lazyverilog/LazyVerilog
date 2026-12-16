@@ -1338,7 +1338,7 @@ endclass
     function void do_it(input int a,
                         output int bbbbbbbbbb);
     endfunction
-    logic  [3:0]       a       ;
+    logic [3:0]       a       ;
 endclass
 )SV";
     FormatOptions opts = indent4();
@@ -1625,7 +1625,7 @@ end
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-    wire #(1, 2) w1, w2     ;
+    wire #(1, 2)               w1, w2;
     initial begin
         #(2) a           = b;
         cc               = d;
@@ -2543,9 +2543,9 @@ logic [7:0] data_q;
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  pkg::cfg_t       cfg    ;
-  var logic        vl     ;
-  logic      [7:0] data_q ;
+  pkg::cfg_t       cfg   ;
+  var logic        vl    ;
+  logic      [7:0] data_q;
 endmodule
 )SV";
     FormatOptions opts;
@@ -2688,10 +2688,9 @@ TEST_CASE("formatter regression: a CRLF multi-line define stays verbatim", "[for
     CHECK(out == lf);
 }
 
-TEST_CASE("formatter regression: default-width declaration alignment uses the first declarator", "[formatter][regression]") {
-    // N-2: with section1_min_width = 0 (the default) the name column went to
-    // the last identifier -- `ready` in `logic valid, ready;`, `N` in
-    // `d [N]` -- and was measured from each line's own keyword.
+TEST_CASE("formatter regression: declaration alignment keeps the declarators of one line together", "[formatter][regression]") {
+    // N-2: the name column must not go to the last identifier -- `ready` in
+    // `logic valid, ready;`, `N` in `d [N]`.
     FormatOptions opts;
     opts.var_declaration.align = true;
     const std::string input = R"SV(module m;
@@ -2703,11 +2702,11 @@ logic valid, ready;
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  int                                        a                             ;
-  logic                                      b                             ;
-  int unsigned                               c                             ;
-  logic        [3:0]                         d [N]                         ;
-  logic                                      valid, ready                  ;
+  int                                        a                                ;
+  logic                                      b                                ;
+  int unsigned                               c                                ;
+  logic        [3:0]                         d                             [N];
+  logic                                      valid, ready                     ;
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == expected);
@@ -3426,11 +3425,10 @@ typedef struct packed {
     CHECK(format_stable(input) == expected);
 }
 
-TEST_CASE("formatter regression: the default-width aligner takes user types and qualifiers", "[formatter][regression]") {
+TEST_CASE("formatter regression: declaration alignment takes user types and qualifiers", "[formatter][regression]") {
     // P-10: only a leading type keyword was a declaration here, so `req_t r;`
-    // and `rand int r;` were skipped.  A wider user type widens its own run of
-    // declarations and nothing else: the `logic` lines of module `n` keep the
-    // keyword column.  `memory u_mem();` is an instance and is left alone.
+    // and `rand int r;` were skipped.  A wider user type widens its own group
+    // of declarations and nothing else: the lines of module `n` keep theirs.  `memory u_mem();` is an instance and is left alone.
     const std::string input = R"SV(module m;
 logic [7:0] x;
 int a;
@@ -4322,10 +4320,10 @@ module m(
   output d;
   input logic e;
   output logic [3:0] f, g;
-  wire   [3:0]                         w                             ;
+  wire [3:0]                         w                             ;
   function automatic int fn;
     input [3:0] x;
-    reg    [3:0]                         t                             ;
+    reg [3:0]                         t                             ;
     fn = x;
   endfunction
 endmodule
@@ -4348,10 +4346,10 @@ module m(
   output                              d                       ;
   input       logic                   e                       ;
   output      logic       [3:0]       f                       , g                       ;
-  wire   [3:0]                         w                             ;
+  wire [3:0]                         w                             ;
   function automatic int fn;
     input                   [3:0]       x                       ;
-    reg    [3:0]                         t                             ;
+    reg [3:0]                         t                             ;
     fn = x;
   endfunction
 endmodule
@@ -4376,14 +4374,14 @@ endmodule
     opts.var_declaration.align = true;
     const std::string defaults = R"SV(
 module m;
-  logic        [7:0]                         a                             ;
-  (* keep *) logic                           dbg                           ;
-  logic signed [3:0]                         bb                            ;
-  (* ram_style = "block", very_long_attribute_name = "x" *) reg [7:0] mem [256];
+  logic        [7:0]                         a                                  ;
+  (* keep *) logic                           dbg                                ;
+  logic signed [3:0]                         bb                                 ;
+  (* ram_style = "block", very_long_attribute_name = "x" *) reg [7:0] mem  [256];
   (* dont_touch *) sub u_s(
     .a(a)
   );
-  (* keep *) my_t [1:0]                      ut                            = 0;
+  (* keep *) my_t [1:0]              ut                            = 0;
   (* full_case *) case (x)
     1: y = 1;
   endcase
@@ -4798,10 +4796,10 @@ endmodule
 )SV";
     const std::string expected = R"SV(
 module m;
-  my_if.mp                                 ifp                           ;
-  my_if                                    ifq                           ;
-  logic      [3:0]                         a                             ;
-  my_if.mp                                 arr [2]                       ;
+  my_if.mp                               ifp                              ;
+  my_if                                  ifq                              ;
+  logic    [3:0]                         a                                ;
+  my_if.mp                               arr                           [2];
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == expected.substr(1));
@@ -6010,20 +6008,31 @@ module m;
     shortint unsigned   [1:0]                           s                               ;
 endmodule
 )SV";
-    for (bool adaptive : {true, false}) {
-        opts.var_declaration.align_adaptive = adaptive;
-        CHECK(format_stable(input, opts) == expected.substr(1));
-    }
+    opts.var_declaration.align_adaptive = false;
+    CHECK(format_stable(input, opts) == expected.substr(1));
+
+    // Adaptive: each line's dimension is on the first grid column past its
+    // own type.
+    const std::string adaptive = R"SV(
+module m;
+    wire    [7:0]                   w                               ;
+    logic   [3:0]                   y                               ;
+    logic                           z                               ;
+    shortint unsigned   [1:0]       s                               ;
+endmodule
+)SV";
+    opts.var_declaration.align_adaptive = true;
+    CHECK(format_stable(input, opts) == adaptive.substr(1));
 
     // Without tab_align the columns are the widths themselves.
     opts.tab_align = false;
     opts.var_declaration.align_adaptive = true;
     const std::string plain = R"SV(
 module m;
-    wire              [7:0]                         w                             ;
-    logic             [3:0]                         y                             ;
-    logic                                           z                             ;
-    shortint unsigned [1:0]                         s                             ;
+    wire [7:0]                    w                             ;
+    logic [3:0]                   y                             ;
+    logic                         z                             ;
+    shortint unsigned [1:0]       s                             ;
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == plain.substr(1));
@@ -6582,7 +6591,7 @@ TEST_CASE("formatter regression: var_declaration columns never sit inside the te
     o.var_declaration.section2_min_width = 0;
     o.var_declaration.section3_min_width = 0;
     CHECK(format_stable("module m;\n  logic signed [7:0] a = 1, b;\n  wire [3:0] c;\nendmodule\n", o) ==
-          "module m;\n  logic signed [7:0] a = 1, b;\n  wire         [3:0] c;\nendmodule\n");
+          "module m;\n  logic signed [7:0] a = 1, b;\n  wire [3:0] c;\nendmodule\n");
 }
 
 TEST_CASE("formatter regression: an adaptive var_declaration delimiter column is one the line can reach", "[formatter][regression]") {
@@ -7027,21 +7036,24 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
         CHECK(format_stable("module m;\n" + fits + "endmodule\n", o).find(fits) == std::string::npos);
     }
 
-    // An aligned declaration's padding before `=` counts, and breaking drops
-    // it (a broken statement is not aligned); a blank line kept before
-    // `extends` starts the line the `#(` is measured on.
+    // An aligned declaration's padding before `=` counts: the call fits
+    // without it and breaks with it, and the broken header stays aligned.
     FormatOptions a;
     a.var_declaration.align = true;
-    a.function_call.line_length = 60;
+    a.var_declaration.section2_min_width = 4;
+    a.var_declaration.section3_min_width = 8;
+    a.function_call.line_length = 50;
     CHECK(format_stable("module m;\ninitial begin\nstring s = n.substr(p.len(), n.len() - 1);\nend\nendmodule\n", a) ==
           "module m;\n"
           "  initial begin\n"
-          "    string s = n.substr(\n"
-          "                 p.len(),\n"
-          "                 n.len() - 1\n"
-          "               );\n"
+          "    string     s       = n.substr(\n"
+          "                           p.len(),\n"
+          "                           n.len() - 1\n"
+          "                         );\n"
           "  end\n"
           "endmodule\n");
+    // A blank line kept before `extends` starts the line the `#(` is
+    // measured on.
     // A brace-less body is a level in from the line its control starts on,
     // not from where a broken header's `)` ended up.
     FormatOptions b;
