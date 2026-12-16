@@ -1444,6 +1444,36 @@ endmodule
           ");");
 }
 
+// The port list's column is in UTF-16 units; slicing the line with it as a byte
+// count cut the second emoji in half and sent the client invalid UTF-8.
+TEST_CASE("autoarg code action keeps non-ASCII text before the port list", "[autoarg]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/autoarg_code_action_utf16.sv";
+    const std::string emoji = "\xF0\x9F\x98\x80";
+    analyzer.open(uri, "\nmodule memory_top /*" + emoji + emoji + "*/ ();\n"
+                       "input i_clk;\n"
+                       "endmodule\n");
+
+    Config config;
+    lsCodeActionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.range.start = lsPosition(1, 7);
+
+    auto actions = provide_code_actions(analyzer, config, params);
+    auto it = std::find_if(actions.begin(), actions.end(), [](const CodeAction& action) {
+        return action.title == "AutoArg: generate port list for memory_top";
+    });
+    REQUIRE(it != actions.end());
+    REQUIRE(it->edit.has_value());
+    REQUIRE(it->edit->changes.has_value());
+    auto change = it->edit->changes->find(uri);
+    REQUIRE(change != it->edit->changes->end());
+    REQUIRE(change->second.size() == 1);
+    const std::string& text = change->second[0].newText;
+    CHECK(text.find("/*" + emoji + emoji + "*/") != std::string::npos);
+    CHECK(text.find("i_clk") != std::string::npos);
+}
+
 // Cross-file go-to-def fixtures.
 // kCrossDefLib is registered as a closed extra file (not opened as a document)
 // so all three lookups go through the SyntaxIndex path, not the AST fallback.
