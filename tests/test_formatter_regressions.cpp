@@ -7168,6 +7168,25 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
     CHECK(out.find("f(xxxxxxxxxx, yyyyyy)") == std::string::npos);
 }
 
+TEST_CASE("formatter regression: a declaration whose type breaks leaves its group before calls are measured",
+          "[formatter][regression]") {
+    // AlignPass aligns neither `fifo #(` nor `) f = new();`, so their widths
+    // pad no `=` around them.
+    FormatOptions o;
+    o.var_declaration.align = true;
+    o.var_declaration.section2_min_width = 0;
+    o.var_declaration.section3_min_width = 0;
+    const std::string type = "class c;\nuvm_tlm_analysis_fifo #(my_item_t) fifo = new();\n";
+    o.function_call.line_length = 40;
+    CHECK(format_stable(type + "int cnt = f(aaaaaaaaaaaaa, bbbbbbbbbbbbbb, ccccccccccc);\nendclass\n", o)
+              .find("  int cnt = f(\n") != std::string::npos);
+    // The same before the type, where the calls are decided first.
+    CHECK(format_stable("class c;\nint cnt = f(aaaaaaaaaaaa, bbbbbbbbb);\n"
+                        "uvm_tlm_analysis_fifo #(my_item_t) fifo = new();\nendclass\n",
+                        o)
+              .find("  int cnt = f(aaaaaaaaaaaa, bbbbbbbbb);\n") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: the blanks before an aligned `;` break no call", "[formatter][regression]") {
     FormatOptions o;
     o.var_declaration.align = true;
@@ -7210,6 +7229,10 @@ TEST_CASE("formatter regression: a localparam of a named type counts its stateme
     CHECK(format_stable(src, o).find(line + "\n") != std::string::npos);
     o.function_call.line_length = static_cast<int>(line.size()) - 1;
     CHECK(format_stable(src, o).find("= f(\n") != std::string::npos);
+    // AlignPass leaves an attribute-led one alone: no padding to count.
+    o.function_call.line_length = 60;
+    const std::string attribute = "  (* keep *) localparam my_t B = f(xxxxxxxxxx, yyyyyyyyyy);\n";
+    CHECK(format_stable("module m;\n" + attribute + "endmodule\n", o).find(attribute) != std::string::npos);
 }
 
 TEST_CASE("formatter regression: an escaped name's blank is part of its delimiter column", "[formatter][regression]") {
@@ -7230,6 +7253,11 @@ TEST_CASE("formatter regression: an escaped name's blank is part of its delimite
                                                                                  "  logic \\bus[3] ;\n"
                                                                                  "  logic b       ;\n"
                                                                                  "endmodule\n");
+    CHECK(format_stable("module m;\nlogic a = \\bus+1 ;\nlogic b = 1;\nendmodule\n", v) ==
+          "module m;\n"
+          "  logic a = \\bus+1 ;\n"
+          "  logic b = 1      ;\n"
+          "endmodule\n");
     FormatOptions p;
     p.port_declaration.align = true;
     p.port_declaration.align_adaptive = false;

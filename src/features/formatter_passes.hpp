@@ -1523,6 +1523,7 @@ inline bool wrap_starts_line(const TokenStream& tokens, const FormatOptions& opt
 // line start and resumes it, rather than rescanning the line for every list
 // on it.
 struct AlignScan {
+    size_t first{npos};    // the line's first token past an attribute
     size_t next{npos};     // the first token not scanned yet
     int names{0};
     size_t decided{npos};  // the token that decided the padding
@@ -1539,9 +1540,9 @@ struct AlignScan {
 template <class Width>
 inline void scan_statement_align(const TokenStream& tokens, size_t line_start, size_t token_idx,
                                  const FormatOptions& opts, AlignScan& s, Width width) {
-    const size_t first = skip_attribute_instances(tokens, line_start, tokens.size());
     if (s.next == npos)
-        s.next = first;
+        s.next = s.first = skip_attribute_instances(tokens, line_start, tokens.size());
+    const size_t first = s.first;
     const auto& depth = tokens[first].immutable.syntax;
     const TK lead = tokens[first].lex.kind;
     const bool decl_lead = depth.paren_depth == 0 &&
@@ -1571,7 +1572,9 @@ inline void scan_statement_align(const TokenStream& tokens, size_t line_start, s
             // `logic v = x` / `my_t v = x` is a declaration; statement
             // alignment skips it.  `localparam my_t B = x` holds two names as
             // well, but it is aligned as a statement.
-            const bool parameter = lead == TK::ParameterKeyword || lead == TK::LocalParamKeyword;
+            // Behind an attribute AlignPass does not align that one.
+            const bool parameter = first == line_start &&
+                                   (lead == TK::ParameterKeyword || lead == TK::LocalParamKeyword);
             if (decl_lead || (s.names >= 2 && depth.paren_depth == 0 && !parameter))
                 break;
             if ((s.names < 2 || parameter) && opts.statement.align && opts.statement.lhs_min_width > 0)
@@ -4455,6 +4458,70 @@ public:
             }
         }
 
+        auto decide_parameter_list = [&](size_t open, size_t close, LineGeometry& geo) {
+            // Any `#(` that is not a parameter port list -- a
+            // specialization (`extends p #(T)`), an instance's override
+            // list, a parameterized type -- is a list of values: it stays
+            // on one line unless it does not fit, or something inside
+            // ends a line anyway: a `//` comment, an own-line comment or
+            // a directive.  Left joined, whatever follows that break
+            // lands at the statement's indent and reads as a new
+            // statement.  The declaration gate below -- one parameter
+            // per line -- is for parameter port lists.
+            const bool declaration = find_header_keyword_before(tokens, open) != npos ||
+                                     is_class_header_parameter_list(tokens, open);
+            auto items = top_level_list_items(tokens, open + 1, close);
+            if (items.empty())
+                return;
+            // `#( // why` -- a hanging list lines its items up under the
+            // first one, which sits on the opener's line.  A comment
+            // there takes that place, so the list is a block, as a
+            // function's formals already are.
+            const bool comment_after_open =
+                open + 1 < close && tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
+                !is_passthrough(tokens[open + 1]);
+            bool block = opts_.module.parameter_layout != "hanging" || comment_after_open;
+            const int one_line =
+                geo.one_line_list_width(open, close,
+                                        declaration ? opts_.function_declaration.line_length
+                                                    : opts_.function_call.line_length);
+            const bool directive = parameter_list_contains_directive(tokens, open, close);
+            bool breaks_inside = directive;
+            for (size_t k = open + 1; k < close && !breaks_inside; ++k)
+                breaks_inside = tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
+                                (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
+                                 tokens[k].immutable.comment.role == CommentRole::OwnLine);
+            bool expand = declaration
+                ? block || items.size() > 1 || directive ||
+                  one_line > opts_.function_declaration.line_length
+                : breaks_inside || one_line > opts_.function_call.line_length;
+            if (expand) {
+                apply_list(open, block ? WrapListKind::ModuleParametersBlock
+                                       : WrapListKind::ModuleParametersHanging,
+                           block, block, block);
+            }
+        };
+
+        // A `#(...)` in a declaration's type, `fifo #(T) f = new();`, decided
+        // first: broken, it takes the declaration out of its group, whose
+        // widths then place every other `=`.  Its own line has no `=` before
+        // it, so the loop below decides it the same way.
+        if (opts_.var_declaration.align) {
+            LineGeometry geo(tokens, opts_, true);
+            for (const VarDeclItem& item : var_decl_items(tokens)) {
+                if (!item.decl)
+                    continue;
+                for (size_t k = item.vl.first; k < item.vl.first_name; ++k) {
+                    const size_t close = tokens[k].immutable.syntax.matching_token;
+                    if (!kind_is(tokens[k], TK::OpenParenthesis) || close == npos || close >= tokens.size() ||
+                        !tokens[k].immutable.topology.starts_parameter_list ||
+                        tokens[k].mutable_.macro.suppress_wrapping)
+                        continue;
+                    decide_parameter_list(k, close, geo);
+                    geo.invalidate(k, close);
+                }
+            }
+        }
         predict_var_decl_padding(tokens);
         LineGeometry geo(tokens, opts_, true);
         size_t decided_open = npos, decided_close = npos;
@@ -4527,47 +4594,7 @@ public:
             }
 
             if (tokens[open].immutable.topology.starts_parameter_list) {
-                // Any `#(` that is not a parameter port list -- a
-                // specialization (`extends p #(T)`), an instance's override
-                // list, a parameterized type -- is a list of values: it stays
-                // on one line unless it does not fit, or something inside
-                // ends a line anyway: a `//` comment, an own-line comment or
-                // a directive.  Left joined, whatever follows that break
-                // lands at the statement's indent and reads as a new
-                // statement.  The declaration gate below -- one parameter
-                // per line -- is for parameter port lists.
-                const bool declaration = find_header_keyword_before(tokens, open) != npos ||
-                                         is_class_header_parameter_list(tokens, open);
-                auto items = top_level_list_items(tokens, open + 1, close);
-                if (items.empty())
-                    continue;
-                // `#( // why` -- a hanging list lines its items up under the
-                // first one, which sits on the opener's line.  A comment
-                // there takes that place, so the list is a block, as a
-                // function's formals already are.
-                const bool comment_after_open =
-                    open + 1 < close && tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
-                    !is_passthrough(tokens[open + 1]);
-                bool block = opts_.module.parameter_layout != "hanging" || comment_after_open;
-                const int one_line =
-                    geo.one_line_list_width(open, close,
-                                        declaration ? opts_.function_declaration.line_length
-                                                    : opts_.function_call.line_length);
-                const bool directive = parameter_list_contains_directive(tokens, open, close);
-                bool breaks_inside = directive;
-                for (size_t k = open + 1; k < close && !breaks_inside; ++k)
-                    breaks_inside = tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
-                                    (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                                     tokens[k].immutable.comment.role == CommentRole::OwnLine);
-                bool expand = declaration
-                    ? block || items.size() > 1 || directive ||
-                      one_line > opts_.function_declaration.line_length
-                    : breaks_inside || one_line > opts_.function_call.line_length;
-                if (expand) {
-                    apply_list(open, block ? WrapListKind::ModuleParametersBlock
-                                           : WrapListKind::ModuleParametersHanging,
-                               block, block, block);
-                }
+                decide_parameter_list(open, close, geo);
                 continue;
             }
 
@@ -6116,7 +6143,8 @@ public:
                     const VarDeclLine& vl = items[li].vl;
                     add_var_decl_to_group(tokens, vl, group, rendered, gap_before);
                     if (vl.eq != npos && !vl.continued)
-                        group_trailing_width = std::max(group_trailing_width, rendered(vl.eq, vl.semi));
+                        group_trailing_width = std::max(
+                            group_trailing_width, rendered(vl.eq, vl.semi) + escaped_name_gap(tokens, vl.semi));
                 }
 
                 const VarDeclSections sec = var_decl_sections(group, opts_);
