@@ -679,8 +679,8 @@ Controls alignment of variable/signal declarations (`logic`, `wire`, `reg`, etc.
 Declarations are split into 4 sections:
 1. Type + qualifier (`logic`, `wire signed`, etc.)
 2. Packed dimension (`[7:0]`)
-3. Signal name
-4. Trailing (unpacked dimensions, initializers, etc.)
+3. Signal name, with its unpacked dimensions (`mem [16]`)
+4. Initializer (`= value`)
 
 ### `align`
 
@@ -697,8 +697,8 @@ logic [7:0]                         data                          ;
 logic                               valid                         ;
 
 // align = true, section1..3_min_width = 1, section4_min_width = 0
-logic [7:0] data  ;
-logic       valid ;
+logic [7:0] data ;
+logic       valid;
 
 // align = false
 logic [7:0] data;
@@ -709,26 +709,34 @@ logic valid;
 
 ### `section1_min_width` .. `section4_min_width`
 
-Minimum character width for each section.
+Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
+is as wide as its widest text in the group of consecutive declarations, or its minimum if that is wider.
 
-`section1_min_width = 0` (the default) selects a simpler mode. Only the type column is lined up across
-the group. The dimension and name sections are each padded to their own minimum width, line by line, so
-names and `=` line up only when every dimension and name fits in that width. A section whose width is
-`0` gets no padding at all, and the `;` is not aligned. Set `section1_min_width` to `1` or more to line
-up every section, the `=` and the `;` across the group.
+The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
+dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
+them, with no extra space. In a group with initializers, the `=` column leaves one space after the widest
+names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
+blanks before that `;` do not count toward `function_call.line_length`.
+
+```systemverilog
+// align = true, section1..4_min_width = 0
+logic        [W-1:0] mem2 [D][2]                   ;
+logic        [1:0]   x           = 2'b01, y = 2'b10;
+int unsigned         cnt         = 0               ;
+```
 
 ```systemverilog
 // align = true, section1_min_width = 0, section2_min_width = 8, section3_min_width = 8
-logic    [7:0]   data    = 1;
-logic            valid   ;
-int      [15:0]  a_very_long_name_x = 0;
-packet_t         p       ;
-
-// align = true, section1_min_width = 1, section2_min_width = 8, section3_min_width = 8
 logic    [7:0]   data               = 1;
 logic            valid                 ;
 int      [15:0]  a_very_long_name_x = 0;
 packet_t         p                     ;
+
+// align = true, section1..4_min_width = 0
+logic    [7:0] data        ;
+logic          valid, ready;
+logic    [7:0] mem [16]    ;
+packet_t       p           ;
 ```
 
 ```toml
@@ -736,7 +744,7 @@ packet_t         p                     ;
 section1_min_width = 16    # type column
 section2_min_width = 12   # dimension column
 section3_min_width = 20   # signal name column
-section4_min_width = 16    # trailing column (minimum width; 0 = no minimum)
+section4_min_width = 16    # initializer column (minimum width; 0 = no minimum)
 ```
 
 ```systemverilog

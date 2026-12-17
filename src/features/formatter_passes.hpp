@@ -1072,11 +1072,461 @@ inline bool ends_verbatim_line(const Tok& t) {
     return t.lex.is_format_on_marker || t.lex.is_format_off_marker || t.lex.is_disabled_region_body;
 }
 
+inline bool is_expression_operator(TK k);
+
+// The blank a delimiter at `delim` cannot do without: 1 after an escaped
+// identifier, which only whitespace ends (`\bus+1 ;`).  A delimiter column
+// counts it as part of the field before it.
+inline int escaped_name_gap(const TokenStream& tokens, size_t delim) {
+    const size_t before = delim == npos || delim == 0 ? npos : prev_code(tokens, delim);
+    return before != npos && tokens[before].lex.is_escaped_identifier ? 1 : 0;
+}
+
+// A line `var_declaration.align` takes.  AlignPass reads it from the lines
+// it renders; WrapPass reads the same statement before breaking it, to know
+// where AlignPass will put its `=` (predict_var_decl_padding()).
+struct VarDeclLine {
+    size_t first{npos};
+    size_t end{npos};
+    size_t semi{npos};
+    size_t eq{npos};
+    size_t first_name{npos};
+    size_t first_delim{npos};
+    size_t packed_dim{npos};
+    int indent{0};
+    // Last token of the name: a macro call's `)` when the name is
+    // `` `CAT(foo, _q) ``, else first_name itself.
+    size_t name_end{npos};
+    // Last token of the name field, the token before the `=` or `;`:
+    // `d [N]` keeps its unpacked dimension, and `valid, ready` its
+    // declarators, in the name field.
+    size_t field_end{npos};
+    // `logic a = fn(` -- the statement goes on past this line, which
+    // WrapPass broke; `semi` is then the line's end, not a `;`.
+    bool continued{false};
+};
+
+// Can [first, end) open a variable declaration?  A leading type keyword is
+// not enough: `void'(...)` and `int'(x) ...` are casts,
+// `static function base #(T) create();` is a subroutine header, and
+// `int W = 8)` inside parentheses is a later line of a wrapped parameter or
+// argument list, which the list's own layout places.
+inline bool starts_variable_declaration(const TokenStream& tokens, size_t first, size_t end) {
+    if (first == npos || end <= first)
+        return false;
+    if (tokens[first].immutable.syntax.paren_depth > 0)
+        return false;
+    const size_t nx = next_code(tokens, first + 1, end);
+    if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
+        return false;
+    for (size_t k = first; k < end; ++k)
+        if (is_code_token(tokens[k]) &&
+            (kind_is(tokens[k], TK::FunctionKeyword) || kind_is(tokens[k], TK::TaskKeyword)))
+            return false;
+    return true;
+}
+
+// The statement's top-level `;` in [first, end), npos when it goes on past
+// `end`; `eq_out` is its first top-level `=`.
+inline size_t var_decl_semicolon(const TokenStream& tokens, size_t first, size_t end, size_t& eq_out) {
+    eq_out = npos;
+    int pd = 0, bd = 0, brd = 0;
+    for (size_t k = first; k < end; ++k) {
+        if (!is_code_token(tokens[k])) continue;
+        if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
+        else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
+        else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
+        else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
+        else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
+        else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
+        if (pd == 0 && bd == 0 && brd == 0) {
+            if (eq_out == npos && kind_is(tokens[k], TK::Equals))
+                eq_out = k;
+            if (kind_is(tokens[k], TK::Semicolon))
+                return k;
+        }
+    }
+    return npos;
+}
+
+// The last top-level name in [begin, end), dimensions skipped.
+inline size_t previous_decl_name(const TokenStream& tokens, size_t begin, size_t end) {
+    int local_pd = 0, local_brd = 0;
+    for (size_t n = end; n > begin; --n) {
+        size_t k = n - 1;
+        if (!is_code_token(tokens[k])) continue;
+        if (kind_is(tokens[k], TK::CloseParenthesis)) ++local_pd;
+        else if (kind_is(tokens[k], TK::OpenParenthesis) && local_pd > 0) --local_pd;
+        else if (kind_is(tokens[k], TK::CloseBrace)) ++local_brd;
+        else if ((kind_is(tokens[k], TK::OpenBrace) ||
+                  kind_is(tokens[k], TK::ApostropheOpenBrace)) && local_brd > 0) --local_brd;
+        if (local_pd != 0 || local_brd != 0)
+            continue;
+        if (kind_is(tokens[k], TK::CloseBracket)) {
+            size_t open = tokens[k].immutable.syntax.matching_token;
+            if (open != npos && open > begin && open < k)
+                n = open + 1;
+            continue;
+        }
+        if (is_identifier_like(tokens[k]))
+            return k;
+    }
+    return npos;
+}
+
+// The first top-level `,` in [begin, end), else `end`.  A comma inside a net
+// delay `wire #(1, 2) w1, w2;` or a parameterized type `p #(A, B) h;`
+// separates no declarators.
+inline size_t first_top_level_delim(const TokenStream& tokens, size_t begin, size_t end) {
+    int bd = 0, pd = 0, brd = 0;
+    for (size_t k = begin; k < end; ++k) {
+        if (!is_code_token(tokens[k])) continue;
+        if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
+        else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
+        else if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
+        else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
+        else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
+        else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
+        else if (bd == 0 && pd == 0 && brd == 0 && kind_is(tokens[k], TK::Comma))
+            return k;
+    }
+    return end;
+}
+
+// Is the line [first, end) -- `first` past any leading attribute -- a
+// declaration `var_declaration.align` takes?  `continued_ok` also takes the
+// first line of a declaration whose initializer WrapPass broke onto later
+// lines.
+inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end, int indent,
+                             VarDeclLine& out, bool continued_ok = false) {
+    if (first == npos || end <= first)
+        return false;
+    if (is_port_direction(tokens[first].lex.kind))
+        return false;
+    if (!starts_variable_declaration(tokens, first, end))
+        return false;
+    size_t eq = npos;
+    size_t semi = var_decl_semicolon(tokens, first, end, eq);
+    const bool continued = semi == npos;
+    if (continued && (!continued_ok || eq == npos))
+        return false;
+    if (continued)
+        semi = end;
+
+    // `tri0 t;`, `genvar g;`, `local int b;`, `virtual my_if vif;`.
+    // These are accepted here and not in is_var_decl_leading_keyword,
+    // which also feeds spacing: `virtual` and `local` lead a method
+    // as readily as a property, and starts_variable_declaration has
+    // already turned away a line holding `function`/`task`.
+    const TK lead = tokens[first].lex.kind;
+    bool plausible_start = is_var_decl_leading_keyword(lead) ||
+                           lead == TK::VarKeyword || is_net_type_keyword(lead) ||
+                           lead == TK::GenVarKeyword || lead == TK::LocalKeyword ||
+                           lead == TK::ProtectedKeyword;
+    if (lead == TK::VirtualKeyword) {
+        // `virtual class base;` declares a class, not a handle.
+        const size_t nx = next_code(tokens, first + 1, semi);
+        plausible_start = nx != npos && !kind_is(tokens[nx], TK::ClassKeyword);
+    }
+    // Last token of a leading type name: `pkg::cfg_t cfg;` -- a
+    // scoped type name is one type, and the declarator follows it.
+    size_t type_last = first;
+    if (!plausible_start && is_identifier_like(tokens[first])) {
+        for (;;) {
+            const size_t sep = next_code(tokens, type_last + 1, semi);
+            // `mailbox #(item_c) mbx;` -- the parameter assignment is
+            // part of the type, and `base_c #(int)::this_t h;` goes on
+            // from it.
+            if (sep != npos && kind_is(tokens[sep], TK::Hash)) {
+                const size_t open = next_code(tokens, sep + 1, semi);
+                const size_t close = open != npos && kind_is(tokens[open], TK::OpenParenthesis)
+                                         ? tokens[open].immutable.syntax.matching_token
+                                         : npos;
+                if (close == npos || close >= semi)
+                    break;
+                type_last = close;
+                continue;
+            }
+            // `my_if.mp ifp;` -- an interface with its modport is
+            // one type.  Only with a declarator right after it: a
+            // member select never has a name following.
+            if (sep != npos && type_last == first && kind_is(tokens[sep], TK::Dot)) {
+                const size_t modport = next_code(tokens, sep + 1, semi);
+                const size_t declarator =
+                    modport == npos ? npos : next_code(tokens, modport + 1, semi);
+                if (modport == npos || declarator == npos ||
+                    !kind_is(tokens[modport], TK::Identifier) ||
+                    !kind_is(tokens[declarator], TK::Identifier))
+                    break;
+                type_last = modport;
+                break;
+            }
+            if (sep == npos || !kind_is(tokens[sep], TK::DoubleColon))
+                break;
+            const size_t part = next_code(tokens, sep + 1, semi);
+            if (part == npos || !is_identifier_like(tokens[part]))
+                break;
+            type_last = part;
+        }
+        size_t nx = next_code(tokens, type_last + 1, semi);
+        plausible_start = nx != npos &&
+            (is_identifier_like(tokens[nx]) || kind_is(tokens[nx], TK::OpenBracket));
+    }
+    if (!plausible_start)
+        return false;
+    // `arr[i] <= d;` / `cnt[i] += 1;` -- a declaration's only
+    // top-level assignment is its initializer `=`; any other
+    // assignment operator before it makes the line a statement,
+    // or `arr` reads as the type, `[i]` as its packed dimension
+    // and `d` as the declarator.
+    {
+        int pd = 0, bd = 0, brd = 0;
+        for (size_t k = first; k < (eq == npos ? semi : eq); ++k) {
+            if (!is_code_token(tokens[k])) continue;
+            if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
+            else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
+            else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
+            else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
+            else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
+            else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
+            else if (pd == 0 && bd == 0 && brd == 0 && is_assignment_op(tokens[k].lex.kind))
+                return false;
+            // `data[0] < data[1];` in a constraint, `a[0] ##1 b[1];`
+            // in a sequence -- an expression statement that starts
+            // with a select reads as type, dimension and declarator
+            // just as the assignments above do.
+            else if (pd == 0 && bd == 0 && brd == 0 && is_expression_operator(tokens[k].lex.kind))
+                return false;
+            // `x[0]: y = 1;` -- a case label with a select.  No
+            // declaration holds a case item's colon; without this
+            // `x` reads as the type and `[0]` as its dimension.
+            if (tokens[k].immutable.topology.is_case_item_colon)
+                return false;
+        }
+    }
+
+    size_t first_delim = first_top_level_delim(tokens, first + 1, eq == npos ? semi : eq);
+    size_t first_name = previous_decl_name(tokens, first + 1, first_delim);
+    if (first_name == npos || first_name <= type_last)
+        return false;
+    // A user-defined type declaration and a module/interface instance can
+    // both begin with two identifier-like tokens:
+    //
+    //   packet_t value;    // declaration
+    //   memory   u_mem();  // zero-port instance
+    //
+    // Treat an immediate top-level parenthesized tail after the candidate
+    // name as an instantiation/call, not as a variable declaration.  This
+    // keeps the declaration aligner from rewriting `memory u_mem();` into
+    // a fake declaration with a padded semicolon.
+    // A macro call named as the declarator (`logic `CAT(foo, _q);`)
+    // is one unit; its argument list is not an instance's ports.
+    // `sub u_c [3:0] (...)` is an instance array.
+    const size_t name_end = kind_is(tokens[first_name], TK::MacroUsage)
+                                ? macro_invocation_end(tokens, first_name)
+                                : first_name;
+    if (name_end >= semi)
+        return false;
+    size_t after_name = next_code_past_dimensions(tokens, name_end);
+    if (after_name != npos && after_name < semi &&
+        kind_is(tokens[after_name], TK::OpenParenthesis))
+        return false;
+
+    size_t packed_dim = npos;
+    for (size_t k = type_last + 1; k < first_name; ++k) {
+        if (kind_is(tokens[k], TK::OpenBracket)) {
+            packed_dim = k;
+            break;
+        }
+    }
+    // If first_name sits inside the packed_dim brackets, this is a
+    // subscript LHS (e.g. arr[p.value] = 3;), not a var declaration.
+    if (packed_dim != npos) {
+        size_t close_dim = tokens[packed_dim].immutable.syntax.matching_token;
+        if (close_dim != npos && first_name > packed_dim && first_name < close_dim)
+            return false;
+    }
+    // The name field runs to the `=` (`a, b = f(x)` too) or the `;`.  It
+    // ends before the `=` whether or not WrapPass broke the initializer,
+    // so a broken line's columns are the ones WrapPass measured with.
+    const size_t field_end = std::max(name_end, prev_code(tokens, eq != npos ? eq : semi));
+    out = {first, end, semi, eq, first_name, first_delim, packed_dim, indent, name_end, field_end, continued};
+    return true;
+}
+
+// The widest fields of a group of declarations `var_declaration.align`
+// lines up.  `width(a, b)` is the width of [a, b) on one line, `gap(k)` the
+// blank before `k`.
+struct VarDeclGroup {
+    int type{0};
+    int packed{0};
+    int name{0};
+    // The gap before the group's `=`s, 0 without one.  Every name leaves
+    // room for it, the ones a `;` follows too: `mem [D]` could take an
+    // initializer, and its `=` would stand in this column.
+    int eq_gap{0};
+    // The widest name field a `;` follows, with the blank an escaped name needs.
+    int name_before_semi{0};
+};
+
+template <class Width, class Gap>
+inline void add_var_decl_to_group(const TokenStream& tokens, const VarDeclLine& vl, VarDeclGroup& g, Width width,
+                                  Gap gap) {
+    g.type = std::max(g.type, width(vl.first, vl.packed_dim != npos ? vl.packed_dim : vl.first_name));
+    // Measured as rendered up to the name: `[3:0][7:0]` is one packed field.
+    if (vl.packed_dim != npos) {
+        const size_t close = tokens[vl.packed_dim].immutable.syntax.matching_token;
+        if (close != npos && close < vl.first_name)
+            g.packed = std::max(g.packed, width(vl.packed_dim, vl.first_name));
+    }
+    const int field = width(vl.first_name, vl.field_end + 1);
+    g.name = std::max(g.name, field);
+    if (vl.eq != npos)
+        g.eq_gap = std::max(g.eq_gap, gap(vl.eq));
+    else
+        g.name_before_semi = std::max(g.name_before_semi, field + escaped_name_gap(tokens, vl.semi));
+}
+
+// The widths of sections 1 to 3 (type, packed dimension, name field) for
+// a group: at least the configured minimum, and without align_adaptive the
+// group's widest field too.
+struct VarDeclSections {
+    int type{0};
+    int packed{0};
+    int name{0};
+};
+
+inline VarDeclSections var_decl_sections(const VarDeclGroup& g, const FormatOptions& opts) {
+    const auto& vd = opts.var_declaration;
+    if (vd.align_adaptive)
+        return {option_width(vd.section1_min_width, opts), option_width(vd.section2_min_width, opts),
+                option_width(vd.section3_min_width, opts)};
+    return {option_width(std::max(vd.section1_min_width, empty_or_gap(g.type)), opts),
+            option_width(std::max(vd.section2_min_width, empty_or_gap(g.packed)), opts),
+            option_width(std::max({vd.section3_min_width, g.name + g.eq_gap, g.name_before_semi}), opts)};
+}
+
+// The width of section 4, the initializer, when the widest one of the group's
+// unbroken declarations is `widest` wide.
+inline int var_decl_initializer_width(int widest, const FormatOptions& opts) {
+    const auto& vd = opts.var_declaration;
+    return option_width(vd.align_adaptive ? vd.section4_min_width : std::max(vd.section4_min_width, widest), opts);
+}
+
+// Where a declaration's packed dimension, name and `=` go, as columns past
+// the line's indent.  Preferred section boundaries are columns shared by the
+// group; a boundary moves right only when this line's own text would overlap
+// it, and a column the line's text pushes stays on the grid.  `start` is
+// where `vl.first` renders, past a leading attribute.  `eq` is -1 when the
+// line has no `=`.
+struct VarDeclColumns {
+    int dim{0};
+    int name{0};
+    int eq{-1};
+};
+
+template <class Width, class Gap>
+inline VarDeclColumns var_decl_columns(const TokenStream& tokens, const VarDeclLine& vl, const VarDeclSections& sec,
+                                       int start, const FormatOptions& opts, Width width, Gap gap) {
+    VarDeclColumns c;
+    c.dim = sec.type;
+    if (vl.packed_dim != npos)
+        c.dim = std::max(c.dim, option_width(start + width(vl.first, vl.packed_dim) + 1, opts));
+    // A declaration line is a fixed section record, not a compact list of
+    // only the sections that have text.  When a packed-dimension section is
+    // absent, section2 still contributes its width so the signal name
+    // remains in section3 instead of sliding left into section2.
+    c.name = sec.type + sec.packed;
+    if (vl.packed_dim != npos) {
+        const size_t close = tokens[vl.packed_dim].immutable.syntax.matching_token;
+        if (close != npos && close < vl.first_name)
+            c.name = std::max(c.name, option_width(c.dim + width(vl.packed_dim, vl.first_name) + 1, opts));
+    } else {
+        c.name = std::max(c.name, option_width(start + width(vl.first, vl.first_name) + 1, opts));
+    }
+    if (vl.eq != npos)
+        c.eq = std::max(sec.type + sec.packed + sec.name,
+                        c.name + width(vl.first_name, vl.field_end + 1) + gap(vl.eq));
+    return c;
+}
+
+// A line as `var_declaration.align` groups it.  A directive's line is
+// neither a comment nor a declaration, so it ends the group.
+struct VarDeclItem {
+    size_t start{npos};  // the line's first token, a leading attribute included
+    bool comment{false};
+    bool decl{false};
+    VarDeclLine vl;
+};
+
+// `(* keep *) logic dbg;` -- an attribute annotates the declaration and is no
+// part of it: the line is read from the first token after it, so it joins the
+// columns of the declarations around it.
+inline size_t skip_attribute_instances(const TokenStream& tokens, size_t first, size_t end) {
+    while (first != npos && first < end && tokens[first].lex.in_attribute_instance) {
+        const size_t next = next_code(tokens, first + 1, end);
+        if (next == npos)
+            break;
+        first = next;
+    }
+    return first;
+}
+
+// The line [start, end), `start` its first token that is not passed through.
+inline VarDeclItem var_decl_item(const TokenStream& tokens, size_t start, size_t end, int indent) {
+    VarDeclItem item;
+    item.start = start;
+    const size_t first = skip_attribute_instances(tokens, start, end);
+    if (first == npos)
+        return item;
+    item.comment = tokens[first].lex.comment_kind != CommentLexemeKind::None;
+    // A declaration WrapPass broke still has its header aligned.
+    // `BUSY[2]} state;` -- the rest of an enum's body a comment split, which
+    // closes a brace it did not open, declares nothing.
+    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true) &&
+                tokens[first].immutable.syntax.brace_depth == tokens[item.vl.semi].immutable.syntax.brace_depth;
+    return item;
+}
+
+// The end of the group of declarations starting at items[i]: declarations at
+// one indent, comment lines between them.  The later lines of a broken
+// declaration, up to its `;`, belong to it and end no group, so a group is
+// the same before and after WrapPass breaks an initializer.
+inline size_t var_decl_group_end(const TokenStream& tokens, const std::vector<VarDeclItem>& items, size_t i) {
+    const int indent = items[i].vl.indent;
+    size_t j = i;
+    while (j < items.size() && (items[j].decl ? items[j].vl.indent == indent : items[j].comment)) {
+        const VarDeclItem& item = items[j++];
+        if (!item.decl || !item.vl.continued)
+            continue;
+        const auto& at = tokens[item.vl.eq].immutable.syntax;
+        size_t end = item.vl.eq + 1;
+        for (; end < tokens.size(); ++end) {
+            const auto& d = tokens[end].immutable.syntax;
+            if (kind_is(tokens[end], TK::Semicolon) && d.paren_depth == at.paren_depth &&
+                d.bracket_depth == at.bracket_depth && d.brace_depth == at.brace_depth)
+                break;
+        }
+        while (j < items.size() && items[j].start != npos && items[j].start <= end)
+            ++j;
+    }
+    return j;
+}
+
+// Does token `i` (> 0) start a line, by the breaks WrapPass has decided so
+// far?  A blank line BlankLinePass keeps also starts one.
+inline bool wrap_starts_line(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
+    return tokens[i].mutable_.wrap.must_break_before || tokens[i - 1].mutable_.wrap.must_break_after ||
+           ends_verbatim_line(tokens[i - 1]) ||
+           (opts.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i));
+}
+
 // How far a scan of a line for the padding AlignPass will put before its
 // assignment operator has got, and what decided it.  WrapPass keeps one per
 // line start and resumes it, rather than rescanning the line for every list
 // on it.
 struct AlignScan {
+    size_t first{npos};    // the line's first token past an attribute
     size_t next{npos};     // the first token not scanned yet
     int names{0};
     size_t decided{npos};  // the token that decided the padding
@@ -1088,15 +1538,16 @@ struct AlignScan {
 // `lhs_min_width`, and `var_declaration.align` puts a declaration's
 // initializer `=` its sections past the indent.  `width(k)` is the width of
 // [line_start, k) on one line.
-// shortcut: a lower bound -- a non-adaptive group can pad more to match its
-// widest line; upgrade with a group-width fact.
+// shortcut: a lower bound for a statement -- a non-adaptive group can pad more
+// to match its widest line; upgrade with a group-width fact.
 template <class Width>
 inline void scan_statement_align(const TokenStream& tokens, size_t line_start, size_t token_idx,
                                  const FormatOptions& opts, AlignScan& s, Width width) {
     if (s.next == npos)
-        s.next = line_start;
-    const auto& depth = tokens[line_start].immutable.syntax;
-    const TK lead = tokens[line_start].lex.kind;
+        s.next = s.first = skip_attribute_instances(tokens, line_start, tokens.size());
+    const size_t first = s.first;
+    const auto& depth = tokens[first].immutable.syntax;
+    const TK lead = tokens[first].lex.kind;
     const bool decl_lead = depth.paren_depth == 0 &&
         (is_var_decl_leading_keyword(lead) || lead == TK::VarKeyword || is_net_type_keyword(lead));
     for (; s.decided == npos && s.next < token_idx && s.next < tokens.size(); ++s.next) {
@@ -1115,24 +1566,21 @@ inline void scan_statement_align(const TokenStream& tokens, size_t line_start, s
         }
         if (is_assignment_op(t.lex.kind)) {
             s.decided = k;
-            // `logic v = x` / `my_t v = x` is a declaration; statement
-            // alignment skips it.
-            if (decl_lead || (s.names >= 2 && depth.paren_depth == 0)) {
-                if (!kind_is(t, TK::Equals) || !opts.var_declaration.align)
-                    break;
-                // AlignPass puts the name section2 past the type field: at
-                // least section1, or with section1 = 0 the type and a space.
-                const auto& vd = opts.var_declaration;
-                const int type_field = vd.section1_min_width > 0
-                                           ? option_width(vd.section1_min_width, opts)
-                                           : option_width(token_width(tokens[line_start]) + 1, opts);
-                const int sections =
-                    type_field + option_width(vd.section2_min_width, opts) + option_width(vd.section3_min_width, opts);
-                // The compact layout puts one space before the `=`.
-                s.pad = std::max(0, sections - width(k) - 1);
+            // WrapPass worked out where AlignPass puts a declaration's `=` from
+            // its group (predict_var_decl_padding()).
+            if (t.mutable_.wrap.var_decl_padding >= 0) {
+                s.pad = t.mutable_.wrap.var_decl_padding;
                 break;
             }
-            if (s.names < 2 && opts.statement.align && opts.statement.lhs_min_width > 0)
+            // `logic v = x` / `my_t v = x` is a declaration; statement
+            // alignment skips it.  `localparam my_t B = x` holds two names as
+            // well, but it is aligned as a statement.
+            // Behind an attribute AlignPass does not align that one.
+            const bool parameter = first == line_start &&
+                                   (lead == TK::ParameterKeyword || lead == TK::LocalParamKeyword);
+            if (decl_lead || (s.names >= 2 && depth.paren_depth == 0 && !parameter))
+                break;
+            if ((s.names < 2 || parameter) && opts.statement.align && opts.statement.lhs_min_width > 0)
                 s.pad = std::max(0, opts.statement.lhs_min_width - width(k));
             break;
         }
@@ -1268,6 +1716,16 @@ public:
         return s.decided < i ? s.pad : 0;
     }
 
+    // The part of align_padding() that goes when a list on the line breaks.  A
+    // broken declaration keeps its header aligned, and so its padding.
+    int padding_lost_by_break(size_t line_start, size_t i) {
+        const int pad = align_padding(line_start, i);
+        const auto scan = align_.find(line_start);
+        const bool declaration = scan != align_.end() && scan->second.decided < i &&
+                                 tokens_[scan->second.decided].mutable_.wrap.var_decl_padding >= 0;
+        return declaration ? 0 : pad;
+    }
+
     // The indent of the line starting at `line_start`: the scope depth
     // SyntaxPass recorded, unless the line is an item or the `)` of a list
     // WrapPass broke (after the `(` when hanging; else a level in from the
@@ -1306,6 +1764,8 @@ public:
     // break point.  Nor are operators, `?:`, `@(...)` or `iff (...)`:
     // `fn(a) ? x : y;` keeps its `? x : y;` on the call's line.  It stops
     // once past `limit`, beyond which more width changes no decision.
+    // The blanks AlignPass puts before a declaration's `;` to line it up are
+    // not counted: they must not break a call whose text fits.
     int tail_width(size_t close, int limit) {
         int w = 0;
         for (size_t k = close + 1; k < tokens_.size() && w <= limit; ++k) {
@@ -1347,11 +1807,7 @@ public:
 private:
     static constexpr int kUnknown = std::numeric_limits<int>::min();
 
-    bool starts_line(size_t i) const {
-        return tokens_[i].mutable_.wrap.must_break_before || tokens_[i - 1].mutable_.wrap.must_break_after ||
-               ends_verbatim_line(tokens_[i - 1]) ||
-               (opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens_, i));
-    }
+    bool starts_line(size_t i) const { return wrap_starts_line(tokens_, opts_, i); }
 
     // Line starts and the width of each line before every token, in source
     // order up to `i`.
@@ -3351,6 +3807,72 @@ private:
 class WrapPass final {
 public:
     explicit WrapPass(const FormatOptions& opts) : opts_(opts) {}
+    // Where AlignPass will put each declaration's initializer `=`, as
+    // padding past where the compact line puts it, kept on the `=` for
+    // statement_align_padding().  The statement lines are known here, and a
+    // declaration's columns depend only on the text before the `=`s of its
+    // group, which no list WrapPass breaks contains; AlignPass skips a
+    // broken initializer's lines, so the group stays the one measured here.
+    void predict_var_decl_padding(TokenStream& tokens) {
+        if (!opts_.var_declaration.align)
+            return;
+        const std::vector<VarDeclItem> items = var_decl_items(tokens);
+        auto width = [&](size_t a, size_t b) { return compact_width(tokens, a, b, opts_); };
+        auto gap = [&](size_t k) { return spacing_gap(tokens, k, opts_); };
+        for_each_var_decl_group(tokens, items, [&](size_t i, size_t j, const VarDeclSections& sec) {
+            for (size_t li = i; li < j; ++li) {
+                const VarDeclLine& vl = items[li].vl;
+                if (!items[li].decl || vl.eq == npos)
+                    continue;
+                const int start = width(items[li].start, vl.first + 1) - token_width(tokens[vl.first]);
+                const VarDeclColumns col = var_decl_columns(tokens, vl, sec, start, opts_, width, gap);
+                tokens[vl.eq].mutable_.wrap.var_decl_padding =
+                    std::max(0, col.eq - width(items[li].start, vl.eq) - gap(vl.eq));
+            }
+        });
+    }
+
+    // The statement lines by the breaks decided so far, as AlignPass will
+    // read them.
+    std::vector<VarDeclItem> var_decl_items(const TokenStream& tokens) const {
+        std::vector<VarDeclItem> items;
+        auto add_line = [&](size_t first, size_t end) {
+            while (first < end && is_passthrough(tokens[first]))
+                ++first;
+            if (first >= end)
+                return;
+            const size_t lead = skip_attribute_instances(tokens, first, end);
+            items.push_back(var_decl_item(tokens, first, end, tokens[lead].immutable.topology.scope_depth));
+        };
+        size_t s = 0;
+        for (size_t i = 1; i <= tokens.size(); ++i)
+            if (i == tokens.size() || wrap_starts_line(tokens, opts_, i)) {
+                add_line(s, i);
+                s = i;
+            }
+        return items;
+    }
+
+    // Calls `fn(i, j, sections)` for each group items[i, j) of declarations.
+    template <class Fn>
+    void for_each_var_decl_group(const TokenStream& tokens, const std::vector<VarDeclItem>& items, Fn fn) const {
+        auto width = [&](size_t a, size_t b) { return compact_width(tokens, a, b, opts_); };
+        auto gap = [&](size_t k) { return spacing_gap(tokens, k, opts_); };
+        for (size_t i = 0; i < items.size();) {
+            if (!items[i].decl) {
+                ++i;
+                continue;
+            }
+            const size_t j = var_decl_group_end(tokens, items, i);
+            VarDeclGroup group;
+            for (size_t li = i; li < j; ++li)
+                if (items[li].decl)
+                    add_var_decl_to_group(tokens, items[li].vl, group, width, gap);
+            fn(i, j, var_decl_sections(group, opts_));
+            i = j;
+        }
+    }
+
     void run(TokenStream& tokens) {
         // A macro invocation that already carries its own trailing `;` in
         // source is an ordinary statement-terminated call, not the
@@ -3939,17 +4461,18 @@ public:
             }
         }
 
-        LineGeometry geo(tokens, opts_, true);
+        // Decides whether and how the list opened by `open` breaks, for the
+        // line it is on so far.
         size_t decided_open = npos, decided_close = npos;
-        for (size_t open = 0; open < tokens.size(); ++open) {
+        auto decide_list = [&](size_t open, LineGeometry& geo) {
             if (!kind_is(tokens[open], TK::OpenParenthesis) && !kind_is(tokens[open], TK::OpenBrace) &&
                 !kind_is(tokens[open], TK::ApostropheOpenBrace))
-                continue;
+                return;
             if (tokens[open].mutable_.macro.suppress_wrapping)
-                continue;
-            size_t close = tokens[open].immutable.syntax.matching_token;
+                return;
+            const size_t close = tokens[open].immutable.syntax.matching_token;
             if (close == npos || close >= tokens.size())
-                continue;
+                return;
             // Defensive: drop what the list decided last could touch.
             if (decided_open != npos)
                 geo.invalidate(decided_open, decided_close);
@@ -3980,7 +4503,7 @@ public:
             if (kind_is(tokens[open], TK::ApostropheOpenBrace)) {
                 if (comment_splits_list(open, close))
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                continue;
+                return;
             }
 
             if (kind_is(tokens[open], TK::OpenBrace)) {
@@ -4006,7 +4529,7 @@ public:
                            comment_splits_list(open, close)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
-                continue;
+                return;
             }
 
             if (tokens[open].immutable.topology.starts_parameter_list) {
@@ -4023,7 +4546,7 @@ public:
                                          is_class_header_parameter_list(tokens, open);
                 auto items = top_level_list_items(tokens, open + 1, close);
                 if (items.empty())
-                    continue;
+                    return;
                 // `#( // why` -- a hanging list lines its items up under the
                 // first one, which sits on the opener's line.  A comment
                 // there takes that place, so the list is a block, as a
@@ -4051,12 +4574,12 @@ public:
                                            : WrapListKind::ModuleParametersHanging,
                                block, block, block);
                 }
-                continue;
+                return;
             }
 
             if (tokens[open].immutable.topology.starts_port_list) {
                 apply_list(open, WrapListKind::ModulePorts, true, true, true);
-                continue;
+                return;
             }
 
             size_t prev = prev_code(tokens, open);
@@ -4078,18 +4601,18 @@ public:
                     size_t comma = close == npos ? npos : next_code(tokens, close + 1, tokens.size());
                     if (comma != npos && kind_is(tokens[comma], TK::Comma))
                         tokens[comma].mutable_.wrap.must_break_after = true;
-                    continue;
+                    return;
                 }
             }
 
             if (is_instance_port_open(tokens, open)) {
                 apply_list(open, WrapListKind::InstancePorts, true, true, true);
-                continue;
+                return;
             }
             // A gate's terminals are positional and few; the instance stays
             // on its line rather than being broken like a call.
             if (is_gate_terminal_open(tokens, open))
-                continue;
+                return;
 
             bool is_decl = tokens[open].immutable.topology.after_subroutine_keyword;
             // `sequence s(a, b)`, `property p(...)`, `let max(a, b)`,
@@ -4146,15 +4669,15 @@ public:
                                              : WrapListKind::FunctionDeclBlock,
                                !hanging, !hanging, !hanging);
                 }
-                continue;
+                return;
             }
 
             if (tokens[open].immutable.topology.starts_argument_list) {
                 if (open < nested_argument_open.size() && nested_argument_open[open])
-                    continue;
+                    return;
                 auto items = top_level_list_items(tokens, open + 1, close);
                 if (items.empty())
-                    continue;
+                    return;
                 bool do_break = false;
                 if (opts_.function_call.break_policy == "always")
                     do_break = items.size() > 1;
@@ -4176,9 +4699,10 @@ public:
                     const bool hanging = opts_.function_call.layout == "hanging";
                     const bool from_open = hanging || callee == npos;
                     // A statement broken over lines is not aligned, so the
-                    // padding before its `=` goes with the break.
+                    // padding before its `=` goes with the break; a
+                    // declaration's stays.
                     const size_t at = from_open ? open : callee;
-                    const int unpad = geo.align_padding(geo.line_start(at), at);
+                    const int unpad = geo.padding_lost_by_break(geo.line_start(at), at);
                     const int args_col =
                         (from_open ? open_end : geo.column(callee) + opts_.indent_size) - unpad;
                     // The line the `)` ends: after the last argument when
@@ -4191,7 +4715,8 @@ public:
                                         : (callee != npos ? geo.column(callee)
                                                           : geo.line_indent(geo.line_start(open))) -
                                               unpad + token_width(tokens[close]));
-                    if (approx > limit && args_col <= limit && (close_line <= limit || call_end > limit))
+                    const bool helps = args_col <= limit && (close_line <= limit || call_end > limit);
+                    if (approx > limit && helps)
                         do_break = true;
                 }
                 // `foo(a, // first` / `b, c);` -- a comment that ends a line
@@ -4225,7 +4750,24 @@ public:
                                !hanging, !hanging, !hanging);
                 }
             }
+        };
+
+        // The lists before a declaration's `=` first: `fifo #(T) f = new();`,
+        // `rand enum {A, B} st;`, `my_t a [c #(T)::N];`.  One that breaks takes
+        // the declaration out of its group, whose widths then place every other
+        // `=`.  No `=` padding comes before these, so the loop over every list
+        // below decides them the same way again.
+        if (opts_.var_declaration.align) {
+            LineGeometry geo(tokens, opts_, true);
+            for (const VarDeclItem& item : var_decl_items(tokens))
+                for (size_t k = item.vl.first; item.decl && k <= item.vl.field_end; ++k)
+                    decide_list(k, geo);
         }
+        decided_open = npos;
+        predict_var_decl_padding(tokens);
+        LineGeometry geo(tokens, opts_, true);
+        for (size_t open = 0; open < tokens.size(); ++open)
+            decide_list(open, geo);
 
         // Last, so no list packing above can break inside these.
         freeze_attribute_instances(tokens);
@@ -5562,801 +6104,89 @@ public:
             }
         }
 
-        // Can this line open a variable declaration?  A leading type keyword
-        // is not enough: `void'(...)` and `int'(x) ...` are casts,
-        // `static function base #(T) create();` is a subroutine header, and
-        // `int W = 8)` inside parentheses is a later line of a wrapped
-        // parameter or argument list, which the list's own layout places.
-        auto starts_variable_declaration = [&](const Line& ln) {
-            if (ln.first == npos || ln.end <= ln.first)
-                return false;
-            if (tokens[ln.first].immutable.syntax.paren_depth > 0)
-                return false;
-            const size_t nx = next_code(tokens, ln.first + 1, ln.end);
-            if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
-                return false;
-            for (size_t k = ln.first; k < ln.end; ++k)
-                if (is_code_token(tokens[k]) &&
-                    (kind_is(tokens[k], TK::FunctionKeyword) || kind_is(tokens[k], TK::TaskKeyword)))
-                    return false;
-            return true;
-        };
-
-        // What a variable declaration line is, for both aligners below: the
-        // default-width one and the sectioned one.  They used to disagree --
-        // the default-width path took only a leading type keyword, so
-        // `req_t r;`, `pkg::cfg_t c;` and `rand int r;` were left unaligned
-        // beside the `logic`/`int` lines they sit with.
-        struct VarLine {
-            size_t first{npos};
-            size_t end{npos};
-            size_t semi{npos};
-            size_t eq{npos};
-            size_t first_name{npos};
-            size_t first_delim{npos};
-            size_t packed_dim{npos};
-            bool has_dim{false};
-            int indent{0};
-            // Last token of the name: a macro call's `)` when the name is
-            // `` `CAT(foo, _q) ``, else first_name itself.
-            size_t name_end{npos};
-            // `logic a = fn(` -- the statement goes on past this line, which
-            // WrapPass broke; `semi` is then the line's end, not a `;`.
-            bool continued{false};
-        };
-
-        auto find_statement_semicolon = [&](const Line& ln, size_t& eq_out) {
-            eq_out = npos;
-            int pd = 0, bd = 0, brd = 0;
-            for (size_t k = ln.first; k < ln.end; ++k) {
-                if (!is_code_token(tokens[k])) continue;
-                if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-                else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                if (pd == 0 && bd == 0 && brd == 0) {
-                    if (eq_out == npos && kind_is(tokens[k], TK::Equals))
-                        eq_out = k;
-                    if (kind_is(tokens[k], TK::Semicolon))
-                        return k;
-                }
-            }
-            return npos;
-        };
-
-        auto previous_decl_name = [&](size_t begin, size_t end) {
-            int local_pd = 0, local_brd = 0;
-            for (size_t n = end; n > begin; --n) {
-                size_t k = n - 1;
-                if (!is_code_token(tokens[k])) continue;
-                if (kind_is(tokens[k], TK::CloseParenthesis)) ++local_pd;
-                else if (kind_is(tokens[k], TK::OpenParenthesis) && local_pd > 0) --local_pd;
-                else if (kind_is(tokens[k], TK::CloseBrace)) ++local_brd;
-                else if ((kind_is(tokens[k], TK::OpenBrace) ||
-                          kind_is(tokens[k], TK::ApostropheOpenBrace)) && local_brd > 0) --local_brd;
-                if (local_pd != 0 || local_brd != 0)
-                    continue;
-                if (kind_is(tokens[k], TK::CloseBracket)) {
-                    size_t open = tokens[k].immutable.syntax.matching_token;
-                    if (open != npos && open > begin && open < k)
-                        n = open + 1;
-                    continue;
-                }
-                if (is_identifier_like(tokens[k]))
-                    return k;
-            }
-            return npos;
-        };
-
-        // A comma inside a net delay `wire #(1, 2) w1, w2;` or a
-        // parameterized type `p #(A, B) h;` separates no declarators.
-        auto first_top_level_delim = [&](size_t begin, size_t end) {
-            int bd = 0, pd = 0, brd = 0;
-            for (size_t k = begin; k < end; ++k) {
-                if (!is_code_token(tokens[k])) continue;
-                if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                else if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-                else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                else if (bd == 0 && pd == 0 && brd == 0 && kind_is(tokens[k], TK::Comma))
-                    return k;
-            }
-            return end;
-        };
-
-        // The trailing field as rendered: `[2] = '{1, 2}` keeps the spaces
-        // SpacingPass gave it, after `,` and around `=` alike.
-        auto var_trailing_render_width = [&](size_t first, size_t end) {
-            return rendered_width(tokens, first, end);
-        };
         // The gap SpacingPass put before `=`; its column follows from it.
         auto gap_before = [&](size_t k) {
             return tokens[k].mutable_.space.spaces_before;
         };
 
-        // `continued_ok` also takes the first line of a declaration whose
-        // initializer WrapPass broke onto later lines.
-        auto is_var_decl_line = [&](const Line& ln, VarLine& out, bool continued_ok = false) {
-            if (ln.first == npos || ln.end <= ln.first)
-                return false;
-            if (is_port_direction(tokens[ln.first].lex.kind))
-                return false;
-            if (!starts_variable_declaration(ln))
-                return false;
-            size_t eq = npos;
-            size_t semi = find_statement_semicolon(ln, eq);
-            const bool continued = semi == npos;
-            if (continued && (!continued_ok || eq == npos))
-                return false;
-            if (continued)
-                semi = ln.end;
-
-            // `tri0 t;`, `genvar g;`, `local int b;`, `virtual my_if vif;`.
-            // These are accepted here and not in is_var_decl_leading_keyword,
-            // which also feeds spacing: `virtual` and `local` lead a method
-            // as readily as a property, and starts_variable_declaration has
-            // already turned away a line holding `function`/`task`.
-            const TK lead = tokens[ln.first].lex.kind;
-            bool plausible_start = is_var_decl_leading_keyword(lead) ||
-                                   lead == TK::VarKeyword || is_net_type_keyword(lead) ||
-                                   lead == TK::GenVarKeyword || lead == TK::LocalKeyword ||
-                                   lead == TK::ProtectedKeyword;
-            if (lead == TK::VirtualKeyword) {
-                // `virtual class base;` declares a class, not a handle.
-                const size_t nx = next_code(tokens, ln.first + 1, semi);
-                plausible_start = nx != npos && !kind_is(tokens[nx], TK::ClassKeyword);
-            }
-            // Last token of a leading type name: `pkg::cfg_t cfg;` -- a
-            // scoped type name is one type, and the declarator follows it.
-            size_t type_last = ln.first;
-            if (!plausible_start && is_identifier_like(tokens[ln.first])) {
-                for (;;) {
-                    const size_t sep = next_code(tokens, type_last + 1, semi);
-                    // `mailbox #(item_c) mbx;` -- the parameter assignment is
-                    // part of the type, and `base_c #(int)::this_t h;` goes on
-                    // from it.
-                    if (sep != npos && kind_is(tokens[sep], TK::Hash)) {
-                        const size_t open = next_code(tokens, sep + 1, semi);
-                        const size_t close = open != npos && kind_is(tokens[open], TK::OpenParenthesis)
-                                                 ? tokens[open].immutable.syntax.matching_token
-                                                 : npos;
-                        if (close == npos || close >= semi)
-                            break;
-                        type_last = close;
-                        continue;
-                    }
-                    // `my_if.mp ifp;` -- an interface with its modport is
-                    // one type.  Only with a declarator right after it: a
-                    // member select never has a name following.
-                    if (sep != npos && type_last == ln.first && kind_is(tokens[sep], TK::Dot)) {
-                        const size_t modport = next_code(tokens, sep + 1, semi);
-                        const size_t declarator =
-                            modport == npos ? npos : next_code(tokens, modport + 1, semi);
-                        if (modport == npos || declarator == npos ||
-                            !kind_is(tokens[modport], TK::Identifier) ||
-                            !kind_is(tokens[declarator], TK::Identifier))
-                            break;
-                        type_last = modport;
-                        break;
-                    }
-                    if (sep == npos || !kind_is(tokens[sep], TK::DoubleColon))
-                        break;
-                    const size_t part = next_code(tokens, sep + 1, semi);
-                    if (part == npos || !is_identifier_like(tokens[part]))
-                        break;
-                    type_last = part;
-                }
-                size_t nx = next_code(tokens, type_last + 1, semi);
-                plausible_start = nx != npos &&
-                    (is_identifier_like(tokens[nx]) || kind_is(tokens[nx], TK::OpenBracket));
-            }
-            if (!plausible_start)
-                return false;
-            // `arr[i] <= d;` / `cnt[i] += 1;` -- a declaration's only
-            // top-level assignment is its initializer `=`; any other
-            // assignment operator before it makes the line a statement,
-            // or `arr` reads as the type, `[i]` as its packed dimension
-            // and `d` as the declarator.
-            {
-                int pd = 0, bd = 0, brd = 0;
-                for (size_t k = ln.first; k < (eq == npos ? semi : eq); ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                    else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                    else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                    else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-                    else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                    else if (pd == 0 && bd == 0 && brd == 0 && is_assignment_op(tokens[k].lex.kind))
-                        return false;
-                    // `data[0] < data[1];` in a constraint, `a[0] ##1 b[1];`
-                    // in a sequence -- an expression statement that starts
-                    // with a select reads as type, dimension and declarator
-                    // just as the assignments above do.
-                    else if (pd == 0 && bd == 0 && brd == 0 && is_expression_operator(tokens[k].lex.kind))
-                        return false;
-                    // `x[0]: y = 1;` -- a case label with a select.  No
-                    // declaration holds a case item's colon; without this
-                    // `x` reads as the type and `[0]` as its dimension.
-                    if (tokens[k].immutable.topology.is_case_item_colon)
-                        return false;
-                }
-            }
-
-            size_t first_delim = first_top_level_delim(ln.first + 1, eq == npos ? semi : eq);
-            size_t first_name = previous_decl_name(ln.first + 1, first_delim);
-            if (first_name == npos || first_name <= type_last)
-                return false;
-            // A user-defined type declaration and a module/interface instance can
-            // both begin with two identifier-like tokens:
-            //
-            //   packet_t value;    // declaration
-            //   memory   u_mem();  // zero-port instance
-            //
-            // Treat an immediate top-level parenthesized tail after the candidate
-            // name as an instantiation/call, not as a variable declaration.  This
-            // keeps the declaration aligner from rewriting `memory u_mem();` into
-            // a fake declaration with a padded semicolon.
-            // A macro call named as the declarator (`logic `CAT(foo, _q);`)
-            // is one unit; its argument list is not an instance's ports.
-            // `sub u_c [3:0] (...)` is an instance array.
-            const size_t name_end = kind_is(tokens[first_name], TK::MacroUsage)
-                                        ? macro_invocation_end(tokens, first_name)
-                                        : first_name;
-            if (name_end >= semi)
-                return false;
-            size_t after_name = next_code_past_dimensions(tokens, name_end);
-            if (after_name != npos && after_name < semi &&
-                kind_is(tokens[after_name], TK::OpenParenthesis))
-                return false;
-
-            size_t packed_dim = npos;
-            for (size_t k = type_last + 1; k < first_name; ++k) {
-                if (kind_is(tokens[k], TK::OpenBracket)) {
-                    packed_dim = k;
-                    break;
-                }
-            }
-            // If first_name sits inside the packed_dim brackets, this is a
-            // subscript LHS (e.g. arr[p.value] = 3;), not a var declaration.
-            if (packed_dim != npos) {
-                size_t close_dim = tokens[packed_dim].immutable.syntax.matching_token;
-                if (close_dim != npos && first_name > packed_dim && first_name < close_dim)
-                    return false;
-            }
-            out = {ln.first, ln.end, semi, eq, first_name, first_delim,
-                   packed_dim, packed_dim != npos, ln.indent, name_end, continued};
-            return true;
-        };
-
-        // `(* keep *) logic dbg;` -- an attribute annotates the declaration
-        // and is no part of it.  The declaration aligners read each line from
-        // the first token after it, so the line joins the columns of the
-        // declarations around it instead of being passed over.
-        std::vector<Line> decl_lines = lines;
-        for (Line& ln : decl_lines) {
-            while (ln.first != npos && ln.first < ln.end && tokens[ln.first].lex.in_attribute_instance) {
-                const size_t next = next_code(tokens, ln.first + 1, ln.end);
-                if (next == npos)
-                    break;
-                ln.first = next;
-            }
-        }
-
         if (opts_.var_declaration.align) {
-            int declaration_line_count = 0;
-            // The width of the type column a line asks for.  A line led by a
-            // type keyword or a port direction asks for that one token, as it
-            // always has; a line led by a user type or a qualifier asks for
-            // everything ahead of its packed dimension or name, because there
-            // `rand bit` and `pkg::cfg_t` are the type and not just `rand`.
-            // Zero means the line is not a declaration this aligner takes.
-            auto default_type_width = [&](const Line& ln) {
-                if (ln.first == npos)
-                    return 0;
-                if (is_port_direction(tokens[ln.first].lex.kind))
-                    return token_width(tokens[ln.first]);
-                // `logic signed [7:0]`, `int unsigned` -- the signing is part
-                // of the type; without it the dimension overran the column.
-                if (is_type_keyword(tokens[ln.first].lex.kind)) {
-                    const size_t sign = next_code(tokens, ln.first + 1, ln.end);
-                    return token_width(tokens[ln.first]) +
-                           (sign != npos && (kind_is(tokens[sign], TK::SignedKeyword) ||
-                                             kind_is(tokens[sign], TK::UnsignedKeyword))
-                                ? 1 + token_width(tokens[sign]) : 0);
-                }
-                VarLine v;
-                if (!is_var_decl_line(ln, v))
-                    return 0;
-                const size_t stop = v.packed_dim != npos ? v.packed_dim : v.first_name;
-                int width = 0;
-                size_t prev = npos;
-                for (size_t k = ln.first; k < stop && k < ln.end; ++k) {
-                    if (!is_code_token(tokens[k]))
-                        continue;
-                    const bool tight = kind_is(tokens[k], TK::DoubleColon) ||
-                                       kind_is(tokens[k], TK::OpenParenthesis) ||
-                                       kind_is(tokens[k], TK::CloseParenthesis) ||
-                                       kind_is(tokens[k], TK::Comma) ||
-                                       (prev != npos && (kind_is(tokens[prev], TK::DoubleColon) ||
-                                                         kind_is(tokens[prev], TK::OpenParenthesis)));
-                    if (prev != npos && !tight)
-                        ++width;
-                    width += token_width(tokens[k]);
-                    prev = k;
-                }
-                return width;
-            };
-            // The keyword lines share one width across the file, as they always
-            // have.  A wider user type widens only the run of declarations it
-            // sits in: one `virtual bus_if #(.W(16)).master vif;` in a class
-            // should not move every `logic` in the file.
-            std::vector<int> type_width(decl_lines.size(), 0);
-            int keyword_width = 0;
-            for (size_t i = 0; i < decl_lines.size(); ++i) {
-                // A clocking signal is never aligned below, so it does not
-                // widen the column of the lines that are: `output` in a
-                // clocking block left every `logic` in the interface a blank
-                // too far.
-                const Line& dl = decl_lines[i];
-                if (dl.first == npos || !tokens[dl.first].immutable.syntax.in_clocking_block)
-                    type_width[i] = default_type_width(dl);
-                if (type_width[i] == 0)
-                    continue;
-                ++declaration_line_count;
-                const TK lead = tokens[decl_lines[i].first].lex.kind;
-                if (is_type_keyword(lead) || is_port_direction(lead))
-                    keyword_width = std::max(keyword_width, type_width[i]);
-            }
-            std::vector<int> run_width(decl_lines.size(), keyword_width);
-            for (size_t i = 0; i < decl_lines.size();) {
-                if (type_width[i] == 0) {
+
+            std::vector<VarDeclItem> items;
+            items.reserve(lines.size());
+            for (const Line& ln : lines)
+                items.push_back(var_decl_item(tokens, ln.first, ln.end, ln.indent));
+
+            auto rendered = [&](size_t a, size_t b) { return rendered_width(tokens, a, b); };
+
+            for (size_t i = 0; i < items.size();) {
+                if (!items[i].decl) {
                     ++i;
                     continue;
                 }
-                size_t j = i;
-                int widest = keyword_width;
-                while (j < decl_lines.size() && type_width[j] > 0 && decl_lines[j].indent == decl_lines[i].indent)
-                    widest = std::max(widest, type_width[j++]);
-                for (size_t k = i; k < j; ++k)
-                    run_width[k] = widest;
-                i = j;
-            }
-            for (size_t line_index = 0; line_index < decl_lines.size(); ++line_index) {
-                const Line& ln = decl_lines[line_index];
-                if (ln.first == npos || ln.end <= ln.first)
-                    continue;
-                size_t first = ln.first;
-                if (type_width[line_index] == 0)
-                    continue;
-                const int declaration_keyword_width = run_width[line_index];
-                // `input v;` in a clocking block is a clocking signal, not a
-                // port; the port columns (section widths) do not apply.
-                if (tokens[first].immutable.syntax.in_clocking_block)
-                    continue;
-                // `input a, b;` in a non-ANSI body is a port declaration.  Its
-                // columns are port_declaration's, and the branch below only
-                // seeds them for that aligner to finish; with it off the line
-                // was left half placed -- `input       a,  b          ;`.
-                if (is_port_direction(tokens[first].lex.kind) && !opts_.port_declaration.align)
-                    continue;
-                if (!starts_variable_declaration(ln))
-                    continue;
-
-                size_t semi = npos;
-                size_t eq = npos;
-                size_t comma = npos;
-                int pd = 0, bd = 0, brd = 0;
-                for (size_t k = first; k < ln.end; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                    else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                    else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                    else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-                    else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                    if (pd == 0 && bd == 0 && brd == 0) {
-                        if (eq == npos && kind_is(tokens[k], TK::Equals))
-                            eq = k;
-                        if (comma == npos && kind_is(tokens[k], TK::Comma))
-                            comma = k;
-                        if (kind_is(tokens[k], TK::Semicolon)) {
-                            semi = k;
-                            break;
-                        }
-                    }
-                }
-                if (semi == npos)
-                    continue;
-
-                // The column belongs to the first declarator: `logic a, b;`
-                // aligns `a`, and `b` follows its comma.
-                size_t name = npos;
-                // Port-direction lines keep their own column rules below.
-                if (is_port_direction(tokens[first].lex.kind))
-                    comma = npos;
-                size_t name_limit = std::min(eq == npos ? semi : eq, comma == npos ? semi : comma);
-                for (size_t n = name_limit; n > first + 1; --n) {
-                    size_t k = n - 1;
-                    if (!is_code_token(tokens[k]))
-                        continue;
-                    // `d [N]` -- an unpacked dimension trails the name; an
-                    // identifier inside it is not the declarator.
-                    if (kind_is(tokens[k], TK::CloseBracket)) {
-                        const size_t open = tokens[k].immutable.syntax.matching_token;
-                        if (open == npos || open <= first)
-                            break;
-                        n = open + 1;
-                        continue;
-                    }
-                    // `logic [3:0] `CAT(foo, _q);` -- the macro call is the
-                    // name; nothing inside its arguments is a column.
-                    if (kind_is(tokens[k], TK::CloseParenthesis)) {
-                        const size_t open = tokens[k].immutable.syntax.matching_token;
-                        if (open == npos || open <= first)
-                            break;
-                        const size_t macro = prev_code(tokens, open);
-                        if (macro != npos && macro > first && kind_is(tokens[macro], TK::MacroUsage)) {
-                            name = macro;
-                            break;
-                        }
-                        n = open + 1;
-                        continue;
-                    }
-                    if (is_identifier_like(tokens[k])) {
-                        name = k;
-                        break;
-                    }
-                }
-                if (name == npos)
-                    continue;
-
-                size_t dim = npos;
-                for (size_t k = first + 1; k < name; ++k) {
-                    if (kind_is(tokens[k], TK::OpenBracket)) {
-                        dim = k;
-                        break;
-                    }
-                }
-
-                const int base = tokens[first].mutable_.indent.base_indent;
-                const bool port_decl = is_port_direction(tokens[first].lex.kind);
-                const int section1 = option_width(port_decl ? opts_.port_declaration.section1_min_width
-                                                            : opts_.var_declaration.section1_min_width, opts_);
-                const int section2 = option_width(port_decl ? opts_.port_declaration.section2_min_width
-                                                            : opts_.var_declaration.section2_min_width, opts_);
-                const int section3 = option_width(port_decl ? opts_.port_declaration.section3_min_width
-                                                            : opts_.var_declaration.section3_min_width, opts_);
-                const int section4 = option_width(port_decl ? opts_.port_declaration.section4_min_width
-                                                            : opts_.var_declaration.section4_min_width, opts_);
-
-                // The type column's width.  `tab_align` puts every column
-                // on the indent grid, and this one was the widest keyword
-                // plus one, unsnapped: the dimension landed off the grid and
-                // carried the name and `;` columns, measured from it, along.
-                const int keyword_field = option_width(declaration_keyword_width + 1, opts_);
-                int name_target = base + option_width(token_width(tokens[first]) + 1, opts_) + section2;
-                if (port_decl) {
-                    size_t type_first = next_code(tokens, first + 1, name);
-                    if (type_first != npos && type_first < name) {
-                        tokens[type_first].mutable_.align.enabled = true;
-                        tokens[type_first].mutable_.align.target_column =
-                            base + option_width(std::max(opts_.port_declaration.section1_min_width,
-                                                         token_width(tokens[first]) + 1), opts_);
-                        int type_width = rendered_width(tokens, type_first, name);
-                        name_target = tokens[type_first].mutable_.align.target_column +
-                                      snap_to_grid(type_width + 1, opts_.indent_size);
-                    }
-                } else if (dim != npos && section1 > 0) {
-                    tokens[dim].mutable_.align.enabled = true;
-                    tokens[dim].mutable_.align.target_column = base + section1;
-                    name_target = base + section1 + section2;
-                } else if (dim != npos && declaration_line_count >= 2) {
-                    tokens[dim].mutable_.align.enabled = true;
-                    tokens[dim].mutable_.align.target_column = base + keyword_field;
-                    name_target = tokens[dim].mutable_.align.target_column + section2;
-                } else if (dim == npos && section1 > 0) {
-                    name_target = base + section1 + section2;
-                } else if (dim == npos && declaration_line_count >= 2) {
-                    // The same name column as a line with a packed dimension,
-                    // measured from the widest keyword rather than this
-                    // line's own, so `int a;` and `logic b;` line up.
-                    name_target = base + keyword_field + section2;
-                }
-                // A packed dimension wider than section2 (or a type wider
-                // than its field) pushes the name right; the name's column
-                // cannot sit inside the text before it.
-                if (!port_decl) {
-                    const bool dim_placed = dim != npos && tokens[dim].mutable_.align.enabled;
-                    name_target = std::max(
-                        name_target,
-                        dim_placed ? tokens[dim].mutable_.align.target_column +
-                                         option_width(rendered_width(tokens, dim, name) + 1, opts_)
-                                   : base + rendered_width(tokens, first, name + 1) - token_width(tokens[name]));
-                }
-
-                const bool align_name = declaration_line_count >= 2 || dim != npos ||
-                                        opts_.var_declaration.section1_min_width > 0;
-                if (align_name) {
-                    tokens[name].mutable_.align.enabled = true;
-                    tokens[name].mutable_.align.target_column = name_target;
-                }
-
-                // Where `k` lands right after the name: a name (or `x, y`)
-                // wider than section3 pushes the column right.
-                auto after_name = [&](size_t k) {
-                    return name_target + rendered_width(tokens, name, k + 1) - token_width(tokens[k]);
-                };
-                if (eq != npos) {
-                    tokens[eq].mutable_.align.enabled = true;
-                    tokens[eq].mutable_.align.target_column = std::max(name_target + section3, after_name(eq));
-                    if (semi != npos) {
-                        // The `;` column is section4 past the `=`; an
-                        // initializer wider than that pushes it out, so only
-                        // a `;` that fits is placed (adaptive or not, the
-                        // output is the same, and the column is no promise
-                        // it cannot keep).
-                        const int to_semi = rendered_width(tokens, eq, semi + 1) - token_width(tokens[semi]);
-                        if (to_semi <= section4) {
-                            tokens[semi].mutable_.align.enabled = true;
-                            tokens[semi].mutable_.align.target_column =
-                                tokens[eq].mutable_.align.target_column + section4;
-                        }
-                    }
-                } else if (semi != npos) {
-                    tokens[semi].mutable_.align.enabled = true;
-                    tokens[semi].mutable_.align.target_column =
-                        align_name ? std::max(name_target + section3 + section4, after_name(semi))
-                                   : std::max(base + rendered_width(tokens, first, semi) + section3 - 1,
-                                              base + rendered_width(tokens, first, semi + 1) - token_width(tokens[semi]));
-                }
-            }
-        }
-
-        if (opts_.var_declaration.align && opts_.var_declaration.section1_min_width > 0) {
-
-            std::vector<VarLine> vlines(decl_lines.size());
-            std::vector<bool> is_vline(decl_lines.size(), false);
-            for (size_t i = 0; i < decl_lines.size(); ++i)
-                // A declaration WrapPass broke still has its header aligned:
-                // WrapPass counted that padding (statement_align_padding()).
-                is_vline[i] = is_var_decl_line(decl_lines[i], vlines[i], true);
-
-            for (size_t i = 0; i < decl_lines.size();) {
-                if (!is_vline[i]) {
-                    ++i;
-                    continue;
-                }
-                size_t j = i;
-                int indent = vlines[i].indent;
-                int group_type_width = 0;
-                int group_packed_width = 0;
-                int group_name_width = 0;
+                const size_t j = var_decl_group_end(tokens, items, i);
+                VarDeclGroup group;
+                // Section4 is the initializer after the name field, from the
+                // `=` through the token before `;`.  For non-adaptive
+                // alignment, semicolons line up with the longest initializer
+                // in the group; a broken one carries its own `;` away:
+                //
+                //   a                ;
+                //   b [1:0] = very_long_rhs;
                 int group_trailing_width = 0;
-                while (j < decl_lines.size() &&
-                       (is_vline[j] ||
-                        (decl_lines[j].first != npos &&
-                         tokens[decl_lines[j].first].lex.comment_kind != CommentLexemeKind::None)) &&
-                       (!is_vline[j] || vlines[j].indent == indent)) {
-                    // Comment-only line inside a declaration group: skip it without
-                    // breaking the group so section2 (packed-dim column) remains
-                    // consistent across declarations separated by comments.
-                    if (!is_vline[j]) { ++j; continue; }
-                    group_type_width = std::max(
-                        group_type_width,
-                        rendered_width(tokens, vlines[j].first,
-                                        vlines[j].packed_dim != npos ? vlines[j].packed_dim
-                                                                     : vlines[j].first_name));
-                    // Measured as rendered up to the name: `[3:0][7:0]` is one packed field.
-                    if (vlines[j].packed_dim != npos) {
-                        size_t close = tokens[vlines[j].packed_dim].immutable.syntax.matching_token;
-                        if (close != npos && close < vlines[j].first_name)
-                            group_packed_width = std::max(
-                                group_packed_width,
-                                rendered_width(tokens, vlines[j].packed_dim, vlines[j].first_name));
-                    }
-                    group_name_width = std::max(group_name_width,
-                                                rendered_width(tokens, vlines[j].first_name,
-                                                               vlines[j].name_end + 1));
-
-                    // Section4 is the trailing field after the declaration
-                    // name section.  For non-adaptive alignment, semicolons
-                    // should line up with the longest trailing field in the
-                    // group, including unpacked dimensions and initializers:
-                    //
-                    //   a                              ;
-                    //   b        [1:0] = very_long_rhs;
-                    //
-                    // Measure from the first token that belongs to that
-                    // trailing field through the token before `;`.  Empty
-                    // trailing fields keep width 0 and are widened later by
-                    // `section4_min_width`.
-                    size_t trailing_first = vlines[j].eq != npos ? vlines[j].eq : npos;
-                    for (size_t k = vlines[j].name_end + 1; k < vlines[j].first_delim; ++k) {
-                        if (kind_is(tokens[k], TK::OpenBracket)) {
-                            trailing_first = k;
-                            break;
-                        }
-                    }
-                    if (trailing_first != npos && !vlines[j].continued)
+                for (size_t li = i; li < j; ++li) {
+                    if (!items[li].decl)
+                        continue;
+                    const VarDeclLine& vl = items[li].vl;
+                    add_var_decl_to_group(tokens, vl, group, rendered, gap_before);
+                    if (vl.eq != npos && !vl.continued)
                         group_trailing_width = std::max(
-                            group_trailing_width,
-                            var_trailing_render_width(trailing_first, vlines[j].semi));
-                    ++j;
+                            group_trailing_width, rendered(vl.eq, vl.semi) + escaped_name_gap(tokens, vl.semi));
                 }
 
-                const int section1 = option_width(opts_.var_declaration.section1_min_width, opts_);
-                const int section2 = option_width(opts_.var_declaration.section2_min_width, opts_);
-                const int section3 = option_width(opts_.var_declaration.section3_min_width, opts_);
-                const int section4 = option_width(opts_.var_declaration.section4_min_width, opts_);
-                const int effective_section1 =
-                    opts_.var_declaration.align_adaptive
-                        ? section1
-                        : option_width(std::max(opts_.var_declaration.section1_min_width,
-                                                empty_or_gap(group_type_width)), opts_);
-                const int effective_section2 =
-                    opts_.var_declaration.align_adaptive
-                        ? section2
-                        : option_width(std::max(opts_.var_declaration.section2_min_width,
-                                                empty_or_gap(group_packed_width)), opts_);
-                const int effective_section3 =
-                    opts_.var_declaration.align_adaptive
-                        ? section3
-                        : option_width(std::max(opts_.var_declaration.section3_min_width,
-                                                group_name_width + 1), opts_);
-                const int effective_section4 =
-                    opts_.var_declaration.align_adaptive
-                        ? section4
-                        : option_width(std::max(opts_.var_declaration.section4_min_width,
-                                                group_trailing_width), opts_);
+                const VarDeclSections sec = var_decl_sections(group, opts_);
+                const int section4 = var_decl_initializer_width(group_trailing_width, opts_);
 
                 for (size_t li = i; li < j; ++li) {
-                    if (!is_vline[li]) continue; // comment line, no alignment tokens
-                    const auto& vl = vlines[li];
+                    if (!items[li].decl) continue; // comment line, no alignment tokens
+                    const auto& vl = items[li].vl;
                     for (size_t k = vl.first; k < (vl.continued ? vl.end : vl.semi + 1) && k < tokens.size(); ++k) {
                         tokens[k].mutable_.align.enabled = false;
                         tokens[k].mutable_.align.target_column = -1;
                     }
 
-                    // Preferred section boundaries are absolute columns for
-                    // this declaration group.  Later boundaries are not chained
-                    // from locally widened earlier boundaries; instead, each
-                    // boundary first tries to use its preferred column and only
-                    // moves right when that specific line's actual text would
-                    // overlap it.  This keeps long section2 text from pushing
-                    // an otherwise empty section4/semicolon column.
-                    const int preferred_dim_col = vl.indent + effective_section1;
-                    const int preferred_name_col = preferred_dim_col + effective_section2;
-                    const int preferred_trailing_col = preferred_name_col + effective_section3;
-                    const int preferred_delim_col = preferred_trailing_col + effective_section4;
+                    // Where `vl.first` renders: past a leading attribute.
+                    const size_t line_first = items[li].start;
+                    const int start = rendered_width(tokens, line_first, vl.first + 1) - token_width(tokens[vl.first]);
+                    const VarDeclColumns col =
+                        var_decl_columns(tokens, vl, sec, start, opts_, rendered, gap_before);
 
-                    int dim_col = preferred_dim_col;
                     if (vl.packed_dim != npos) {
-                        dim_col = std::max(dim_col,
-                                           vl.indent + rendered_width(tokens, vl.first, vl.packed_dim) + 1);
                         tokens[vl.packed_dim].mutable_.align.enabled = true;
-                        tokens[vl.packed_dim].mutable_.align.target_column = dim_col;
-                    }
-
-                    // A declaration line is a fixed section record, not a
-                    // compact list of only the sections that have text.  When
-                    // a packed-dimension section is absent, section2 still
-                    // contributes its configured/adaptive width so the signal
-                    // name remains in section3 instead of sliding left into
-                    // section2.  If section2 is present and longer than its
-                    // preferred width, only the name boundary is repaired; the
-                    // later trailing/delimiter boundaries still try their own
-                    // preferred columns before moving right for real overlap.
-                    int name_col = preferred_name_col;
-                    if (vl.packed_dim != npos) {
-                        size_t close = tokens[vl.packed_dim].immutable.syntax.matching_token;
-                        if (close != npos && close < vl.first_name)
-                            name_col = std::max(name_col,
-                                                dim_col + rendered_width(tokens, vl.packed_dim, vl.first_name) + 1);
-                    } else {
-                        name_col = std::max(name_col,
-                                            vl.indent + rendered_width(tokens, vl.first, vl.first_name) + 1);
-                    }
-                    const int name_width = rendered_width(tokens, vl.first_name, vl.name_end + 1);
-                    size_t unpacked_dim = npos;
-                    for (size_t k = vl.name_end + 1; k < vl.first_delim; ++k) {
-                        if (kind_is(tokens[k], TK::OpenBracket)) {
-                            unpacked_dim = k;
-                            break;
-                        }
+                        tokens[vl.packed_dim].mutable_.align.target_column = vl.indent + col.dim;
                     }
                     tokens[vl.first_name].mutable_.align.enabled = true;
-                    tokens[vl.first_name].mutable_.align.target_column = name_col;
-
-                    auto align_unpacked_trailing = [&](size_t open_bracket, size_t after_target) {
-                        if (open_bracket == npos)
-                            return;
-                        size_t close_bracket = tokens[open_bracket].immutable.syntax.matching_token;
-                        if (close_bracket == npos)
-                            return;
-
-                        // Section4 starts at the preferred trailing column when
-                        // possible.  A long name repairs only this boundary;
-                        // it does not automatically drag the following
-                        // delimiter boundary to the right.
-                        int trailing_start = std::max(preferred_trailing_col,
-                                                      name_col + name_width + 1);
-                        tokens[open_bracket].mutable_.align.enabled = true;
-                        tokens[open_bracket].mutable_.align.target_column = trailing_start;
-
-                        if (after_target != npos) {
-                            tokens[after_target].mutable_.align.enabled = true;
-                            tokens[after_target].mutable_.align.target_column =
-                                std::max(preferred_trailing_col,
-                                         trailing_start + rendered_width(tokens, open_bracket, close_bracket + 1) +
-                                             gap_before(after_target));
-                        }
-                    };
+                    tokens[vl.first_name].mutable_.align.target_column = vl.indent + col.name;
+                    if (vl.eq != npos) {
+                        tokens[vl.eq].mutable_.align.enabled = true;
+                        tokens[vl.eq].mutable_.align.target_column = vl.indent + col.eq;
+                    }
 
                     // Where `k` renders after the last column placed before
                     // it.  Adaptive sections keep their configured width, so
-                    // a name or unpacked dimension wider than section3 +
-                    // section4 overruns the preferred `,`/`;` column; the
-                    // column then moves right instead of promising a spot
-                    // the renderer cannot reach.
+                    // a name wider than section3 + section4 overruns the
+                    // preferred `;` column; the column then moves right
+                    // instead of promising a spot the renderer cannot reach.
                     auto landing = [&](size_t k) {
                         for (size_t a = k; a-- > vl.first;)
                             if (tokens[a].mutable_.align.enabled)
                                 return tokens[a].mutable_.align.target_column + rendered_width(tokens, a, k + 1) -
                                        token_width(tokens[k]);
-                        return vl.indent + rendered_width(tokens, vl.first, k + 1) - token_width(tokens[k]);
+                        return vl.indent + start + rendered_width(tokens, vl.first, k + 1) - token_width(tokens[k]);
                     };
-
-                    auto align_delim = [&](size_t name, size_t delim) {
-                        if (delim != npos && delim < tokens.size()) {
-                            const int preferred =
-                                name == vl.first_name
-                                    ? preferred_delim_col
-                                    : tokens[name].mutable_.align.target_column + effective_section3 + effective_section4;
-                            tokens[delim].mutable_.align.enabled = true;
-                            tokens[delim].mutable_.align.target_column = std::max(preferred, landing(delim));
-                        }
-                    };
-
-                    if (vl.eq != npos) {
-                        if (unpacked_dim != npos) {
-                            align_unpacked_trailing(unpacked_dim, vl.eq);
-                        } else {
-                            tokens[vl.eq].mutable_.align.enabled = true;
-                            tokens[vl.eq].mutable_.align.target_column =
-                                std::max(preferred_trailing_col,
-                                         name_col + name_width + gap_before(vl.eq));
-                        }
-                        if (!vl.continued) {
-                            tokens[vl.semi].mutable_.align.target_column =
-                                std::max(preferred_delim_col, landing(vl.semi));
-                            tokens[vl.semi].mutable_.align.enabled = true;
-                        }
-                    } else {
-                        if (unpacked_dim != npos)
-                            align_unpacked_trailing(unpacked_dim, vl.first_delim);
-                        align_delim(vl.first_name, vl.first_delim);
-                    }
-
-                    if (vl.eq == npos) {
-                        size_t delim = vl.first_delim;
-                        size_t begin = delim + 1;
-                        while (delim != vl.semi) {
-                            size_t next_delim = first_top_level_delim(begin, vl.semi);
-                            size_t name = previous_decl_name(begin, next_delim);
-                            if (name != npos) {
-                                tokens[name].mutable_.align.enabled = true;
-                                tokens[name].mutable_.align.target_column =
-                                    tokens[delim].mutable_.align.target_column + 2;
-                                align_delim(name, next_delim);
-                            }
-                            delim = next_delim;
-                            begin = delim + 1;
-                        }
+                    if (!vl.continued) {
+                        const int preferred_delim_col = vl.indent + sec.type + sec.packed + sec.name + section4;
+                        tokens[vl.semi].mutable_.align.enabled = true;
+                        tokens[vl.semi].mutable_.align.target_column = std::max(preferred_delim_col, landing(vl.semi));
                     }
                 }
                 i = j;
@@ -6534,13 +6364,20 @@ public:
                 int group_type_width = 0;
                 int group_packed_width = 0;
                 int group_name_width = 0;
+                // A name an unpacked dimension follows keeps the blank before
+                // it; a name its delimiter follows does not.
+                int group_name_gap_width = 0;
                 while (j < lines.size() && port_lines[j].valid && port_lines[j].indent == indent) {
                     const auto& pl = port_lines[j];
+                    if (pl.unpacked_dim != npos)
+                        group_name_gap_width = std::max(group_name_gap_width, pl.name_width + 1);
                     group_has_packed = group_has_packed || pl.packed_dim != npos;
                     group_direction_width = std::max(group_direction_width, pl.direction_width);
                     group_type_width = std::max(group_type_width, pl.type_width);
                     group_packed_width = std::max(group_packed_width, pl.packed_width);
-                    group_name_width = std::max(group_name_width, pl.name_width);
+                    group_name_width = std::max(
+                        group_name_width,
+                        pl.name_width + (pl.unpacked_dim == npos ? escaped_name_gap(tokens, pl.first_delim) : 0));
                     ++j;
                 }
 
@@ -6564,8 +6401,8 @@ public:
                                                                      empty_or_gap(group_packed_width)), opts_);
                 const int effective_s4 = opts_.port_declaration.align_adaptive
                                              ? s4
-                                             : option_width(std::max(opts_.port_declaration.section4_min_width,
-                                                                     group_name_width + 1), opts_);
+                                             : option_width(std::max({opts_.port_declaration.section4_min_width,
+                                                                      group_name_width, group_name_gap_width}), opts_);
                 // Section5 holds the unpacked dimension.  Non-adaptive widens it
                 // to the group's widest one so the separator column stays common.
                 int group_unpacked_width = 0;
@@ -6680,11 +6517,14 @@ public:
                             tokens[name].mutable_.align.enabled = true;
                             tokens[name].mutable_.align.target_column = next_name_col;
                             tokens[next_delim].mutable_.align.enabled = true;
-                            tokens[next_delim].mutable_.align.target_column = next_name_col + effective_s4 + s5;
+                            tokens[next_delim].mutable_.align.target_column =
+                                std::max(next_name_col + effective_s4 + s5,
+                                         next_name_col + rendered_width(tokens, name, next_delim));
                         }
                         delim = next_delim;
                         item_begin = delim + 1;
-                        next_name_col = next_name_col + effective_s4 + s5 + 2;
+                        next_name_col = name != npos ? tokens[next_delim].mutable_.align.target_column + 2
+                                                     : next_name_col + effective_s4 + s5 + 2;
                     }
                 }
 
@@ -6897,9 +6737,13 @@ public:
                 int group_type_width = 0;
                 int group_packed_width = 0;
                 int group_name_width = 0;
+                int group_name_gap_width = 0;   // a name an unpacked dimension follows, and its blank
                 int group_undirected_width = 0; // `intf.mp` spans sections 1-3
                 for (const auto& d : decls) {
-                    group_name_width = std::max(group_name_width, d.namew);
+                    group_name_width = std::max(
+                        group_name_width, d.namew + (d.unpacked_dim == npos ? escaped_name_gap(tokens, d.comma) : 0));
+                    if (d.unpacked_dim != npos)
+                        group_name_gap_width = std::max(group_name_gap_width, d.namew + 1);
                     if (!d.directed) {
                         group_undirected_width = std::max(group_undirected_width, d.leadw);
                         continue;
@@ -6966,8 +6810,8 @@ public:
                 const int preferred_name_col = preferred_packed_col + effective_s3;
                 const int preferred_trailing_col = preferred_name_col +
                     (opts_.port_declaration.align_adaptive ? s4
-                                                           : option_width(std::max(opts_.port_declaration.section4_min_width,
-                                                                                   group_name_width + 1), opts_));
+                                                           : option_width(std::max({opts_.port_declaration.section4_min_width,
+                                                                                    group_name_width, group_name_gap_width}), opts_));
                 // Section5 holds the unpacked dimension.  Non-adaptive widens it
                 // to the group's widest one so the `,` column stays common.
                 int group_unpacked_width = 0;
@@ -7156,6 +7000,10 @@ public:
                 const bool adaptive = opts_.enum_declaration.align_adaptive;
                 AlignField namew(option_width(opts_.enum_declaration.enum_name_min_width, opts_), adaptive);
                 AlignField valw(option_width(opts_.enum_declaration.enum_value_min_width, opts_), adaptive);
+                const bool has_values = std::any_of(items.begin(), items.end(), [&](const ListItem& item) {
+                    return std::any_of(tokens.begin() + item.first, tokens.begin() + item.last + 1,
+                                       [](const Tok& t) { return kind_is(t, TK::Equals); });
+                });
                 for (const auto& item : items) {
                     size_t eq = npos;
                     for (size_t k = item.first; k <= item.last; ++k)
@@ -7163,6 +7011,8 @@ public:
                     int nw = eq == npos ? rendered_width(tokens, item.first, item.last + 1)
                                          : rendered_width(tokens, item.first, eq);
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
+                    if (!has_values)
+                        nw += escaped_name_gap(tokens, item.comma);
                     namew.add(nw);
                     valw.add(vw);
                     es.push_back({item.first, item.last, eq, item.comma, nw, vw});
@@ -7194,9 +7044,13 @@ public:
                     // puts the comma just before a grid column, one indent
                     // past the value -- but never inside `= 3'd4` itself,
                     // where that rule left it at indent 2.
-                    const int value_span = (e.eq == npos && local_valw == 0) ? 0 : 1 + value_gap + local_valw;
+                    // With no value column the comma follows the name field;
+                    // there is no `=` to keep a blank for.
+                    const bool no_value_column = e.eq == npos && local_valw == 0;
+                    const int value_span = no_value_column ? 0 : 1 + value_gap + local_valw;
                     const int comma_target =
-                        opts_.tab_align
+                        no_value_column ? base + (adaptive ? local_namew : option_width(local_namew, opts_))
+                        : opts_.tab_align
                             ? eq_target + std::max(snap_to_grid(std::max(1, local_valw) + opts_.indent_size,
                                                                 opts_.indent_size),
                                                    snap_to_grid(value_span + 1, opts_.indent_size)) - 1

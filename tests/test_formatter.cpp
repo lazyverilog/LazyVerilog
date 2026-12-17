@@ -882,9 +882,9 @@ TEST_CASE("formatter: var declaration sections with align_adaptive true",
 
     const std::string expected =
         "module top;\n"
-        "looooooooong_t      [LOOOOOOOOOONG:0]   i_clk        [1:0]           ;\n"
+        "looooooooong_t      [LOOOOOOOOOONG:0]   i_clk [1:0]                  ;\n"
         "packet_t            [1:0]               i_diveeeeeeeee [1:0]         ;\n"
-        "logic               [1:0]               o_mul        [1:0]           ;\n"
+        "logic               [1:0]               o_mul [1:0]                  ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -906,9 +906,9 @@ TEST_CASE("formatter: var declaration sections with align_adaptive false",
 
     const std::string expected =
         "module top;\n"
-        "looooooooooooog_packet_t [LOOOOOOOOOOOOOOOOONG:0] i_clk          [1:0]           ;\n"
-        "packet_t                 [1:0]                    i_diveeeeeeeee [1:0]           ;\n"
-        "logic                    [1:0]                    o_mul          [1:0]           ;\n"
+        "looooooooooooog_packet_t [LOOOOOOOOOOOOOOOOONG:0] i_clk [1:0]                         ;\n"
+        "packet_t                 [1:0]                    i_diveeeeeeeee [1:0]                ;\n"
+        "logic                    [1:0]                    o_mul [1:0]                         ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -1041,7 +1041,7 @@ TEST_CASE("formatter: non-adaptive var declarations align packed section to long
     const std::string expected =
         "module top;\n"
         "logic                    [`BB-1:0]           mem2_to_mem3                        ;\n"
-        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4        [1:0] = 3       ;\n"
+        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4 [1:0]  = 3             ;\n"
         "logic                    [`BB-1:0]           mem4_to_mem5                        ;\n"
         "endmodule\n";
 
@@ -1066,9 +1066,9 @@ TEST_CASE("formatter: non-adaptive var declarations align semicolon to longest t
 
     const std::string expected =
         "module top;\n"
-        "logic                    [`BB-1:0]           mem2_to_mem3                              ;\n"
-        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4        [1:0] = 33333333333333;\n"
-        "logic                    [`BB-1:0]           mem4_to_mem5                              ;\n"
+        "logic                    [`BB-1:0]           mem2_to_mem3                        ;\n"
+        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4 [1:0]  = 33333333333333;\n"
+        "logic                    [`BB-1:0]           mem4_to_mem5                        ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -2089,7 +2089,7 @@ TEST_CASE("formatter: declaration comment separator is one space", "[formatter]"
                         "endmodule\n",
                         opts) ==
           "module top;\n"
-          "logic a                             ; // one space before comment\n"
+          "logic                               a                             ; // one space before comment\n"
           "endmodule\n");
 }
 
@@ -2235,7 +2235,7 @@ TEST_CASE("formatter: var decl with backtick macro dim is idempotent", "[formatt
     CHECK(format_source(result, opts) == result);
 }
 
-TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "[formatter]") {
+TEST_CASE("formatter: unpacked variable dimensions stay in the name field", "[formatter]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
     opts.indent_size = 4;
@@ -2254,7 +2254,7 @@ TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "
 
     const std::string expected =
         "module top;\n"
-        "logic                                   a                   [3:0]           ;\n"
+        "logic                                   a [3:0]                             ;\n"
         "logic               [7:0]               b                                   ;\n"
         "endmodule\n";
 
@@ -2264,7 +2264,7 @@ TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "
     CHECK(format_source(result, opts) == expected);
 }
 
-TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions aligned",
+TEST_CASE("formatter: unpacked memory_top-style vars keep their dimensions in the name field",
           "[formatter][memory_top]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
@@ -2288,7 +2288,7 @@ TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions al
         "`include \"params.svh\"\n"
         "\n"
         "module memory_top();\n"
-        "logic                                   bridge_wir          [3:0]           ;\n"
+        "logic                                   bridge_wir [3:0]                    ;\n"
         "logic               [`BB-1:0]           mem2_to_mem3                        ;\n"
         "endmodule\n";
 
@@ -2298,7 +2298,7 @@ TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions al
     CHECK(format_source(result, opts) == expected);
 }
 
-TEST_CASE("formatter: non-adaptive var declarations align trailing section to longest name",
+TEST_CASE("formatter: non-adaptive var declarations put the `;` past the longest name field",
           "[formatter][vars]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
@@ -2319,9 +2319,9 @@ TEST_CASE("formatter: non-adaptive var declarations align trailing section to lo
 
     const std::string expected =
         "module top;\n"
-        "logic               [1:0]               i_clk          [1:0]           ;\n"
-        "logic               [1:0]               i_diveeeeeeeee [1:0]           ;\n"
-        "logic               [1:0]               o_mul          [1:0]           ;\n"
+        "logic               [1:0]               i_clk [1:0]                         ;\n"
+        "logic               [1:0]               i_diveeeeeeeee [1:0]                ;\n"
+        "logic               [1:0]               o_mul [1:0]                         ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -2426,7 +2426,7 @@ TEST_CASE("formatter: variable declarations support user types automatic and com
           "module m;\n"
           "packet_t            [1:0]               test_init           = 8'hFF         ;\n"
           "packet_t                                test_init2          = 8'hFF         ;\n"
-          "logic               [2:0]               a                                   , b                                   ;\n"
+          "logic               [2:0]               a, b                                ;\n"
           "automatic int       [3:0]               c                                   ;\n"
           "endmodule\n");
 }
@@ -3110,9 +3110,9 @@ TEST_CASE("formatter: enum strict alignment does not leave trailing spaces on fi
 
     CHECK(format_source("typedef enum logic [1:0] {IDLE,FETCH,EXECUTE,ERROR} state_t;\n", opts) ==
           "typedef enum logic [1:0] {\n"
-          "    IDLE    ,\n"
-          "    FETCH   ,\n"
-          "    EXECUTE ,\n"
+          "    IDLE   ,\n"
+          "    FETCH  ,\n"
+          "    EXECUTE,\n"
           "    ERROR\n"
           "} state_t;\n");
 }
@@ -5175,11 +5175,11 @@ TEST_CASE("formatter: several packed dimensions are one packed field", "[formatt
                                                 "endmodule\n",
                                                 opts);
     CHECK(formatted == "module m;\n"
-                       "  logic [7:0]      d  ;\n"
-                       "  logic [3:0][7:0] q  ;\n"
+                       "  logic [7:0]      d ;\n"
+                       "  logic [3:0][7:0] q ;\n"
                        "endmodule\n"
                        "module n(\n"
-                       "  input  logic [7:0]      d             ,\n"
+                       "  input  logic [7:0]      d            ,\n"
                        "  output logic [3:0][7:0] q\n"
                        ");\n"
                        "endmodule\n");
@@ -5217,7 +5217,7 @@ TEST_CASE("formatter: instance connection columns follow tab_align", "[formatter
     CHECK(format_source(formatted, opts) == formatted);
 }
 
-TEST_CASE("formatter: var section4_min_width 0 keeps the trailing column", "[formatter][options]") {
+TEST_CASE("formatter: var section4_min_width 0 puts `;` after the widest value", "[formatter][options]") {
     FormatOptions opts;
     opts.var_declaration.align = true;
     opts.var_declaration.section4_min_width = 0;
@@ -5230,7 +5230,8 @@ TEST_CASE("formatter: var section4_min_width 0 keeps the trailing column", "[for
         if (line.find("bbbbbb") != std::string::npos) b_line = line;
     }
     INFO(formatted);
-    CHECK(a_line.find(';') == b_line.find('='));
+    CHECK(a_line.find(';') == b_line.find(';'));
+    CHECK(b_line.find("= 8;") != std::string::npos);
 }
 
 TEST_CASE("formatter: every outermost design unit follows default_indent_level_inside_outmost_block",
@@ -5376,4 +5377,211 @@ TEST_CASE("formatter: modport alignment counts padded parens", "[formatter][opti
     CHECK(formatted.find("    input  a                    ,\n") != std::string::npos);
     CHECK(formatted.find("    import task f( input int x )\n") != std::string::npos);
     CHECK(format_source(formatted, opts) == formatted);
+}
+
+// ── delimiter gap ──────────────────────────────────────────────────────────
+// A `,` or `;` column starts right after the widest item: no extra blank.
+// Minimum widths still pad, and a value column keeps its delimiters aligned.
+
+static FormatOptions delim_opts() {
+    FormatOptions opts;
+    opts.indent_size = 4;
+    opts.default_indent_level_inside_outmost_block = 0;
+    return opts;
+}
+
+TEST_CASE("formatter: enum comma column starts right after the widest name", "[formatter]") {
+    auto opts = delim_opts();
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+    const std::string src = "typedef enum {STATE_UDP_RX_HEADER,STATE_UDP_RX_DISCARD,"
+                            "STATE_UDP_RX_PAYLOAD_HEADER,LAST} state_t;\n";
+
+    opts.enum_declaration.align_adaptive = false;
+    const std::string strict = "typedef enum {\n"
+                               "    STATE_UDP_RX_HEADER        ,\n"
+                               "    STATE_UDP_RX_DISCARD       ,\n"
+                               "    STATE_UDP_RX_PAYLOAD_HEADER,\n"
+                               "    LAST\n"
+                               "} state_t;\n";
+    CHECK(format_source(src, opts) == strict);
+    CHECK(format_source(strict, opts) == strict);
+
+    opts.enum_declaration.align_adaptive = true;
+    CHECK(format_source(src, opts) == "typedef enum {\n"
+                                      "    STATE_UDP_RX_HEADER,\n"
+                                      "    STATE_UDP_RX_DISCARD,\n"
+                                      "    STATE_UDP_RX_PAYLOAD_HEADER,\n"
+                                      "    LAST\n"
+                                      "} state_t;\n");
+
+    opts.enum_declaration.enum_name_min_width = 8;
+    CHECK(format_source("typedef enum {A,LONG_NAME,C} e_t;\n", opts) == "typedef enum {\n"
+                                                                      "    A       ,\n"
+                                                                      "    LONG_NAME,\n"
+                                                                      "    C\n"
+                                                                      "} e_t;\n");
+}
+
+TEST_CASE("formatter: enum commas stay aligned after a value column", "[formatter]") {
+    auto opts = delim_opts();
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+
+    CHECK(format_source("typedef enum {A,BBBB=1,C} e_t;\n", opts) == "typedef enum {\n"
+                                                                   "    A       ,\n"
+                                                                   "    BBBB = 1,\n"
+                                                                   "    C\n"
+                                                                   "} e_t;\n");
+}
+
+TEST_CASE("formatter: enum trailing comments follow the comma column", "[formatter]") {
+    auto opts = delim_opts();
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+
+    const std::string expected = "typedef enum {\n"
+                                 "    A        , // first\n"
+                                 "    LONG_NAME, // second\n"
+                                 "    C          // third\n"
+                                 "} e_t;\n";
+    CHECK(format_source("typedef enum {\nA, // first\nLONG_NAME, // second\nC // third\n} e_t;\n",
+                        opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
+TEST_CASE("formatter: modport comma column starts right after the widest signal", "[formatter]") {
+    auto opts = delim_opts();
+    opts.modport.align = true;
+    opts.modport.direction_min_width = 7;
+    const std::string src = "interface i;\nmodport m(input a,output bbbb,input c);\nendinterface\n";
+
+    CHECK(format_source(src, opts) == "interface i;\n"
+                                      "modport m (\n"
+                                      "    input  a   ,\n"
+                                      "    output bbbb,\n"
+                                      "    input  c\n"
+                                      ");\n"
+                                      "endinterface\n");
+    opts.modport.align_adaptive = true;
+    CHECK(format_source(src, opts) == "interface i;\n"
+                                      "modport m (\n"
+                                      "    input  a,\n"
+                                      "    output bbbb,\n"
+                                      "    input  c\n"
+                                      ");\n"
+                                      "endinterface\n");
+}
+
+TEST_CASE("formatter: ANSI port comma column has no gap beyond section5", "[formatter]") {
+    auto opts = delim_opts();
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 1;
+    opts.port_declaration.section2_min_width = 1;
+    opts.port_declaration.section3_min_width = 1;
+    opts.port_declaration.section4_min_width = 1;
+    opts.port_declaration.section5_min_width = 1;
+
+    const std::string expected = "module m(\n"
+                                 "    input  logic  data_long_name ,\n"
+                                 "    output logic  q              ,\n"
+                                 "    input  logic  rst\n"
+                                 ");\n"
+                                 "endmodule\n";
+    CHECK(format_source("module m(input logic data_long_name,output logic q,input logic rst);\nendmodule\n",
+                        opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
+TEST_CASE("formatter: non-ANSI port semicolon column starts right after the widest name",
+          "[formatter]") {
+    auto opts = delim_opts();
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string src = "module m(a,bb);\ninput [3:0] a;\ninput [3:0] bb;\nendmodule\n";
+
+    const std::string out = format_source(src, opts);
+    CHECK(out.find("a ;") != std::string::npos);
+    CHECK(out.find("bb;") != std::string::npos);
+    CHECK(format_source(out, opts) == out);
+
+    opts.port_declaration.section5_min_width = 1;
+    CHECK(format_source(src, opts).find("bb ;") != std::string::npos);
+}
+
+TEST_CASE("formatter: var semicolon column starts right after the widest name", "[formatter]") {
+    auto opts = delim_opts();
+    opts.var_declaration.align = true;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+
+    for (int section1 : {0, 1}) {
+        opts.var_declaration.section1_min_width = section1;
+        opts.var_declaration.align_adaptive = false;
+        CHECK(format_source("int a;\nint bbb;\nint c;\n", opts) == "int a  ;\nint bbb;\nint c  ;\n");
+        opts.var_declaration.align_adaptive = true;
+        CHECK(format_source("int a;\nint bbb;\nint c;\n", opts) == "int a;\nint bbb;\nint c;\n");
+    }
+}
+
+TEST_CASE("formatter: var semicolons stay aligned after a value column", "[formatter]") {
+    auto opts = delim_opts();
+    opts.var_declaration.align = true;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+
+    const std::string expected = "int a        ;\nint bbbb = 10;\n";
+    CHECK(format_source("int a;\nint bbbb = 10;\n", opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
+TEST_CASE("formatter: var declarator names stay together after their commas", "[formatter]") {
+    auto opts = delim_opts();
+    opts.var_declaration.align = true;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+
+    for (bool adaptive : {false, true}) {
+        for (int section1 : {0, 1}) {
+            opts.var_declaration.align_adaptive = adaptive;
+            opts.var_declaration.section1_min_width = section1;
+            const std::string out = format_source("module m;\n"
+                                                  "logic valid, ready;\n"
+                                                  "logic [7:0] data;\n"
+                                                  "endmodule\n",
+                                                  opts);
+            CHECK(out.find("valid, ready") != std::string::npos);
+            CHECK(out.find(" ,") == std::string::npos);
+            CHECK(format_source(out, opts) == out);
+        }
+    }
+}
+
+TEST_CASE("formatter: var section1_min_width = 0 means only no minimum width", "[formatter]") {
+    auto opts = delim_opts();
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section2_min_width = 8;
+    opts.var_declaration.section3_min_width = 8;
+    opts.var_declaration.section4_min_width = 0;
+    const std::string src = "logic [7:0] data = 1;\n"
+                            "logic valid;\n"
+                            "int [15:0] a_very_long_name_x = 0;\n"
+                            "packet_t p;\n";
+    opts.var_declaration.section1_min_width = 0;
+    const std::string zero = format_source(src, opts);
+    opts.var_declaration.section1_min_width = 1;
+    CHECK(zero == format_source(src, opts));
 }
