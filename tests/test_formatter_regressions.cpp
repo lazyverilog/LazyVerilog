@@ -6761,6 +6761,168 @@ TEST_CASE("formatter regression: instance connections take their own paren paddi
           "endmodule\n");
 }
 
+TEST_CASE("formatter regression: named parameter overrides align like ports", "[formatter][regression]") {
+    const std::string ports = " u_fifo (\n"
+                              "    .clk  (clk ),\n"
+                              "    .data (data)\n"
+                              "  );\n"
+                              "endmodule\n";
+    const std::string input = "module m;\n  m_fifo #(.WIDTH(8), .DEPTH(16), .ALMOST_FULL_LEVEL(14))"
+                              " u_fifo (.clk(clk), .data(data));\nendmodule\n";
+    FormatOptions o;
+    o.instance.align = true;
+    // The module's own layout is another option.
+    o.module.parameter_layout = "hanging";
+    CHECK(format_stable(input, o) == "module m;\n"
+                                     "  m_fifo #(\n"
+                                     "    .WIDTH             (8 ),\n"
+                                     "    .DEPTH             (16),\n"
+                                     "    .ALMOST_FULL_LEVEL (14)\n"
+                                     "  )" + ports);
+    o.module.parameter_layout = "block";
+    o.instance.parameter_layout = "hanging";
+    CHECK(format_stable(input, o) == "module m;\n"
+                                     "  m_fifo #(.WIDTH             (8 ),\n"
+                                     "           .DEPTH             (16),\n"
+                                     "           .ALMOST_FULL_LEVEL (14))" + ports);
+    o.instance.space_inside_paren = true;
+    CHECK(format_stable(input, o).find("  m_fifo #(.WIDTH             ( 8  ),\n"
+                                       "           .DEPTH             ( 16 ),\n") != std::string::npos);
+    o.instance.space_inside_paren = false;
+
+    // Its own widths; the ports' do not apply.
+    o.instance.parameter_layout = "block";
+    o.instance.instance_parameter_name_width = 10;
+    o.instance.instance_parameter_between_paren_width = 4;
+    o.instance.port_indent_level = 2;
+    const std::string two = "module m;\n  sub #(.A(1), .LONG_NAME_B(2)) u (.clk(clk), .d(d));\nendmodule\n";
+    CHECK(format_stable(two, o) == "module m;\n"
+                                   "  sub #(\n"
+                                   "      .A           (1   ),\n"
+                                   "      .LONG_NAME_B (2   )\n"
+                                   "  ) u (\n"
+                                   "      .clk (clk),\n"
+                                   "      .d   (d  )\n"
+                                   "  );\n"
+                                   "endmodule\n");
+    o.instance.align_adaptive = true;
+    CHECK(format_stable(two, o).find("      .A        (1   ),\n"
+                                     "      .LONG_NAME_B (2   )\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: parameter overrides that stay on their line", "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    // One override, positional ones, and a class type, which is no instance.
+    const std::string kept = "module m;\n"
+                             "  sub #(.WIDTH(8)) u1 (\n"
+                             "    .a (a)\n"
+                             "  );\n"
+                             "  sub #(8, 16) u2 (\n"
+                             "    .a (a)\n"
+                             "  );\n"
+                             "  cls #(.T(int), .N(2)) obj = new();\n"
+                             "endmodule\n";
+    CHECK(format_stable(kept, o) == kept);
+    // Without alignment the list breaks only when it does not fit, in the
+    // instance's own layout.
+    FormatOptions plain;
+    plain.function_call.line_length = 40;
+    plain.module.parameter_layout = "hanging";
+    const std::string fits = "module m;\n"
+                             "  sub #(.A(1), .B(2)) u(\n"
+                             "    .a(a)\n"
+                             "  );\n"
+                             "endmodule\n";
+    CHECK(format_stable(fits, plain) == fits);
+    const std::string wide = "module m;\n  sub #(.PARAMETER_A(1), .PARAMETER_B(2)) u(.a(a));\nendmodule\n";
+    CHECK(format_stable(wide, plain) == "module m;\n"
+                                        "  sub #(\n"
+                                        "    .PARAMETER_A(1),\n"
+                                        "    .PARAMETER_B(2)\n"
+                                        "  ) u(\n"
+                                        "    .a(a)\n"
+                                        "  );\n"
+                                        "endmodule\n");
+    plain.instance.parameter_layout = "hanging";
+    CHECK(format_stable(wide, plain).find("  sub #(.PARAMETER_A(1),\n"
+                                          "        .PARAMETER_B(2)) u(\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: parameter overrides align around comments, directives and arrays",
+          "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    CHECK(format_stable("module m;\n"
+                        "  sub #(.A(1), // first\n"
+                        "`ifdef X\n"
+                        "    .LONG(2),\n"
+                        "`endif\n"
+                        "    .C({a, b})) u[1:0] (.clk(clk)), v (.clk(clk));\n"
+                        "endmodule\n",
+                        o) == "module m;\n"
+                              "  sub #(\n"
+                              "    .A    (1     ), // first\n"
+                              "`ifdef X\n"
+                              "    .LONG (2     ),\n"
+                              "`endif\n"
+                              "    .C    ({a, b})\n"
+                              "  ) u[1:0] (\n"
+                              "    .clk (clk)\n"
+                              "  ), v (\n"
+                              "    .clk (clk)\n"
+                              "  );\n"
+                              "endmodule\n");
+    // A comment before an override shifts its own row only.
+    CHECK(format_stable("module m;\n  sub #(.A(1), /* c */ .LONG(2), .B(3)) u (.clk(clk));\nendmodule\n", o) ==
+          "module m;\n"
+          "  sub #(\n"
+          "    .A    (1),\n"
+          "    /* c */ .LONG (2),\n"
+          "    .B    (3)\n"
+          "  ) u (\n"
+          "    .clk (clk)\n"
+          "  );\n"
+          "endmodule\n");
+}
+
+TEST_CASE("formatter regression: comments and macros between aligned parameter overrides", "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    auto params = [&](const std::string& list) {
+        const std::string out = format_stable("module m;\nsub #(" + list + ") u (.q(q));\nendmodule\n", o);
+        return out.substr(out.find('\n') + 1, out.find(") u (") - out.find('\n') - 1);
+    };
+    // A comment on a line of its own shares no row.
+    const std::string own = "  sub #(\n    /* size */\n    .WIDTH (8 ),\n    /* depth */\n    .DEPTH (16)\n  ";
+    CHECK(params("\n/* size */\n.WIDTH(8),\n/* depth */\n.DEPTH(16)\n") == own);
+    CHECK(params(".A(1), /* a */ /* b */ .CC(3)") == "  sub #(\n    .A  (1),\n    /* a */ /* b */ .CC (3)\n  ");
+    CHECK(params(".WIDTH(8),\n/* this is a\nlong comment */ .DEPTH(16)").find("long comment */ .DEPTH (16)\n") !=
+          std::string::npos);
+    // Two named ones, wherever a macro stands.
+    CHECK(params("`PARAMS, .WIDTH(8), .D(4)") ==
+          "  sub #(\n    `PARAMS,\n    .WIDTH (8),\n    .D     (4)\n  ");
+    CHECK(params(".WIDTH(8), `PARAMS, .D(4)") ==
+          "  sub #(\n    .WIDTH (8),\n    `PARAMS,\n    .D     (4)\n  ");
+    CHECK(params("`PARAMS, .WIDTH(8)") == "  sub #(`PARAMS, .WIDTH(8)");
+    // A port row led by `, /* c */` keeps the shared column.
+    CHECK(format_stable("module m;\nsub u (\n.data_in_long(d)\n`ifdef SCAN\n, /* scan */ .se(se)\n`endif\n);\nendmodule\n", o)
+              .find("    , /* scan */ .se(se)\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: lists below a hanging parameter list", "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    o.instance.parameter_layout = "hanging";
+    // Nothing follows the `(` on its line: no blank to count.
+    CHECK(format_stable("module m;\nsub #(\n`ifdef X\n.A(1),\n`endif\n.BBB(2)) u (.q(q));\nendmodule\n", o)
+              .find("\n        .BBB (2)) u (\n") != std::string::npos);
+    // Ports are measured from the module's line, where they are put.
+    const std::string call = "    .data (f(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbb))\n";
+    CHECK(format_stable("module m;\na_rather_long_module_name_here #(.W(1), .D(2)) u[2] (\n" + call + ");\nendmodule\n", o)
+              .find(call) != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a comment after a delay hash keeps its space", "[formatter][regression]") {
     CHECK(format_stable("module m;\n  initial # /* d */ 5 q = 1;\n  sub # /* p */ (1) u ();\nendmodule\n") ==
           "module m;\n  initial # /* d */ 5\n    q = 1;\n  sub # /* p */ (1) u();\nendmodule\n");

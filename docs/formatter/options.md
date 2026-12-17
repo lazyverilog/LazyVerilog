@@ -789,11 +789,31 @@ m_fifo u_fifo(
 );
 ```
 
+Two or more named parameter overrides are aligned the same way, one per line. A single override and positional ones
+(`#(8, 16)`) stay on one line while they fit.
+
+```systemverilog
+// align = true
+m_fifo #(
+  .WIDTH             (8 ),
+  .DEPTH             (16),
+  .ALMOST_FULL_LEVEL (14)
+) u_fifo (
+  .clk (clk)
+);
+
+// align = false
+m_fifo #(.WIDTH(8), .DEPTH(16), .ALMOST_FULL_LEVEL(14)) u_fifo(
+  .clk(clk)
+);
+```
+
 ---
 
 ### `port_indent_level`
 
-Number of indent levels for port lines relative to the instantiation line.
+Number of indent levels for port lines, and for the lines of a block of parameter overrides, relative to the
+instantiation line.
 
 ```toml
 [format.instance]
@@ -903,6 +923,77 @@ m_fifo #(.WIDTH(8)) u_fifo(
 m_fifo #(.WIDTH( 8 )) u_fifo(
   .clk( clk ),
   .data( pick(a, b) )
+);
+```
+
+---
+
+### `parameter_layout`
+
+Where the lines of a parameter override list go when it takes more than one: `"block"` puts them one level in, with the
+`)` on its own line; `"hanging"` lines them up under the first one. Independent of `[format.module].parameter_layout`,
+which is for parameter declarations.
+
+```toml
+[format.instance]
+parameter_layout = "block"
+```
+
+```systemverilog
+// parameter_layout = "block", align = true
+m_fifo #(
+  .WIDTH (8 ),
+  .DEPTH (16)
+) u_fifo (
+  .clk (clk)
+);
+
+// parameter_layout = "hanging", align = true
+m_fifo #(.WIDTH (8 ),
+         .DEPTH (16)) u_fifo (
+  .clk (clk)
+);
+```
+
+---
+
+### `instance_parameter_name_width`
+
+`instance_port_name_width` for parameter overrides: the field from `.` to `(`.
+
+```toml
+[format.instance]
+instance_parameter_name_width = 10
+```
+
+```systemverilog
+// instance_parameter_name_width = 10
+m_fifo #(
+  .WIDTH    (8 ),
+  .DEPTH    (16)
+) u_fifo (
+  .clk (clk)
+);
+```
+
+---
+
+### `instance_parameter_between_paren_width`
+
+`instance_port_between_paren_width` for parameter overrides: the field from `(` to `)`.
+
+```toml
+[format.instance]
+instance_parameter_between_paren_width = 4
+```
+
+```systemverilog
+// instance_parameter_between_paren_width = 4
+m_fifo #(
+  .WIDTH (8   ),
+  .DEPTH (16  )
+) u_fifo (
+  .clk (clk)
 );
 ```
 

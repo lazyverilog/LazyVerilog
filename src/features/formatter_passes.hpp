@@ -1639,6 +1639,8 @@ inline size_t callee_chain_start(const TokenStream& tokens, size_t open, LineOf 
     return name;
 }
 
+inline size_t instance_module_before(const TokenStream& tokens, size_t open);
+
 // Where the breaks WrapPass has decided so far put each token: the line it
 // is on, that line's indent as IndentPass will set it, and its column.
 // WrapPass runs before IndentPass, SpacingPass and AlignPass, so it measures
@@ -1842,19 +1844,28 @@ private:
         if (list != npos && list < line_start) {
             const WrapListKind kind = tokens_[list].mutable_.wrap.list_kind;
             if (kind == WrapListKind::FunctionHanging || kind == WrapListKind::ModuleParametersHanging ||
+                kind == WrapListKind::InstanceParametersHanging ||
                 kind == WrapListKind::FunctionDeclHanging) {
                 // After the `(` and the space the inside-paren options put
                 // there.
                 const size_t first = next_code(tokens_, list + 1, tokens_[list].immutable.syntax.matching_token);
                 const bool first_follows = first != npos && !tokens_[first].mutable_.wrap.must_break_before &&
+                                           !tokens_[first - 1].lex.is_directive &&
                                            !tokens_[list].mutable_.wrap.must_break_after;
                 return column(list) + token_width(tokens_[list]) + (first_follows ? gap(first) : 0);
             }
             const size_t callee = kind == WrapListKind::FunctionBlock
                 ? callee_chain_start(tokens_, list, [&](size_t i) { return this->line_start(i); })
                 : npos;
-            const int base = callee != npos ? column(callee) : line_indent(this->line_start(list));
-            return line_start == tokens_[list].immutable.syntax.matching_token ? base : base + opts_.indent_size;
+            // Ports indent from the module's line, wherever `#(...)` ended.
+            const size_t module = kind == WrapListKind::InstancePorts ? instance_module_before(tokens_, list) : npos;
+            const bool from_module = module != npos && is_identifier_like(tokens_[module]);
+            const int base = callee != npos ? column(callee)
+                                            : line_indent(this->line_start(from_module ? module : list));
+            const int levels = kind == WrapListKind::InstanceParametersBlock || kind == WrapListKind::InstancePorts
+                ? std::max(0, opts_.instance.port_indent_level) : 1;
+            return line_start == tokens_[list].immutable.syntax.matching_token ? base
+                                                                               : base + levels * opts_.indent_size;
         }
         if (s.mutable_.wrap.must_break_before) {
             const size_t control = prev_code(tokens_, line_start);
@@ -2734,6 +2745,26 @@ inline void mark_instance_chains(TokenStream& tokens) {
                                    ? head_of(i, k, &TopologyFacts::gate_chain_head)
                                    : i;
     }
+}
+
+// Is `open` the `(` of an instance's parameter overrides,
+// `sub #(.W(8)) u (...)`?  `cls #(.T(int)) obj = new();` is a type's.
+inline bool is_instance_parameter_open(const TokenStream& tokens, size_t open) {
+    if (!tokens[open].immutable.topology.starts_parameter_list)
+        return false;
+    const size_t end = tokens.size();
+    const size_t close = tokens[open].immutable.syntax.matching_token;
+    size_t name = close == npos ? npos : next_code(tokens, close + 1, end);
+    while (name != npos && tokens[name].lex.in_attribute_instance)
+        name = next_code(tokens, name + 1, end);
+    if (name == npos || !kind_is(tokens[name], TK::Identifier))
+        return false;
+    size_t ports = next_code(tokens, name + 1, end);
+    if (ports != npos && kind_is(tokens[ports], TK::OpenBracket)) {
+        const size_t dim = tokens[ports].immutable.syntax.matching_token;
+        ports = dim == npos ? npos : next_code(tokens, dim + 1, end);
+    }
+    return ports != npos && kind_is(tokens[ports], TK::OpenParenthesis) && is_instance_port_open(tokens, ports);
 }
 
 // Sets TopologyFacts::named_item_list.
@@ -4257,8 +4288,14 @@ public:
                                 tokens[p].immutable.comment.ends_line;
                             if (!(p + 1 < tokens.size() && tokens[p + 1].lex.comment_kind != CommentLexemeKind::None &&
                                   tokens[p + 1].immutable.comment.role == CommentRole::OwnLine) &&
-                                !trails_previous_item)
+                                !trails_previous_item) {
                                 leading_block_comment = p;
+                                // `, /* a */ /* b */ x` -- all of them lead.
+                                if (tokens[p - 1].lex.comment_kind == CommentLexemeKind::Block &&
+                                    tokens[p - 1].immutable.comment.role == CommentRole::Trailing &&
+                                    !tokens[p - 1].immutable.comment.ends_line)
+                                    continue;
+                            }
                             break;
                         }
                         if (is_code_token(tokens[p]) && !kind_is(tokens[p], TK::Comma))
@@ -4592,7 +4629,10 @@ public:
                 const bool comment_after_open =
                     open + 1 < close && tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
                     !is_passthrough(tokens[open + 1]);
-                bool block = opts_.module.parameter_layout != "hanging" || comment_after_open;
+                const bool instance = !declaration && is_instance_parameter_open(tokens, open);
+                const std::string& layout =
+                    instance ? opts_.instance.parameter_layout : opts_.module.parameter_layout;
+                bool block = layout != "hanging" || comment_after_open;
                 const int one_line =
                     geo.one_line_list_width(open, close,
                                         declaration ? opts_.function_declaration.line_length
@@ -4607,10 +4647,21 @@ public:
                     ? block || items.size() > 1 || directive ||
                       one_line > opts_.function_declaration.line_length
                     : breaks_inside || one_line > opts_.function_call.line_length;
+                // Named overrides of an aligned instance take a line each, as
+                // its ports do; a single one has nothing to align with.
+                if (instance && opts_.instance.align) {
+                    int named = 0;
+                    for (size_t k = open + 1; k < close; ++k)
+                        named += tokens[k].immutable.topology.named_item_list == open;
+                    expand = expand || named > 1;
+                }
                 if (expand) {
-                    apply_list(open, block ? WrapListKind::ModuleParametersBlock
-                                           : WrapListKind::ModuleParametersHanging,
-                               block, block, block);
+                    const WrapListKind kind =
+                        instance ? (block ? WrapListKind::InstanceParametersBlock
+                                          : WrapListKind::InstanceParametersHanging)
+                                 : (block ? WrapListKind::ModuleParametersBlock
+                                          : WrapListKind::ModuleParametersHanging);
+                    apply_list(open, kind, block, block, block);
                 }
                 return;
             }
@@ -5756,7 +5807,7 @@ public:
             int after_open_col = column_before(open) + token_width(tokens[open]);
             if (const size_t first = next_code(tokens, open + 1, close);
                 first != npos && !tokens[first].mutable_.wrap.must_break_before &&
-                !tokens[open].mutable_.wrap.must_break_after)
+                !tokens[first - 1].lex.is_directive && !tokens[open].mutable_.wrap.must_break_after)
                 after_open_col += tokens[first].mutable_.space.spaces_before;
 
             switch (kind) {
@@ -5781,7 +5832,12 @@ public:
                 item_indent = base + opts_.indent_size;
                 close_indent = base;
                 break;
+            case WrapListKind::InstanceParametersBlock:
+                item_indent = base + std::max(0, opts_.instance.port_indent_level) * opts_.indent_size;
+                close_indent = base;
+                break;
             case WrapListKind::ModuleParametersHanging:
+            case WrapListKind::InstanceParametersHanging:
                 item_indent = after_open_col;
                 close_indent = after_open_col;
                 anchor = open;
@@ -5862,7 +5918,9 @@ public:
                      tokens[k].mutable_.wrap.must_break_before))
                     set_indent(k, item_indent, anchor);
                 if ((kind == WrapListKind::ModuleParametersBlock ||
-                     kind == WrapListKind::ModuleParametersHanging) &&
+                     kind == WrapListKind::ModuleParametersHanging ||
+                     kind == WrapListKind::InstanceParametersBlock ||
+                     kind == WrapListKind::InstanceParametersHanging) &&
                     tokens[k].lex.is_directive &&
                     !is_conditional_preprocessor_directive(tokens[k]) &&
                     tokens[k].mutable_.wrap.must_break_before)
@@ -6950,21 +7008,28 @@ public:
         if (opts_.port_declaration.align)
             align_declaration_items(WrapListKind::ModulePorts);
 
-        // Instance named-port alignment.  WrapPass owns the decision to expand
+        // Instance named-port and parameter alignment.  WrapPass owns the decision to expand
         // the list; AlignPass only assigns target columns for the connection
         // parens and optional inside padding.
         for (size_t open = 0; open < tokens.size(); ++open) {
             if (!opts_.instance.align)
                 break;
-            if (tokens[open].mutable_.wrap.list_kind != WrapListKind::InstancePorts ||
+            const WrapListKind list_kind = tokens[open].mutable_.wrap.list_kind;
+            const bool parameters = list_kind == WrapListKind::InstanceParametersBlock ||
+                                    list_kind == WrapListKind::InstanceParametersHanging;
+            if (!(parameters || list_kind == WrapListKind::InstancePorts) ||
                 tokens[open].mutable_.wrap.list_open != open)
                 continue;
+            const int min_name_width = parameters ? opts_.instance.instance_parameter_name_width
+                                                  : opts_.instance.instance_port_name_width;
+            const int min_paren_width = parameters ? opts_.instance.instance_parameter_between_paren_width
+                                                   : opts_.instance.instance_port_between_paren_width;
             size_t close = tokens[open].immutable.syntax.matching_token;
             if (close == npos) continue;
             auto items = top_level_list_items(tokens, open + 1, close);
             int max_namew = 0;
-            AlignField sig_field(opts_.instance.instance_port_between_paren_width, opts_.instance.align_adaptive);
-            struct Conn { size_t name, op, cl; int namew, sigw; bool multiline; };
+            AlignField sig_field(min_paren_width, opts_.instance.align_adaptive);
+            struct Conn { size_t name, op, cl; int namew, sigw, shift; bool multiline; };
             std::vector<Conn> conns;
             for (const auto& item : items) {
                 size_t dot = item.first;
@@ -6979,10 +7044,30 @@ public:
                 // `, .rst_n(rst_n)` -- a comma that had to stay in front of
                 // its connection (after a `//` comment or a directive) shares
                 // the row, so the name field starts that much later.
+                // `/* c */ .A(1)` -- a comment that leads the row shifts that
+                // row's fields and no other's.
+                auto starts_row = [&](size_t k) {
+                    return tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after;
+                };
+                size_t row = dot;
+                while (row > open + 1 && !starts_row(row) &&
+                       tokens[row - 1].lex.comment_kind != CommentLexemeKind::None)
+                    --row;
                 const size_t lead = prev_code(tokens, dot);
-                if (lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
-                    !tokens[dot].mutable_.wrap.must_break_before)
+                const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
+                                         !starts_row(row);
+                if (after_comma)
                     nw += 2;
+                int shift = 0;
+                for (size_t k = row; k < dot && !after_comma; ++k) {
+                    // Only the last line of a comment is on the row.
+                    const size_t nl = last_newline_offset(tokens[k].lex.text);
+                    shift = nl == std::string_view::npos
+                        ? shift + token_width(tokens[k])
+                        : static_cast<int>(tokens[k].lex.text.size() - nl - 1) -
+                              tokens[dot].mutable_.indent.base_indent;
+                    shift += tokens[k + 1].mutable_.space.spaces_before;
+                }
                 // Measured as it will render, from `(` to `)` less the two
                 // parens: a select or a call inside the connection (`a[n]`,
                 // `f(x, y)`) is narrower than a private spacing estimate
@@ -7002,16 +7087,16 @@ public:
                 max_namew = std::max(max_namew, nw);
                 if (!multiline)
                     sig_field.add(sw);
-                conns.push_back({name, op, cl, nw, sw, multiline});
+                conns.push_back({name, op, cl, nw, sw, shift, multiline});
             }
             for (const auto& c : conns) {
-                int item_indent = tokens[prev_code(tokens, c.name)].mutable_.indent.base_indent;
+                int item_indent = tokens[prev_code(tokens, c.name)].mutable_.indent.base_indent + c.shift;
                 const int sig_width = sig_field.width(c.sigw);
                 tokens[c.op].mutable_.align.enabled = true;
                 // The field runs from `.` to `(`: the dot, the name and at
                 // least one space.  Non-adaptive sizes every row by the
                 // widest name so the `(` share one column.
-                const int configured_port_width = option_width(opts_.instance.instance_port_name_width, opts_);
+                const int configured_port_width = option_width(min_name_width, opts_);
                 const int namew = opts_.instance.align_adaptive ? c.namew : max_namew;
                 tokens[c.op].mutable_.align.target_column =
                     item_indent + option_width(std::max(configured_port_width, namew + 2), opts_);

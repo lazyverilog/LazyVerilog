@@ -190,6 +190,8 @@ static std::vector<std::string> validate_config(const Config& cfg) {
                {"block", "hanging"});
     check_enum(cfg.format.module.parameter_layout, "[format.module].parameter_layout",
                {"block", "hanging"});
+    check_enum(cfg.format.instance.parameter_layout, "[format.instance].parameter_layout",
+               {"block", "hanging"});
     check_enum(cfg.format.spacing.binary_operator_spacing,
                "[format.spacing].binary_operator_spacing", {"none", "before", "after", "both"});
     check_enum(cfg.format.spacing.dimension_binary_operator_spacing,
@@ -499,6 +501,14 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                           cfg.format.instance.align_adaptive, value_errors);
                 read_bool(inst, "space_inside_paren", "[format.instance].space_inside_paren",
                           cfg.format.instance.space_inside_paren, value_errors);
+                read_string(inst, "parameter_layout", "[format.instance].parameter_layout",
+                            cfg.format.instance.parameter_layout, value_errors);
+                read_int(inst, "instance_parameter_name_width",
+                         "[format.instance].instance_parameter_name_width", 0, 10000,
+                         cfg.format.instance.instance_parameter_name_width, value_errors);
+                read_int(inst, "instance_parameter_between_paren_width",
+                         "[format.instance].instance_parameter_between_paren_width", 0, 10000,
+                         cfg.format.instance.instance_parameter_between_paren_width, value_errors);
             }
             if (auto fn = (*f)["function_call"].as_table()) {
                 read_string(fn, "break_policy", "[format.function_call].break_policy",

@@ -163,6 +163,9 @@ instance_port_name_width = 20           # total field width from '.' to '(' (por
 instance_port_between_paren_width = 30  # total field width from '(' to ')' (signal + trailing gap)
 align_adaptive = true                  # if true, per-line gap; if false, all ports in instance align to common column
 space_inside_paren = false             # `.clk( clk )`, `#(.WIDTH( 8 ))`
+parameter_layout = "block"             # "block" | "hanging": lines of an aligned or too long `#(...)`
+instance_parameter_name_width = 20     # as instance_port_name_width, for `#(...)`
+instance_parameter_between_paren_width = 30
 
 
 [inlay_hint]
