@@ -497,6 +497,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                          cfg.format.instance.instance_port_between_paren_width, value_errors);
                 read_bool(inst, "align_adaptive", "[format.instance].align_adaptive",
                           cfg.format.instance.align_adaptive, value_errors);
+                read_bool(inst, "space_inside_paren", "[format.instance].space_inside_paren",
+                          cfg.format.instance.space_inside_paren, value_errors);
             }
             if (auto fn = (*f)["function_call"].as_table()) {
                 read_string(fn, "break_policy", "[format.function_call].break_policy",

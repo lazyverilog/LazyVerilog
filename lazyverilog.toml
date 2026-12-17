@@ -162,6 +162,7 @@ port_indent_level = 1                   # indent levels for port lines relative 
 instance_port_name_width = 20           # total field width from '.' to '(' (port name + gap)
 instance_port_between_paren_width = 30  # total field width from '(' to ')' (signal + trailing gap)
 align_adaptive = true                  # if true, per-line gap; if false, all ports in instance align to common column
+space_inside_paren = false             # `.clk( clk )`, `#(.WIDTH( 8 ))`
 
 
 [inlay_hint]
