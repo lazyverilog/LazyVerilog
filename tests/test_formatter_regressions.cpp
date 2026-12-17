@@ -7185,6 +7185,17 @@ TEST_CASE("formatter regression: a declaration whose type breaks leaves its grou
                         "uvm_tlm_analysis_fifo #(my_item_t) fifo = new();\nendclass\n",
                         o)
               .find("  int cnt = f(aaaaaaaaaaaa, bbbbbbbbb);\n") != std::string::npos);
+    // A list in the name's dimension breaks the header too.
+    CHECK(format_stable("class c;\n"
+                        "my_t a [c #(T)::N] = xxxxxxxxxx + yyyyyyyyyyyyyyyyy + zzzzzzzz;\n"
+                        "int cnt = f(aaaaaaa, bbbbbbb);\nendclass\n",
+                        o)
+              .find("  int cnt = f(aaaaaaa, bbbbbbb);\n") != std::string::npos);
+    // So does an enum's body, which always breaks.
+    FormatOptions d;
+    d.var_declaration.align = true;
+    CHECK(format_stable("class c;\nrand enum {IDLE, BUSY} st;\nint cnt = f(aaaaaaa, bbbbbbb);\nendclass\n", d)
+              .find("= f(aaaaaaa, bbbbbbb);\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: the blanks before an aligned `;` break no call", "[formatter][regression]") {
