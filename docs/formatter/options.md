@@ -715,8 +715,8 @@ is as wide as its widest text in the group of consecutive declarations, or its m
 The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
 dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
 them, with no extra space. In a group with initializers, the `=` column leaves one space after the widest
-names, even when those names have no initializer, and the `;` lines up after the widest initializer. A call
-in an initializer breaks when its line, with that `;`, is longer than `function_call.line_length`.
+names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
+blanks before that `;` do not count toward `function_call.line_length`.
 
 ```systemverilog
 // align = true, section1..4_min_width = 0

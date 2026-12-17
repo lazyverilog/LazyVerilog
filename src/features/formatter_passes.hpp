@@ -1074,6 +1074,14 @@ inline bool ends_verbatim_line(const Tok& t) {
 
 inline bool is_expression_operator(TK k);
 
+// The blank a delimiter at `delim` cannot do without: 1 after an escaped
+// identifier, which only whitespace ends (`\bus+1 ;`).  A delimiter column
+// counts it as part of the field before it.
+inline int escaped_name_gap(const TokenStream& tokens, size_t delim) {
+    const size_t before = delim == npos || delim == 0 ? npos : prev_code(tokens, delim);
+    return before != npos && tokens[before].lex.is_escaped_identifier ? 1 : 0;
+}
+
 // A line `var_declaration.align` takes.  AlignPass reads it from the lines
 // it renders; WrapPass reads the same statement before breaking it, to know
 // where AlignPass will put its `=` (predict_var_decl_padding()).
@@ -1357,6 +1365,8 @@ struct VarDeclGroup {
     // room for it, the ones a `;` follows too: `mem [D]` could take an
     // initializer, and its `=` would stand in this column.
     int eq_gap{0};
+    // The widest name field a `;` follows, with the blank an escaped name needs.
+    int name_before_semi{0};
 };
 
 template <class Width, class Gap>
@@ -1369,9 +1379,12 @@ inline void add_var_decl_to_group(const TokenStream& tokens, const VarDeclLine& 
         if (close != npos && close < vl.first_name)
             g.packed = std::max(g.packed, width(vl.packed_dim, vl.first_name));
     }
-    g.name = std::max(g.name, width(vl.first_name, vl.field_end + 1));
+    const int field = width(vl.first_name, vl.field_end + 1);
+    g.name = std::max(g.name, field);
     if (vl.eq != npos)
         g.eq_gap = std::max(g.eq_gap, gap(vl.eq));
+    else
+        g.name_before_semi = std::max(g.name_before_semi, field + escaped_name_gap(tokens, vl.semi));
 }
 
 // The widths of sections 1 to 3 (type, packed dimension, name field) for
@@ -1390,7 +1403,7 @@ inline VarDeclSections var_decl_sections(const VarDeclGroup& g, const FormatOpti
                 option_width(vd.section3_min_width, opts)};
     return {option_width(std::max(vd.section1_min_width, empty_or_gap(g.type)), opts),
             option_width(std::max(vd.section2_min_width, empty_or_gap(g.packed)), opts),
-            option_width(std::max(vd.section3_min_width, g.name + g.eq_gap), opts)};
+            option_width(std::max({vd.section3_min_width, g.name + g.eq_gap, g.name_before_semi}), opts)};
 }
 
 // The width of section 4, the initializer, when the widest one of the group's
@@ -1549,18 +1562,19 @@ inline void scan_statement_align(const TokenStream& tokens, size_t line_start, s
         }
         if (is_assignment_op(t.lex.kind)) {
             s.decided = k;
-            // `logic v = x` / `my_t v = x` is a declaration; statement
-            // alignment skips it.
-            if (decl_lead || (s.names >= 2 && depth.paren_depth == 0)) {
-                if (!kind_is(t, TK::Equals) || !opts.var_declaration.align)
-                    break;
-                // WrapPass worked out where AlignPass puts this `=` from
-                // its declaration group (predict_var_decl_padding()); a
-                // line AlignPass does not take as a declaration keeps none.
-                s.pad = std::max(0, t.mutable_.wrap.var_decl_padding);
+            // WrapPass worked out where AlignPass puts a declaration's `=` from
+            // its group (predict_var_decl_padding()).
+            if (t.mutable_.wrap.var_decl_padding >= 0) {
+                s.pad = t.mutable_.wrap.var_decl_padding;
                 break;
             }
-            if (s.names < 2 && opts.statement.align && opts.statement.lhs_min_width > 0)
+            // `logic v = x` / `my_t v = x` is a declaration; statement
+            // alignment skips it.  `localparam my_t B = x` holds two names as
+            // well, but it is aligned as a statement.
+            const bool parameter = lead == TK::ParameterKeyword || lead == TK::LocalParamKeyword;
+            if (decl_lead || (s.names >= 2 && depth.paren_depth == 0 && !parameter))
+                break;
+            if ((s.names < 2 || parameter) && opts.statement.align && opts.statement.lhs_min_width > 0)
                 s.pad = std::max(0, opts.statement.lhs_min_width - width(k));
             break;
         }
@@ -1696,6 +1710,16 @@ public:
         return s.decided < i ? s.pad : 0;
     }
 
+    // The part of align_padding() that goes when a list on the line breaks.  A
+    // broken declaration keeps its header aligned, and so its padding.
+    int padding_lost_by_break(size_t line_start, size_t i) {
+        const int pad = align_padding(line_start, i);
+        const auto scan = align_.find(line_start);
+        const bool declaration = scan != align_.end() && scan->second.decided < i &&
+                                 tokens_[scan->second.decided].mutable_.wrap.var_decl_padding >= 0;
+        return declaration ? 0 : pad;
+    }
+
     // The indent of the line starting at `line_start`: the scope depth
     // SyntaxPass recorded, unless the line is an item or the `)` of a list
     // WrapPass broke (after the `(` when hanging; else a level in from the
@@ -1734,9 +1758,9 @@ public:
     // break point.  Nor are operators, `?:`, `@(...)` or `iff (...)`:
     // `fn(a) ? x : y;` keeps its `? x : y;` on the call's line.  It stops
     // once past `limit`, beyond which more width changes no decision.
-    // `aligned` counts the padding AlignPass would put before a declaration's
-    // `;`, which a call that breaks leaves behind.
-    int tail_width(size_t close, int limit, bool aligned = false) {
+    // The blanks AlignPass puts before a declaration's `;` to line it up are
+    // not counted: they must not break a call whose text fits.
+    int tail_width(size_t close, int limit) {
         int w = 0;
         for (size_t k = close + 1; k < tokens_.size() && w <= limit; ++k) {
             const Tok& t = tokens_[k];
@@ -1746,8 +1770,6 @@ public:
             if (!prints_inline(t) || starts_line(k) || tokens_[k - 1].mutable_.macro.ends_statement)
                 break;
             w += gap(k) + token_width(t);
-            if (aligned)
-                w += t.mutable_.wrap.var_decl_semi_padding;
             if (tk == TK::Semicolon || tk == TK::OpenBrace || tk == TK::ApostropheOpenBrace ||
                 (tk == TK::OpenParenthesis &&
                  (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list ||
@@ -1760,7 +1782,7 @@ public:
     // The width of the line through list `open`...`close` and what follows
     // it, were the list kept on one line.
     int one_line_list_width(size_t open, size_t close, int limit) {
-        return column(open) + width(open, close + 1) + tail_width(close, limit, true);
+        return column(open) + width(open, close + 1) + tail_width(close, limit);
     }
 
     // WrapPass has decided the list `open`...`close`.  Defensive: nothing
@@ -3845,69 +3867,6 @@ public:
         }
     }
 
-    // A group's `;`s stand past its widest unbroken initializer, so a call
-    // that fits by itself can have its `;` pushed past the limit.  Break
-    // calls until the column fits: the widest initializers first, as each one
-    // broken moves the column left.  An initializer with no call to break
-    // holds the column where it is, and then every call it pushes breaks.
-    // `breakable` holds, in source order, the calls WrapPass kept whole that
-    // a break would shorten; `break_call(open)` breaks one.
-    template <class BreakCall>
-    void break_calls_for_semicolon_column(TokenStream& tokens, const std::vector<size_t>& breakable,
-                                          LineGeometry& geo, BreakCall break_call) {
-        if (!opts_.var_declaration.align || breakable.empty())
-            return;
-        const int limit = opts_.function_call.line_length;
-        const std::vector<VarDeclItem> items = var_decl_items(tokens);
-        auto width = [&](size_t a, size_t b) { return compact_width(tokens, a, b, opts_); };
-        auto gap = [&](size_t k) { return spacing_gap(tokens, k, opts_); };
-        struct Initializer {
-            size_t semi;
-            size_t call;     // the last call a break would shorten, or npos
-            int width;
-            int section;     // the column section 4 starts at
-            int natural;     // the `;` column the line's own text needs
-        };
-        std::vector<std::pair<size_t, int>> to_break;  // call, padding before its `;`
-        for_each_var_decl_group(tokens, items, [&](size_t i, size_t j, const VarDeclSections& sec) {
-            std::vector<Initializer> inits;
-            for (size_t li = i; li < j; ++li) {
-                const VarDeclLine& vl = items[li].vl;
-                if (!items[li].decl || vl.continued || vl.eq == npos)
-                    continue;
-                const int start = width(items[li].start, vl.first + 1) - token_width(tokens[vl.first]);
-                const int eq = var_decl_columns(tokens, vl, sec, start, opts_, width, gap).eq;
-                const int indent = geo.line_indent(items[li].start);
-                const int init = width(vl.eq, vl.semi);
-                const auto after = std::lower_bound(breakable.begin(), breakable.end(), vl.semi);
-                const size_t call = after != breakable.begin() && *(after - 1) > vl.eq ? *(after - 1) : npos;
-                inits.push_back({vl.semi, call, init, indent + sec.type + sec.packed + sec.name,
-                                 indent + eq + init + gap(vl.semi)});
-            }
-            std::stable_sort(inits.begin(), inits.end(),
-                             [](const Initializer& a, const Initializer& b) { return a.width > b.width; });
-            size_t widest = 0;
-            for (size_t k = 0; k < inits.size(); ++k) {
-                const Initializer& in = inits[k];
-                const int column = std::max(
-                    in.natural, in.section + var_decl_initializer_width(inits[widest].width, opts_));
-                if (column + token_width(tokens[in.semi]) > limit && in.call != npos) {
-                    to_break.push_back({in.call, column - in.natural});
-                    if (widest == k)
-                        ++widest;
-                }
-            }
-        });
-        std::sort(to_break.begin(), to_break.end());
-        for (const auto& [call, padding] : to_break) {
-            size_t semi = tokens[call].immutable.syntax.matching_token;
-            while (!kind_is(tokens[semi], TK::Semicolon))
-                ++semi;
-            tokens[semi].mutable_.wrap.var_decl_semi_padding = padding;
-            break_call(call);
-        }
-    }
-
     void run(TokenStream& tokens) {
         // A macro invocation that already carries its own trailing `;` in
         // source is an ordinary statement-terminated call, not the
@@ -4496,19 +4455,6 @@ public:
             }
         }
 
-        auto break_call = [&](size_t open) {
-            // `foo( // why` -- nothing to hang from: see the parameter list
-            // below.
-            const size_t close = tokens[open].immutable.syntax.matching_token;
-            const bool comment_after_open = open + 1 < close &&
-                                            tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
-                                            !is_passthrough(tokens[open + 1]);
-            const bool hanging = opts_.function_call.layout == "hanging" && !comment_after_open;
-            apply_list(open, hanging ? WrapListKind::FunctionHanging : WrapListKind::FunctionBlock, !hanging,
-                       !hanging, !hanging);
-        };
-        std::vector<size_t> breakable_calls;  // see break_calls_for_semicolon_column()
-
         predict_var_decl_padding(tokens);
         LineGeometry geo(tokens, opts_, true);
         size_t decided_open = npos, decided_close = npos;
@@ -4727,7 +4673,6 @@ public:
                 if (items.empty())
                     continue;
                 bool do_break = false;
-                bool breakable = false;
                 if (opts_.function_call.break_policy == "always")
                     do_break = items.size() > 1;
                 else if (opts_.function_call.break_policy == "auto") {
@@ -4748,9 +4693,10 @@ public:
                     const bool hanging = opts_.function_call.layout == "hanging";
                     const bool from_open = hanging || callee == npos;
                     // A statement broken over lines is not aligned, so the
-                    // padding before its `=` goes with the break.
+                    // padding before its `=` goes with the break; a
+                    // declaration's stays.
                     const size_t at = from_open ? open : callee;
-                    const int unpad = geo.align_padding(geo.line_start(at), at);
+                    const int unpad = geo.padding_lost_by_break(geo.line_start(at), at);
                     const int args_col =
                         (from_open ? open_end : geo.column(callee) + opts_.indent_size) - unpad;
                     // The line the `)` ends: after the last argument when
@@ -4766,8 +4712,6 @@ public:
                     const bool helps = args_col <= limit && (close_line <= limit || call_end > limit);
                     if (approx > limit && helps)
                         do_break = true;
-                    // A hanging call keeps its one argument on the line.
-                    breakable = helps && (!hanging || items.size() > 1);
                 }
                 // `foo(a, // first` / `b, c);` -- a comment that ends a line
                 // between the arguments breaks the list whatever its length,
@@ -4788,15 +4732,19 @@ public:
                                    c.lex.comment_kind == CommentLexemeKind::Line;
                     }
                 }
-                if (do_break && opts_.function_call.break_policy != "never")
-                    break_call(open);
-                else if (breakable)
-                    breakable_calls.push_back(open);
+                if (do_break && opts_.function_call.break_policy != "never") {
+                    // `foo( // why` -- nothing to hang from: see the parameter
+                    // list above.
+                    const bool comment_after_open =
+                        open + 1 < close && tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
+                        !is_passthrough(tokens[open + 1]);
+                    bool hanging = opts_.function_call.layout == "hanging" && !comment_after_open;
+                    apply_list(open, hanging ? WrapListKind::FunctionHanging
+                                             : WrapListKind::FunctionBlock,
+                               !hanging, !hanging, !hanging);
+                }
             }
         }
-        if (decided_open != npos)
-            geo.invalidate(decided_open, decided_close);
-        break_calls_for_semicolon_column(tokens, breakable_calls, geo, break_call);
 
         // Last, so no list packing above can break inside these.
         freeze_attribute_instances(tokens);
@@ -6403,7 +6351,9 @@ public:
                     group_direction_width = std::max(group_direction_width, pl.direction_width);
                     group_type_width = std::max(group_type_width, pl.type_width);
                     group_packed_width = std::max(group_packed_width, pl.packed_width);
-                    group_name_width = std::max(group_name_width, pl.name_width);
+                    group_name_width = std::max(
+                        group_name_width,
+                        pl.name_width + (pl.unpacked_dim == npos ? escaped_name_gap(tokens, pl.first_delim) : 0));
                     ++j;
                 }
 
@@ -6766,7 +6716,8 @@ public:
                 int group_name_gap_width = 0;   // a name an unpacked dimension follows, and its blank
                 int group_undirected_width = 0; // `intf.mp` spans sections 1-3
                 for (const auto& d : decls) {
-                    group_name_width = std::max(group_name_width, d.namew);
+                    group_name_width = std::max(
+                        group_name_width, d.namew + (d.unpacked_dim == npos ? escaped_name_gap(tokens, d.comma) : 0));
                     if (d.unpacked_dim != npos)
                         group_name_gap_width = std::max(group_name_gap_width, d.namew + 1);
                     if (!d.directed) {
@@ -7025,6 +6976,10 @@ public:
                 const bool adaptive = opts_.enum_declaration.align_adaptive;
                 AlignField namew(option_width(opts_.enum_declaration.enum_name_min_width, opts_), adaptive);
                 AlignField valw(option_width(opts_.enum_declaration.enum_value_min_width, opts_), adaptive);
+                const bool has_values = std::any_of(items.begin(), items.end(), [&](const ListItem& item) {
+                    return std::any_of(tokens.begin() + item.first, tokens.begin() + item.last + 1,
+                                       [](const Tok& t) { return kind_is(t, TK::Equals); });
+                });
                 for (const auto& item : items) {
                     size_t eq = npos;
                     for (size_t k = item.first; k <= item.last; ++k)
@@ -7032,6 +6987,8 @@ public:
                     int nw = eq == npos ? rendered_width(tokens, item.first, item.last + 1)
                                          : rendered_width(tokens, item.first, eq);
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
+                    if (!has_values)
+                        nw += escaped_name_gap(tokens, item.comma);
                     namew.add(nw);
                     valw.add(vw);
                     es.push_back({item.first, item.last, eq, item.comma, nw, vw});

@@ -312,9 +312,6 @@ struct WrapMetadata {
     // On a declaration's initializer `=`: the padding AlignPass will put
     // before it past the compact line, -1 when it aligns none.
     int var_decl_padding{-1};
-    // On a declaration's `;`, when that alone broke its call: the padding
-    // AlignPass would have put before it to line it up with its group's.
-    int var_decl_semi_padding{0};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).
