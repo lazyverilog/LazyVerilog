@@ -7120,12 +7120,128 @@ TEST_CASE("formatter regression: a declaration's call breaks where its aligned l
     check_boundary("module m;\nfunction void g();\nlogic [31:0] a_very_long_signal_name_over_30_chars_x;\n"
                    "string s = n.substr(p.len(), n.len() - 1);\nendfunction\nendmodule\n",
                    o, "= n.substr(p.len(), n.len() - 1);");
+    // A leading attribute does not hide the declaration's padding.
+    check_boundary("module m;\nfunction void g();\n(* keep *) logic b = f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);\n"
+                   "endfunction\nendmodule\n",
+                   o, "= f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);");
     // The widest type of the group sets the name column.
     o.var_declaration.section2_min_width = 0;
     o.var_declaration.section3_min_width = 0;
     check_boundary("module m;\nfunction void g();\nint unsigned [WIDTH-1:0] counter_value;\n"
                    "logic a, b = f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);\nendfunction\nendmodule\n",
                    o, "= f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);");
+}
+
+TEST_CASE("formatter regression: a declaration group WrapPass measures is the one AlignPass aligns",
+          "[formatter][regression]") {
+    FormatOptions o;
+    o.var_declaration.align = true;
+    o.var_declaration.section1_min_width = 1;
+    o.var_declaration.section2_min_width = 1;
+    o.var_declaration.section3_min_width = 1;
+    o.var_declaration.section4_min_width = 1;
+    o.function_call.line_length = 40;
+    // A directive ends the group: the long name above it does not push this
+    // `=`, so the call fits.
+    for (const char* directive : {"`ifdef X\n", "`define W 4\n"}) {
+        CAPTURE(directive);
+        const std::string endif = directive[1] == 'i' ? "`endif\n" : "";
+        const std::string out = format_stable("module m;\n  logic [31:0] long_name_long_name_long;\n" +
+                                                  std::string(directive) +
+                                                  "  logic b = f(xxxxxxxxxx, yyyyyy);\n" + endif + "endmodule\n",
+                                              o);
+        CAPTURE(out);
+        CHECK(out.find("  logic  b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
+    }
+    // An initializer a comment breaks stays in its group, whose widest name
+    // still pushes the `=` of the call after it past the limit.
+    const std::string out = format_stable("module m;\n"
+                                          "  logic long_name_long_name_long = g(a, // why\n"
+                                          "    b);\n"
+                                          "  logic b = f(xxxxxxxxxx, yyyyyy);\n"
+                                          "endmodule\n",
+                                          o);
+    CAPTURE(out);
+    CHECK(out.find("f(xxxxxxxxxx, yyyyyy)") == std::string::npos);
+}
+
+TEST_CASE("formatter regression: a call breaks when its declaration's aligned `;` is past the limit",
+          "[formatter][regression]") {
+    FormatOptions o;
+    o.var_declaration.align = true;
+    o.var_declaration.section2_min_width = 0;
+    o.var_declaration.section3_min_width = 0;
+    // The concatenation cannot break, and its `;` column is every line's.
+    o.function_call.line_length = 40;
+    CHECK(format_stable("module m;\n"
+                        "  logic a = f(xxxxxx, yyyyyy);\n"
+                        "  logic b = {aaaaaaaaaaaa, bbbbbbbbbbbb};\n"
+                        "endmodule\n",
+                        o) == "module m;\n"
+                              "  logic a = f(\n"
+                              "              xxxxxx,\n"
+                              "              yyyyyy\n"
+                              "            );\n"
+                              "  logic b = {aaaaaaaaaaaa, bbbbbbbbbbbb};\n"
+                              "endmodule\n");
+    // One column more and the `;` column fits.
+    o.function_call.line_length = 41;
+    CHECK(format_stable("module m;\n"
+                        "  logic a = f(xxxxxx, yyyyyy);\n"
+                        "  logic b = {aaaaaaaaaaaa, bbbbbbbbbbbb};\n"
+                        "endmodule\n",
+                        o) == "module m;\n"
+                              "  logic a = f(xxxxxx, yyyyyy)           ;\n"
+                              "  logic b = {aaaaaaaaaaaa, bbbbbbbbbbbb};\n"
+                              "endmodule\n");
+    // A call too long by itself breaks and leaves the `;` column, so the
+    // shorter call stays whole.
+    o.function_call.line_length = 40;
+    CHECK(format_stable("module m;\n"
+                        "  logic a = f(xxxxxx, yyyyyy);\n"
+                        "  logic b = g(aaaaaaaaaaaaaaa, bbbbbbbbbbbbbbb);\n"
+                        "endmodule\n",
+                        o) == "module m;\n"
+                              "  logic a = f(xxxxxx, yyyyyy);\n"
+                              "  logic b = g(\n"
+                              "              aaaaaaaaaaaaaaa,\n"
+                              "              bbbbbbbbbbbbbbb\n"
+                              "            );\n"
+                              "endmodule\n");
+    // section4_min_width alone can put the `;` past the limit.
+    o.var_declaration.section4_min_width = 40;
+    const std::string min4 = format_stable("module m;\n  logic a = f(xxxxxx, yyyyyy);\nendmodule\n", o);
+    CAPTURE(min4);
+    CHECK(min4.find("f(\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: a declaration's `=` column clears a wider name that has no `=`",
+          "[formatter][regression]") {
+    FormatOptions o;
+    o.var_declaration.align = true;
+    o.var_declaration.section1_min_width = 1;
+    o.var_declaration.section2_min_width = 1;
+    o.var_declaration.section3_min_width = 1;
+    o.var_declaration.section4_min_width = 1;
+    // `mem2 [D][2]` could take an initializer too: the column leaves it the
+    // blank before a `=`.
+    CHECK(format_stable("module m;\n"
+                        "logic [W-1:0] mem2 [D][2];\n"
+                        "logic [1:0] x = 2'b01, y = 2'b10;\n"
+                        "int unsigned cnt = 0;\n"
+                        "endmodule\n",
+                        o) == "module m;\n"
+                              "  logic        [W-1:0] mem2 [D][2]                   ;\n"
+                              "  logic        [1:0]   x           = 2'b01, y = 2'b10;\n"
+                              "  int unsigned         cnt         = 0               ;\n"
+                              "endmodule\n");
+    // Without an initializer in the group the `;` keeps no blank before it.
+    o.var_declaration.section4_min_width = 0;
+    CHECK(format_stable("module m;\nlogic [W-1:0] mem2 [D][2];\nlogic x;\nendmodule\n", o) ==
+          "module m;\n"
+          "  logic [W-1:0] mem2 [D][2];\n"
+          "  logic         x          ;\n"
+          "endmodule\n");
 }
 
 TEST_CASE("formatter regression: a call breaks only where its lines then fit", "[formatter][regression]") {
