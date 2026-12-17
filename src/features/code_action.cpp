@@ -34,20 +34,6 @@ static lsWorkspaceEdit make_range_edit(const std::string& uri, int start_line, i
     return we;
 }
 
-static size_t lsp_offset(const std::string& text, int line, int col) {
-    int cur = 0;
-    size_t pos = 0;
-    while (pos < text.size() && cur < line) {
-        if (text[pos] == '\n')
-            ++cur;
-        ++pos;
-    }
-    size_t line_start = pos;
-    while (pos < text.size() && text[pos] != '\n' && (int)(pos - line_start) < col)
-        ++pos;
-    return pos;
-}
-
 static std::string format_replacement_at_column(
     const std::string& text,
     int column,
@@ -188,8 +174,10 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
         if (state->tree) {
             auto result = autoarg_impl(*state, line);
             if (result) {
-                size_t line_start = lsp_offset(state->text, result->open_line, 0);
-                size_t open = lsp_offset(state->text, result->open_line, result->open_col);
+                // AutoArg columns are LSP columns (UTF-16 by default), not bytes.
+                size_t line_start = lsp_position_to_byte_offset(state->text, result->open_line, 0);
+                size_t open =
+                    lsp_position_to_byte_offset(state->text, result->open_line, result->open_col);
                 std::string line_prefix = state->text.substr(line_start, open - line_start);
                 // AutoArg's generator knows which ports belong in the non-ANSI module header,
                 // but the project formatter owns final whitespace/layout decisions.  Format the
