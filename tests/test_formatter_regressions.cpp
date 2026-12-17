@@ -6886,6 +6886,43 @@ TEST_CASE("formatter regression: parameter overrides align around comments, dire
           "endmodule\n");
 }
 
+TEST_CASE("formatter regression: comments and macros between aligned parameter overrides", "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    auto params = [&](const std::string& list) {
+        const std::string out = format_stable("module m;\nsub #(" + list + ") u (.q(q));\nendmodule\n", o);
+        return out.substr(out.find('\n') + 1, out.find(") u (") - out.find('\n') - 1);
+    };
+    // A comment on a line of its own shares no row.
+    const std::string own = "  sub #(\n    /* size */\n    .WIDTH (8 ),\n    /* depth */\n    .DEPTH (16)\n  ";
+    CHECK(params("\n/* size */\n.WIDTH(8),\n/* depth */\n.DEPTH(16)\n") == own);
+    CHECK(params(".A(1), /* a */ /* b */ .CC(3)") == "  sub #(\n    .A  (1),\n    /* a */ /* b */ .CC (3)\n  ");
+    CHECK(params(".WIDTH(8),\n/* this is a\nlong comment */ .DEPTH(16)").find("long comment */ .DEPTH (16)\n") !=
+          std::string::npos);
+    // Two named ones, wherever a macro stands.
+    CHECK(params("`PARAMS, .WIDTH(8), .D(4)") ==
+          "  sub #(\n    `PARAMS,\n    .WIDTH (8),\n    .D     (4)\n  ");
+    CHECK(params(".WIDTH(8), `PARAMS, .D(4)") ==
+          "  sub #(\n    .WIDTH (8),\n    `PARAMS,\n    .D     (4)\n  ");
+    CHECK(params("`PARAMS, .WIDTH(8)") == "  sub #(`PARAMS, .WIDTH(8)");
+    // A port row led by `, /* c */` keeps the shared column.
+    CHECK(format_stable("module m;\nsub u (\n.data_in_long(d)\n`ifdef SCAN\n, /* scan */ .se(se)\n`endif\n);\nendmodule\n", o)
+              .find("    , /* scan */ .se(se)\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: lists below a hanging parameter list", "[formatter][regression]") {
+    FormatOptions o;
+    o.instance.align = true;
+    o.instance.parameter_layout = "hanging";
+    // Nothing follows the `(` on its line: no blank to count.
+    CHECK(format_stable("module m;\nsub #(\n`ifdef X\n.A(1),\n`endif\n.BBB(2)) u (.q(q));\nendmodule\n", o)
+              .find("\n        .BBB (2)) u (\n") != std::string::npos);
+    // Ports are measured from the module's line, where they are put.
+    const std::string call = "    .data (f(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbb))\n";
+    CHECK(format_stable("module m;\na_rather_long_module_name_here #(.W(1), .D(2)) u[2] (\n" + call + ");\nendmodule\n", o)
+              .find(call) != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a comment after a delay hash keeps its space", "[formatter][regression]") {
     CHECK(format_stable("module m;\n  initial # /* d */ 5 q = 1;\n  sub # /* p */ (1) u ();\nendmodule\n") ==
           "module m;\n  initial # /* d */ 5\n    q = 1;\n  sub # /* p */ (1) u();\nendmodule\n");

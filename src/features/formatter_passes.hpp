@@ -1639,6 +1639,8 @@ inline size_t callee_chain_start(const TokenStream& tokens, size_t open, LineOf 
     return name;
 }
 
+inline size_t instance_module_before(const TokenStream& tokens, size_t open);
+
 // Where the breaks WrapPass has decided so far put each token: the line it
 // is on, that line's indent as IndentPass will set it, and its column.
 // WrapPass runs before IndentPass, SpacingPass and AlignPass, so it measures
@@ -1848,14 +1850,19 @@ private:
                 // there.
                 const size_t first = next_code(tokens_, list + 1, tokens_[list].immutable.syntax.matching_token);
                 const bool first_follows = first != npos && !tokens_[first].mutable_.wrap.must_break_before &&
+                                           !tokens_[first - 1].lex.is_directive &&
                                            !tokens_[list].mutable_.wrap.must_break_after;
                 return column(list) + token_width(tokens_[list]) + (first_follows ? gap(first) : 0);
             }
             const size_t callee = kind == WrapListKind::FunctionBlock
                 ? callee_chain_start(tokens_, list, [&](size_t i) { return this->line_start(i); })
                 : npos;
-            const int base = callee != npos ? column(callee) : line_indent(this->line_start(list));
-            const int levels = kind == WrapListKind::InstanceParametersBlock
+            // Ports indent from the module's line, wherever `#(...)` ended.
+            const size_t module = kind == WrapListKind::InstancePorts ? instance_module_before(tokens_, list) : npos;
+            const bool from_module = module != npos && is_identifier_like(tokens_[module]);
+            const int base = callee != npos ? column(callee)
+                                            : line_indent(this->line_start(from_module ? module : list));
+            const int levels = kind == WrapListKind::InstanceParametersBlock || kind == WrapListKind::InstancePorts
                 ? std::max(0, opts_.instance.port_indent_level) : 1;
             return line_start == tokens_[list].immutable.syntax.matching_token ? base
                                                                                : base + levels * opts_.indent_size;
@@ -4281,8 +4288,14 @@ public:
                                 tokens[p].immutable.comment.ends_line;
                             if (!(p + 1 < tokens.size() && tokens[p + 1].lex.comment_kind != CommentLexemeKind::None &&
                                   tokens[p + 1].immutable.comment.role == CommentRole::OwnLine) &&
-                                !trails_previous_item)
+                                !trails_previous_item) {
                                 leading_block_comment = p;
+                                // `, /* a */ /* b */ x` -- all of them lead.
+                                if (tokens[p - 1].lex.comment_kind == CommentLexemeKind::Block &&
+                                    tokens[p - 1].immutable.comment.role == CommentRole::Trailing &&
+                                    !tokens[p - 1].immutable.comment.ends_line)
+                                    continue;
+                            }
                             break;
                         }
                         if (is_code_token(tokens[p]) && !kind_is(tokens[p], TK::Comma))
@@ -4636,9 +4649,12 @@ public:
                     : breaks_inside || one_line > opts_.function_call.line_length;
                 // Named overrides of an aligned instance take a line each, as
                 // its ports do; a single one has nothing to align with.
-                if (instance && opts_.instance.align && items.size() > 1 &&
-                    kind_is(tokens[items.front().first], TK::Dot))
-                    expand = true;
+                if (instance && opts_.instance.align) {
+                    int named = 0;
+                    for (size_t k = open + 1; k < close; ++k)
+                        named += tokens[k].immutable.topology.named_item_list == open;
+                    expand = expand || named > 1;
+                }
                 if (expand) {
                     const WrapListKind kind =
                         instance ? (block ? WrapListKind::InstanceParametersBlock
@@ -5791,7 +5807,7 @@ public:
             int after_open_col = column_before(open) + token_width(tokens[open]);
             if (const size_t first = next_code(tokens, open + 1, close);
                 first != npos && !tokens[first].mutable_.wrap.must_break_before &&
-                !tokens[open].mutable_.wrap.must_break_after)
+                !tokens[first - 1].lex.is_directive && !tokens[open].mutable_.wrap.must_break_after)
                 after_open_col += tokens[first].mutable_.space.spaces_before;
 
             switch (kind) {
@@ -7030,18 +7046,28 @@ public:
                 // the row, so the name field starts that much later.
                 // `/* c */ .A(1)` -- a comment that leads the row shifts that
                 // row's fields and no other's.
+                auto starts_row = [&](size_t k) {
+                    return tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after;
+                };
                 size_t row = dot;
-                int shift = 0;
-                while (row > open + 1 && !tokens[row].mutable_.wrap.must_break_before &&
-                       tokens[row - 1].lex.comment_kind != CommentLexemeKind::None &&
-                       !tokens[row - 1].mutable_.wrap.must_break_after) {
-                    shift += tokens[row].mutable_.space.spaces_before;
-                    shift += token_width(tokens[--row]);
-                }
+                while (row > open + 1 && !starts_row(row) &&
+                       tokens[row - 1].lex.comment_kind != CommentLexemeKind::None)
+                    --row;
                 const size_t lead = prev_code(tokens, dot);
-                if (lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
-                    !tokens[row].mutable_.wrap.must_break_before)
+                const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
+                                         !starts_row(row);
+                if (after_comma)
                     nw += 2;
+                int shift = 0;
+                for (size_t k = row; k < dot && !after_comma; ++k) {
+                    // Only the last line of a comment is on the row.
+                    const size_t nl = last_newline_offset(tokens[k].lex.text);
+                    shift = nl == std::string_view::npos
+                        ? shift + token_width(tokens[k])
+                        : static_cast<int>(tokens[k].lex.text.size() - nl - 1) -
+                              tokens[dot].mutable_.indent.base_indent;
+                    shift += tokens[k + 1].mutable_.space.spaces_before;
+                }
                 // Measured as it will render, from `(` to `)` less the two
                 // parens: a select or a call inside the connection (`a[n]`,
                 // `f(x, y)`) is narrower than a private spacing estimate
