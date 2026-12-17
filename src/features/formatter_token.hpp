@@ -309,6 +309,9 @@ struct WrapMetadata {
     // concrete layout for already-classified multiline delimiter groups.
     WrapListKind list_kind{WrapListKind::None};
     size_t list_open{npos};
+    // On a declaration's initializer `=`: the padding AlignPass will put
+    // before it past the compact line, -1 when it aligns none.
+    int var_decl_padding{-1};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).

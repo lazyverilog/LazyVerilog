@@ -679,8 +679,8 @@ Controls alignment of variable/signal declarations (`logic`, `wire`, `reg`, etc.
 Declarations are split into 4 sections:
 1. Type + qualifier (`logic`, `wire signed`, etc.)
 2. Packed dimension (`[7:0]`)
-3. Signal name
-4. Trailing (unpacked dimensions, initializers, etc.)
+3. Signal name, with its unpacked dimensions (`mem [16]`)
+4. Initializer (`= value`)
 
 ### `align`
 
@@ -712,9 +712,9 @@ logic valid;
 Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
 is as wide as its widest text in the group of consecutive declarations, or its minimum if that is wider.
 
-The names of one declaration (`valid, ready`) share the name section. When nothing follows the names, the
-`;` column starts right after the widest of them, with no extra space. In a group with initializers or
-unpacked dimensions, the `;` lines up after that trailing section.
+The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
+dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
+them, with no extra space. In a group with initializers, the `;` lines up after the widest initializer.
 
 ```systemverilog
 // align = true, section1_min_width = 0, section2_min_width = 8, section3_min_width = 8
@@ -726,6 +726,7 @@ packet_t         p                     ;
 // align = true, section1..4_min_width = 0
 logic    [7:0] data        ;
 logic          valid, ready;
+logic    [7:0] mem [16]    ;
 packet_t       p           ;
 ```
 
@@ -734,7 +735,7 @@ packet_t       p           ;
 section1_min_width = 16    # type column
 section2_min_width = 12   # dimension column
 section3_min_width = 20   # signal name column
-section4_min_width = 16    # trailing column (minimum width; 0 = no minimum)
+section4_min_width = 16    # initializer column (minimum width; 0 = no minimum)
 ```
 
 ```systemverilog

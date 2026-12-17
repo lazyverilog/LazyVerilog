@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <regex>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -2702,11 +2703,11 @@ logic valid, ready;
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  int                                        a                                ;
-  logic                                      b                                ;
-  int unsigned                               c                                ;
-  logic        [3:0]                         d                             [N];
-  logic                                      valid, ready                     ;
+  int                                        a                             ;
+  logic                                      b                             ;
+  int unsigned                               c                             ;
+  logic        [3:0]                         d [N]                         ;
+  logic                                      valid, ready                  ;
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == expected);
@@ -2948,8 +2949,8 @@ endclass
     opts.var_declaration.section3_min_width = 6;
     opts.var_declaration.section4_min_width = 4;
     const std::string aligned = R"SV(class c;
-  int                 da    []  ;
-  rand int            ra    []  ;
+  int                 da []     ;
+  rand int            ra []     ;
   rand bit    [7:0]   rb        ;
   randc logic [3:0]   rc        ;
   static int          s         ;
@@ -4374,10 +4375,10 @@ endmodule
     opts.var_declaration.align = true;
     const std::string defaults = R"SV(
 module m;
-  logic        [7:0]                         a                                  ;
-  (* keep *) logic                           dbg                                ;
-  logic signed [3:0]                         bb                                 ;
-  (* ram_style = "block", very_long_attribute_name = "x" *) reg [7:0] mem  [256];
+  logic        [7:0]                         a                             ;
+  (* keep *) logic                           dbg                           ;
+  logic signed [3:0]                         bb                            ;
+  (* ram_style = "block", very_long_attribute_name = "x" *) reg [7:0] mem [256];
   (* dont_touch *) sub u_s(
     .a(a)
   );
@@ -4796,10 +4797,10 @@ endmodule
 )SV";
     const std::string expected = R"SV(
 module m;
-  my_if.mp                               ifp                              ;
-  my_if                                  ifq                              ;
-  logic    [3:0]                         a                                ;
-  my_if.mp                               arr                           [2];
+  my_if.mp                               ifp                           ;
+  my_if                                  ifq                           ;
+  logic    [3:0]                         a                             ;
+  my_if.mp                               arr [2]                       ;
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == expected.substr(1));
@@ -7075,6 +7076,56 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     CHECK(format_stable(src, d) == src);
     d.function_declaration.line_length -= 1;
     CHECK(format_stable(src, d).find(header) == std::string::npos);
+}
+
+TEST_CASE("formatter regression: a declaration's call breaks where its aligned line is too long",
+          "[formatter][regression]") {
+    // WrapPass counts the padding AlignPass puts before a declaration's `=`
+    // from the whole group: the widest type and name of the declarations
+    // around it, and `a, b` before the `=` of a declarator list.  A call
+    // whose aligned line fits stays whole; one a column longer breaks, and
+    // then every line fits.
+    auto longest_line = [](const std::string& text) {
+        size_t widest = 0;
+        std::istringstream in(text);
+        for (std::string line; std::getline(in, line);)
+            widest = std::max(widest, line.size());
+        return static_cast<int>(widest);
+    };
+    auto check_boundary = [&](const std::string& src, FormatOptions o, const std::string& call_line) {
+        o.function_call.line_length = 400;
+        const std::string whole = format_stable(src, o);
+        const size_t at = whole.find(call_line);
+        REQUIRE(at != std::string::npos);
+        const size_t bol = whole.rfind('\n', at) + 1;
+        const int width = static_cast<int>(whole.find('\n', at) - bol);
+        CAPTURE(whole, width);
+        o.function_call.line_length = width;
+        CHECK(format_stable(src, o) == whole);
+        o.function_call.line_length = width - 1;
+        const std::string broken = format_stable(src, o);
+        CAPTURE(broken);
+        CHECK(broken.find(call_line) == std::string::npos);
+        CHECK(longest_line(broken) <= width - 1);
+    };
+
+    FormatOptions o;
+    o.indent_size = 4;
+    o.var_declaration.align = true;
+    // A declarator list: its name field `a, b` ends at the `=`.
+    check_boundary("module m;\nfunction void g();\nlogic a, b = f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);\n"
+                   "endfunction\nendmodule\n",
+                   o, "= f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);");
+    // A longer name in the group pushes the `=` past section3_min_width.
+    check_boundary("module m;\nfunction void g();\nlogic [31:0] a_very_long_signal_name_over_30_chars_x;\n"
+                   "string s = n.substr(p.len(), n.len() - 1);\nendfunction\nendmodule\n",
+                   o, "= n.substr(p.len(), n.len() - 1);");
+    // The widest type of the group sets the name column.
+    o.var_declaration.section2_min_width = 0;
+    o.var_declaration.section3_min_width = 0;
+    check_boundary("module m;\nfunction void g();\nint unsigned [WIDTH-1:0] counter_value;\n"
+                   "logic a, b = f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);\nendfunction\nendmodule\n",
+                   o, "= f(xxxxxxxxxxxxxxxxxxxx, yyyyyyyyyyyyyyyyyyyy);");
 }
 
 TEST_CASE("formatter regression: a call breaks only where its lines then fit", "[formatter][regression]") {

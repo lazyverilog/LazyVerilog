@@ -882,9 +882,9 @@ TEST_CASE("formatter: var declaration sections with align_adaptive true",
 
     const std::string expected =
         "module top;\n"
-        "looooooooong_t      [LOOOOOOOOOONG:0]   i_clk        [1:0]           ;\n"
+        "looooooooong_t      [LOOOOOOOOOONG:0]   i_clk [1:0]                  ;\n"
         "packet_t            [1:0]               i_diveeeeeeeee [1:0]         ;\n"
-        "logic               [1:0]               o_mul        [1:0]           ;\n"
+        "logic               [1:0]               o_mul [1:0]                  ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -906,9 +906,9 @@ TEST_CASE("formatter: var declaration sections with align_adaptive false",
 
     const std::string expected =
         "module top;\n"
-        "looooooooooooog_packet_t [LOOOOOOOOOOOOOOOOONG:0] i_clk          [1:0]           ;\n"
-        "packet_t                 [1:0]                    i_diveeeeeeeee [1:0]           ;\n"
-        "logic                    [1:0]                    o_mul          [1:0]           ;\n"
+        "looooooooooooog_packet_t [LOOOOOOOOOOOOOOOOONG:0] i_clk [1:0]                         ;\n"
+        "packet_t                 [1:0]                    i_diveeeeeeeee [1:0]                ;\n"
+        "logic                    [1:0]                    o_mul [1:0]                         ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -1041,7 +1041,7 @@ TEST_CASE("formatter: non-adaptive var declarations align packed section to long
     const std::string expected =
         "module top;\n"
         "logic                    [`BB-1:0]           mem2_to_mem3                        ;\n"
-        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4        [1:0] = 3       ;\n"
+        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4 [1:0]  = 3             ;\n"
         "logic                    [`BB-1:0]           mem4_to_mem5                        ;\n"
         "endmodule\n";
 
@@ -1066,9 +1066,9 @@ TEST_CASE("formatter: non-adaptive var declarations align semicolon to longest t
 
     const std::string expected =
         "module top;\n"
-        "logic                    [`BB-1:0]           mem2_to_mem3                              ;\n"
-        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4        [1:0] = 33333333333333;\n"
-        "logic                    [`BB-1:0]           mem4_to_mem5                              ;\n"
+        "logic                    [`BB-1:0]           mem2_to_mem3                        ;\n"
+        "looooooooooooog_packet_t [`BB-1:0]           mem3_to_mem4 [1:0]  = 33333333333333;\n"
+        "logic                    [`BB-1:0]           mem4_to_mem5                        ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
@@ -2235,7 +2235,7 @@ TEST_CASE("formatter: var decl with backtick macro dim is idempotent", "[formatt
     CHECK(format_source(result, opts) == result);
 }
 
-TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "[formatter]") {
+TEST_CASE("formatter: unpacked variable dimensions stay in the name field", "[formatter]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
     opts.indent_size = 4;
@@ -2254,7 +2254,7 @@ TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "
 
     const std::string expected =
         "module top;\n"
-        "logic                                   a                   [3:0]           ;\n"
+        "logic                                   a [3:0]                             ;\n"
         "logic               [7:0]               b                                   ;\n"
         "endmodule\n";
 
@@ -2264,7 +2264,7 @@ TEST_CASE("formatter: unpacked variable dimensions align as trailing section", "
     CHECK(format_source(result, opts) == expected);
 }
 
-TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions aligned",
+TEST_CASE("formatter: unpacked memory_top-style vars keep their dimensions in the name field",
           "[formatter][memory_top]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
@@ -2288,7 +2288,7 @@ TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions al
         "`include \"params.svh\"\n"
         "\n"
         "module memory_top();\n"
-        "logic                                   bridge_wir          [3:0]           ;\n"
+        "logic                                   bridge_wir [3:0]                    ;\n"
         "logic               [`BB-1:0]           mem2_to_mem3                        ;\n"
         "endmodule\n";
 
@@ -2298,7 +2298,7 @@ TEST_CASE("formatter: unpacked memory_top-style vars keep trailing dimensions al
     CHECK(format_source(result, opts) == expected);
 }
 
-TEST_CASE("formatter: non-adaptive var declarations align trailing section to longest name",
+TEST_CASE("formatter: non-adaptive var declarations put the `;` past the longest name field",
           "[formatter][vars]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
@@ -2319,9 +2319,9 @@ TEST_CASE("formatter: non-adaptive var declarations align trailing section to lo
 
     const std::string expected =
         "module top;\n"
-        "logic               [1:0]               i_clk          [1:0]           ;\n"
-        "logic               [1:0]               i_diveeeeeeeee [1:0]           ;\n"
-        "logic               [1:0]               o_mul          [1:0]           ;\n"
+        "logic               [1:0]               i_clk [1:0]                         ;\n"
+        "logic               [1:0]               i_diveeeeeeeee [1:0]                ;\n"
+        "logic               [1:0]               o_mul [1:0]                         ;\n"
         "endmodule\n";
 
     const std::string result = format_source(input, opts);
