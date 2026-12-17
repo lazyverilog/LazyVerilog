@@ -65,6 +65,9 @@ struct InstanceOptions {
     int instance_port_between_paren_width{0};
     bool align_adaptive{false};
     bool space_inside_paren{false};
+    std::string parameter_layout{"block"}; // "block" | "hanging"
+    int instance_parameter_name_width{1};
+    int instance_parameter_between_paren_width{0};
 };
 
 struct FunctionOptions {

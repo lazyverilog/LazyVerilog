@@ -294,6 +294,8 @@ enum class WrapListKind {
     FunctionHanging,
     ModuleParametersBlock,
     ModuleParametersHanging,
+    InstanceParametersBlock,
+    InstanceParametersHanging,
     ModulePorts,
     InstancePorts,
     FunctionDeclBlock,

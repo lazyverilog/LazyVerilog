@@ -103,7 +103,8 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(var_declaration.section3_min_width, Breaks | Space | Indent, 0, 30),
         LV_VALUES(var_declaration.section4_min_width, Space | Indent, 0, 10),
 
-        LV_BOOL(instance.align, Space | Indent),
+        // Aligned parameter overrides take a line each.
+        LV_BOOL(instance.align, Breaks | Space | Indent),
         LV_BOOL(instance.align_adaptive, Space | Indent),
         LV_VALUES(instance.port_indent_level, Indent | Space, 1, 2),
         LV_VALUES(instance.instance_port_name_width, Space | Indent, 1, 16),
@@ -155,6 +156,9 @@ const std::vector<Knob>& knobs() {
         // further up changes every config a failure has named.
         // Padding an override list's line may tip it past its line length.
         LV_BOOL(instance.space_inside_paren, Breaks | Indent | Space),
+        LV_VALUES(instance.parameter_layout, Breaks | Indent | Space, "block", "hanging"),
+        LV_VALUES(instance.instance_parameter_name_width, Space | Indent, 1, 16),
+        LV_VALUES(instance.instance_parameter_between_paren_width, Space | Indent, 0, 16),
     };
     return table;
 }
@@ -557,6 +561,7 @@ TEST_CASE("aligned columns are no wider than needed", "[formatter][invariants]")
         o.var_declaration.section1_min_width = o.var_declaration.section2_min_width =
             o.var_declaration.section3_min_width = o.var_declaration.section4_min_width = 0;
         o.instance.instance_port_name_width = o.instance.instance_port_between_paren_width = 0;
+        o.instance.instance_parameter_name_width = o.instance.instance_parameter_between_paren_width = 0;
         o.enum_declaration.enum_name_min_width = o.enum_declaration.enum_value_min_width = 0;
         o.modport.direction_min_width = o.modport.signal_min_width = 0;
         // tab_align moves every column to a tab stop: padding by design.
