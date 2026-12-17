@@ -1481,7 +1481,10 @@ inline VarDeclItem var_decl_item(const TokenStream& tokens, size_t start, size_t
         return item;
     item.comment = tokens[first].lex.comment_kind != CommentLexemeKind::None;
     // A declaration WrapPass broke still has its header aligned.
-    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true);
+    // `BUSY[2]} state;` -- the rest of an enum's body a comment split, which
+    // closes a brace it did not open, declares nothing.
+    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true) &&
+                tokens[first].immutable.syntax.brace_depth == tokens[item.vl.semi].immutable.syntax.brace_depth;
     return item;
 }
 

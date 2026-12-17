@@ -7196,6 +7196,13 @@ TEST_CASE("formatter regression: a declaration whose type breaks leaves its grou
     d.var_declaration.align = true;
     CHECK(format_stable("class c;\nrand enum {IDLE, BUSY} st;\nint cnt = f(aaaaaaa, bbbbbbb);\nendclass\n", d)
               .find("= f(aaaaaaa, bbbbbbb);\n") != std::string::npos);
+    // `BUSY[2]} state [...]` ends an enum; it declares no `state` of type BUSY.
+    const std::string members = "module m;\nint bbbbbb = f(aaaaaa, bb);\nenum {IDLE, // idle\n"
+                                "BUSY[2]} state [cfg #(W)::N];\nint a = f(aaaaaaaaaaa, bb);\nendmodule\n";
+    o.function_call.line_length = 30;
+    CHECK(format_stable(members, o).find("  } state [cfg #(W)::N];\n") != std::string::npos);
+    o.function_call.line_length = 36;
+    CHECK(format_stable(members, o).find("  int a = f(aaaaaaaaaaa, bb);\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: the blanks before an aligned `;` break no call", "[formatter][regression]") {
