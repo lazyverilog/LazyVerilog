@@ -150,6 +150,11 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(spacing.indexed_part_select_spacing, Breaks | Space | Indent, "both", "none", "before", "after"),
         LV_VALUES(spacing.procedural_event_control_at_spacing, Breaks | Space | Indent, "both", "none", "before", "after"),
         LV_VALUES(spacing.assignment_operator_spacing, Breaks | Space | Indent, "both", "none", "before", "after"),
+
+        // New options go last: a row adds draws to random_config(), and one
+        // further up changes every config a failure has named.
+        // Padding an override list's line may tip it past its line length.
+        LV_BOOL(instance.space_inside_paren, Breaks | Indent | Space),
     };
     return table;
 }

@@ -152,6 +152,7 @@ align = true
 port_indent_level = 2
 instance_port_name_width = 12
 align_adaptive = true
+space_inside_paren = true
 
 [format.function_call]
 break_policy = "always"
@@ -303,6 +304,7 @@ autoarg_on_save = true
     CHECK(cfg.format.instance.port_indent_level == 2);
     CHECK(cfg.format.instance.instance_port_name_width == 12);
     CHECK(cfg.format.instance.align_adaptive == true);
+    CHECK(cfg.format.instance.space_inside_paren == true);
 
     CHECK(cfg.format.function_call.break_policy == "always");
     CHECK(cfg.format.function_call.line_length == 80);

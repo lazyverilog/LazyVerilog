@@ -193,7 +193,9 @@ if(a) begin
 
 ### `space_inside_parens`
 
-Insert spaces inside ordinary parentheses. Empty parentheses stay `()`.
+Insert spaces inside every kind of ordinary parentheses: expressions, control statements, calls, declarations and
+instances. Empty parentheses stay `()`. To pad only calls or only instance connections, leave this `false` and use
+`[format.function_call].space_inside_paren` or `[format.instance].space_inside_paren`.
 
 ```toml
 [format.spacing]
@@ -880,6 +882,33 @@ m_fifo u_fifo (
 
 ---
 
+### `space_inside_paren`
+
+Insert spaces inside the parentheses of a named port connection and of a named parameter override. An empty
+connection stays `()`. Calls inside a connection follow `[format.function_call].space_inside_paren`.
+
+```toml
+[format.instance]
+space_inside_paren = false
+```
+
+```systemverilog
+// false
+m_fifo #(.WIDTH(8)) u_fifo(
+  .clk(clk),
+  .data(pick(a, b))
+);
+
+// true
+m_fifo #(.WIDTH( 8 )) u_fifo(
+  .clk( clk ),
+  .data( pick(a, b) )
+);
+```
+
+---
+
+
 ## `[format.function_call]`
 
 Controls formatting of function/task calls.
@@ -1003,7 +1032,8 @@ foo (a, b);
 
 ### `space_inside_paren`
 
-Insert spaces inside function call parentheses. An empty argument list stays `()`.
+Insert spaces inside function call parentheses. An empty argument list stays `()`. Instance connections
+(`.clk(clk)`, `#(.WIDTH(8))`) are not calls; they follow `[format.instance].space_inside_paren`.
 
 ```toml
 [format.function_call]

@@ -2736,6 +2736,34 @@ inline void mark_instance_chains(TokenStream& tokens) {
     }
 }
 
+// Sets TopologyFacts::named_item_list.
+inline void mark_named_items(TokenStream& tokens) {
+    std::vector<size_t> opens;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (kind_is(tokens[i], TK::OpenParenthesis)) {
+            const size_t name = prev_code(tokens, i);
+            const size_t dot = name == npos ? npos : prev_code(tokens, name);
+            // `obj.fn(` selects a member: a named item starts its list item.
+            const size_t before = dot == npos || !kind_is(tokens[dot], TK::Dot) ? npos : prev_code(tokens, dot);
+            if (!opens.empty() && before != npos &&
+                (before == opens.back() || kind_is(tokens[before], TK::Comma) ||
+                 tokens[before].lex.in_attribute_instance))
+                tokens[i].immutable.topology.named_item_list = opens.back();
+            opens.push_back(i);
+        } else if (kind_is(tokens[i], TK::CloseParenthesis) && !opens.empty()) {
+            opens.pop_back();
+        }
+    }
+}
+
+// Is `open` the `(` of an instance's named connection, `.clk(`, or of a named
+// parameter override, `#(.WIDTH(`?  `fn(.x(1))` names a call's argument.
+inline bool is_instance_connection_open(const TokenStream& tokens, size_t open) {
+    const size_t list = tokens[open].immutable.topology.named_item_list;
+    return list != npos && (tokens[list].immutable.topology.starts_parameter_list ||
+                            is_instance_port_open(tokens, list));
+}
+
 // Sets TopologyFacts::is_use_clause_colon: what a walk back from each `:`
 // to a `use` or a boundary would find, carried forward.
 inline void mark_use_clause_colons(TokenStream& tokens) {
@@ -2965,6 +2993,7 @@ public:
         mark_property_expressions(tokens);
         mark_subroutine_formals(tokens);
         mark_instance_chains(tokens);
+        mark_named_items(tokens);
         mark_use_clause_colons(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             // `bins t = (1 [->2] => 0);` -- a transition list repeats a value the
@@ -7348,12 +7377,23 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(L, TK::Dot) || kind_is(L, TK::DoubleColon)) {
         return 0;
     }
-    // function_call.space_inside_paren pads an argument list.  `new` is
+    // function_call.space_inside_paren pads an argument list, and
+    // instance.space_inside_paren an instance's `.port(x)`.  `new` is
     // a keyword, so its `(` is not marked as one for the wrapping
     // passes -- a constructor call is not broken like a call -- but it
     // is one to this option, as it already is to space_before_paren.
     auto pads_call_open = [&](size_t at) {
-        if (!opts.function_call.space_inside_paren || !kind_is(tokens[at], TK::OpenParenthesis))
+        if (!(opts.function_call.space_inside_paren || opts.instance.space_inside_paren) ||
+            !kind_is(tokens[at], TK::OpenParenthesis))
+            return false;
+        if (is_instance_connection_open(tokens, at))
+            return opts.instance.space_inside_paren;
+        if (!opts.function_call.space_inside_paren)
+            return false;
+        // `module m(.a(x));` and `and g(y, a);` call nothing either.
+        const size_t list = tokens[at].immutable.topology.named_item_list;
+        if ((list != npos && tokens[list].immutable.topology.starts_port_list) ||
+            is_gate_terminal_open(tokens, at))
             return false;
         if (tokens[at].immutable.topology.starts_argument_list)
             return true;
@@ -7361,10 +7401,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         return callee != npos && kind_is(tokens[callee], TK::NewKeyword);
     };
     auto pads_call_close = [&](size_t at) {
-        if (!opts.function_call.space_inside_paren || !kind_is(tokens[at], TK::CloseParenthesis))
+        if (!kind_is(tokens[at], TK::CloseParenthesis))
             return false;
-        if (tokens[at].immutable.topology.ends_argument_list)
-            return true;
         const size_t match = tokens[at].immutable.syntax.matching_token;
         return match != npos && pads_call_open(match);
     };
@@ -7474,7 +7512,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(t, TK::OpenParenthesis) && is_control_keyword(L.lex.kind))
         spaces = opts.spacing.control_keyword_space ? 1 : 0;
     if ((kind_is(L, TK::OpenParenthesis) || kind_is(t, TK::CloseParenthesis)) && opts.spacing.space_inside_parens) spaces = 1;
-    // function.space_inside_paren: space inside argument-list parens only
+    // function_call / instance.space_inside_paren: inside argument-list and
+    // connection parens only
     if (kind_is(L, TK::OpenParenthesis) && pads_call_open(i - 1)) spaces = 1;
     if (kind_is(t, TK::CloseParenthesis) && pads_call_close(i)) spaces = 1;
     if ((kind_is(L, TK::OpenBracket) || kind_is(t, TK::CloseBracket)) && opts.spacing.space_inside_dimension_brackets) spaces = 1;

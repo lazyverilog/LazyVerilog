@@ -176,6 +176,9 @@ struct TopologyFacts {
     // first instance once rather than each instance before in turn.
     size_t instance_chain_head{npos};
     size_t gate_chain_head{npos};
+    // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
+    // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
+    size_t named_item_list{npos};
 
     // The `:` that ends a case item's label list (`` `OP, 4'hc: ``,
     // `default:`).  What precedes it can be any expression -- a literal, an

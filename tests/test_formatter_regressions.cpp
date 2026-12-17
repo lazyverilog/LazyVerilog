@@ -6685,6 +6685,72 @@ TEST_CASE("formatter regression: paren padding applies before an assignment patt
     CHECK(format_stable("assign z = fn('{1, 2}, b['{1}]);\n") == "assign z = fn('{1, 2}, b['{1}]);\n");
 }
 
+TEST_CASE("formatter regression: instance connections take their own paren padding", "[formatter][regression]") {
+    const std::string input = "module m;\n"
+                              "  fifo #(.WIDTH(8), .T(pkg::f(x))) u_fifo [1:0] (.clk(clk), .d(f(a, b)), .nc());\n"
+                              "  sub u1 (.a(a)), u2 (.a({b, g(.x(c))}));\n"
+                              "  bind top chk u_chk (.a(a));\n"
+                              "  initial h(.x(c), .y((d)));\n"
+                              "  cls #(.T(int)) obj = cls#(.T(int))::make(1);\n"
+                              "endmodule\n";
+    // function_call.space_inside_paren pads calls, also inside a connection,
+    // and no connection or parameter override.
+    FormatOptions call;
+    call.function_call.space_inside_paren = true;
+    CHECK(format_stable(input, call) == "module m;\n"
+                                        "  fifo #(.WIDTH(8), .T(pkg::f( x ))) u_fifo[1:0](\n"
+                                        "    .clk(clk),\n"
+                                        "    .d(f( a, b )),\n"
+                                        "    .nc()\n"
+                                        "  );\n"
+                                        "  sub u1(\n"
+                                        "    .a(a)\n"
+                                        "  ), u2(\n"
+                                        "    .a({b, g( .x( c ) )})\n"
+                                        "  );\n"
+                                        "  bind top chk u_chk(\n"
+                                        "    .a(a)\n"
+                                        "  );\n"
+                                        "  initial\n"
+                                        "    h( .x( c ), .y( (d) ) );\n"
+                                        "  cls #(.T(int)) obj = cls #(.T(int))::make( 1 );\n"
+                                        "endmodule\n");
+    // Nor does it pad a gate's terminals or a port expression.
+    const std::string gate = "module m(\n  .a(x)\n);\n  and g1(y, f( a ), b), g2(z, a, b);\nendmodule\n";
+    CHECK(format_stable(gate, call) == gate);
+    // instance.space_inside_paren pads exactly the others.
+    FormatOptions inst;
+    inst.instance.space_inside_paren = true;
+    CHECK(format_stable(input, inst) == "module m;\n"
+                                        "  fifo #(.WIDTH( 8 ), .T( pkg::f(x) )) u_fifo[1:0](\n"
+                                        "    .clk( clk ),\n"
+                                        "    .d( f(a, b) ),\n"
+                                        "    .nc()\n"
+                                        "  );\n"
+                                        "  sub u1(\n"
+                                        "    .a( a )\n"
+                                        "  ), u2(\n"
+                                        "    .a( {b, g(.x(c))} )\n"
+                                        "  );\n"
+                                        "  bind top chk u_chk(\n"
+                                        "    .a( a )\n"
+                                        "  );\n"
+                                        "  initial\n"
+                                        "    h(.x(c), .y((d)));\n"
+                                        "  cls #(.T( int )) obj = cls #(.T( int ))::make(1);\n"
+                                        "endmodule\n");
+    // The padding is part of the aligned field.
+    inst.instance.align = true;
+    CHECK(format_stable("module m;\nfifo u (.clk(clk), .din(d), .nc());\nendmodule\n", inst) ==
+          "module m;\n"
+          "  fifo u (\n"
+          "    .clk ( clk ),\n"
+          "    .din ( d   ),\n"
+          "    .nc  (     )\n"
+          "  );\n"
+          "endmodule\n");
+}
+
 TEST_CASE("formatter regression: a comment after a delay hash keeps its space", "[formatter][regression]") {
     CHECK(format_stable("module m;\n  initial # /* d */ 5 q = 1;\n  sub # /* p */ (1) u ();\nendmodule\n") ==
           "module m;\n  initial # /* d */ 5\n    q = 1;\n  sub # /* p */ (1) u();\nendmodule\n");

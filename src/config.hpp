@@ -64,6 +64,7 @@ struct InstanceOptions {
     int instance_port_name_width{1};
     int instance_port_between_paren_width{0};
     bool align_adaptive{false};
+    bool space_inside_paren{false};
 };
 
 struct FunctionOptions {
