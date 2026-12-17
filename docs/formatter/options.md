@@ -908,7 +908,6 @@ m_fifo #(.WIDTH( 8 )) u_fifo(
 
 ---
 
-
 ## `[format.function_call]`
 
 Controls formatting of function/task calls.

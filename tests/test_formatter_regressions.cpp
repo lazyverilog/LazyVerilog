@@ -6718,6 +6718,13 @@ TEST_CASE("formatter regression: instance connections take their own paren paddi
     // Nor does it pad a gate's terminals or a port expression.
     const std::string gate = "module m(\n  .a(x)\n);\n  and g1(y, f( a ), b), g2(z, a, b);\nendmodule\n";
     CHECK(format_stable(gate, call) == gate);
+    CHECK(format_stable("interface i;\nmodport mp(input .a(x), .b(y));\nendinterface\n", call).find("( ") ==
+          std::string::npos);
+    // A macro may hold the connections before one, their last comma included.
+    const std::string macros = "module m;\nsub #(`PARAMS .W(8), .D(4)) u (`CONN(m0, s0) .clk(clk), .rst(rst));\nendmodule\n";
+    const std::string unpadded = format_stable(macros, call);
+    for (const char* connection : {".W(8)", ".D(4)", ".clk(clk)", ".rst(rst)"})
+        CHECK(unpadded.find(connection) != std::string::npos);
     // instance.space_inside_paren pads exactly the others.
     FormatOptions inst;
     inst.instance.space_inside_paren = true;
@@ -6739,6 +6746,9 @@ TEST_CASE("formatter regression: instance connections take their own paren paddi
                                         "    h(.x(c), .y((d)));\n"
                                         "  cls #(.T( int )) obj = cls #(.T( int ))::make(1);\n"
                                         "endmodule\n");
+    const std::string padded = format_stable(macros, inst);
+    for (const char* connection : {".W( 8 )", ".D( 4 )", ".clk( clk )", ".rst( rst )"})
+        CHECK(padded.find(connection) != std::string::npos);
     // The padding is part of the aligned field.
     inst.instance.align = true;
     CHECK(format_stable("module m;\nfifo u (.clk(clk), .din(d), .nc());\nendmodule\n", inst) ==

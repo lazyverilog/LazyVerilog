@@ -2743,11 +2743,20 @@ inline void mark_named_items(TokenStream& tokens) {
         if (kind_is(tokens[i], TK::OpenParenthesis)) {
             const size_t name = prev_code(tokens, i);
             const size_t dot = name == npos ? npos : prev_code(tokens, name);
-            // `obj.fn(` selects a member: a named item starts its list item.
             const size_t before = dot == npos || !kind_is(tokens[dot], TK::Dot) ? npos : prev_code(tokens, dot);
-            if (!opens.empty() && before != npos &&
-                (before == opens.back() || kind_is(tokens[before], TK::Comma) ||
-                 tokens[before].lex.in_attribute_instance))
+            // `obj.fn(` selects a member: a named item starts its list item,
+            // or follows a modport's direction or a macro that holds the items
+            // before it, `` `CONN(m0, s0) .clk(clk)``.
+            auto leads_item = [&](size_t k) {
+                if (k == opens.back() || kind_is(tokens[k], TK::Comma) || is_port_direction(tokens[k].lex.kind) ||
+                    kind_is(tokens[k], TK::MacroUsage) || tokens[k].lex.in_attribute_instance)
+                    return true;
+                const size_t open = kind_is(tokens[k], TK::CloseParenthesis) ? tokens[k].immutable.syntax.matching_token
+                                                                            : npos;
+                const size_t macro = open == npos ? npos : prev_code(tokens, open);
+                return macro != npos && kind_is(tokens[macro], TK::MacroUsage);
+            };
+            if (!opens.empty() && before != npos && leads_item(before))
                 tokens[i].immutable.topology.named_item_list = opens.back();
             opens.push_back(i);
         } else if (kind_is(tokens[i], TK::CloseParenthesis) && !opens.empty()) {
@@ -7390,9 +7399,11 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             return opts.instance.space_inside_paren;
         if (!opts.function_call.space_inside_paren)
             return false;
-        // `module m(.a(x));` and `and g(y, a);` call nothing either.
+        // `module m(.a(x));`, `modport mp(input .a(x));` and `and g(y, a);`
+        // call nothing either.
         const size_t list = tokens[at].immutable.topology.named_item_list;
-        if ((list != npos && tokens[list].immutable.topology.starts_port_list) ||
+        if ((list != npos &&
+             (tokens[list].immutable.topology.starts_port_list || tokens[at].immutable.syntax.in_modport)) ||
             is_gate_terminal_open(tokens, at))
             return false;
         if (tokens[at].immutable.topology.starts_argument_list)
