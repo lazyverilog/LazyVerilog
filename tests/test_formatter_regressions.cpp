@@ -437,6 +437,42 @@ TEST_CASE("formatter regression: a fork keeps its label", "[formatter][regressio
                                   "endmodule\n");
 }
 
+TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
+    // cva6: `{{CVA6Cfg.XLEN - 32 {r[31]}}, r}`.  The multiplier binds to its
+    // braces whatever it is -- an operator, a member select, a call, a
+    // concatenation -- as it does for `{4{a}}`; a `:` value in an assignment pattern is not one.
+    const std::string out = format_stable("module m;\n"
+                                          "assign a = {{W-1{1'b0}}, b};\n"
+                                          "assign c = {{CFG.XLEN - 32 {r[31]}}, r};\n"
+                                          "assign d = {N + 1 {x}};\n"
+                                          "assign e = {{W - $clog2(W) {1'b0}}, z};\n"
+                                          "assign f = {p::N[1] {x}};\n"
+                                          "assign g = '{a: {x}, default: {y}};\n"
+                                          "assign h = {{CFG.W} {1'b0}};\n"
+                                          "assign i = {<<8 {x}};\n"
+                                          "assign j = {c ? {x} : {y}};\n"
+                                          "assign k = {p == {q, r}, s};\n"
+                                          "assign l = {e & {f, g}};\n"
+                                          "assign n = {~{i, j}};\n"
+                                          "assign o = '{w + {z}, 1};\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("assign a = {{W - 1{1'b0}}, b};") != std::string::npos);
+    CHECK(out.find("assign c = {{CFG.XLEN - 32{r[31]}}, r};") != std::string::npos);
+    CHECK(out.find("assign d = {N + 1{x}};") != std::string::npos);
+    CHECK(out.find("assign e = {{W - $clog2(W){1'b0}}, z};") != std::string::npos);
+    CHECK(out.find("assign f = {p::N[1]{x}};") != std::string::npos);
+    CHECK(out.find("assign g = '{a : {x}, default : {y}};") != std::string::npos);
+    CHECK(out.find("assign h = {{CFG.W}{1'b0}};") != std::string::npos);
+    CHECK(out.find("assign i = {<<8{x}};") != std::string::npos);
+    // A multiplier ends in an operand: a brace after an operator is an operand.
+    CHECK(out.find("assign j = {c ? {x} : {y}};") != std::string::npos);
+    CHECK(out.find("assign k = {p == {q, r}, s};") != std::string::npos);
+    CHECK(out.find("assign l = {e & {f, g}};") != std::string::npos);
+    CHECK(out.find("assign n = {~{i, j}};") != std::string::npos);
+    CHECK(out.find("assign o = '{w + {z}, 1};") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: indexes inside concatenations and calls stay closed up", "[formatter][regression]") {
     const std::string input = "module m(input logic a [4], input logic [1:0] b);\n"
                               "localparam int N = 2;\n"

@@ -814,6 +814,19 @@ inline bool is_declaration_keyword(TK k) {
            k == TK::LocalParamKeyword || k == TK::VarKeyword || k == TK::ConstKeyword;
 }
 
+// `{<<8{data}}` -- the `<<` of a stream concatenation, not the shift operator
+// it shares a spelling with.  A shift can never appear directly after `{`,
+// because a concatenation element cannot begin with one, so the position alone
+// separates them without any lookahead.
+inline bool is_stream_operator_at(const TokenStream& tokens, size_t idx) {
+    if (idx >= tokens.size())
+        return false;
+    if (!kind_is(tokens[idx], TK::LeftShift) && !kind_is(tokens[idx], TK::RightShift))
+        return false;
+    const size_t p = prev_code(tokens, idx);
+    return p != npos && kind_is(tokens[p], TK::OpenBrace);
+}
+
 inline bool starts_module_like_header(TK k) {
     return k == TK::ModuleKeyword || k == TK::InterfaceKeyword ||
            k == TK::MacromoduleKeyword || k == TK::ProgramKeyword;
@@ -3095,37 +3108,53 @@ public:
                 (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k);
         }
 
-        // `{4{a}}`, `{(N){a}}`, `{2'd2{a}}` -- the inner brace of a
-        // replication follows its multiplier directly after the outer `{`,
-        // or after the `'{` of a replicated assignment pattern (`'{4{a}}`).
+        // `{4{a}}`, `{(N){a}}`, `{2'd2{a}}`, `{W - 1{a}}`, `{{N}{a}}` --
+        // the inner brace of a replication follows its multiplier, an
+        // expression, directly after the outer `{`, or after the `'{` of a
+        // replicated assignment pattern (`'{4{a}}`).  The walk back crosses
+        // only what an expression holds outside its parentheses and brackets;
+        // anything else -- `,`, a `:` (`'{a: {x}}` gives a key a value), the
+        // `<<` of a stream (`{<<8{x}}`) -- means the brace is no replication's.
+        // A multiplier ends in an operand: `{e & {f}}` and `{c ? {x} : {y}}`
+        // hold braces that are operands themselves.
+        auto ends_operand = [](TK k) {
+            return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
+                   k == TK::RealLiteral || k == TK::UnbasedUnsizedLiteral ||
+                   k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
+        };
+        auto in_multiplier = [](TK k) {
+            return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
+                   k == TK::RealLiteral || k == TK::IntegerBase ||
+                   k == TK::UnbasedUnsizedLiteral || k == TK::SystemIdentifier ||
+                   k == TK::Dot || k == TK::DoubleColon || k == TK::UnitSystemName ||
+                   k == TK::Dollar || (is_binary_op(k) && k != TK::InsideKeyword) ||
+                   is_unary_op(k);
+        };
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_brace_block)
                 continue;
-            size_t start = prev_code(tokens, i);
-            if (start == npos)
+            size_t k = prev_code(tokens, i);
+            if (k == npos || !ends_operand(tokens[k].lex.kind))
                 continue;
-            const TK k = tokens[start].lex.kind;
-            if (k == TK::CloseParenthesis) {
-                start = tokens[start].immutable.syntax.matching_token;
-            } else if (k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
-                       k == TK::Question || k == TK::RealLiteral) {
-                // Walk back over a based literal's pieces to its size.
-                while (start != npos && tokens[start].lex.continues_vector_literal)
-                    start = prev_code(tokens, start);
-                if (start != npos && kind_is(tokens[start], TK::IntegerBase)) {
-                    const size_t size = prev_code(tokens, start);
-                    if (size != npos && kind_is(tokens[size], TK::IntegerLiteral))
-                        start = size;
+            bool operand = false;
+            while (k != npos) {
+                const TK kind = tokens[k].lex.kind;
+                if (kind == TK::CloseParenthesis || kind == TK::CloseBracket ||
+                    kind == TK::CloseBrace) {
+                    k = tokens[k].immutable.syntax.matching_token;
+                } else if (!in_multiplier(kind) || is_stream_operator_at(tokens, k)) {
+                    break;
                 }
-            } else {
-                continue;
+                if (k == npos)
+                    break;
+                operand = true;
+                k = prev_code(tokens, k);
             }
-            const size_t outer = start == npos ? npos : prev_code(tokens, start);
             tokens[i].immutable.topology.is_replication_brace =
-                outer != npos &&
-                ((kind_is(tokens[outer], TK::OpenBrace) &&
-                  !tokens[outer].immutable.topology.opens_brace_block) ||
-                 kind_is(tokens[outer], TK::ApostropheOpenBrace));
+                operand && k != npos &&
+                ((kind_is(tokens[k], TK::OpenBrace) &&
+                  !tokens[k].immutable.topology.opens_brace_block) ||
+                 kind_is(tokens[k], TK::ApostropheOpenBrace));
         }
 
         // `q <= repeat (n) @(e) d;` -- a `repeat` right after an assignment
@@ -3454,19 +3483,6 @@ inline bool is_expression_brace(const TokenStream& tokens, size_t brace) {
         return true;
     return kind_is(tokens[brace], TK::OpenBrace) &&
            !tokens[brace].immutable.topology.opens_brace_block;
-}
-
-// `{<<8{data}}` -- the `<<` of a stream concatenation, not the shift operator
-// it shares a spelling with.  A shift can never appear directly after `{`,
-// because a concatenation element cannot begin with one, so the position alone
-// separates them without any lookahead.
-inline bool is_stream_operator_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size())
-        return false;
-    if (!kind_is(tokens[idx], TK::LeftShift) && !kind_is(tokens[idx], TK::RightShift))
-        return false;
-    const size_t p = prev_code(tokens, idx);
-    return p != npos && kind_is(tokens[p], TK::OpenBrace);
 }
 
 // `{}` with nothing between the braces, not even a comment.
