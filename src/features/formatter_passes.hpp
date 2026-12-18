@@ -1284,12 +1284,16 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
     // and `d` as the declarator.
     {
         int pd = 0, bd = 0, brd = 0;
+        bool after_select = false;
         for (size_t k = first; k < (eq == npos ? semi : eq); ++k) {
             if (!is_code_token(tokens[k])) continue;
             if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
             else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
             else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-            else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
+            else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) {
+                --bd;
+                after_select = after_select || (pd == 0 && bd == 0 && brd == 0);
+            }
             else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
             else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
             else if (pd == 0 && bd == 0 && brd == 0 && is_assignment_op(tokens[k].lex.kind))
@@ -1299,6 +1303,14 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
             // with a select reads as type, dimension and declarator
             // just as the assignments above do.
             else if (pd == 0 && bd == 0 && brd == 0 && is_expression_operator(tokens[k].lex.kind))
+                return false;
+            // `ifs[i].ready = r;` -- a member select (#237): `ifs`
+            // would read as the type, `[i]` as its dimension and
+            // `ready` as the declarator.  No declaration has a `.`
+            // past a dimension and before its `=`; the `.` of
+            // `virtual my_if #(8).mp vif;` or `wire #top.d w;` comes
+            // before any.
+            else if (pd == 0 && bd == 0 && brd == 0 && after_select && kind_is(tokens[k], TK::Dot))
                 return false;
             // `x[0]: y = 1;` -- a case label with a select.  No
             // declaration holds a case item's colon; without this
