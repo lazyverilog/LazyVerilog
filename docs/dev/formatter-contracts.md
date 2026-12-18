@@ -182,7 +182,7 @@ inside a syntax node that aligner owns:
 | --- | --- |
 | `var_declaration` | data, net and genvar declarations; class properties; struct members |
 | `port_declaration` | port declarations and ANSI/non-ANSI port lists |
-| `statement` | expression statements, continuous and procedural assigns, parameter declarations, coverpoint bins |
+| `statement` | expression statements, continuous and procedural assigns, parameter declarations, coverpoint bins and `option.x = ...` |
 | `instance` | module, interface and gate instantiations |
 | `enum_declaration` | enum types |
 | `modport` | modport declarations |
