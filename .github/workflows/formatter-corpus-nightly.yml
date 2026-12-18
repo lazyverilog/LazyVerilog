@@ -96,7 +96,7 @@ jobs:
       - name: Report
         if: ${{ !cancelled() }}
         run: |
-          pipx install gcovr
+          pipx install gcovr==8.9
           mkdir -p out/coverage
           # gcov reports some inlined helpers (kind_is) with billions of hits,
           # which gcovr takes for the gcov bug 68080 and stops on.
