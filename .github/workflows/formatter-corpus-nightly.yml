@@ -77,6 +77,9 @@ jobs:
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write  # Codecov upload by OIDC, no token secret
     steps:
       - uses: actions/checkout@v6
 
@@ -93,11 +96,15 @@ jobs:
       - name: Report
         if: ${{ !cancelled() }}
         run: |
-          pipx install gcovr
+          pipx install gcovr==8.9
           mkdir -p out/coverage
+          # gcov reports some inlined helpers (kind_is) with billions of hits,
+          # which gcovr takes for the gcov bug 68080 and stops on.
           gcovr --root . --object-directory build-cov --filter 'src/features/formatter' \
             --exclude-throw-branches --exclude-unreachable-branches \
-            --html-details out/coverage/index.html --txt-summary --txt out/coverage/summary.txt
+            --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file \
+            --html-details out/coverage/index.html --cobertura out/coverage/coverage.xml \
+            --txt-summary --txt out/coverage/summary.txt
           { echo '## Formatter coverage'; echo '```'; cat out/coverage/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report
@@ -107,3 +114,16 @@ jobs:
           name: formatter-coverage-${{ github.run_id }}
           path: out/coverage/
           if-no-files-found: ignore
+
+      # Needs the Codecov GitHub App on the org (https://github.com/apps/codecov).
+      # Informational only: an upload failure does not fail the job.
+      - name: Upload to Codecov
+        if: ${{ !cancelled() && hashFiles('out/coverage/coverage.xml') != '' }}
+        uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: out/coverage/coverage.xml
+          disable_search: true
+          plugins: noop  # the report is gcovr's; no gcov run over build-cov
+          flags: formatter
+          fail_ci_if_error: false
