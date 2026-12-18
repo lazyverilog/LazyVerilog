@@ -48,7 +48,7 @@ libraries: macOS once ran other configs than Linux and Windows.
 | throws | `format_source()` does not throw (token-stream safety) |
 | not-idempotent | formatting the output again changes nothing |
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
-| align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it |
+| align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it -- or, in the port and declaration aligners' sections, an adjacent line of the same block fills the section before it (`input alu_op_e op_i` sets where `[7:0]` starts on the `logic` lines) |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
 | comment-role | a comment read back from the output is own-line or trailing as it was formatted (`ends_line` may change: a list joined onto one line ends no line after `/* c */`) |
 

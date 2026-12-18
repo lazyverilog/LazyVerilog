@@ -492,6 +492,11 @@ Controls formatting of consecutive assignment statements.
 ### `align`
 
 Align `=` and `<=` operators across consecutive assignment lines.
+Declarations are not statements: `int a = 1;` and its qualified forms
+(`const`, `automatic`, `static`, `var`, `rand`, `local`, `protected`) are aligned by
+[`[format.var_declaration]`](#format-var-declaration); `parameter`/`localparam`
+lines are aligned here. A `<=` that compares (`size <= 8;` in a constraint) is not
+an assignment and is not aligned.
 
 ```toml
 [format.statement]

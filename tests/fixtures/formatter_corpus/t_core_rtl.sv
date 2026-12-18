@@ -35,11 +35,19 @@ module t_core_alu import t_core_pkg::*; #(
   input  xlen_t   b_i,
   input  excp_t   ex_i,
   output xlen_t   result_o,
-  output logic    less_o
+  output logic    less_o,
+  // The widest type has no packed dimension: the dimension column still
+  // starts after it (a section of its own), on every line that has one.
+  input  alu_op_e       op2_i,
+  input  logic    [7:0] c_i,
+  input  logic    [7:0] d_i
 );
   xlen_t              adder_q, operand_rev;
   logic [NrLanes-1:0] lane_en;
   priv_e              priv_lvl_q;
+  priv_e              priv_d;
+  logic  [1:0]        mode_q;
+  logic  [1:0]        mode_d;
 
   for (genvar k = 0; k < Cfg.XLEN; k++) begin : gen_rev
     assign operand_rev[k] = a_i[Cfg.XLEN-1-k];
