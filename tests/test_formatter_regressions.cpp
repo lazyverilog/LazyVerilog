@@ -1347,7 +1347,9 @@ endclass
     opts.var_declaration.section2_min_width = 12;
     opts.var_declaration.section3_min_width = 8;
     opts.function_declaration.layout = "hanging";
-    opts.function_declaration.line_length = 30;
+    // do_it's header (59 columns to its `)`) hangs; `base #(T, W) create()` (41) fits.
+    // Calls and declarations share column_limit, so it is not 30 any more.
+    opts.column_limit = 45;
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
 }
@@ -2597,7 +2599,7 @@ endmodule
 )SV";
     FormatOptions opts;
     opts.function_declaration.layout = "hanging";
-    opts.function_declaration.line_length = 40;
+    opts.column_limit = 40;
     opts.port_declaration.align = true;
     opts.port_declaration.align_adaptive = false;
     CHECK(format_stable(input, opts) == expected);
@@ -2851,9 +2853,8 @@ endmodule
     FormatOptions opts;
     opts.function_call.layout = "hanging";
     opts.function_call.space_inside_paren = true;
-    opts.function_call.line_length = 20;
+    opts.column_limit = 20;
     opts.function_declaration.layout = "hanging";
-    opts.function_declaration.line_length = 20;
     opts.module.parameter_layout = "hanging";
     opts.spacing.space_inside_parens = true;
     CHECK(format_stable(input, opts) == expected);
@@ -4143,7 +4144,7 @@ endinterface
     opts.modport.direction_min_width = 15;
     opts.modport.signal_min_width = 10;
     opts.function_declaration.layout = "block";
-    opts.function_declaration.line_length = 13;
+    opts.column_limit = 13;
     const std::string expected = R"SV(
 interface i;
 modport mp (
@@ -6554,7 +6555,7 @@ TEST_CASE("formatter regression: line length counts paren spacing and a broken c
     // the limit once printed.
     FormatOptions spaced;
     spaced.spacing.space_inside_parens = true;
-    spaced.function_call.line_length = 24;
+    spaced.column_limit = 24;
     const std::string call = "module m;\n  initial begin\n    $display(\"done\", x);\n  end\nendmodule\n";
     CHECK(format_stable(call, spaced) ==
           "module m;\n  initial begin\n    $display(\n      \"done\",\n      x\n    );\n  end\nendmodule\n");
@@ -6566,7 +6567,7 @@ TEST_CASE("formatter regression: line length counts paren spacing and a broken c
     // from column 2 and left running to column 54.
     FormatOptions narrow;
     narrow.default_indent_level_inside_outmost_block = 0;
-    narrow.function_call.line_length = 40;
+    narrow.column_limit = 40;
     CHECK(format_stable("module g;\ninitial begin\n  result_value = compute(alpha_value, beta_value) + "
                         "compute(gamma_value, delta_value) - offset_x;\nend\nendmodule\n",
                         narrow) ==
@@ -6827,7 +6828,7 @@ TEST_CASE("formatter regression: parameter overrides that stay on their line", "
     // Without alignment the list breaks only when it does not fit, in the
     // instance's own layout.
     FormatOptions plain;
-    plain.function_call.line_length = 40;
+    plain.column_limit = 40;
     plain.module.parameter_layout = "hanging";
     const std::string fits = "module m;\n"
                              "  sub #(.A(1), .B(2)) u(\n"
@@ -7006,7 +7007,7 @@ TEST_CASE("formatter regression: a var declaration broken by alignment padding i
     // the call; AlignPass then skipped the line, whose `;` was further down,
     // so the call broke for padding that never came.
     FormatOptions o;
-    o.function_call.line_length = 40;
+    o.column_limit = 40;
     o.function_call.arg_count = -1;
     o.var_declaration.align = true;
     o.var_declaration.section1_min_width = 12;
@@ -7244,7 +7245,7 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     // W-7: the check stopped at the `)`, so a line one column past the limit
     // stayed whole.
     FormatOptions o;
-    o.function_call.line_length = 27;
+    o.column_limit = 27;
     o.function_call.arg_count = -1;
     CHECK(format_stable("module m;\n  assign r = fn(aaaa, bbb);\n  assign r = fn(aaaa, bbbb);\nendmodule\n", o) ==
           "module m;\n"
@@ -7269,9 +7270,9 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
                                    "  assign r = fn(aa /* c */, bb);\n",
                                    "  assign r = fn(a[i*8 +: 8], b);\n"}) {
         CAPTURE(fits);
-        o.function_call.line_length = static_cast<int>(fits.size()) - 1;
+        o.column_limit = static_cast<int>(fits.size()) - 1;
         CHECK(format_stable("module m;\n" + fits + "endmodule\n", o) == "module m;\n" + fits + "endmodule\n");
-        o.function_call.line_length -= 1;
+        o.column_limit -= 1;
         CHECK(format_stable("module m;\n" + fits + "endmodule\n", o).find(fits) == std::string::npos);
     }
 
@@ -7281,7 +7282,7 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     a.var_declaration.align = true;
     a.var_declaration.section2_min_width = 4;
     a.var_declaration.section3_min_width = 8;
-    a.function_call.line_length = 50;
+    a.column_limit = 50;
     CHECK(format_stable("module m;\ninitial begin\nstring s = n.substr(p.len(), n.len() - 1);\nend\nendmodule\n", a) ==
           "module m;\n"
           "  initial begin\n"
@@ -7296,23 +7297,23 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     // A brace-less body is a level in from the line its control starts on,
     // not from where a broken header's `)` ended up.
     FormatOptions b;
-    b.function_call.line_length = 35;
+    b.column_limit = 35;
     CHECK(format_stable("module m;\ninitial\nif (fnc(aaaaaa, bbbbbb, cccccc))\n`uvm_fatal(get_name(), \"msg\")\n"
                         "endmodule\n", b)
               .find("\n      `uvm_fatal(get_name(), \"msg\")\n") != std::string::npos);
     FormatOptions e;
     const std::string ext = "class c #(\n  int W = 1\n)\n\n  extends b #(.WIDTH(W), .DEPTH(1));\nendclass\n";
-    e.function_call.line_length = 36; // `  extends b #(.WIDTH(W), .DEPTH(1));`
+    e.column_limit = 36; // `  extends b #(.WIDTH(W), .DEPTH(1));`
     CHECK(format_stable(ext, e) == ext);
-    e.function_call.line_length = 35;
+    e.column_limit = 35;
     CHECK(format_stable(ext, e).find("extends b #(\n") != std::string::npos);
 
     FormatOptions d;
     const std::string header = "  function logic [15:0] f(logic [7:0] a);\n";
-    d.function_declaration.line_length = static_cast<int>(header.size()) - 1;
+    d.column_limit = static_cast<int>(header.size()) - 1;
     const std::string src = "module m;\n" + header + "  endfunction\nendmodule\n";
     CHECK(format_stable(src, d) == src);
-    d.function_declaration.line_length -= 1;
+    d.column_limit -= 1;
     CHECK(format_stable(src, d).find(header) == std::string::npos);
 }
 
@@ -7331,16 +7332,16 @@ TEST_CASE("formatter regression: a declaration's call breaks where its aligned l
         return static_cast<int>(widest);
     };
     auto check_boundary = [&](const std::string& src, FormatOptions o, const std::string& call_line) {
-        o.function_call.line_length = 400;
+        o.column_limit = 400;
         const std::string whole = format_stable(src, o);
         const size_t at = whole.find(call_line);
         REQUIRE(at != std::string::npos);
         const size_t bol = whole.rfind('\n', at) + 1;
         const int width = static_cast<int>(whole.find('\n', at) - bol);
         CAPTURE(whole, width);
-        o.function_call.line_length = width;
+        o.column_limit = width;
         CHECK(format_stable(src, o) == whole);
-        o.function_call.line_length = width - 1;
+        o.column_limit = width - 1;
         const std::string broken = format_stable(src, o);
         CAPTURE(broken);
         CHECK(broken.find(call_line) == std::string::npos);
@@ -7381,7 +7382,7 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
     o.var_declaration.section2_min_width = 1;
     o.var_declaration.section3_min_width = 1;
     o.var_declaration.section4_min_width = 1;
-    o.function_call.line_length = 40;
+    o.column_limit = 40;
     // A directive ends the group: the long name above it does not push this
     // `=`, so the call fits.
     for (const char* directive : {"`ifdef X\n", "`define W 4\n"}) {
@@ -7415,7 +7416,7 @@ TEST_CASE("formatter regression: a declaration whose type breaks leaves its grou
     o.var_declaration.section2_min_width = 0;
     o.var_declaration.section3_min_width = 0;
     const std::string type = "class c;\nuvm_tlm_analysis_fifo #(my_item_t) fifo = new();\n";
-    o.function_call.line_length = 40;
+    o.column_limit = 40;
     CHECK(format_stable(type + "int cnt = f(aaaaaaaaaaaaa, bbbbbbbbbbbbbb, ccccccccccc);\nendclass\n", o)
               .find("  int cnt = f(\n") != std::string::npos);
     // The same before the type, where the calls are decided first.
@@ -7437,9 +7438,9 @@ TEST_CASE("formatter regression: a declaration whose type breaks leaves its grou
     // `BUSY[2]} state [...]` ends an enum; it declares no `state` of type BUSY.
     const std::string members = "module m;\nint bbbbbb = f(aaaaaa, bb);\nenum {IDLE, // idle\n"
                                 "BUSY[2]} state [cfg #(W)::N];\nint a = f(aaaaaaaaaaa, bb);\nendmodule\n";
-    o.function_call.line_length = 30;
+    o.column_limit = 30;
     CHECK(format_stable(members, o).find("  } state [cfg #(W)::N];\n") != std::string::npos);
-    o.function_call.line_length = 36;
+    o.column_limit = 36;
     CHECK(format_stable(members, o).find("  int a = f(aaaaaaaaaaa, bb);\n") != std::string::npos);
 }
 
@@ -7466,10 +7467,10 @@ TEST_CASE("formatter regression: a call whose aligned arguments would start past
     FormatOptions o;
     o.var_declaration.align = true;
     const std::string src = "module m;\nlogic a = f(xxxxxxx, yyyyyyy);\nendmodule\n";
-    o.function_call.line_length = 70;
+    o.column_limit = 70;
     CHECK(format_stable(src, o).find("= f(xxxxxxx, yyyyyyy);") != std::string::npos);
     // `xxxxxxx,` starts right after column 72.
-    o.function_call.line_length = 72;
+    o.column_limit = 72;
     CHECK(format_stable(src, o).find("= f(\n") != std::string::npos);
 }
 
@@ -7481,12 +7482,12 @@ TEST_CASE("formatter regression: a localparam of a named type counts its stateme
     o.var_declaration.align = true;
     const std::string src = "module m;\nlocalparam my_t B = f(xxxxxxxxxxxx, yyyyyyyyyyyyy, zzz);\nendmodule\n";
     const std::string line = "  localparam my_t B              = f(xxxxxxxxxxxx, yyyyyyyyyyyyy, zzz);";
-    o.function_call.line_length = static_cast<int>(line.size());
+    o.column_limit = static_cast<int>(line.size());
     CHECK(format_stable(src, o).find(line + "\n") != std::string::npos);
-    o.function_call.line_length = static_cast<int>(line.size()) - 1;
+    o.column_limit = static_cast<int>(line.size()) - 1;
     CHECK(format_stable(src, o).find("= f(\n") != std::string::npos);
     // AlignPass leaves an attribute-led one alone: no padding to count.
-    o.function_call.line_length = 60;
+    o.column_limit = 60;
     const std::string attribute = "  (* keep *) localparam my_t B = f(xxxxxxxxxx, yyyyyyyyyy);\n";
     CHECK(format_stable("module m;\n" + attribute + "endmodule\n", o).find(attribute) != std::string::npos);
 }
@@ -7575,9 +7576,9 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
                             "    $past(rst || zero) |-> aaaaaaaa && bbbbbbbb && cccccccc;\n"
                             "  endproperty\n"
                             "endmodule\n";
-    o.function_call.line_length = 42; // `    ) |-> aaaaaaaa && bbbbbbbb && cccccccc;` is 43
+    o.column_limit = 42; // `    ) |-> aaaaaaaa && bbbbbbbb && cccccccc;` is 43
     CHECK(format_stable(sva, o) == sva);
-    o.function_call.line_length = 43;
+    o.column_limit = 43;
     CHECK(format_stable(sva, o).find("    $past(\n") != std::string::npos);
 
     // A blank line BlankLinePass keeps ends the line, and so does an
@@ -7589,14 +7590,14 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
                               "    super.f();\n"
                               "  endtask\n"
                               "endclass\n";
-    o.function_call.line_length = 18; // `    `M(aaaa, bbbb)`
+    o.column_limit = 18; // `    `M(aaaa, bbbb)`
     CHECK(format_stable(blank, o) == blank);
     const std::string inst = "module m;\n"
                              "  sub #(.W(1)) u[3:0](\n"
                              "    .a(a)\n"
                              "  );\n"
                              "endmodule\n";
-    o.function_call.line_length = 22; // `  sub #(.W(1)) u[3:0](`
+    o.column_limit = 22; // `  sub #(.W(1)) u[3:0](`
     CHECK(format_stable(inst, o) == inst);
 
     // `var_declaration.align` with section1 = 0 still puts the name a type's
@@ -7604,15 +7605,15 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
     FormatOptions a;
     a.var_declaration.align = true;
     a.function_call.arg_count = -1;
-    a.function_call.line_length = 1000;
+    a.column_limit = 1000;
     const std::string decl = "module m;\n  int q = bar(aaaa, bbbb, cccc, dddd, eeee);\nendmodule\n";
     const std::string aligned = format_stable(decl, a);
     const size_t at = aligned.find("  int");
     REQUIRE(at != std::string::npos);
     const int width = static_cast<int>(aligned.find('\n', at) - at);
-    a.function_call.line_length = width;
+    a.column_limit = width;
     CHECK(format_stable(decl, a) == aligned);
-    a.function_call.line_length = width - 1;
+    a.column_limit = width - 1;
     CHECK(format_stable(decl, a).find("bar(\n") != std::string::npos);
 }
 

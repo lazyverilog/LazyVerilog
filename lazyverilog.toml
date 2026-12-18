@@ -68,6 +68,7 @@ indent_size = 4
 blank_lines_between_items = 1
 default_indent_level_inside_outmost_block = 0
 tab_align = false
+column_limit = 100        # widest line, indentation included: calls and declarations break to keep to it
 enable_format_on_save = true
 format_off_comment_pattern = '//\s*verilog[-_]format\s*:\s*off\b'
 format_on_comment_pattern = '//\s*verilog[-_]format\s*:\s*on\b'
@@ -112,7 +113,6 @@ section4_min_width = 16
 
 [format.function_call]
 break_policy = "auto"      # never | always | auto
-line_length = 100
 arg_count = 3 # when auto: break if arg count >= this value; -1 disables arg-count breaking
 layout = "hanging"           # hanging | block
 space_before_paren = false
@@ -120,7 +120,6 @@ space_inside_paren = false
 
 [format.function_declaration]
 layout = "block"           # hanging | block — applies to function and task declarations
-line_length = 13          # declarations shorter than this stay single-line
 space_before_paren = false # insert a space between function/task name and '('
 
 [format.macros]

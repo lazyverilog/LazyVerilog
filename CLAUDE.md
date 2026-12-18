@@ -60,7 +60,7 @@ ctest --test-dir build                     # all
 - Entry: `src/features/formatter.cpp` → `format_source()`. Token-based, idempotent.
 - Passes: lexer → Syntax → Macro → Wrap → Comment → Spacing → Indent → Align → BlankLine → render (`run_format_passes()`; Indent/Align read `spaces_before`). Each pass writes only its own metadata (`SyntaxPass`: Syntax/Topology/CommentFacts; `XPass`: `XMetadata`; lexer: Lexeme/InputTriviaFacts).
 - Use `TokenKind`, not regex/string compares. Don't read `input_trivia` in passes (exceptions: comment own-line vs trailing classification; `is_blank_line_boundary()`, which keeps the user's blank lines).
-- Intended, don't "fix": `begin_newline` also moves `struct`/`union` `{` (not `enum`); `line_length` includes indent — WrapPass estimates via `TopologyFacts::scope_depth`, never reads `IndentMetadata`.
+- Intended, don't "fix": `begin_newline` also moves `struct`/`union` `{` (not `enum`); `column_limit` includes indent — WrapPass estimates via `TopologyFacts::scope_depth`, never reads `IndentMetadata`.
 
 ## Hand-Built JSON
 - One escaper: `json_quoted()` / `append_json_string()` in `src/string_utils.hpp`. Escape all < U+0020 (cast to `unsigned char`). Guard: `[json]`.

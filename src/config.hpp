@@ -72,7 +72,6 @@ struct InstanceOptions {
 
 struct FunctionOptions {
     std::string break_policy{"auto"};
-    int line_length{100};
     int arg_count{-1};
     std::string layout{"block"};
     bool space_before_paren{false};
@@ -81,7 +80,6 @@ struct FunctionOptions {
 
 struct FunctionDeclarationOptions {
     std::string layout{"block"};
-    int line_length{100};
     bool space_before_paren{false};
 };
 
@@ -175,6 +173,9 @@ struct FormatOptions {
     int blank_lines_between_items{1};
     int default_indent_level_inside_outmost_block{1};
     bool tab_align{false};
+    // The widest a line may be, indentation included: calls, declaration port
+    // lists and parameter lists break to keep to it.
+    int column_limit{100};
     bool enable_format_on_save{false};
     std::string format_off_comment_pattern{R"(//\s*verilog[-_]format\s*:\s*off\b)"};
     std::string format_on_comment_pattern{R"(//\s*verilog[-_]format\s*:\s*on\b)"};

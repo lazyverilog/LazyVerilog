@@ -68,6 +68,21 @@ void read_string(const toml::table* table, const char* key, const std::string& p
     push_type_error(errors, path, "string", *node.node());
 }
 
+// A key that was removed: say what replaced it, and read nothing.
+void report_removed(const toml::table* table, const char* key, const std::string& path,
+                    const char* replacement, ConfigErrors& errors) {
+    if (!table)
+        return;
+    const toml::node_view node = (*table)[key];
+    if (!node)
+        return;
+    errors.seen.insert(node.node());
+    std::string msg = path + ": removed, use " + replacement + "; ignored";
+    if (const auto line = node.node()->source().begin.line)
+        msg += " (line " + std::to_string(line) + ")";
+    errors.push_back(std::move(msg));
+}
+
 void read_int(const toml::table* table, const char* key, const std::string& path,
               int min_value, int max_value, int& dst, ConfigErrors& errors) {
     if (!table)
@@ -425,6 +440,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                       cfg.format.enable_format_on_save, value_errors);
             read_bool(f, "tab_align", "[format].tab_align", cfg.format.tab_align,
                       value_errors);
+            read_int(f, "column_limit", "[format].column_limit", 1, 10000,
+                     cfg.format.column_limit, value_errors);
             read_string(f, "format_off_comment_pattern",
                         "[format].format_off_comment_pattern",
                         cfg.format.format_off_comment_pattern, value_errors);
@@ -513,8 +530,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
             if (auto fn = (*f)["function_call"].as_table()) {
                 read_string(fn, "break_policy", "[format.function_call].break_policy",
                             cfg.format.function_call.break_policy, value_errors);
-                read_int(fn, "line_length", "[format.function_call].line_length", 1, 10000,
-                         cfg.format.function_call.line_length, value_errors);
+                report_removed(fn, "line_length", "[format.function_call].line_length",
+                               "[format].column_limit", value_errors);
                 read_int(fn, "arg_count", "[format.function_call].arg_count", -1, 10000,
                          cfg.format.function_call.arg_count, value_errors);
                 read_string(fn, "layout", "[format.function_call].layout",
@@ -527,8 +544,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
             if (auto fd = (*f)["function_declaration"].as_table()) {
                 read_string(fd, "layout", "[format.function_declaration].layout",
                             cfg.format.function_declaration.layout, value_errors);
-                read_int(fd, "line_length", "[format.function_declaration].line_length", 1,
-                         10000, cfg.format.function_declaration.line_length, value_errors);
+                report_removed(fd, "line_length", "[format.function_declaration].line_length",
+                               "[format].column_limit", value_errors);
                 read_bool(fd, "space_before_paren",
                           "[format.function_declaration].space_before_paren",
                           cfg.format.function_declaration.space_before_paren, value_errors);

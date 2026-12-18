@@ -83,7 +83,7 @@ TEST_CASE("formatter: hanging function calls use rendered spacing for prefix wid
     FormatOptions opts;
     opts.function_call.break_policy = "auto";
     opts.function_call.arg_count = 3;
-    opts.function_call.line_length = 100;
+    opts.column_limit = 100;
     opts.function_call.layout = "hanging";
     opts.function_call.space_before_paren = false;
     opts.function_call.space_inside_paren = false;
@@ -4107,12 +4107,12 @@ TEST_CASE("formatter: function call auto policy breaks by line length and arg co
     opts.function_call.break_policy = "auto";
     opts.function_call.layout = "block";
     opts.function_call.arg_count = -1;
-    opts.function_call.line_length = 24;
+    opts.column_limit = 24;
 
     CHECK(format_source("module top;\ninitial result = very_long_function_name(alpha, beta);\nendmodule\n", opts) ==
           "module top;\ninitial\n    result = very_long_function_name(\n                 alpha,\n                 beta\n             );\nendmodule\n");
 
-    opts.function_call.line_length = 200;
+    opts.column_limit = 200;
     opts.function_call.arg_count = 3;
     CHECK(format_source("module top;\ninitial result = short_name(a, b, c);\nendmodule\n", opts) ==
           "module top;\ninitial\n    result = short_name(\n                 a,\n                 b,\n                 c\n             );\nendmodule\n");
@@ -4122,7 +4122,7 @@ TEST_CASE("formatter: function declaration block and hanging layouts", "[formatt
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1; // class body indents
     opts.indent_size = 4;
-    opts.function_declaration.line_length = 40;
+    opts.column_limit = 40;
 
     opts.function_declaration.layout = "block";
     CHECK(format_source("class c;\nfunction automatic int add(input int a, input int b, input int c);\nendfunction\nendclass\n", opts) ==
@@ -4140,7 +4140,7 @@ TEST_CASE("formatter: function declaration space_before_paren is independent fro
     opts.indent_size = 4;
     opts.function_call.break_policy = "never";
     opts.function_call.space_before_paren = true;
-    opts.function_declaration.line_length = 24;
+    opts.column_limit = 24;
 
     const std::string source =
         "module top;\n"
@@ -5121,9 +5121,9 @@ TEST_CASE("formatter: call wrapping counts the statement alignment padding", "[f
                               "endmodule\n";
     // The aligned line is 52 columns wide, its `;` included.
     const std::string one_line = "    x                    = foo(aaaaaaaa, bbbbbbbbb);\n";
-    opts.function_call.line_length = 52;
+    opts.column_limit = 52;
     CHECK(format_source(input, opts).find(one_line) != std::string::npos);
-    opts.function_call.line_length = 51;
+    opts.column_limit = 51;
     const std::string formatted = format_source(input, opts);
     CHECK(formatted.find(one_line) == std::string::npos);
     CHECK(format_source(formatted, opts) == formatted);
@@ -5309,9 +5309,9 @@ TEST_CASE("formatter: call wrapping counts the declaration alignment padding", "
     const std::string input = "module m;\nlogic x = foo(aaaaaaaa, bbbbbbbbb);\nendmodule\n";
     // The aligned line is 49 columns wide, its `;` included.
     const std::string one_line = "  logic       x       = foo(aaaaaaaa, bbbbbbbbb);\n";
-    opts.function_call.line_length = 49;
+    opts.column_limit = 49;
     CHECK(format_source(input, opts).find(one_line) != std::string::npos);
-    opts.function_call.line_length = 48;
+    opts.column_limit = 48;
     const std::string formatted = format_source(input, opts);
     CHECK(formatted.find(one_line) == std::string::npos);
     CHECK(format_source(formatted, opts) == formatted);

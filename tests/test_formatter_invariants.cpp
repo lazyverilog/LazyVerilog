@@ -111,7 +111,7 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(instance.instance_port_between_paren_width, Space | Indent, 0, 16),
 
         LV_VALUES(function_call.break_policy, Breaks | Indent | Space, "auto", "always", "never"),
-        LV_VALUES(function_call.line_length, Breaks | Indent | Space, 40, 100),
+        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100),
         LV_VALUES(function_call.arg_count, Breaks | Indent | Space, -1, 3),
         LV_VALUES(function_call.layout, Breaks | Indent | Space, "block", "hanging"),
         // Spacing a call widens it, which may tip it past its line length.
@@ -119,7 +119,9 @@ const std::vector<Knob>& knobs() {
         LV_BOOL(function_call.space_inside_paren, Breaks | Indent | Space),
 
         LV_VALUES(function_declaration.layout, Breaks | Indent | Space, "block", "hanging"),
-        LV_VALUES(function_declaration.line_length, Breaks | Indent | Space, 40, 100),
+        // Was function_declaration.line_length.  Kept so random_config()
+        // draws as before; calls and declarations share column_limit now.
+        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100),
         LV_BOOL(function_declaration.space_before_paren, Breaks | Indent | Space),
 
         LV_BOOL(module.non_ansi_port_per_line_enabled, Breaks | Indent | Space),
@@ -412,9 +414,9 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
         // padding pushes past the limit is left whole on purpose.
         padding = std::max(0, padding - svfmt::statement_align_padding(r.tokens, line_start, open, c.opts));
         const int end = r.trace.column[close] + 1 - padding;
-        if (end > fc.line_length && r.trace.column[open] + 1 - padding < fc.line_length)
+        if (end > c.opts.column_limit && r.trace.column[open] + 1 - padding < c.opts.column_limit)
             rep.add("call-too-long", f, c, r.trace.line[open],
-                    "call ends at column " + std::to_string(end) + " > " + std::to_string(fc.line_length) + ": " +
+                    "call ends at column " + std::to_string(end) + " > " + std::to_string(c.opts.column_limit) + ": " +
                         r.lines[r.trace.line[open]]);
     }
 }
@@ -460,10 +462,10 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
                 comment = r.tokens[k].lex.comment_kind != svfmt::CommentLexemeKind::None;
             if (by_width && !comment) {
                 const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
-                if (estimate <= fc.line_length)
+                if (estimate <= c.opts.column_limit)
                     rep.add("call-estimate-high", f, c, line,
                             "broken, but estimated " + std::to_string(estimate) + " <= " +
-                                std::to_string(fc.line_length) + ": " + r.lines[line]);
+                                std::to_string(c.opts.column_limit) + ": " + r.lines[line]);
             }
             continue;
         }

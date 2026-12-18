@@ -34,7 +34,7 @@ libraries: macOS once ran other configs than Linux and Windows.
 | not-idempotent | formatting the output again changes nothing |
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
 | align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it |
-| call-too-long | `break_policy = "auto"`: a call left on one line does not end past `line_length` when its `(` is inside the limit |
+| call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
 
 `align-miss` makes AlignPass keep its promises: an aligner sets a column only
 where the renderer can reach it. A column a line's own text overruns (a long
@@ -85,7 +85,7 @@ SpacingPass, and `compact_width()` measures every gap with `spacing_gap()`,
 the same rule SpacingPass prints with, so a line is measured as it will be
 printed. Inline block comments are measured too.
 
-A call's and a function header's `line_length` counts what follows the `)`
+A call's and a function header's `column_limit` counts what follows the `)`
 up to the next place WrapPass can break: the `;`, the next call's or port
 list's `(`, a `{`, a blank line BlankLinePass keeps, or a break already
 decided (`LineGeometry::tail_width()`). Operators, `?:`, `@(...)` and
