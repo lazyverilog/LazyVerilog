@@ -60,6 +60,7 @@ ctest --test-dir build                     # all
 - Entry: `src/features/formatter.cpp` → `format_source()`. Token-based, idempotent.
 - Passes: lexer → Syntax → Macro → Indent (blocks) → Wrap → Comment → Spacing → Indent (lines) → Align → BlankLine → render (`run_format_passes()`; Align reads `spaces_before`). Each pass writes only its own metadata (`SyntaxPass`: Syntax/Topology/CommentFacts; `XPass`: `XMetadata`; lexer: Lexeme/InputTriviaFacts).
 - Use `TokenKind`, not regex/string compares. Don't read `input_trivia` in passes (exceptions: comment own-line vs trailing classification; `is_blank_line_boundary()`, which keeps the user's blank lines).
+- Alignment never breaks a line (clang-format style): WrapPass measures every line unaligned; then AlignPass gives way at `column_limit` -- the widest overflowing aligned line of a run leaves its group (`lines_to_give_way()` → `AlignPass::yield_line()`), and the rest realign. Don't reintroduce padding prediction in WrapPass. Guard: invariant `align-past-limit`.
 - Intended, don't "fix": `begin_newline` also moves `struct`/`union` `{` (not `enum`); `column_limit` includes indent — WrapPass measures with the block indent `IndentPass::run_blocks()` set before it, and decides a broken list's line indents itself (`list_indent_rule()`, `WrapMetadata::line_indent`); `IndentPass::run_lines()` only takes them.
 
 ## Hand-Built JSON

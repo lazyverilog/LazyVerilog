@@ -4144,7 +4144,8 @@ endinterface
     opts.modport.direction_min_width = 15;
     opts.modport.signal_min_width = 10;
     opts.function_declaration.layout = "block";
-    opts.column_limit = 13;
+    // The prototypes break; `output bbbbbbbbbbbbb, cc` aligned is past it.
+    opts.column_limit = 30;
     const std::string expected = R"SV(
 interface i;
 modport mp (
@@ -4160,7 +4161,7 @@ modport m2 (
     import         task t(
         input int x
     ),
-    output         bbbbbbbbbbbbb, cc
+    output bbbbbbbbbbbbb, cc
 );
 endinterface
 )SV";
@@ -7010,10 +7011,11 @@ TEST_CASE("formatter regression: a format-off region that closes a block keeps l
           "endmodule\n");
 }
 
-TEST_CASE("formatter regression: a var declaration broken by alignment padding is still aligned", "[formatter][regression]") {
-    // WrapPass counts the padding before the initializer's `=` and breaks
-    // the call; AlignPass then skipped the line, whose `;` was further down,
-    // so the call broke for padding that never came.
+TEST_CASE("formatter regression: a declaration that fits only unaligned stays whole and gives way",
+          "[formatter][regression]") {
+    // WrapPass counted the padding before the initializer's `=` and broke
+    // the call.  Alignment moves no break now: the call fits as written, so
+    // it stays whole, and its line, too long aligned, leaves the group.
     FormatOptions o;
     o.column_limit = 40;
     o.function_call.arg_count = -1;
@@ -7023,21 +7025,13 @@ TEST_CASE("formatter regression: a var declaration broken by alignment padding i
     o.var_declaration.section3_min_width = 10;
     CHECK(format_stable("module m;\n  logic a = fn(aaaa, bbbb, ccc);\n  logic [3:0] b;\nendmodule\n", o) ==
           "module m;\n"
-          "  logic               a         = fn(\n"
-          "                                    aaaa,\n"
-          "                                    bbbb,\n"
-          "                                    ccc\n"
-          "                                  );\n"
+          "  logic a = fn(aaaa, bbbb, ccc);\n"
           "  logic       [3:0]   b         ;\n"
           "endmodule\n");
     o.var_declaration.align_adaptive = true;
     CHECK(format_stable("module m;\n  logic a = fn(aaaa, bbbb, ccc);\nendmodule\n", o) ==
           "module m;\n"
-          "  logic               a         = fn(\n"
-          "                                    aaaa,\n"
-          "                                    bbbb,\n"
-          "                                    ccc\n"
-          "                                  );\n"
+          "  logic a = fn(aaaa, bbbb, ccc);\n"
           "endmodule\n");
 }
 
@@ -7284,8 +7278,8 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
         CHECK(format_stable("module m;\n" + fits + "endmodule\n", o).find(fits) == std::string::npos);
     }
 
-    // An aligned declaration's padding before `=` counts: the call fits
-    // without it and breaks with it, and the broken header stays aligned.
+    // An aligned declaration's padding before `=` gives way: the call fits
+    // without it, so it stays whole and the line is not aligned.
     FormatOptions a;
     a.var_declaration.align = true;
     a.var_declaration.section2_min_width = 4;
@@ -7294,10 +7288,7 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     CHECK(format_stable("module m;\ninitial begin\nstring s = n.substr(p.len(), n.len() - 1);\nend\nendmodule\n", a) ==
           "module m;\n"
           "  initial begin\n"
-          "    string     s       = n.substr(\n"
-          "                           p.len(),\n"
-          "                           n.len() - 1\n"
-          "                         );\n"
+          "    string s = n.substr(p.len(), n.len() - 1);\n"
           "  end\n"
           "endmodule\n");
     // A blank line kept before `extends` starts the line the `#(` is
@@ -7325,13 +7316,13 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     CHECK(format_stable(src, d).find(header) == std::string::npos);
 }
 
-TEST_CASE("formatter regression: a declaration's call breaks where its aligned line is too long",
+TEST_CASE("formatter regression: a declaration's alignment gives way where its aligned line is too long",
           "[formatter][regression]") {
-    // WrapPass counts the padding AlignPass puts before a declaration's `=`
-    // from the whole group: the widest type and name of the declarations
-    // around it, and `a, b` before the `=` of a declarator list.  A call
-    // whose aligned line fits stays whole; one a column longer breaks, and
-    // then every line fits.
+    // The padding AlignPass puts before a declaration's `=` comes from the
+    // whole group: the widest type and name of the declarations around it,
+    // and `a, b` before the `=` of a declarator list.  A line that fits
+    // aligned stays aligned; a column less and the line leaves its group,
+    // its call still whole, and every line fits.
     auto longest_line = [](const std::string& text) {
         size_t widest = 0;
         std::istringstream in(text);
@@ -7350,10 +7341,11 @@ TEST_CASE("formatter regression: a declaration's call breaks where its aligned l
         o.column_limit = width;
         CHECK(format_stable(src, o) == whole);
         o.column_limit = width - 1;
-        const std::string broken = format_stable(src, o);
-        CAPTURE(broken);
-        CHECK(broken.find(call_line) == std::string::npos);
-        CHECK(longest_line(broken) <= width - 1);
+        const std::string yielded = format_stable(src, o);
+        CAPTURE(yielded);
+        CHECK(yielded != whole);
+        CHECK(yielded.find(call_line) != std::string::npos);
+        CHECK(longest_line(yielded) <= width - 1);
     };
 
     FormatOptions o;
@@ -7404,7 +7396,8 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
         CHECK(out.find("  logic  b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
     }
     // An initializer a comment breaks stays in its group, whose widest name
-    // still pushes the `=` of the call after it past the limit.
+    // pushes the `=` of the call after it past the limit: that line leaves
+    // the group, its call whole.
     const std::string out = format_stable("module m;\n"
                                           "  logic long_name_long_name_long = g(a, // why\n"
                                           "    b);\n"
@@ -7412,7 +7405,7 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
                                           "endmodule\n",
                                           o);
     CAPTURE(out);
-    CHECK(out.find("f(xxxxxxxxxx, yyyyyy)") == std::string::npos);
+    CHECK(out.find("\n  logic b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a declaration whose type breaks leaves its group before calls are measured",
@@ -7464,25 +7457,27 @@ TEST_CASE("formatter regression: the blanks before an aligned `;` break no call"
                             "endmodule\n";
     const std::string out = format_stable(src, o);
     CAPTURE(out);
-    CHECK(out.find("= f(x)                             ;\n") != std::string::npos);
-    CHECK(out.find("= $clog2(N)                        ;\n") != std::string::npos);
+    CHECK(out.find("f(\n") == std::string::npos);
+    CHECK(out.find("$clog2(\n") == std::string::npos);
+    std::istringstream lines(out);
+    for (std::string line; std::getline(lines, line);)
+        CHECK(line.size() <= 100);
 }
 
-TEST_CASE("formatter regression: a call whose aligned arguments would start past the limit stays whole",
+TEST_CASE("formatter regression: a call that fits unaligned stays whole whatever its padding",
           "[formatter][regression]") {
-    // A broken declaration keeps its `=` column, so its arguments start past
-    // column 70 here: breaking the call would not help.
+    // The declaration's aligned `=` is past column 70; alignment gives way
+    // and the call, which fits as written, is never broken for it.
     FormatOptions o;
     o.var_declaration.align = true;
     const std::string src = "module m;\nlogic a = f(xxxxxxx, yyyyyyy);\nendmodule\n";
-    o.column_limit = 70;
-    CHECK(format_stable(src, o).find("= f(xxxxxxx, yyyyyyy);") != std::string::npos);
-    // `xxxxxxx,` starts right after column 72.
-    o.column_limit = 72;
-    CHECK(format_stable(src, o).find("= f(\n") != std::string::npos);
+    for (int limit : {70, 72}) {
+        o.column_limit = limit;
+        CHECK(format_stable(src, o) == "module m;\n  logic a = f(xxxxxxx, yyyyyyy);\nendmodule\n");
+    }
 }
 
-TEST_CASE("formatter regression: a localparam of a named type counts its statement padding",
+TEST_CASE("formatter regression: a localparam of a named type gives way to the limit",
           "[formatter][regression]") {
     FormatOptions o;
     o.statement.align = true;
@@ -7492,8 +7487,10 @@ TEST_CASE("formatter regression: a localparam of a named type counts its stateme
     const std::string line = "  localparam my_t B              = f(xxxxxxxxxxxx, yyyyyyyyyyyyy, zzz);";
     o.column_limit = static_cast<int>(line.size());
     CHECK(format_stable(src, o).find(line + "\n") != std::string::npos);
+    // A column less, the padding gives way; the call stays whole.
     o.column_limit = static_cast<int>(line.size()) - 1;
-    CHECK(format_stable(src, o).find("= f(\n") != std::string::npos);
+    CHECK(format_stable(src, o).find("  localparam my_t B = f(xxxxxxxxxxxx, yyyyyyyyyyyyy, zzz);\n") !=
+          std::string::npos);
     // AlignPass leaves an attribute-led one alone: no padding to count.
     o.column_limit = 60;
     const std::string attribute = "  (* keep *) localparam my_t B = f(xxxxxxxxxx, yyyyyyyyyy);\n";
@@ -7621,8 +7618,9 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
     const int width = static_cast<int>(aligned.find('\n', at) - at);
     a.column_limit = width;
     CHECK(format_stable(decl, a) == aligned);
+    // A column less, the padding gives way and the call stays whole.
     a.column_limit = width - 1;
-    CHECK(format_stable(decl, a).find("bar(\n") != std::string::npos);
+    CHECK(format_stable(decl, a) == "module m;\n  int q = bar(aaaa, bbbb, cccc, dddd, eeee);\nendmodule\n");
 }
 
 TEST_CASE("formatter: a statement of many calls formats in linear time", "[formatter][scaling]") {
@@ -7835,4 +7833,42 @@ TEST_CASE("formatter regression: a line is measured at the indent it prints at",
                                            "endcase\nendmodule\n",
                                            o);
     CHECK(body.find("compute_value(alpha, beta, g);") == std::string::npos);
+}
+
+TEST_CASE("formatter regression: alignment gives way at column_limit, widest line first",
+          "[formatter][regression]") {
+    // Lines are broken as if nothing were aligned; then the widest line its
+    // columns push past the limit leaves its group, and the lines around it
+    // align again without it.
+    FormatOptions d;
+    d.default_indent_level_inside_outmost_block = 0;
+    d.var_declaration.align = true;
+    d.var_declaration.section1_min_width = 0;
+    d.var_declaration.section2_min_width = 0;
+    d.var_declaration.section3_min_width = 0;
+    d.var_declaration.section4_min_width = 0;
+    d.column_limit = 60;
+    CHECK(format_stable("module m;\nlogic [7:0] a = 8'd5;\nlogic bb = 1'b0;\n"
+                        "string s = \"a string literal long enough to pass the limit\";\nint cnt = 0;\nendmodule\n",
+                        d) ==
+          "module m;\n"
+          "logic [7:0] a  = 8'd5;\n"
+          "logic       bb = 1'b0;\n"
+          "string s = \"a string literal long enough to pass the limit\";\n"
+          "int cnt = 0;\n"
+          "endmodule\n");
+
+    FormatOptions i;
+    i.instance.align = true;
+    i.column_limit = 60;
+    CHECK(format_stable("module m;\nsub u (\n.clk(clk),\n.data(data_q),\n"
+                        ".a_much_longer_port_name(some_rather_long_signal_name_here)\n);\nendmodule\n",
+                        i) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .clk  (clk   ),\n"
+          "    .data (data_q),\n"
+          "    .a_much_longer_port_name(some_rather_long_signal_name_here)\n"
+          "  );\n"
+          "endmodule\n");
 }

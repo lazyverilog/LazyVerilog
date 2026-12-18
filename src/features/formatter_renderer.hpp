@@ -187,6 +187,106 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
     return out;
 }
 
+// The lines alignment should give way on next: of the lines that hold an
+// aligned column and end past `column_limit` (a trailing `//` comment not
+// counted), the one with the widest text of its own -- padding left out --
+// in each run of such lines.  That line is what widens its group's columns;
+// the others may fit once it has left.  A line whose indent an aligned line
+// before it moved (a hanging list's later lines) names that aligned line.
+// Lines are named by their first token (AlignPass::line_starts()).
+inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const FormatOptions& opts) {
+    std::vector<size_t> out;
+    if (std::none_of(tokens.begin(), tokens.end(),
+                     [](const Tok& t) { return t.mutable_.align.enabled || t.mutable_.align.indent_shift != 0; }))
+        return out;
+    RenderTrace trace;
+    const std::string text = render_tokens(tokens, &trace);
+    std::vector<size_t> line_pos;
+    std::vector<int> width;
+    for (size_t pos = 0; pos <= text.size();) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        size_t end = nl;
+        while (end > pos && (text[end - 1] == '\r' || text[end - 1] == ' ')) --end;
+        line_pos.push_back(pos);
+        width.push_back(static_cast<int>(end - pos));
+        pos = nl + 1;
+    }
+    const size_t lines = width.size();
+    auto on_line = [&](size_t k) {
+        const int line = trace.line[k];
+        return line >= 0 && static_cast<size_t>(line) < lines ? static_cast<size_t>(line) : lines;
+    };
+    // A trailing `//` comment does not count: the line ends where its code
+    // does.
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const size_t line = on_line(i);
+        if (tokens[i].lex.comment_kind != CommentLexemeKind::Line || line == lines || trace.column[i] >= width[line])
+            continue;
+        int end = trace.column[i];
+        while (end > 0 && text[line_pos[line] + end - 1] == ' ') --end;
+        if (end > 0)
+            width[line] = std::min(width[line], end);
+    }
+    // The padding alignment put on each line: blanks past a token's own
+    // spacing before an aligned column, and a moved indent.
+    std::vector<int> padding(lines, 0);
+    for (size_t k = 1; k < tokens.size(); ++k) {
+        const size_t line = on_line(k);
+        if (line == lines)
+            continue;
+        const auto& a = tokens[k].mutable_.align;
+        if (a.indent_shift != 0 && (k == 0 || on_line(k - 1) != line))
+            padding[line] += a.indent_shift;
+        if (!a.enabled || on_line(k - 1) != line || is_passthrough(tokens[k - 1]))
+            continue;
+        const int gap = trace.column[k] - (trace.column[k - 1] + token_width(tokens[k - 1]));
+        padding[line] += std::max(0, gap - compose(tokens[k]).spaces_before);
+    }
+    const std::vector<size_t> starts = AlignPass::line_starts(tokens);
+    // The aligned line each rendered line past the limit names.
+    std::vector<size_t> names(lines, npos);
+    for (size_t k = 0; k < tokens.size(); ++k) {
+        const size_t line = on_line(k);
+        if (line == lines || width[line] <= opts.column_limit || names[line] != npos)
+            continue;
+        const auto& a = tokens[k].mutable_.align;
+        if (a.enabled && a.target_column >= 0) {
+            names[line] = starts[k];
+        } else if (starts[k] == k && a.indent_shift != 0) {
+            // Follow the anchors back to the line whose padding moved this one.
+            size_t anchor = tokens[k].mutable_.indent.anchor_token;
+            for (int hops = 0; anchor != npos && anchor < tokens.size() && hops < 64; ++hops) {
+                const size_t s = starts[anchor];
+                bool aligned = false;
+                for (size_t j = s; j <= anchor && !aligned; ++j)
+                    aligned = tokens[j].mutable_.align.enabled && tokens[j].mutable_.align.target_column >= 0;
+                if (aligned) {
+                    names[line] = s;
+                    break;
+                }
+                if (tokens[s].mutable_.align.indent_shift == 0)
+                    break;
+                anchor = tokens[s].mutable_.indent.anchor_token;
+            }
+        }
+    }
+    for (size_t line = 0; line < lines;) {
+        if (names[line] == npos) {
+            ++line;
+            continue;
+        }
+        size_t best = line;
+        size_t end = line;
+        for (; end < lines && names[end] != npos; ++end)
+            if (width[end] - padding[end] > width[best] - padding[best])
+                best = end;
+        out.push_back(names[best]);
+        line = end;
+    }
+    return out;
+}
+
 // The required pass DAG.  Each pass has exclusive write ownership of one
 // metadata family and may only read lexemes plus upstream metadata.
 // IndentPass runs in two parts: the block indent, which no line break
@@ -201,7 +301,18 @@ inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
     CommentPass comment; comment.run(tokens);
     SpacingPass spacing(opts); spacing.run(tokens);
     indent.run_lines(tokens);
-    AlignPass align(opts); align.run(tokens);
+    // Alignment gives way at the limit: a line its columns push past
+    // `column_limit` leaves its group, which splits there, and the groups are
+    // aligned again.  A line leaves at most once, so this ends.
+    AlignPass align(opts);
+    for (;;) {
+        align.run(tokens);
+        bool again = false;
+        for (size_t line : lines_to_give_way(tokens, opts))
+            again = align.yield_line(line) || again;
+        if (!again)
+            break;
+    }
     BlankLinePass blank(opts); blank.run(tokens);
 }
 

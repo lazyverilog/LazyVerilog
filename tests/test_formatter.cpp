@@ -49,6 +49,9 @@ void pin_legacy_port_columns(FormatOptions& opts) {
     opts.port_declaration.section3_min_width = 20;
     opts.port_declaration.section4_min_width = 30;
     opts.port_declaration.section5_min_width = 30;
+    // The five sections add up to 110 columns, past the default limit,
+    // where alignment gives way.
+    opts.column_limit = 200;
 }
 
 } // namespace
@@ -2397,7 +2400,8 @@ TEST_CASE("formatter: non-ANSI port declarations keep five-section alignment", "
         "input                            i_d44333                   , i_dd44321                  ;\n"
         "input                            i_d44334                   ;\n"
         "output    logic unsigned [0:0]   VDD                        , VSS                        ; // output\n"
-        "output    packet_tttttttttttttt [0:0] test                  , VSS                        ; /* output */ // test\n"
+        // Aligned, this line would end past column_limit: it leaves the group.
+        "output packet_tttttttttttttt [0:0] test, VSS; /* output */ // test\n"
         "endmodule\n";
 
     std::string formatted;

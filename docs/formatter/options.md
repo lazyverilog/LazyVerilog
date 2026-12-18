@@ -146,6 +146,26 @@ A call is not broken when that would not help: when the arguments would still st
 after the break (after the `(` for `layout = "hanging"`, one indent past the call's name for
 `"block"`).
 
+Alignment never breaks a line. Lines are broken first, as if nothing were aligned; then a line that
+alignment would push past `column_limit` leaves its group and is printed unaligned, and the lines before
+and after it align as two groups. The widest such line leaves first, so the others may still fit. A line
+that is past the limit even unaligned leaves too. A trailing `//` comment does not count toward the
+width here.
+
+```systemverilog
+// column_limit = 100; [format.var_declaration] align = true, section1..4_min_width = 0
+logic  [7:0] a   = 8'd5                                            ;
+logic        bb  = 1'b0                                            ;
+string       s   = "a string literal long enough to pass the limit";
+int          cnt = 0                                               ;
+
+// column_limit = 60: the `string` line leaves; the two above still align
+logic [7:0] a  = 8'd5;
+logic       bb = 1'b0;
+string s = "a string literal long enough to pass the limit";
+int cnt = 0;
+```
+
 It replaces `[format.function_call].line_length` and `[format.function_declaration].line_length`.
 Those keys are no longer read: a config that still sets one gets a warning naming `column_limit`.
 
@@ -753,7 +773,8 @@ The names of one declaration (`valid, ready`) share the name section, and so do 
 dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
 them, with no extra space. In a group with initializers, the `=` column leaves one space after the widest
 names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
-blanks before that `;` do not count toward `column_limit`.
+blanks before that `;` count toward `column_limit` like any alignment: a line they push past it leaves
+the group (see [`column_limit`](#column-limit)).
 
 ```systemverilog
 // align = true, section1..4_min_width = 0

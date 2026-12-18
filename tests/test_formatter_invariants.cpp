@@ -80,11 +80,10 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(default_indent_level_inside_outmost_block, Breaks | Indent | Space, 0, 1),
         LV_BOOL(tab_align, Breaks | Space | Indent),
 
-        // WrapPass counts the padding statement and declaration alignment
-        // put before `=` (statement_align_padding), so these move breaks.
-        LV_BOOL(statement.align, Breaks | Space | Indent),
+        // Alignment gives way at column_limit; it moves no line break.
+        LV_BOOL(statement.align, Space | Indent),
         LV_BOOL(statement.align_adaptive, Space | Indent),
-        LV_VALUES(statement.lhs_min_width, Breaks | Space | Indent, 1, 8),
+        LV_VALUES(statement.lhs_min_width, Space | Indent, 1, 8),
         LV_BOOL(statement.begin_newline, Breaks | Blank | Indent | Space),
         LV_BOOL(statement.wrap_end_else_clauses, Breaks | Blank | Indent | Space),
 
@@ -96,11 +95,11 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(port_declaration.section4_min_width, Space | Indent, 0, 12),
         LV_VALUES(port_declaration.section5_min_width, Space | Indent, 0, 12),
 
-        LV_BOOL(var_declaration.align, Breaks | Space | Indent),
+        LV_BOOL(var_declaration.align, Space | Indent),
         LV_BOOL(var_declaration.align_adaptive, Space | Indent),
-        LV_VALUES(var_declaration.section1_min_width, Breaks | Space | Indent, 0, 10),
-        LV_VALUES(var_declaration.section2_min_width, Breaks | Space | Indent, 0, 30),
-        LV_VALUES(var_declaration.section3_min_width, Breaks | Space | Indent, 0, 30),
+        LV_VALUES(var_declaration.section1_min_width, Space | Indent, 0, 10),
+        LV_VALUES(var_declaration.section2_min_width, Space | Indent, 0, 30),
+        LV_VALUES(var_declaration.section3_min_width, Space | Indent, 0, 30),
         LV_VALUES(var_declaration.section4_min_width, Space | Indent, 0, 10),
 
         // Aligned parameter overrides take a line each.
@@ -345,7 +344,8 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 
 // break_policy "auto": a call still on one line past the limit is a miss
 // when breaking it would have put its arguments inside the limit.  WrapPass
-// runs before AlignPass, so alignment padding on the line is not counted.
+// runs before AlignPass and alignment moves no break, so alignment padding
+// on the line is not counted.
 void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     const auto& fc = c.opts.function_call;
     if (fc.break_policy != "auto")
@@ -402,17 +402,9 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
                 continue;
         }
         int padding = 0;
-        size_t line_start = open;
-        for (size_t k = open; k-- > 0 && r.trace.line[k] == r.trace.line[open];) {
+        for (size_t k = open; k-- > 0 && r.trace.line[k] == r.trace.line[open];)
             if (r.tokens[k].mutable_.align.enabled && visible(r, k) && !at_line_start(r, k))
                 padding += std::max(0, gap_before(r, k) - svfmt::compose(r.tokens[k]).spaces_before);
-            if (visible(r, k))
-                line_start = k;
-        }
-        // WrapPass does count the padding statement alignment puts before
-        // the line's `=` (statement_align_padding), so a call whose `(` that
-        // padding pushes past the limit is left whole on purpose.
-        padding = std::max(0, padding - svfmt::statement_align_padding(r.tokens, line_start, open, c.opts));
         const int end = r.trace.column[close] + 1 - padding;
         if (end > c.opts.column_limit && r.trace.column[open] + 1 - padding < c.opts.column_limit)
             rep.add("call-too-long", f, c, r.trace.line[open],
@@ -425,8 +417,8 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
 // indent, the text before the `(`, the call and what follows the `)` up to
 // the next break point.  For every call left on one line that prediction
 // must be the rendered width, or a call that fit breaks or one that did not
-// stays whole.  Alignment padding is left out on both sides: WrapPass runs
-// before AlignPass and counts only statement_align_padding's lower bound.
+// stays whole.  Alignment padding is left out: WrapPass runs before
+// AlignPass and does not count it.
 void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     std::vector<int> lists_open(r.tokens.size(), 0);
     int depth = 0;
@@ -489,20 +481,52 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
                 break;
         }
         int padding = 0;
-        size_t line_start = open;
-        for (size_t k = last + 1; k-- > 0 && r.trace.line[k] == line;) {
+        for (size_t k = last + 1; k-- > 0 && r.trace.line[k] == line;)
             if (r.tokens[k].mutable_.align.enabled && visible(r, k) && !at_line_start(r, k))
                 padding += std::max(0, gap_before(r, k) - svfmt::compose(r.tokens[k]).spaces_before);
-            if (visible(r, k) && k <= open)
-                line_start = k;
-        }
+        // A line whose indent alignment moved (a hanging list's later line
+        // under an aligned one) is moved by that much more.
+        for (size_t k = open + 1; k-- > 0 && r.trace.line[k] == line;)
+            if (visible(r, k) && at_line_start(r, k)) {
+                padding += r.tokens[k].mutable_.align.indent_shift;
+                break;
+            }
         const int rendered = r.trace.column[last] + static_cast<int>(svfmt::token_width(r.tokens[last])) - padding;
-        const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts) -
-                             svfmt::statement_align_padding(r.tokens, line_start, open, c.opts);
+        const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
         if (estimate != rendered)
             rep.add("call-estimate", f, c, line,
                     "estimated " + std::to_string(estimate) + ", rendered " + std::to_string(rendered) + ": " +
                         r.lines[line]);
+    }
+}
+
+// Alignment gives way at column_limit: no line that holds an aligned column
+// ends past the limit, a trailing `//` comment not counted.  A line already
+// past it without its columns leaves its group too, so this holds for it.
+void check_align_limit(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
+    std::vector<int> end(r.lines.size(), -1);
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        const int line = r.trace.line[i];
+        if (!visible(r, i) || line < 0 || static_cast<size_t>(line) >= r.lines.size())
+            continue;
+        // A trailing `//` comment does not count; a multi-line token ends on
+        // another line.
+        if ((r.tokens[i].lex.comment_kind == svfmt::CommentLexemeKind::Line && !at_line_start(r, i)) ||
+            r.tokens[i].lex.text.find('\n') != std::string::npos)
+            continue;
+        end[line] = std::max(end[line], r.trace.column[i] + svfmt::token_width(r.tokens[i]));
+    }
+    std::vector<bool> reported(r.lines.size(), false);
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        const auto& a = r.tokens[i].mutable_.align;
+        const int line = r.trace.line[i];
+        if (!a.enabled || a.target_column < 0 || !visible(r, i) || line < 0 ||
+            static_cast<size_t>(line) >= r.lines.size() || reported[line] || end[line] <= c.opts.column_limit)
+            continue;
+        reported[line] = true;
+        rep.add("align-past-limit", f, c, line,
+                "ends at column " + std::to_string(end[line]) + " > " + std::to_string(c.opts.column_limit) + ": " +
+                    r.lines[line]);
     }
 }
 
@@ -564,6 +588,7 @@ TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]"
             check_call_length(r, f, c, rep);
             check_call_estimate(r, f, c, rep);
             check_comment_roles(r, f, c, rep);
+            check_align_limit(r, f, c, rep);
         }
     }
     INFO(rep.text());
