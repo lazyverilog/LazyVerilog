@@ -7997,3 +7997,23 @@ TEST_CASE("formatter regression: a trailing comment with blanks after it does no
           "logic [7:0] bb;\n"
           "endmodule\n");
 }
+
+TEST_CASE("formatter regression: wide emoji and symbols count two columns", "[formatter][regression]") {
+    // U+1F680 (rocket), U+2705 (check mark), U+26A1 (high voltage): East Asian
+    // Width W.  "🚀🚀" and "✅⚡" are 6 columns, as wide as "abcd".
+    FormatOptions a;
+    a.default_indent_level_inside_outmost_block = 0;
+    a.var_declaration.align = true;
+    a.var_declaration.section1_min_width = 0;
+    a.var_declaration.section2_min_width = 0;
+    a.var_declaration.section3_min_width = 0;
+    a.var_declaration.section4_min_width = 0;
+    CHECK(format_stable("module m;\nstring a = \"\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\";\nstring bb = \"\xE2\x9C\x85\xE2\x9A\xA1\";\n"
+                        "string ccc = \"abcd\";\nendmodule\n",
+                        a) ==
+          "module m;\n"
+          "string a   = \"\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\";\n"
+          "string bb  = \"\xE2\x9C\x85\xE2\x9A\xA1\";\n"
+          "string ccc = \"abcd\";\n"
+          "endmodule\n");
+}
