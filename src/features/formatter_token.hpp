@@ -22,6 +22,107 @@ inline std::string lower_ascii(std::string_view text) {
     return out;
 }
 
+// The columns a character takes in a monospace editor: two for East Asian
+// wide and fullwidth characters (Hangul, CJK, fullwidth forms, emoji), none
+// for combining marks and zero-width characters, one for the rest.
+inline int char_columns(char32_t c) {
+    if ((c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
+        (c >= 0x200B && c <= 0x200F) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
+        (c >= 0xFE20 && c <= 0xFE2F) || c == 0xFEFF)
+        return 0;
+    // East Asian Width W and F (Unicode 15), sorted.
+    static constexpr char32_t wide[][2] = {
+        {0x1100, 0x115F},   {0x231A, 0x231B},   {0x2329, 0x232A},   {0x23E9, 0x23EC},   {0x23F0, 0x23F0},
+        {0x23F3, 0x23F3},   {0x25FD, 0x25FE},   {0x2614, 0x2615},   {0x2648, 0x2653},   {0x267F, 0x267F},
+        {0x2693, 0x2693},   {0x26A1, 0x26A1},   {0x26AA, 0x26AB},   {0x26BD, 0x26BE},   {0x26C4, 0x26C5},
+        {0x26CE, 0x26CE},   {0x26D4, 0x26D4},   {0x26EA, 0x26EA},   {0x26F2, 0x26F3},   {0x26F5, 0x26F5},
+        {0x26FA, 0x26FA},   {0x26FD, 0x26FD},   {0x2705, 0x2705},   {0x270A, 0x270B},   {0x2728, 0x2728},
+        {0x274C, 0x274C},   {0x274E, 0x274E},   {0x2753, 0x2755},   {0x2757, 0x2757},   {0x2795, 0x2797},
+        {0x27B0, 0x27B0},   {0x27BF, 0x27BF},   {0x2B1B, 0x2B1C},   {0x2B50, 0x2B50},   {0x2B55, 0x2B55},
+        {0x2E80, 0x303E},   {0x3041, 0x33FF},   {0x3400, 0x4DBF},   {0x4E00, 0x9FFF},   {0xA000, 0xA4CF},
+        {0xA960, 0xA97F},   {0xAC00, 0xD7A3},   {0xF900, 0xFAFF},   {0xFE10, 0xFE19},   {0xFE30, 0xFE6F},
+        {0xFF00, 0xFF60},   {0xFFE0, 0xFFE6},   {0x16FE0, 0x16FE4}, {0x17000, 0x18CD5}, {0x1B000, 0x1B2FB},
+        {0x1F004, 0x1F004}, {0x1F0CF, 0x1F0CF}, {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F200, 0x1F202},
+        {0x1F210, 0x1F23B}, {0x1F240, 0x1F248}, {0x1F250, 0x1F251}, {0x1F260, 0x1F265}, {0x1F300, 0x1F64F},
+        {0x1F680, 0x1F6FF}, {0x1F7E0, 0x1F7EB}, {0x1F7F0, 0x1F7F0}, {0x1F90C, 0x1F9FF}, {0x1FA70, 0x1FAFF},
+        {0x20000, 0x2FFFD}, {0x30000, 0x3FFFD},
+    };
+    size_t lo = 0, hi = sizeof(wide) / sizeof(wide[0]);
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (c > wide[mid][1])
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < sizeof(wide) / sizeof(wide[0]) && c >= wide[lo][0])
+        return 2;
+    return 1;
+}
+
+// The columns of `text` from byte `i` on, past its ASCII prefix.
+inline int text_columns_from(std::string_view text, size_t i, int cols) {
+    while (i < text.size()) {
+        const unsigned char b = static_cast<unsigned char>(text[i]);
+        if (b < 0x80) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        const size_t len = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+        if (len == 1 || i + len > text.size()) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        char32_t c = b & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
+        bool ok = true;
+        for (size_t k = 1; k < len && ok; ++k) {
+            const unsigned char cb = static_cast<unsigned char>(text[i + k]);
+            ok = (cb & 0xC0) == 0x80;
+            c = (c << 6) | (cb & 0x3F);
+        }
+        if (!ok) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        cols += char_columns(c);
+        i += len;
+    }
+    return cols;
+}
+
+// The columns `text` (one line) takes: column_limit and the aligned columns
+// count these, not bytes, so a line of Hangul or of accented names measures
+// what it shows.  A byte that is not valid UTF-8 takes one column.
+inline int text_columns(std::string_view text) {
+    // Most text is ASCII: a column a byte.
+    for (size_t i = 0; i < text.size(); ++i)
+        if (static_cast<unsigned char>(text[i]) >= 0x80)
+            return text_columns_from(text, i, static_cast<int>(i));
+    return static_cast<int>(text.size());
+}
+
+// The byte of `line` that column `col` starts at (its size past the end).
+inline size_t byte_at_column(std::string_view line, int col) {
+    size_t b = 0;
+    for (int c = 0; b < line.size() && c < col;) {
+        size_t n = b + 1;
+        while (n < line.size() && (static_cast<unsigned char>(line[n]) & 0xC0) == 0x80)
+            ++n;
+        c += text_columns(line.substr(b, n - b));
+        b = n;
+    }
+    return b;
+}
+
+// The columns of the last line of `text`, after its last line break.
+inline int last_line_columns(std::string_view text) {
+    const size_t nl = text.rfind('\n');
+    return text_columns(nl == std::string_view::npos ? text : text.substr(nl + 1));
+}
+
 // -----------------------------------------------------------------------------
 // Immutable fact layers
 // -----------------------------------------------------------------------------
@@ -44,6 +145,9 @@ struct LexemeFacts {
     slang::parsing::TokenKind kind{slang::parsing::TokenKind::Unknown};
 
     std::string text;
+    // The columns `text` takes (text_columns()), kept by token_width() the
+    // first time it is asked: widths are measured over and over.
+    mutable int columns{-1};
     slang::syntax::SyntaxKind directive_kind{slang::syntax::SyntaxKind::Unknown};
 
     slang::SourceRange range;

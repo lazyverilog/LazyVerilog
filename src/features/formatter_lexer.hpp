@@ -296,8 +296,7 @@ private:
                 slang::SourceLocation(slang::BufferID::getPlaceholder(), end));
             frozen.lex.is_whitespace_sensitive = true;
             frozen.immutable.input_trivia.original_column =
-                tokens_[open].immutable.input_trivia.original_column +
-                static_cast<int>(tokens_[open].lex.text.size());
+                tokens_[open].immutable.input_trivia.original_column + text_columns(tokens_[open].lex.text);
             // The gap before `)` is inside the frozen text now.
             auto& close_trivia = tokens_[close].immutable.input_trivia;
             close_trivia.original_newlines_before = 0;
@@ -390,18 +389,16 @@ private:
     int pending_newlines_{0};
 
     void consume_text(std::string_view text, bool trivia) {
-        for (char c : text) {
-            ++cursor_;
-            if (c == '\n') {
-                ++line_;
-                col_ = 0;
-                if (trivia)
-                    ++pending_newlines_;
-            }
-            else {
-                ++col_;
-            }
+        cursor_ += text.size();
+        size_t start = 0;
+        for (size_t nl; (nl = text.find('\n', start)) != std::string_view::npos; start = nl + 1) {
+            ++line_;
+            col_ = 0;
+            if (trivia)
+                ++pending_newlines_;
         }
+        // Columns, not bytes, as the renderer counts them.
+        col_ += text_columns(text.substr(start));
     }
 
     size_t find_from_cursor(std::string_view text) const {

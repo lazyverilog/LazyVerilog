@@ -54,7 +54,11 @@ inline bool is_blank_line_boundary(const TokenStream& tokens, size_t i) {
            t.immutable.syntax.paren_depth == 0 &&
            t.immutable.syntax.brace_depth == 0;
 }
-inline int token_width(const Tok& t) { return static_cast<int>(t.lex.text.size()); }
+inline int token_width(const Tok& t) {
+    if (t.lex.columns < 0)
+        t.lex.columns = text_columns(t.lex.text);
+    return t.lex.columns;
+}
 
 inline bool is_control_keyword(TK k) {
     return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword ||
@@ -1481,8 +1485,9 @@ inline VarDeclItem var_decl_item(const TokenStream& tokens, size_t start, size_t
     item.comment = tokens[first].lex.comment_kind != CommentLexemeKind::None;
     // A declaration WrapPass broke still has its header aligned.
     // `BUSY[2]} state;` -- the rest of an enum's body a comment split, which
-    // closes a brace it did not open, declares nothing.
-    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true) &&
+    // closes a brace it did not open, declares nothing.  Nor does one that
+    // runs to the end of the file, its `;` swallowed by an unclosed `/*`.
+    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true) && item.vl.semi < tokens.size() &&
                 tokens[first].immutable.syntax.brace_depth == tokens[item.vl.semi].immutable.syntax.brace_depth;
     return item;
 }
@@ -4455,7 +4460,7 @@ public:
                     instance ? opts_.instance.parameter_layout : opts_.module.parameter_layout;
                 bool block = layout != "hanging" || comment_after_open;
                 const int one_line =
-                    geo.one_line_list_width(open, close, opts_.column_limit);
+                    geo.one_line_list_width(open, close, opts_.line_limit());
                 const bool directive = parameter_list_contains_directive(tokens, open, close);
                 bool breaks_inside = directive;
                 for (size_t k = open + 1; k < close && !breaks_inside; ++k)
@@ -4464,8 +4469,8 @@ public:
                                      tokens[k].immutable.comment.role == CommentRole::OwnLine);
                 bool expand = declaration
                     ? block || items.size() > 1 || directive ||
-                      one_line > opts_.column_limit
-                    : breaks_inside || one_line > opts_.column_limit;
+                      one_line > opts_.line_limit()
+                    : breaks_inside || one_line > opts_.line_limit();
                 // Named overrides of an aligned instance take a line each, as
                 // its ports do; a single one has nothing to align with.
                 if (instance && opts_.instance.align) {
@@ -4536,7 +4541,7 @@ public:
                                          kind_is(tokens[kw], TK::CheckerKeyword));
             }
             if (is_decl) {
-                int approx = geo.one_line_list_width(open, close, opts_.column_limit);
+                int approx = geo.one_line_list_width(open, close, opts_.line_limit());
                 // `function int f( // why` -- a comment right after the `(`
                 // ends that line, so the arguments cannot hang from it: the
                 // list is laid out as a block whatever its length.
@@ -4571,7 +4576,7 @@ public:
                 if ((comment_after_open || comment_before_close) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
-                } else if (comment_between || approx > opts_.column_limit) {
+                } else if (comment_between || approx > opts_.line_limit()) {
                     bool hanging = opts_.function_declaration.layout == "hanging";
                     apply_list(open, hanging ? WrapListKind::FunctionDeclHanging
                                              : WrapListKind::FunctionDeclBlock,
@@ -4596,7 +4601,7 @@ public:
                     // the limit: after the `(` for a hanging list, one indent
                     // past the callee for a block list.  A call already past
                     // the limit would only push them further right.
-                    const int limit = opts_.column_limit;
+                    const int limit = opts_.line_limit();
                     const int open_col = geo.column(open);
                     const int open_end = open_col + 1;
                     const int call_end = open_col + geo.width(open, close + 1);
@@ -4726,8 +4731,7 @@ private:
                 if (is_passthrough(tok)) {
                     const std::string_view text(tok.lex.text);
                     const size_t nl = last_newline_offset(text);
-                    col = nl == std::string::npos ? col + static_cast<int>(text.size())
-                                                  : static_cast<int>(text.size() - nl - 1);
+                    col = nl == std::string::npos ? col + text_columns(text) : last_line_columns(text);
                     continue;
                 }
                 if (k != s)
@@ -4735,8 +4739,7 @@ private:
                 // A block comment spanning lines leaves the column after its
                 // last line break.
                 const size_t nl = last_newline_offset(tok.lex.text);
-                col = nl == std::string::npos ? col + token_width(tok)
-                                              : static_cast<int>(tok.lex.text.size() - nl - 1);
+                col = nl == std::string::npos ? col + token_width(tok) : last_line_columns(tok.lex.text);
             }
             if (idx != s && idx < tokens.size() && is_code_token(tokens[idx]))
                 col += spacing_gap(tokens, idx, opts_);
@@ -6830,7 +6833,7 @@ public:
                         const size_t nl = last_newline_offset(tokens[k].lex.text);
                         prefix = nl == std::string_view::npos
                             ? prefix + token_width(tokens[k])
-                            : static_cast<int>(tokens[k].lex.text.size() - nl - 1) -
+                            : last_line_columns(tokens[k].lex.text) -
                                   tokens[dot].mutable_.indent.base_indent;
                     }
                     nw += prefix;
@@ -6841,7 +6844,7 @@ public:
                     const size_t nl = last_newline_offset(tokens[k].lex.text);
                     shift = nl == std::string_view::npos
                         ? shift + token_width(tokens[k])
-                        : static_cast<int>(tokens[k].lex.text.size() - nl - 1) -
+                        : last_line_columns(tokens[k].lex.text) -
                               tokens[dot].mutable_.indent.base_indent;
                     shift += tokens[k + 1].mutable_.space.spaces_before;
                 }
@@ -7071,11 +7074,11 @@ private:
                 std::string_view text(tok.lex.text);
                 const size_t nl = last_newline_offset(text);
                 if (nl == std::string_view::npos) {
-                    col += static_cast<int>(text.size());
-                    natural += static_cast<int>(text.size());
+                    col += text_columns(text);
+                    natural += text_columns(text);
                     at_line_start = false;
                 } else {
-                    col = natural = static_cast<int>(text.size() - nl - 1);
+                    col = natural = last_line_columns(text);
                     line_shift = 0;
                     at_line_start = col == 0;
                 }
@@ -7104,11 +7107,11 @@ private:
             drift[i] = col - natural;
             // A block comment spanning lines ends on a line no padding reached.
             if (const size_t nl = last_newline_offset(tok.lex.text); nl != std::string::npos) {
-                col = natural = static_cast<int>(tok.lex.text.size() - nl - 1);
+                col = natural = last_line_columns(tok.lex.text);
                 line_shift = 0;
             } else {
-                col += static_cast<int>(tok.lex.text.size());
-                natural += static_cast<int>(tok.lex.text.size());
+                col += token_width(tok);
+                natural += token_width(tok);
             }
             if (tok.mutable_.wrap.must_break_after) at_line_start = true;
         }

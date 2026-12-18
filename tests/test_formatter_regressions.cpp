@@ -2740,7 +2740,9 @@ endmodule
   );
 endmodule
 )SV";
-    CHECK(format_stable(input) == expected);
+    FormatOptions o;
+    o.column_limit = 100;
+    CHECK(format_stable(input, o) == expected);
     CHECK(parses_cleanly(expected));
 }
 
@@ -3211,7 +3213,9 @@ endmodule
   end
 endmodule
 )SV";
-    CHECK(format_stable(input) == expected);
+    FormatOptions o;
+    o.column_limit = 100;
+    CHECK(format_stable(input, o) == expected);
 }
 
 TEST_CASE("formatter regression: ifdef branches that each open a begin count one scope", "[formatter][regression]") {
@@ -3742,6 +3746,8 @@ endmodule
 }
 
 TEST_CASE("formatter regression: the call length check counts the line's indentation", "[formatter][regression]") {
+    FormatOptions o;
+    o.column_limit = 100;
     // P-4: WrapPass measured a line from its first token, so a call was only
     // broken at `line_length` plus its own indent.  The first line is 101
     // columns wide with its `;` and is broken; the second is 100 and is not.
@@ -3765,7 +3771,7 @@ endmodule
   endfunction
 endmodule
 )SV";
-        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(input, o) == expected);
     }
     {
         const std::string input = R"SV(package p;
@@ -3791,7 +3797,7 @@ endpackage
   endfunction
 endpackage
 )SV";
-        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(input, o) == expected);
     }
 }
 
@@ -7448,6 +7454,7 @@ TEST_CASE("formatter regression: a declaration whose type breaks leaves its grou
 TEST_CASE("formatter regression: the blanks before an aligned `;` break no call", "[formatter][regression]") {
     FormatOptions o;
     o.var_declaration.align = true;
+    o.column_limit = 100;
     // The first initializer has no call to break, and its `;` column is every
     // line's: the lines below pass the limit by blanks alone.
     const std::string src = "module m;\n"
@@ -7918,5 +7925,95 @@ TEST_CASE("formatter regression: alignment gives way at column_limit, widest lin
           "    .data (data_q),\n"
           "    .a_much_longer_port_name(some_rather_long_signal_name_here)\n"
           "  );\n"
+          "endmodule\n");
+}
+
+TEST_CASE("formatter regression: a declaration whose ; an unclosed comment swallows ends at the end of the file",
+          "[formatter][regression]") {
+    // Fuzz (nightly): `/*` never closes, so the declaration has no `;`; WrapPass
+    // breaks it, and AlignPass read the depth of the token past its last line,
+    // one past the end of the stream.
+    FormatOptions o;
+    o.var_declaration.align = true;
+    const std::string src = "riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV32C, RV32F, RV32FC, "
+                            "RV/*32D, RV32DC, RV32A};\n";
+    std::string out;
+    REQUIRE_NOTHROW(out = format_source(src, o));
+    CHECK(format_source(out, o) == out);
+}
+
+TEST_CASE("formatter regression: widths count columns, not bytes", "[formatter][regression]") {
+    // "한글" is 6 bytes and 4 columns wide: the `;` after `"x"` lines up with
+    // the one after it on screen.
+    FormatOptions a;
+    a.default_indent_level_inside_outmost_block = 0;
+    a.var_declaration.align = true;
+    a.var_declaration.section1_min_width = 0;
+    a.var_declaration.section2_min_width = 0;
+    a.var_declaration.section3_min_width = 0;
+    a.var_declaration.section4_min_width = 0;
+    CHECK(format_stable("module m;\nstring a = \"\xED\x95\x9C\xEA\xB8\x80\";\nstring bb = \"x\";\nendmodule\n", a) ==
+          "module m;\n"
+          "string a  = \"\xED\x95\x9C\xEA\xB8\x80\";\n"
+          "string bb = \"x\"   ;\n"
+          "endmodule\n");
+
+    // 32 columns, 36 bytes: it fits a limit of 32.
+    FormatOptions c;
+    c.default_indent_level_inside_outmost_block = 0;
+    c.column_limit = 32;
+    const std::string call = "assign r = f(\"\xED\x95\x9C\xEA\xB8\x80\xED\x95\x9C\xEA\xB8\x80\", aaaaa);\n";
+    CHECK(format_stable("module m;\n" + call + "endmodule\n", c) == "module m;\n" + call + "endmodule\n");
+    c.column_limit = 31;
+    CHECK(format_stable("module m;\n" + call + "endmodule\n", c).find(call) == std::string::npos);
+}
+
+TEST_CASE("formatter regression: column_limit 0, the default, is no limit", "[formatter][regression]") {
+    FormatOptions o;
+    CHECK(o.column_limit == 0);
+    const std::string line =
+        "  assign r = foo(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, "
+        "cccccccccccccccccccccccccccccccccccccccc, dddddddddddddddddddddddddddddddddddd);\n";
+    CHECK(format_stable("module m;\n" + line + "endmodule\n", o) == "module m;\n" + line + "endmodule\n");
+    o.column_limit = 100;
+    CHECK(format_stable("module m;\n" + line + "endmodule\n", o).find(line) == std::string::npos);
+}
+
+TEST_CASE("formatter regression: a trailing comment with blanks after it does not count toward the limit",
+          "[formatter][regression]") {
+    // The blanks after the comment are trimmed from the output, so the line
+    // is measured where the comment starts, not by finding its text.
+    FormatOptions o;
+    o.default_indent_level_inside_outmost_block = 0;
+    o.var_declaration.align = true;
+    o.var_declaration.section1_min_width = 0;
+    o.var_declaration.section2_min_width = 0;
+    o.var_declaration.section3_min_width = 0;
+    o.var_declaration.section4_min_width = 0;
+    o.column_limit = 20;
+    CHECK(format_stable("module m;\nlogic a; // a long comment past the limit   \nlogic [7:0] bb;\nendmodule\n", o) ==
+          "module m;\n"
+          "logic       a ; // a long comment past the limit\n"
+          "logic [7:0] bb;\n"
+          "endmodule\n");
+}
+
+TEST_CASE("formatter regression: wide emoji and symbols count two columns", "[formatter][regression]") {
+    // U+1F680 (rocket), U+2705 (check mark), U+26A1 (high voltage): East Asian
+    // Width W.  "🚀🚀" and "✅⚡" are 6 columns, as wide as "abcd".
+    FormatOptions a;
+    a.default_indent_level_inside_outmost_block = 0;
+    a.var_declaration.align = true;
+    a.var_declaration.section1_min_width = 0;
+    a.var_declaration.section2_min_width = 0;
+    a.var_declaration.section3_min_width = 0;
+    a.var_declaration.section4_min_width = 0;
+    CHECK(format_stable("module m;\nstring a = \"\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\";\nstring bb = \"\xE2\x9C\x85\xE2\x9A\xA1\";\n"
+                        "string ccc = \"abcd\";\nendmodule\n",
+                        a) ==
+          "module m;\n"
+          "string a   = \"\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\";\n"
+          "string bb  = \"\xE2\x9C\x85\xE2\x9A\xA1\";\n"
+          "string ccc = \"abcd\";\n"
           "endmodule\n");
 }

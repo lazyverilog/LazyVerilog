@@ -118,7 +118,7 @@ line_length = 70
     ConfigWarning warning_detail;
     Config cfg = load_config(dir, &warning, &warning_detail);
     // Ignored: the global limit keeps its default.
-    CHECK(cfg.format.column_limit == 100);
+    CHECK(cfg.format.column_limit == 0);
     const auto& errs = warning_detail.validation_errors;
     auto has = [&](const std::string& needle) {
         return std::any_of(errs.begin(), errs.end(), [&](const std::string& e) {
@@ -479,7 +479,7 @@ blank_lines_between_items = -1
 default_indent_level_inside_outmost_block = 2
 enable_format_on_save = "true"
 tab_align = 1
-column_limit = 0
+column_limit = -1
 format_off_comment_pattern = false
 format_on_comment_pattern = 7
 log_path = 99
@@ -548,7 +548,7 @@ use_named_arguments = "yes"
     CHECK(has_error("[format].format_off_comment_pattern: expected string, got boolean"));
     CHECK(has_error("[format.function_call].break_policy: expected string, got boolean"));
     CHECK(has_error("[format.function_call].arg_count: integer -2 out of range [-1, 10000]"));
-    CHECK(has_error("[format].column_limit: integer 0 out of range [1, 10000]"));
+    CHECK(has_error("[format].column_limit: integer -1 out of range [0, 10000]"));
     CHECK(has_error("[format.function_call].line_length: removed, use [format].column_limit"));
     CHECK(has_error("[format.macros].statement_like: expected array of strings, got string"));
     CHECK(has_error("[format.macros].declaration_like[1]: expected string, got integer"));

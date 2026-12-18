@@ -110,7 +110,7 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(instance.instance_port_between_paren_width, Space | Indent, 0, 16),
 
         LV_VALUES(function_call.break_policy, Breaks | Indent | Space, "auto", "always", "never"),
-        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100),
+        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100, 0),
         LV_VALUES(function_call.arg_count, Breaks | Indent | Space, -1, 3),
         LV_VALUES(function_call.layout, Breaks | Indent | Space, "block", "hanging"),
         // Spacing a call widens it, which may tip it past its line length.
@@ -120,7 +120,7 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(function_declaration.layout, Breaks | Indent | Space, "block", "hanging"),
         // Was function_declaration.line_length.  Kept so random_config()
         // draws as before; calls and declarations share column_limit now.
-        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100),
+        LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100, 0),
         LV_BOOL(function_declaration.space_before_paren, Breaks | Indent | Space),
 
         LV_BOOL(module.non_ansi_port_per_line_enabled, Breaks | Indent | Space),
@@ -257,12 +257,17 @@ Rendered render(const std::string& source, const FormatOptions& opts) {
     return r;
 }
 
+// The trace counts columns, which a character outside ASCII takes more
+// bytes than.
+size_t byte_of_column(const std::string& s, int col) { return svfmt::byte_at_column(s, col); }
+
 bool at_line_start(const Rendered& r, size_t i) {
     const int line = r.trace.line[i], col = r.trace.column[i];
     if (line < 0 || static_cast<size_t>(line) >= r.lines.size())
         return true;
     const std::string& s = r.lines[line];
-    for (int k = 0; k < col && k < static_cast<int>(s.size()); ++k)
+    const size_t end = byte_of_column(s, col);
+    for (size_t k = 0; k < end; ++k)
         if (s[k] != ' ' && s[k] != '\t')
             return false;
     return true;
@@ -271,9 +276,10 @@ bool at_line_start(const Rendered& r, size_t i) {
 // Blanks rendered right before token `i` on its line.
 int gap_before(const Rendered& r, size_t i) {
     const std::string& s = r.lines[r.trace.line[i]];
-    int k = r.trace.column[i];
-    while (k > 0 && k <= static_cast<int>(s.size()) && s[k - 1] == ' ') --k;
-    return r.trace.column[i] - k;
+    const size_t at = byte_of_column(s, r.trace.column[i]);
+    size_t k = at;
+    while (k > 0 && s[k - 1] == ' ') --k;
+    return static_cast<int>(at - k);
 }
 
 bool visible(const Rendered& r, size_t i) {
@@ -406,7 +412,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
             if (r.tokens[k].mutable_.align.enabled && visible(r, k) && !at_line_start(r, k))
                 padding += std::max(0, gap_before(r, k) - svfmt::compose(r.tokens[k]).spaces_before);
         const int end = r.trace.column[close] + 1 - padding;
-        if (end > c.opts.column_limit && r.trace.column[open] + 1 - padding < c.opts.column_limit)
+        if (end > c.opts.line_limit() && r.trace.column[open] + 1 - padding < c.opts.line_limit())
             rep.add("call-too-long", f, c, r.trace.line[open],
                     "call ends at column " + std::to_string(end) + " > " + std::to_string(c.opts.column_limit) + ": " +
                         r.lines[r.trace.line[open]]);
@@ -454,7 +460,7 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
                 comment = r.tokens[k].lex.comment_kind != svfmt::CommentLexemeKind::None;
             if (by_width && !comment) {
                 const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
-                if (estimate <= c.opts.column_limit)
+                if (estimate <= c.opts.line_limit())
                     rep.add("call-estimate-high", f, c, line,
                             "broken, but estimated " + std::to_string(estimate) + " <= " +
                                 std::to_string(c.opts.column_limit) + ": " + r.lines[line]);
@@ -521,7 +527,7 @@ void check_align_limit(const Rendered& r, const CorpusFile& f, const RunConfig& 
         const auto& a = r.tokens[i].mutable_.align;
         const int line = r.trace.line[i];
         if (!a.enabled || a.target_column < 0 || !visible(r, i) || line < 0 ||
-            static_cast<size_t>(line) >= r.lines.size() || reported[line] || end[line] <= c.opts.column_limit)
+            static_cast<size_t>(line) >= r.lines.size() || reported[line] || end[line] <= c.opts.line_limit())
             continue;
         reported[line] = true;
         rep.add("align-past-limit", f, c, line,
