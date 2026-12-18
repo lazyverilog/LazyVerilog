@@ -51,9 +51,14 @@ function formals (they follow `[format.function_declaration]`), calls
 nested in another call or a bracket are never broken as calls; with
 `layout = "hanging"` a one-argument call has no break that shortens it
 (the argument stays after the `(`). Alignment padding is subtracted,
-because WrapPass runs before AlignPass and cannot see it, except the
-padding before the line's `=` that `statement_align_padding()` already
-counts.
+because WrapPass runs before AlignPass and does not count it.
+
+`align-past-limit`: alignment gives way at `column_limit`. No line that
+holds an aligned column ends past the limit (a trailing `//` comment not
+counted). AlignPass runs, `lines_to_give_way()` renders and names the
+widest overflowing aligned line of each run, `AlignPass::yield_line()`
+takes it out of its group, and AlignPass runs again; a line leaves at most
+once, so this ends.
 
 ## Option contracts
 
@@ -71,7 +76,7 @@ and nothing else:
 | --- | --- |
 | `blank_lines_between_items` | blank |
 | every `align`, `align_adaptive`, `*_min_width`, `*_width` | space, indent |
-| `statement.align`, `statement.lhs_min_width`, `var_declaration.align`, `var_declaration.section1..3_min_width`, `tab_align`, every `[format.spacing]` option | breaks, space, indent |
+| `tab_align`, every `[format.spacing]` option | breaks, space, indent |
 | `instance.port_indent_level` | space, indent |
 | `indent_size`, `default_indent_level_inside_outmost_block` | breaks, indent, space |
 | `function_call.*`, `function_declaration.*`, `module.*` | breaks, indent, space |
@@ -79,9 +84,8 @@ and nothing else:
 
 Spacing and alignment options own indent only through hanging continuation
 lines, which sit under a column of the line above (`compute(alpha,` /
-`        beta)`). Alignment options do not own breaks, except the padding
-statement and declaration alignment put before `=`
-(`statement_align_padding()`). Spacing options do: WrapPass runs before
+`        beta)`). Alignment options do not own breaks: WrapPass runs before
+AlignPass and measures every line unaligned. Spacing options do: WrapPass runs before
 SpacingPass, and `compact_width()` measures every gap with `spacing_gap()`,
 the same rule SpacingPass prints with, so a line is measured as it will be
 printed. Inline block comments are measured too.
@@ -97,9 +101,7 @@ bodies), or on a line of a broken list `list_indent_rule()`, the rule
 WrapPass also sets those lines' indents by once it is done
 (`WrapMetadata::line_indent`, which `IndentPass::run_lines()` takes); a
 blank line BlankLinePass keeps starts a line. A call
-that is past the limit even when broken stays whole, but the alignment
-padding before a statement's `=` does not count there: a broken statement
-is not aligned. Nor does a call break when only what follows its `)` is
+that is past the limit even when broken stays whole. Nor does a call break when only what follows its `)` is
 past the limit and the `)` line would be too: the overflow just moves down.
 The invariants test checks that the predicted width of every call left on
 one line equals its rendered width, and that a call broken for its width
