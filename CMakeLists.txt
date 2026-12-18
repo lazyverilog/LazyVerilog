@@ -640,6 +640,8 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_formatter_regressions.cpp
     tests/test_formatter_invariants.cpp
     tests/test_formatter_cst_oracle.cpp
+    tests/test_formatter_align_oracle.cpp
+    tests/test_formatter_syntax_coverage.cpp
     tests/test_lint.cpp
     tests/test_lint_codes.cpp
     tests/test_autoff.cpp
@@ -662,6 +664,25 @@ add_executable(lazyverilog-tests ${LAZYVERILOG_TEST_SOURCES})
 target_compile_definitions(lazyverilog-tests PRIVATE LAZYVERILOG_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_include_directories(lazyverilog-tests PRIVATE tests)
 target_link_libraries(lazyverilog-tests PRIVATE lazyverilog-core Catch2::Catch2WithMain)
+
+# -DLAZYVERILOG_COVERAGE=ON: line and branch coverage of our own code (the
+# core library and the tests that include its headers), not of dependencies.
+# GCC writes .gcda files for gcovr; Clang writes a .profraw for llvm-cov.
+# Used by the nightly formatter corpus job (docs/dev/formatter-contracts.md).
+option(LAZYVERILOG_COVERAGE "Instrument lazyverilog-core and lazyverilog-tests for coverage" OFF)
+if(LAZYVERILOG_COVERAGE)
+    if(MSVC)
+        message(FATAL_ERROR "LAZYVERILOG_COVERAGE needs GCC or Clang")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(LAZYVERILOG_COVERAGE_FLAGS -fprofile-instr-generate -fcoverage-mapping)
+    else()
+        set(LAZYVERILOG_COVERAGE_FLAGS --coverage)
+    endif()
+    foreach(t lazyverilog-core lazyverilog-tests)
+        target_compile_options(${t} PRIVATE ${LAZYVERILOG_COVERAGE_FLAGS})
+        target_link_options(${t} PRIVATE ${LAZYVERILOG_COVERAGE_FLAGS})
+    endforeach()
+endif()
 
 include(Catch)
 catch_discover_tests(lazyverilog-tests)
