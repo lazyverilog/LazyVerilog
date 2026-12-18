@@ -1605,7 +1605,6 @@ inline int statement_align_padding(const TokenStream& tokens, size_t line_start,
     return s.decided < token_idx ? s.pad : 0;
 }
 
-inline bool closes_control_header(const TokenStream& tokens, size_t close);
 inline bool is_instance_port_open(const TokenStream& tokens, size_t open);
 
 // Where a block call's arguments indent from: the start of its callee,
@@ -1639,13 +1638,106 @@ inline size_t callee_chain_start(const TokenStream& tokens, size_t open, LineOf 
     return name;
 }
 
-inline size_t instance_module_before(const TokenStream& tokens, size_t open);
+inline size_t instance_name_before(const TokenStream& tokens, size_t open);
+inline size_t find_header_keyword_before(const TokenStream& tokens, size_t open);
+
+// The indent of a broken list's items and of its `)`, and the token it was
+// measured from (AlignPass moves the lines by the padding that lands before
+// it; npos: none).  WrapPass both measures lines with it while it decides
+// and sets it on the lines once it has: `line_start(i)` is the first token
+// of i's line, `column(i)` the column i prints at, `line_indent(s)` the
+// indent of the line starting at s, `block_indent(i)` the indent of i's line
+// before continuation lines.
+struct ListIndent {
+    int item{0};
+    int close{0};
+    size_t anchor{npos};
+};
+
+template <class LineStart, class Column, class LineIndent, class BlockIndent>
+inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOptions& opts, size_t open,
+                                   LineStart line_start, Column column, LineIndent line_indent,
+                                   BlockIndent block_indent) {
+    const WrapListKind kind = tokens[open].mutable_.wrap.list_kind;
+    const size_t close = tokens[open].immutable.syntax.matching_token;
+    const size_t open_line = line_start(open);
+    int base = line_indent(open_line);
+    ListIndent r{base + opts.indent_size, base, open_line};
+
+    size_t name = prev_code(tokens, open);
+    int name_col = name == npos ? base : column(name);
+    // A hanging list's items line up with its first one, which sits after
+    // whatever space the inside-paren options put after `(`.
+    int after_open_col = column(open) + token_width(tokens[open]);
+    if (const size_t first = next_code(tokens, open + 1, close);
+        first != npos && !tokens[first].mutable_.wrap.must_break_before &&
+        !tokens[first - 1].lex.is_directive && !tokens[open].mutable_.wrap.must_break_after)
+        after_open_col += spacing_gap(tokens, first, opts);
+    const int port_levels = std::max(0, opts.instance.port_indent_level) * opts.indent_size;
+
+    switch (kind) {
+    case WrapListKind::FunctionBlock:
+        // "One level from the call" is from where the callee starts, not
+        // from its last name: `obj.sub.meth(`, `pkg::cls::fn(` and
+        // `cfg_db #(T)::set(` pushed the arguments right by the length of
+        // the prefix.
+        name = callee_chain_start(tokens, open, line_start);
+        if (name != npos)
+            name_col = column(name);
+        r = {name_col + opts.indent_size, name_col, name != npos ? name : open_line};
+        break;
+    case WrapListKind::FunctionHanging:
+    case WrapListKind::ModuleParametersHanging:
+    case WrapListKind::InstanceParametersHanging:
+    case WrapListKind::FunctionDeclHanging:
+        r = {after_open_col, after_open_col, open};
+        break;
+    case WrapListKind::InstanceParametersBlock:
+        r.item = base + port_levels;
+        break;
+    case WrapListKind::InstancePorts:
+        // Ports indent from the instantiated module's line, not from
+        // wherever a hanging `#(...)` override list left the `(`.
+        if (size_t inst = instance_name_before(tokens, open); inst != npos) {
+            size_t mod = prev_code(tokens, inst);
+            while (mod != npos && tokens[mod].lex.in_attribute_instance)
+                mod = prev_code(tokens, mod);
+            if (mod != npos && kind_is(tokens[mod], TK::CloseParenthesis) &&
+                tokens[mod].immutable.syntax.matching_token != npos) {
+                const size_t hash = prev_code(tokens, tokens[mod].immutable.syntax.matching_token);
+                if (hash != npos && kind_is(tokens[hash], TK::Hash))
+                    mod = prev_code(tokens, hash);
+            }
+            if (mod != npos && is_identifier_like(tokens[mod])) {
+                r.anchor = line_start(mod);
+                base = block_indent(r.anchor);
+            }
+        }
+        r.item = base + port_levels;
+        r.close = base;
+        break;
+    case WrapListKind::ModulePorts:
+        if (size_t hdr = find_header_keyword_before(tokens, open); hdr != npos) {
+            base = block_indent(hdr);
+            r.anchor = npos;
+        }
+        r.item = base + opts.indent_size;
+        r.close = base;
+        break;
+    default:
+        break;
+    }
+    return r;
+}
+
 
 // Where the breaks WrapPass has decided so far put each token: the line it
-// is on, that line's indent as IndentPass will set it, and its column.
-// WrapPass runs before IndentPass, SpacingPass and AlignPass, so it measures
-// with this; a limit compared against the text alone let a line run past it
-// by exactly its own indent.
+// is on, that line's indent, and its column.  The indent is the block
+// indent IndentPass::run_blocks() set before WrapPass ran, or, on a line of
+// a broken list, list_indent_rule() -- the one WrapPass sets on the line
+// when it is done.  WrapPass runs before SpacingPass and AlignPass, so it
+// measures with this; a limit compared against the text alone let a line
+// run past it by exactly its own indent.
 //
 // WrapPass decides lists in source order and only measures up to the list
 // it is deciding, so `cached`, every line start, line width, indent and gap
@@ -1728,11 +1820,9 @@ public:
         return declaration ? 0 : pad;
     }
 
-    // The indent of the line starting at `line_start`: the scope depth
-    // SyntaxPass recorded, unless the line is an item or the `)` of a list
-    // WrapPass broke (after the `(` when hanging; else a level in from the
-    // callee or the list's line, the `)` at it) or a brace-less body (a level
-    // in from its control).
+    // The indent of the line starting at `line_start`: its block indent,
+    // unless the line is an item or the `)` of a list WrapPass broke
+    // (list_indent_rule()).
     int line_indent(size_t line_start) {
         if (line_start >= tokens_.size())
             return 0;
@@ -1842,48 +1932,17 @@ private:
         const Tok& s = tokens_[line_start];
         const size_t list = s.mutable_.wrap.list_open;
         if (list != npos && list < line_start) {
-            const WrapListKind kind = tokens_[list].mutable_.wrap.list_kind;
-            if (kind == WrapListKind::FunctionHanging || kind == WrapListKind::ModuleParametersHanging ||
-                kind == WrapListKind::InstanceParametersHanging ||
-                kind == WrapListKind::FunctionDeclHanging) {
-                // After the `(` and the space the inside-paren options put
-                // there.
-                const size_t first = next_code(tokens_, list + 1, tokens_[list].immutable.syntax.matching_token);
-                const bool first_follows = first != npos && !tokens_[first].mutable_.wrap.must_break_before &&
-                                           !tokens_[first - 1].lex.is_directive &&
-                                           !tokens_[list].mutable_.wrap.must_break_after;
-                return column(list) + token_width(tokens_[list]) + (first_follows ? gap(first) : 0);
-            }
-            const size_t callee = kind == WrapListKind::FunctionBlock
-                ? callee_chain_start(tokens_, list, [&](size_t i) { return this->line_start(i); })
-                : npos;
-            // Ports indent from the module's line, wherever `#(...)` ended.
-            const size_t module = kind == WrapListKind::InstancePorts ? instance_module_before(tokens_, list) : npos;
-            const bool from_module = module != npos && is_identifier_like(tokens_[module]);
-            const int base = callee != npos ? column(callee)
-                                            : line_indent(this->line_start(from_module ? module : list));
-            const int levels = kind == WrapListKind::InstanceParametersBlock || kind == WrapListKind::InstancePorts
-                ? std::max(0, opts_.instance.port_indent_level) : 1;
-            return line_start == tokens_[list].immutable.syntax.matching_token ? base
-                                                                               : base + levels * opts_.indent_size;
+            const ListIndent r = list_indent_rule(
+                tokens_, opts_, list, [&](size_t i) { return this->line_start(i); },
+                [&](size_t i) { return column(i); }, [&](size_t i) { return line_indent(i); },
+                [&](size_t i) { return line_indent(this->line_start(i)); });
+            return line_start == tokens_[list].immutable.syntax.matching_token ? r.close : r.item;
         }
-        if (s.mutable_.wrap.must_break_before) {
-            const size_t control = prev_code(tokens_, line_start);
-            // A level in from the line the control starts on, not from where
-            // a broken header's `)` ended up.
-            if (control != npos && closes_control_header(tokens_, control))
-                return line_indent(this->line_start(tokens_[control].immutable.syntax.matching_token)) +
-                       opts_.indent_size;
-            if (control != npos &&
-                (kind_is(tokens_[control], TK::ElseKeyword) || kind_is(tokens_[control], TK::ForeverKeyword) ||
-                 kind_is(tokens_[control], TK::DoKeyword) || is_procedural_block_at(tokens_, control)))
-                return line_indent(this->line_start(control)) + opts_.indent_size;
-        }
-        const auto& topo = s.immutable.topology;
-        int levels = topo.scope_depth;
-        if (topo.in_outermost_unit && opts_.default_indent_level_inside_outmost_block > 0)
-            ++levels;
-        return levels * opts_.indent_size;
+        // IndentPass::run_blocks() has set the block indent.  A broken
+        // statement's later lines go a level further in, but WrapPass marks
+        // them (`continuation`) only once its lists are decided, so while
+        // it decides they measure at the block indent.
+        return s.mutable_.indent.base_indent + (s.mutable_.wrap.continuation ? opts_.indent_size : 0);
     }
 
     const TokenStream& tokens_;
@@ -3200,81 +3259,6 @@ public:
                 at_statement_start(tokens, name))
                 tokens[i].immutable.topology.is_item_label_colon = true;
         }
-
-        // How deep in indent scopes each token sits.  WrapPass decides whether
-        // a list fits before IndentPass has run, so it cannot read an indent;
-        // this is the part of one that is a fact about the tokens.  It is the
-        // same walk IndentPass makes over the same two predicates, less what
-        // only a later pass knows: a brace-less controlled body and a
-        // scope-opening macro each add a level this does not count, so the
-        // number can fall short of the indent and never exceeds it.
-        // The outermost design unit is kept apart from the count because
-        // whether it indents its items is an option, not a fact.
-        {
-            struct Unit { int depth; };
-            struct Branch { int depth; size_t units; };
-            std::vector<Unit> units;
-            std::vector<Branch> branches;
-            int depth = 0;
-            for (size_t i = 0; i < tokens.size(); ++i) {
-                auto& t = tokens[i];
-                if (is_passthrough(t)) {
-                    // A format-off region's own `end`s and `begin`s.
-                    for (const TK k : t.lex.disabled_region_scope_keywords) {
-                        if (is_outer_open(k) || is_block_design_unit_open(k)) {
-                            const bool nested = !units.empty();
-                            units.push_back({depth});
-                            if (nested)
-                                ++depth;
-                        } else if (closes_design_unit(k) && !units.empty()) {
-                            depth = units.back().depth;
-                            units.pop_back();
-                        } else {
-                            depth = is_open_block(k) ? depth + 1 : std::max(0, depth - 1);
-                        }
-                    }
-                    continue;
-                }
-                if (is_conditional_preprocessor_directive(t)) {
-                    using SK = slang::syntax::SyntaxKind;
-                    switch (t.lex.directive_kind) {
-                    case SK::IfDefDirective:
-                    case SK::IfNDefDirective:
-                        branches.push_back({depth, units.size()});
-                        break;
-                    case SK::ElsIfDirective:
-                    case SK::ElseDirective:
-                        // Alternative branches open the same scopes once.
-                        if (!branches.empty()) {
-                            depth = branches.back().depth;
-                            units.resize(std::min(units.size(), branches.back().units));
-                        }
-                        break;
-                    case SK::EndIfDirective:
-                        if (!branches.empty())
-                            branches.pop_back();
-                        break;
-                    default:
-                        break;
-                    }
-                }
-                const bool closes = closes_indent_scope_at(tokens, i) || is_outer_close(t.lex.kind);
-                if (closes)
-                    depth = std::max(0, depth - 1);
-                if (closes_design_unit(t.lex.kind) && !units.empty()) {
-                    depth = units.back().depth;
-                    units.pop_back();
-                }
-                t.immutable.topology.scope_depth = depth;
-                t.immutable.topology.in_outermost_unit = !units.empty();
-                const bool unit = t.immutable.topology.opens_design_unit;
-                const bool nested_unit = unit && !units.empty();
-                if (unit)
-                    units.push_back({depth});
-                if (!closes && (opens_indent_scope_at(tokens, i) || nested_unit))
-                    ++depth;
-            }
-        }
     }
 
 private:
@@ -3916,8 +3900,7 @@ public:
                 ++first;
             if (first >= end)
                 return;
-            const size_t lead = skip_attribute_instances(tokens, first, end);
-            items.push_back(var_decl_item(tokens, first, end, tokens[lead].immutable.topology.scope_depth));
+            items.push_back(var_decl_item(tokens, first, end, tokens[first].mutable_.indent.base_indent));
         };
         size_t s = 0;
         for (size_t i = 1; i <= tokens.size(); ++i)
@@ -4900,8 +4883,136 @@ public:
         }
 
         mark_expression_continuations(tokens);
+        assign_list_indents(tokens);
     }
 private:
+    // The indent of each line of a list this pass broke, by
+    // list_indent_rule(), now that every break is decided; IndentPass takes
+    // it.  Lists go outermost first, so an inner list's lines are measured
+    // from the lines its enclosing list has placed, and override them.
+    void assign_list_indents(TokenStream& tokens) const {
+        auto line_start_of = [&](size_t idx) {
+            for (size_t n = idx; n > 0; --n)
+                if (tokens[n].mutable_.wrap.must_break_before || tokens[n - 1].mutable_.wrap.must_break_after ||
+                    ends_verbatim_line(tokens[n - 1]))
+                    return n;
+            return size_t{0};
+        };
+        // The indent of `t` before continuation lines: the list line's this
+        // pass set, else its scope's.
+        auto block_indent = [&](size_t k) {
+            const Tok& t = tokens[k];
+            return t.mutable_.wrap.line_indent >= 0 ? t.mutable_.wrap.line_indent : t.mutable_.indent.base_indent;
+        };
+        auto line_indent = [&](size_t s) {
+            return block_indent(s) + (tokens[s].mutable_.wrap.continuation ? opts_.indent_size : 0);
+        };
+        // The column `idx` prints at, with the blanks SpacingPass will put
+        // between the tokens of its line.  An inline `/* c */` and a
+        // directive occupy columns like any other token.
+        auto column = [&](size_t idx) {
+            const size_t s = line_start_of(idx);
+            int col = line_indent(s);
+            for (size_t k = s; k < idx && k < tokens.size(); ++k) {
+                const Tok& tok = tokens[k];
+                if (is_passthrough(tok)) {
+                    const std::string_view text(tok.lex.text);
+                    const size_t nl = last_newline_offset(text);
+                    col = nl == std::string::npos ? col + static_cast<int>(text.size())
+                                                  : static_cast<int>(text.size() - nl - 1);
+                    continue;
+                }
+                if (k != s)
+                    col += spacing_gap(tokens, k, opts_);
+                // A block comment spanning lines leaves the column after its
+                // last line break.
+                const size_t nl = last_newline_offset(tok.lex.text);
+                col = nl == std::string::npos ? col + token_width(tok)
+                                              : static_cast<int>(tok.lex.text.size() - nl - 1);
+            }
+            if (idx != s && idx < tokens.size() && is_code_token(tokens[idx]))
+                col += spacing_gap(tokens, idx, opts_);
+            return col;
+        };
+        auto set_indent = [&](size_t k, int indent, size_t anchor) {
+            tokens[k].mutable_.wrap.line_indent = std::max(0, indent);
+            tokens[k].mutable_.wrap.indent_anchor = anchor;
+        };
+        auto set_item_indent = [&](size_t first, size_t last, int indent, size_t anchor) {
+            if (first >= tokens.size()) return;
+            set_indent(first, indent, anchor);
+            for (size_t k = first + 1; k <= last && k < tokens.size(); ++k) {
+                // Conditional directives stay at column 0; one nested inside
+                // an item must not take the item's indent.
+                if (is_conditional_preprocessor_directive(tokens[k]))
+                    continue;
+                if (tokens[k].mutable_.wrap.must_break_before ||
+                    (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
+                     tokens[k].immutable.comment.role == CommentRole::OwnLine))
+                    set_indent(k, indent, anchor);
+            }
+        };
+
+        for (size_t open = 0; open < tokens.size(); ++open) {
+            const WrapListKind kind = tokens[open].mutable_.wrap.list_kind;
+            if (kind == WrapListKind::None || tokens[open].mutable_.wrap.list_open != open)
+                continue;
+            // A statement block (`constraint c { ... }`) is `;`-separated,
+            // not a list: it opens an indent scope, and its statements and
+            // their controlled bodies take their scope's indent.  Forcing
+            // each top-level "item" to one indent flattened `if (c) len < 4;`
+            // and `foreach (q[i]) q[i] > 0;`.
+            if (kind == WrapListKind::BraceBlock && tokens[open].immutable.topology.opens_brace_block)
+                continue;
+            const size_t close = tokens[open].immutable.syntax.matching_token;
+            if (close == npos || close >= tokens.size())
+                continue;
+            const auto items = top_level_list_items(tokens, open + 1, close);
+            if (items.empty())
+                continue;
+            const ListIndent r = list_indent_rule(tokens, opts_, open, line_start_of, column, line_indent, block_indent);
+
+            for (const auto& item : items)
+                set_item_indent(item.first, item.last, r.item, r.anchor);
+            // An empty item (`sub u (clk, a, , y);`) is only its comma, and
+            // top_level_list_items() has no item for it; the comma still
+            // starts a line of the list and takes the item indent.
+            {
+                int pd = 0, bd = 0, brd = 0;
+                for (size_t k = open + 1; k < close; ++k) {
+                    if (!is_code_token(tokens[k])) continue;
+                    const TK kk = tokens[k].lex.kind;
+                    if (kk == TK::OpenParenthesis) ++pd;
+                    else if (kk == TK::CloseParenthesis && pd > 0) --pd;
+                    else if (kk == TK::OpenBracket) ++bd;
+                    else if (kk == TK::CloseBracket && bd > 0) --bd;
+                    else if (kk == TK::OpenBrace || kk == TK::ApostropheOpenBrace) ++brd;
+                    else if (kk == TK::CloseBrace && brd > 0) --brd;
+                    else if (kk == TK::Comma && pd == 0 && bd == 0 && brd == 0 &&
+                             (tokens[k].mutable_.wrap.must_break_before ||
+                              tokens[k - 1].mutable_.wrap.must_break_after))
+                        set_indent(k, r.item, r.anchor);
+                }
+            }
+            for (size_t k = open + 1; k < close; ++k) {
+                if (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
+                    (tokens[k].immutable.comment.role == CommentRole::OwnLine ||
+                     tokens[k].mutable_.wrap.must_break_before))
+                    set_indent(k, r.item, r.anchor);
+                if ((kind == WrapListKind::ModuleParametersBlock ||
+                     kind == WrapListKind::ModuleParametersHanging ||
+                     kind == WrapListKind::InstanceParametersBlock ||
+                     kind == WrapListKind::InstanceParametersHanging) &&
+                    tokens[k].lex.is_directive &&
+                    !is_conditional_preprocessor_directive(tokens[k]) &&
+                    tokens[k].mutable_.wrap.must_break_before)
+                    set_indent(k, r.item, r.anchor);
+            }
+            if (tokens[close].mutable_.wrap.must_break_before)
+                set_indent(close, r.close, r.anchor);
+        }
+    }
+
     // A comment inside an expression ends a line in the middle of it:
     //
     //   assign d = a +
@@ -5506,7 +5617,10 @@ inline size_t scopes_closed_by(const std::vector<IndentScope>& scopes, size_t fl
 class IndentPass final {
 public:
     explicit IndentPass(const FormatOptions& opts) : opts_(opts) {}
-    void run(TokenStream& tokens) {
+    // Block indentation: the level of every token from the scopes, unit
+    // bodies and controlled bodies around it.  It depends on no line break,
+    // so it runs before WrapPass, which measures lines with it.
+    void run_blocks(TokenStream& tokens) {
         int level = 0;
         // Prototypes (`extern`/`pure virtual`/DPI `function`, `typedef class`)
         // open no scope: opens_indent_scope_at() reads
@@ -5675,8 +5789,6 @@ public:
                 t.mutable_.indent.base_indent = 0; // OuterOpen itself is at outer level
             if (is_conditional_preprocessor_directive(t))
                 t.mutable_.indent.base_indent = 0;
-            if (t.mutable_.wrap.continuation)
-                t.mutable_.indent.continuation_indent = opts_.indent_size;
 
             // Open scope after assigning indent to the opener token.
             // Suppress for function/task used as qualifiers in import/extern
@@ -5703,240 +5815,19 @@ public:
                 open_bodies.pop_back();
             }
         }
+    }
 
-        auto line_start_of = [&](size_t idx) {
-            size_t s = 0;
-            for (size_t n = idx; n > 0; --n) {
-                size_t i = n - 1;
-                if (tokens[n].mutable_.wrap.must_break_before || tokens[i].mutable_.wrap.must_break_after ||
-                    ends_verbatim_line(tokens[i])) {
-                    s = n;
-                    break;
-                }
+    // Line indentation, once WrapPass has broken the lines: continuation
+    // lines, and the items and `)` of a list, which WrapPass measured.
+    void run_lines(TokenStream& tokens) {
+        for (auto& t : tokens) {
+            if (t.mutable_.wrap.continuation)
+                t.mutable_.indent.continuation_indent = opts_.indent_size;
+            // WrapPass measured the lines of the lists it broke.
+            if (t.mutable_.wrap.line_indent >= 0) {
+                t.mutable_.indent.base_indent = t.mutable_.wrap.line_indent;
+                t.mutable_.indent.anchor_token = t.mutable_.wrap.indent_anchor;
             }
-            return s;
-        };
-        auto column_before = [&](size_t idx) {
-            size_t s = line_start_of(idx);
-            int base = tokens[s].mutable_.indent.base_indent +
-                       tokens[s].mutable_.indent.continuation_indent;
-            int col = base;
-
-            // Indentation is now intentionally downstream of spacing.  The
-            // old implementation used compact_width(), which reimplemented a
-            // small subset of spacing policy and therefore drifted from the
-            // actual renderer.  For example, compact_width() counted the line
-            // prefix below as if it contained a space after unary `!`:
-            //
-            //   if (! uvm_config_db #(T)::get(
-            //
-            // while SpacingPass and the renderer correctly emit:
-            //
-            //   if (!uvm_config_db #(T)::get(
-            //
-            // That one phantom space made hanging-call continuation arguments
-            // start one column too far right.  Use the already-computed
-            // SpaceMetadata here so "column before token" means the same thing
-            // to IndentPass as it later means to render_tokens().  That
-            // includes an inline `/* c */` and a directive: the renderer
-            // prints them, so they occupy columns like any other token.
-            for (size_t k = s; k < idx && k < tokens.size(); ++k) {
-                const Tok& tok = tokens[k];
-                if (is_passthrough(tok)) {
-                    const std::string_view text(tok.lex.text);
-                    const size_t nl = last_newline_offset(text);
-                    col = nl == std::string::npos ? col + static_cast<int>(text.size())
-                                                  : static_cast<int>(text.size() - nl - 1);
-                    continue;
-                }
-                if (k != s) {
-                    col += tok.mutable_.space.spaces_before;
-                }
-                // A block comment spanning lines leaves the column after its
-                // last line break.
-                const size_t nl = last_newline_offset(tok.lex.text);
-                col = nl == std::string::npos ? col + token_width(tok)
-                                              : static_cast<int>(tok.lex.text.size() - nl - 1);
-            }
-            if (idx != s && idx < tokens.size() && is_code_token(tokens[idx])) {
-                const Tok& tok = tokens[idx];
-                col += tok.mutable_.space.spaces_before;
-            }
-            return col;
-        };
-        // `anchor` is the token the indent was measured from; AlignPass moves
-        // the line by whatever alignment padding lands before it.
-        auto set_indent = [&](size_t k, int indent, size_t anchor) {
-            tokens[k].mutable_.indent.base_indent = std::max(0, indent);
-            tokens[k].mutable_.indent.anchor_token = anchor;
-        };
-        auto set_item_indent = [&](size_t first, size_t last, int indent, size_t anchor) {
-            if (first >= tokens.size()) return;
-            set_indent(first, indent, anchor);
-            for (size_t k = first + 1; k <= last && k < tokens.size(); ++k) {
-                // Conditional directives stay at column 0 (see the main loop);
-                // one nested inside an item must not take the item's indent.
-                if (is_conditional_preprocessor_directive(tokens[k]))
-                    continue;
-                if (tokens[k].mutable_.wrap.must_break_before ||
-                    (tokens[k].lex.comment_kind != CommentLexemeKind::None && tokens[k].immutable.comment.role == CommentRole::OwnLine))
-                    set_indent(k, indent, anchor);
-            }
-        };
-
-        for (size_t open = 0; open < tokens.size(); ++open) {
-            WrapListKind kind = tokens[open].mutable_.wrap.list_kind;
-            if (kind == WrapListKind::None || tokens[open].mutable_.wrap.list_open != open)
-                continue;
-            // A statement block (`constraint c { ... }`) is `;`-separated,
-            // not a list: it opens an indent scope, and the main loop above
-            // already indents its statements and their controlled bodies.
-            // Forcing each top-level "item" to one indent flattened
-            // `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
-            if (kind == WrapListKind::BraceBlock && tokens[open].immutable.topology.opens_brace_block)
-                continue;
-            size_t close = tokens[open].immutable.syntax.matching_token;
-            if (close == npos || close >= tokens.size())
-                continue;
-            auto items = top_level_list_items(tokens, open + 1, close);
-            if (items.empty())
-                continue;
-
-            const size_t open_line = line_start_of(open);
-            int base = tokens[open_line].mutable_.indent.base_indent +
-                       tokens[open_line].mutable_.indent.continuation_indent;
-            int item_indent = base + opts_.indent_size;
-            int close_indent = base;
-            size_t anchor = open_line;
-
-            size_t name = prev_code(tokens, open);
-            int name_col = (name == npos) ? base : column_before(name);
-            // A hanging list's items line up with its first one, which sits
-            // after whatever space the inside-paren options put after `(`.
-            int after_open_col = column_before(open) + token_width(tokens[open]);
-            if (const size_t first = next_code(tokens, open + 1, close);
-                first != npos && !tokens[first].mutable_.wrap.must_break_before &&
-                !tokens[first - 1].lex.is_directive && !tokens[open].mutable_.wrap.must_break_after)
-                after_open_col += tokens[first].mutable_.space.spaces_before;
-
-            switch (kind) {
-            case WrapListKind::FunctionBlock:
-                // "One level from the call" is from where the callee starts,
-                // not from its last name: `obj.sub.meth(`, `pkg::cls::fn(` and
-                // `cfg_db #(T)::set(` pushed the arguments right by the
-                // length of the prefix.
-                name = callee_chain_start(tokens, open, [&](size_t i) { return line_start_of(i); });
-                if (name != npos)
-                    name_col = column_before(name);
-                item_indent = name_col + opts_.indent_size;
-                close_indent = name_col;
-                if (name != npos) anchor = name;
-                break;
-            case WrapListKind::FunctionHanging:
-                item_indent = after_open_col;
-                close_indent = after_open_col;
-                anchor = open;
-                break;
-            case WrapListKind::ModuleParametersBlock:
-                item_indent = base + opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::InstanceParametersBlock:
-                item_indent = base + std::max(0, opts_.instance.port_indent_level) * opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::ModuleParametersHanging:
-            case WrapListKind::InstanceParametersHanging:
-                item_indent = after_open_col;
-                close_indent = after_open_col;
-                anchor = open;
-                break;
-            case WrapListKind::FunctionDeclBlock:
-                item_indent = base + opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::FunctionDeclHanging:
-                item_indent = after_open_col;
-                close_indent = after_open_col;
-                anchor = open;
-                break;
-            case WrapListKind::InstancePorts:
-                // Ports indent from the instantiated module's line, not from
-                // wherever a hanging `#(...)` override list left the `(`.
-                if (size_t inst = instance_name_before(tokens, open); inst != npos) {
-                    size_t mod = prev_code(tokens, inst);
-                    while (mod != npos && tokens[mod].lex.in_attribute_instance)
-                        mod = prev_code(tokens, mod);
-                    if (mod != npos && kind_is(tokens[mod], TK::CloseParenthesis) &&
-                        tokens[mod].immutable.syntax.matching_token != npos) {
-                        const size_t hash = prev_code(tokens, tokens[mod].immutable.syntax.matching_token);
-                        if (hash != npos && kind_is(tokens[hash], TK::Hash))
-                            mod = prev_code(tokens, hash);
-                    }
-                    if (mod != npos && is_identifier_like(tokens[mod])) {
-                        anchor = line_start_of(mod);
-                        base = tokens[anchor].mutable_.indent.base_indent;
-                    }
-                }
-                item_indent = base + std::max(0, opts_.instance.port_indent_level) * opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::ModulePorts:
-                if (size_t hdr = find_header_keyword_before(tokens, open); hdr != npos) {
-                    base = tokens[hdr].mutable_.indent.base_indent;
-                    anchor = npos;
-                }
-                item_indent = base + opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::EnumBody:
-            case WrapListKind::BraceBlock:
-            case WrapListKind::ModportBody:
-                item_indent = base + opts_.indent_size;
-                close_indent = base;
-                break;
-            case WrapListKind::None:
-                break;
-            }
-
-            for (const auto& item : items)
-                set_item_indent(item.first, item.last, item_indent, anchor);
-            // An empty item (`sub u (clk, a, , y);`) is only its comma, and
-            // top_level_list_items() has no item for it; the comma still
-            // starts a line of the list and takes the item indent.
-            {
-                int pd = 0, bd = 0, brd = 0;
-                for (size_t k = open + 1; k < close; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    const TK kk = tokens[k].lex.kind;
-                    if (kk == TK::OpenParenthesis) ++pd;
-                    else if (kk == TK::CloseParenthesis && pd > 0) --pd;
-                    else if (kk == TK::OpenBracket) ++bd;
-                    else if (kk == TK::CloseBracket && bd > 0) --bd;
-                    else if (kk == TK::OpenBrace || kk == TK::ApostropheOpenBrace) ++brd;
-                    else if (kk == TK::CloseBrace && brd > 0) --brd;
-                    else if (kk == TK::Comma && pd == 0 && bd == 0 && brd == 0 &&
-                             (tokens[k].mutable_.wrap.must_break_before ||
-                              tokens[k - 1].mutable_.wrap.must_break_after))
-                        set_indent(k, item_indent, anchor);
-                }
-            }
-            for (size_t k = open + 1; k < close; ++k) {
-                if (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                    (tokens[k].immutable.comment.role == CommentRole::OwnLine ||
-                     tokens[k].mutable_.wrap.must_break_before))
-                    set_indent(k, item_indent, anchor);
-                if ((kind == WrapListKind::ModuleParametersBlock ||
-                     kind == WrapListKind::ModuleParametersHanging ||
-                     kind == WrapListKind::InstanceParametersBlock ||
-                     kind == WrapListKind::InstanceParametersHanging) &&
-                    tokens[k].lex.is_directive &&
-                    !is_conditional_preprocessor_directive(tokens[k]) &&
-                    tokens[k].mutable_.wrap.must_break_before)
-                    set_indent(k, item_indent, anchor);
-            }
-            if (tokens[close].mutable_.wrap.must_break_before)
-                set_indent(close, close_indent, anchor);
         }
     }
 private: const FormatOptions& opts_;
@@ -7269,14 +7160,14 @@ public:
         shift_column_anchored_lines(tokens, opts_.blank_lines_between_items);
     }
 private:
-    // IndentPass measures a hanging list's column (and a block call's name
-    // column) from SpaceMetadata alone, before any padding exists:
+    // WrapPass measures a hanging list's column (and a block call's name
+    // column) from the spacing alone, before any padding exists:
     //
     //   y          = f(a,
     //         b);          <- measured from `y = f(`
     //
     // Walk the lines the way render_tokens() will, tracking how far each
-    // token has been pushed right of where IndentPass measured it, and move
+    // token has been pushed right of where WrapPass measured it, and move
     // each line whose indent was measured from a column by the drift of that
     // column's token.  The drift carries the anchor line's own shift, so a
     // list nested in a shifted list moves with it.  Alignment targets on a
@@ -7284,7 +7175,7 @@ private:
     static void shift_column_anchored_lines(TokenStream& tokens, int blank_lines_between_items) {
         std::vector<int> drift(tokens.size(), 0);
         int col = 0;     // column as rendered
-        int natural = 0; // column as IndentPass measured it
+        int natural = 0; // column as WrapPass measured it
         int line_shift = 0;
         bool at_line_start = true;
         for (size_t i = 0; i < tokens.size(); ++i) {

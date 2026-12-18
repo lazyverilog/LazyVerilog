@@ -189,13 +189,18 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
 
 // The required pass DAG.  Each pass has exclusive write ownership of one
 // metadata family and may only read lexemes plus upstream metadata.
+// IndentPass runs in two parts: the block indent, which no line break
+// changes, before WrapPass measures lines with it; and the line indents,
+// continuation lines and the ones WrapPass set on a broken list's lines,
+// after it.
 inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
     SyntaxPass syntax; syntax.run(tokens);
     MacroPass macro(opts); macro.run(tokens);
+    IndentPass indent(opts); indent.run_blocks(tokens);
     WrapPass wrap(opts); wrap.run(tokens);
     CommentPass comment; comment.run(tokens);
     SpacingPass spacing(opts); spacing.run(tokens);
-    IndentPass indent(opts); indent.run(tokens);
+    indent.run_lines(tokens);
     AlignPass align(opts); align.run(tokens);
     BlankLinePass blank(opts); blank.run(tokens);
 }
