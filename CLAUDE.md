@@ -58,9 +58,9 @@ ctest --test-dir build                     # all
 
 ## Formatter
 - Entry: `src/features/formatter.cpp` → `format_source()`. Token-based, idempotent.
-- Passes: lexer → Syntax → Macro → Wrap → Comment → Spacing → Indent → Align → BlankLine → render (`run_format_passes()`; Indent/Align read `spaces_before`). Each pass writes only its own metadata (`SyntaxPass`: Syntax/Topology/CommentFacts; `XPass`: `XMetadata`; lexer: Lexeme/InputTriviaFacts).
+- Passes: lexer → Syntax → Macro → Indent (blocks) → Wrap → Comment → Spacing → Indent (lines) → Align → BlankLine → render (`run_format_passes()`; Align reads `spaces_before`). Each pass writes only its own metadata (`SyntaxPass`: Syntax/Topology/CommentFacts; `XPass`: `XMetadata`; lexer: Lexeme/InputTriviaFacts).
 - Use `TokenKind`, not regex/string compares. Don't read `input_trivia` in passes (exceptions: comment own-line vs trailing classification; `is_blank_line_boundary()`, which keeps the user's blank lines).
-- Intended, don't "fix": `begin_newline` also moves `struct`/`union` `{` (not `enum`); `column_limit` includes indent — WrapPass estimates via `TopologyFacts::scope_depth`, never reads `IndentMetadata`.
+- Intended, don't "fix": `begin_newline` also moves `struct`/`union` `{` (not `enum`); `column_limit` includes indent — WrapPass measures with the block indent `IndentPass::run_blocks()` set before it, and decides a broken list's line indents itself (`list_indent_rule()`, `WrapMetadata::line_indent`); `IndentPass::run_lines()` only takes them.
 
 ## Hand-Built JSON
 - One escaper: `json_quoted()` / `append_json_string()` in `src/string_utils.hpp`. Escape all < U+0020 (cast to `unsigned char`). Guard: `[json]`.

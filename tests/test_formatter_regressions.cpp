@@ -7814,3 +7814,25 @@ endmodule
     const std::string directive = format_stable("module m;\nsub u (.a(a),\n`ifdef X\n/* t */ /* v */ .b(b),\n`endif\n.c(c));\nendmodule\n");
     CHECK(directive.find("`ifdef X\n    /* t */\n    /* v */\n    .b(b),\n") != std::string::npos);
 }
+
+TEST_CASE("formatter regression: a line is measured at the indent it prints at", "[formatter][regression]") {
+    // WrapPass measured a line at the scope depth SyntaxPass counted, which
+    // missed a scope a macro opens and gave a brace-less body in a case item
+    // its control's level plus one.  Each line below printed past the limit.
+    FormatOptions o;
+    o.column_limit = 51;
+    const std::string macro = format_stable("module m;\n`uvm_object_utils_begin(foo)\n"
+                                            "  assign xxxxx = compute_value(alpha, beta, gamma);\n"
+                                            "`uvm_object_utils_end\nendmodule\n",
+                                            o);
+    CHECK(macro.find("compute_value(alpha, beta, gamma);") == std::string::npos);
+    std::istringstream lines(macro);
+    for (std::string line; std::getline(lines, line);)
+        CHECK(line.size() <= 51);
+    o.column_limit = 46;
+    const std::string body = format_stable("module m;\nalways_comb case (s)\n"
+                                           "  default: for (int i = 0; i < 4; i++) yyyy[i] = compute_value(alpha, beta, g);\n"
+                                           "endcase\nendmodule\n",
+                                           o);
+    CHECK(body.find("compute_value(alpha, beta, g);") == std::string::npos);
+}

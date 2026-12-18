@@ -91,9 +91,12 @@ up to the next place WrapPass can break: the `;`, the next call's or port
 list's `(`, a `{`, a blank line BlankLinePass keeps, or a break already
 decided (`LineGeometry::tail_width()`). Operators, `?:`, `@(...)` and
 `iff (...)` are not break points, so `fn(a) ? x : y;` is measured through
-its `;`. The indent comes from `LineGeometry::line_indent()`, which predicts
-what IndentPass will set (scope depth, broken list items and their `)`,
-brace-less bodies); a blank line BlankLinePass keeps starts a line. A call
+its `;`. The indent comes from `LineGeometry::line_indent()`: the block indent
+`IndentPass::run_blocks()` set before WrapPass ran (scopes, brace-less
+bodies), or on a line of a broken list `list_indent_rule()`, the rule
+WrapPass also sets those lines' indents by once it is done
+(`WrapMetadata::line_indent`, which `IndentPass::run_lines()` takes); a
+blank line BlankLinePass keeps starts a line. A call
 that is past the limit even when broken stays whole, but the alignment
 padding before a statement's `=` does not count there: a broken statement
 is not aligned. Nor does a call break when only what follows its `)` is

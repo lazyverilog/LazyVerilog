@@ -170,7 +170,9 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         // MutableData: semantic formatting intent, emitted as diagnostics only.
         out << "  mutable.wrap: must_before=" << bool01(mut.wrap.must_break_before)
             << " must_after=" << bool01(mut.wrap.must_break_after)
-            << " continuation=" << bool01(mut.wrap.continuation) << "\n";
+            << " continuation=" << bool01(mut.wrap.continuation)
+            << " line_indent=" << mut.wrap.line_indent
+            << " indent_anchor=" << npos_or_index(mut.wrap.indent_anchor) << "\n";
         out << "  mutable.indent: base=" << mut.indent.base_indent
             << " continuation=" << mut.indent.continuation_indent
             << " anchor=" << npos_or_index(mut.indent.anchor_token) << "\n";

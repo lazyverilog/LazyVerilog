@@ -215,14 +215,6 @@ struct TopologyFacts {
     // class closed by `endclass`, the second a variable's type.
     bool opens_design_unit{false};
 
-    // Indent scopes open at this token, as IndentPass will count them, apart
-    // from the outermost design unit: whether that one indents its items is
-    // `default_indent_level_inside_outmost_block`, an option and not a fact,
-    // so `in_outermost_unit` says only that the token is inside one.  Written
-    // for WrapPass, which measures a line before IndentPass has run.
-    int scope_depth{0};
-    bool in_outermost_unit{false};
-
     // The `while` that closes a `do` (`do x++; while (c);`,
     // `do begin ... end while (c);`).  It controls nothing.
     bool ends_do_while{false};
@@ -317,6 +309,11 @@ struct WrapMetadata {
     // On a declaration's initializer `=`: the padding AlignPass will put
     // before it past the compact line, -1 when it aligns none.
     int var_decl_padding{-1};
+    // On a line of a broken list (an item, its own-line comment, the `)`):
+    // the line's indent and the token it was measured from, which
+    // IndentPass takes as the line's.  -1: the line follows its scope.
+    int line_indent{-1};
+    size_t indent_anchor{npos};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).
