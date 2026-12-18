@@ -124,5 +124,6 @@ jobs:
           use_oidc: true
           files: out/coverage/coverage.xml
           disable_search: true
+          plugins: noop  # the report is gcovr's; no gcov run over build-cov
           flags: formatter
           fail_ci_if_error: false
