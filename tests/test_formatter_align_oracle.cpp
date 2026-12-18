@@ -137,6 +137,7 @@ TEST_CASE("each aligner moves only tokens of the syntax it aligns", "[formatter]
     std::vector<std::string> findings;
     std::set<std::string> shapes;
     int checked_files = 0;
+    int checked_external = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
         auto tree = slang::syntax::SyntaxTree::fromText(f.text);
         bool clean = true;
@@ -145,6 +146,7 @@ TEST_CASE("each aligner moves only tokens of the syntax it aligns", "[formatter]
         if (!clean)
             continue;
         ++checked_files;
+        checked_external += f.external;
         std::map<size_t, Ancestors> ancestors;
         std::vector<SyntaxKind> stack;
         collect(tree->root(), tree->sourceManager(), stack, ancestors);
@@ -199,5 +201,10 @@ TEST_CASE("each aligner moves only tokens of the syntax it aligns", "[formatter]
     for (const auto& m : findings) text += m + "\n";
     INFO(text);
     CHECK(checked_files >= 10);
+    // Most external files `include a header or use a macro defined in
+    // another file and do not parse alone; ibex, cva6 and cv32e40p leave
+    // about 750 that do.  Far fewer means the corpus did not load.
+    if (lvtest::external_corpus())
+        CHECK(checked_external >= 100);
     CHECK(findings.empty());
 }

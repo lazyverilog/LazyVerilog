@@ -147,6 +147,7 @@ const std::vector<Fact>& facts() {
 TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-oracle]") {
     std::vector<std::string> mismatches;
     int checked_files = 0;
+    int checked_external = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
         auto tree = slang::syntax::SyntaxTree::fromText(f.text);
         bool clean = true;
@@ -155,6 +156,7 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
         if (!clean)
             continue;
         ++checked_files;
+        checked_external += f.external;
         std::map<size_t, Owner> owners;
         collect(tree->root(), tree->sourceManager(), owners);
 
@@ -189,5 +191,10 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
     for (const auto& m : mismatches) text += m + "\n";
     INFO(text);
     CHECK(checked_files >= 10);
+    // Most external files `include a header or use a macro defined in
+    // another file and do not parse alone; ibex, cva6 and cv32e40p leave
+    // about 750 that do.  Far fewer means the corpus did not load.
+    if (lvtest::external_corpus())
+        CHECK(checked_external >= 100);
     CHECK(mismatches.empty());
 }

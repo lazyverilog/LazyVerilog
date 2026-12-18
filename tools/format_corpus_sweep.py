@@ -25,7 +25,11 @@ from pathlib import Path
 
 
 def run(fmt: str, path: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([fmt, str(path)], capture_output=True, timeout=120)
+    # A hang is a finding like a crash: report it, and go on with the rest.
+    try:
+        return subprocess.run([fmt, str(path)], capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess([fmt, str(path)], -1, b"", b"timed out after 120 s")
 
 
 def one(fmt: str, baseline: str | None, path: Path) -> dict:
@@ -94,6 +98,7 @@ def main() -> int:
     text = "\n".join(lines) + "\n"
     print(text)
     if args.summary:
+        Path(args.summary).parent.mkdir(parents=True, exist_ok=True)
         Path(args.summary).write_text(text, encoding="utf-8")
     return 1 if failed else 0
 

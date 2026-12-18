@@ -27,7 +27,9 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Fetch corpora
-        run: scripts/fetch-corpora.sh ibex cva6 cv32e40p
+        run: |
+          scripts/fetch-corpora.sh ibex cva6 cv32e40p
+          mkdir -p out
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -91,7 +93,7 @@ jobs:
       - name: Report
         if: ${{ !cancelled() }}
         run: |
-          python3 -m pip install --quiet gcovr
+          pipx install gcovr
           mkdir -p out/coverage
           gcovr --root . --object-directory build-cov --filter 'src/features/formatter' \
             --exclude-throw-branches --exclude-unreachable-branches \
