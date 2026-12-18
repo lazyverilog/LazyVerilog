@@ -198,7 +198,9 @@ crash, idempotent) under each config in `tests/fixtures/format_sweep/`; the
 syntax-coverage list; and, in a second job, line and branch coverage of
 `src/features/formatter*` by the `[formatter]` tests
 (`-DLAZYVERILOG_COVERAGE=ON`, gcovr). Reports are in the job summary and the
-uploaded artifacts. `format_corpus_sweep.py --baseline <old fmt>` also lists
+uploaded artifacts; the coverage job also uploads its Cobertura report to
+Codecov by OIDC (no token secret; needs the Codecov GitHub App on the org).
+`codecov.yml` keeps Codecov informational. `format_corpus_sweep.py --baseline <old fmt>` also lists
 the files whose output a change moves, for review.
 
 ## Broken code
