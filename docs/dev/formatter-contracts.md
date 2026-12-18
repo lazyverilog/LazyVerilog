@@ -35,6 +35,7 @@ libraries: macOS once ran other configs than Linux and Windows.
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
 | align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column on consecutive code lines touches at least one member: some line has only one blank (or its own spacing) before it |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
+| comment-role | a comment read back from the output is own-line or trailing as it was formatted (`ends_line` may change: a list joined onto one line ends no line after `/* c */`) |
 
 `align-miss` makes AlignPass keep its promises: an aligner sets a column only
 where the renderer can reach it. A column a line's own text overruns (a long

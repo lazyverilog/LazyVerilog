@@ -506,6 +506,33 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
     }
 }
 
+// Comments are classified once, from the input's layout (CommentFacts): own
+// line or trailing.  The output must give every comment the role it was
+// formatted with; read again, one that moved from a line's end to its start
+// formats differently, which is how comment layouts failed to settle in one
+// run.  Whether a break followed (`ends_line`) may change: a list kept on
+// one line joins `/* c */` and the item after it, and reads back the same.
+void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
+    svfmt::TokenStream again = svfmt::TokenCollector(r.text, c.opts).collect();
+    svfmt::SyntaxPass syntax;
+    syntax.run(again);
+    // A different token stream is the safety check's to report.
+    if (again.size() != r.tokens.size())
+        return;
+    auto name = [](svfmt::CommentRole role) { return role == svfmt::CommentRole::OwnLine ? "own-line" : "trailing"; };
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        const auto& was = r.tokens[i].immutable.comment;
+        const auto& now = again[i].immutable.comment;
+        if (r.tokens[i].lex.comment_kind == svfmt::CommentLexemeKind::None || svfmt::is_passthrough(r.tokens[i]))
+            continue;
+        const int line = std::max(0, r.trace.line[i]);
+        if (was.role != now.role)
+            rep.add("comment-role", f, c, line,
+                    "`" + r.tokens[i].lex.text + "` formatted " + name(was.role) + ", reads back " +
+                        name(now.role) + ": " + r.lines[line]);
+    }
+}
+
 } // namespace
 
 TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]") {
@@ -536,6 +563,7 @@ TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]"
             check_alignment(r, f, c, rep);
             check_call_length(r, f, c, rep);
             check_call_estimate(r, f, c, rep);
+            check_comment_roles(r, f, c, rep);
         }
     }
     INFO(rep.text());

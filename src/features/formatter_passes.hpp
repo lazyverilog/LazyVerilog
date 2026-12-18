@@ -2969,6 +2969,12 @@ public:
                         p != npos && kind_is(tokens[p], TK::Comma) &&
                         nx != npos &&
                         tokens[nx].immutable.input_trivia.original_newlines_before == 0;
+                    // `bb,` / `` `endif `` / `/* u */ cc` -- the comment
+                    // starts the line after a directive, which the output
+                    // keeps on a line of its own: it is that line's comment.
+                    for (size_t k = p == npos ? i : p + 1; comma_interstitial_block && k < i; ++k)
+                        if (tokens[k].lex.is_directive)
+                            comma_interstitial_block = false;
                 }
                 // `/* a */ /* b */ assign x = 1;` -- a comment that follows
                 // only own-line comments on its line leads the code as they
@@ -4266,6 +4272,30 @@ public:
                 }
                 return false;
             };
+            // The line break after an item's comma goes after the comments
+            // that trail the comma on its line: up to a `//` comment, one the
+            // input ended its line with, or one an own-line comment follows.
+            // An instance port connection keeps its comma's first comment
+            // too, so the next `.port` starts its line where aligned columns
+            // can reach it.
+            auto comma_break_token = [&](size_t comma) {
+                size_t first = npos;
+                for (size_t c = comma + 1; c < tokens.size(); ++c) {
+                    const Tok& t = tokens[c];
+                    if (t.lex.comment_kind == CommentLexemeKind::None) {
+                        if (is_code_token(t)) break;
+                        continue;
+                    }
+                    if (t.immutable.comment.role != CommentRole::Trailing)
+                        break;
+                    if (first == npos) first = c;
+                    if (t.lex.comment_kind == CommentLexemeKind::Line || t.immutable.comment.ends_line ||
+                        (c + 1 < tokens.size() && tokens[c + 1].lex.comment_kind != CommentLexemeKind::None &&
+                         tokens[c + 1].immutable.comment.role == CommentRole::OwnLine))
+                        return c;
+                }
+                return first != npos && kind == WrapListKind::InstancePorts ? first : comma;
+            };
             // A statement block (`cp: coverpoint a { bins t = (1 => 2), (4 => 5); }`)
             // is `;`-separated: its statements break at their own `;`, and a
             // top-level comma belongs to the statement it sits in.
@@ -4275,33 +4305,20 @@ public:
                 if (statement_block && n > 0)
                     break;
                 const auto& item = items[n];
+                // `a, /* x */ b` -- block comments left between the break
+                // after the previous item's comma and this item lead it, on
+                // its line: read again, one that starts a line with code
+                // after it is still the comma's trailing comment, and one
+                // left alone on its line would read as an own-line comment.
                 size_t leading_block_comment = npos;
-                if (n > 0 && kind != WrapListKind::InstancePorts) {
-                    for (size_t c = item.first; c > open + 1; --c) {
-                        size_t p = c - 1;
-                        if (tokens[p].lex.comment_kind == CommentLexemeKind::Block) {
-                            // `rst_n, /* reset */` at the end of its line
-                            // describes the item before the comma and stays
-                            // there; see the break placement below.
-                            const bool trails_previous_item =
-                                tokens[p].immutable.comment.role == CommentRole::Trailing &&
-                                tokens[p].immutable.comment.ends_line;
-                            if (!(p + 1 < tokens.size() && tokens[p + 1].lex.comment_kind != CommentLexemeKind::None &&
-                                  tokens[p + 1].immutable.comment.role == CommentRole::OwnLine) &&
-                                !trails_previous_item) {
-                                leading_block_comment = p;
-                                // `, /* a */ /* b */ x` -- all of them lead.
-                                if (tokens[p - 1].lex.comment_kind == CommentLexemeKind::Block &&
-                                    tokens[p - 1].immutable.comment.role == CommentRole::Trailing &&
-                                    !tokens[p - 1].immutable.comment.ends_line)
-                                    continue;
-                            }
+                if (n > 0 && items[n - 1].comma != npos && !leading_comma(items[n - 1].comma)) {
+                    const size_t after_break = comma_break_token(items[n - 1].comma) + 1;
+                    for (size_t k = item.first; k > after_break; --k) {
+                        const Tok& c = tokens[k - 1];
+                        if (c.lex.comment_kind != CommentLexemeKind::Block ||
+                            c.immutable.comment.role != CommentRole::Trailing)
                             break;
-                        }
-                        if (is_code_token(tokens[p]) && !kind_is(tokens[p], TK::Comma))
-                            break;
-                        if (kind_is(tokens[p], TK::Comma))
-                            break;
+                        leading_block_comment = k - 1;
                     }
                 }
                 tokens[item.first].mutable_.wrap.list_kind = kind;
@@ -4333,22 +4350,7 @@ public:
                 // A leading comma shares its line with the item after it;
                 // the break between the two items is already in front of it.
                 if (item.comma != npos && !statement_block && !leading_comma(item.comma)) {
-                    size_t break_token = item.comma;
-                    for (size_t c = item.comma + 1; c < tokens.size(); ++c) {
-                        if (tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                            tokens[c].immutable.comment.role == CommentRole::Trailing &&
-                            (kind == WrapListKind::InstancePorts ||
-                             tokens[c].lex.comment_kind == CommentLexemeKind::Line ||
-                             tokens[c].immutable.comment.ends_line ||
-                             (c + 1 < tokens.size() && tokens[c + 1].lex.comment_kind != CommentLexemeKind::None &&
-                              tokens[c + 1].immutable.comment.role == CommentRole::OwnLine))) {
-                            break_token = c;
-                            break;
-                        }
-                        if (is_code_token(tokens[c]))
-                            break;
-                    }
-                    tokens[break_token].mutable_.wrap.must_break_after = true;
+                    tokens[comma_break_token(item.comma)].mutable_.wrap.must_break_after = true;
                     tokens[item.comma].mutable_.wrap.list_kind = kind;
                     tokens[item.comma].mutable_.wrap.list_open = open;
                 }
@@ -4360,11 +4362,20 @@ public:
             else
                 tokens[close].mutable_.wrap.must_break_before = false;
 
-            size_t after_open = open + 1;
-            if (after_open < close && tokens[after_open].lex.comment_kind != CommentLexemeKind::None &&
-                tokens[after_open].immutable.comment.role == CommentRole::Trailing) {
+            // `( /* a */ /* b */` -- comments that trail the opener stay on
+            // its line, every one of them: one moved to the next line's start
+            // would read as its own line's comment on the next run.
+            size_t last_trailing = npos;
+            for (size_t c = open + 1; c < close && tokens[c].lex.comment_kind != CommentLexemeKind::None &&
+                                      tokens[c].immutable.comment.role == CommentRole::Trailing;
+                 ++c) {
+                last_trailing = c;
+                if (tokens[c].lex.comment_kind == CommentLexemeKind::Line)
+                    break;
+            }
+            if (last_trailing != npos) {
                 tokens[open].mutable_.wrap.must_break_after = false;
-                tokens[after_open].mutable_.wrap.must_break_after = true;
+                tokens[last_trailing].mutable_.wrap.must_break_after = true;
             }
 
             // A port declared without a keyword still declares: `bus_if.mp m`,
@@ -7054,8 +7065,23 @@ public:
                 const size_t lead = prev_code(tokens, dot);
                 const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
                                          !starts_row(row);
-                if (after_comma)
-                    nw += 2;
+                // `, /* a */ .P1(1)` -- with the comments after that comma,
+                // measured as they render.
+                // Only the last line of a comment is on the row.
+                if (after_comma) {
+                    int prefix = 1;
+                    for (size_t k = lead + 1; k <= dot; ++k) {
+                        prefix += tokens[k].mutable_.space.spaces_before;
+                        if (k == dot)
+                            break;
+                        const size_t nl = last_newline_offset(tokens[k].lex.text);
+                        prefix = nl == std::string_view::npos
+                            ? prefix + token_width(tokens[k])
+                            : static_cast<int>(tokens[k].lex.text.size() - nl - 1) -
+                                  tokens[dot].mutable_.indent.base_indent;
+                    }
+                    nw += prefix;
+                }
                 int shift = 0;
                 for (size_t k = row; k < dot && !after_comma; ++k) {
                     // Only the last line of a comment is on the row.
