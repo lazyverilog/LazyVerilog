@@ -33,6 +33,9 @@ struct Owner {
     TokenKind kind;
     SyntaxKind owner;
     SyntaxKind grandparent;
+    // The owner is the replicated concatenation of a `{n{...}}`, not its
+    // multiplier: in `{{N}{a}}` both braces are concatenations under it.
+    bool replicated = false;
 };
 
 void collect(const SyntaxNode& node, const slang::SourceManager& sm, std::map<size_t, Owner>& out) {
@@ -49,7 +52,10 @@ void collect(const SyntaxNode& node, const slang::SourceManager& sm, std::map<si
         if (sm.isMacroLoc(loc) || !sm.isFileLoc(loc))
             continue;
         const SyntaxNode* gp = owner->parent;
-        out[loc.offset()] = {tok.kind, owner->kind, gp ? gp->kind : SyntaxKind::Unknown};
+        const bool replicated =
+            gp && gp->kind == SyntaxKind::MultipleConcatenationExpression &&
+            gp->as<slang::syntax::MultipleConcatenationExpressionSyntax>().concatenation.get() == owner;
+        out[loc.offset()] = {tok.kind, owner->kind, gp ? gp->kind : SyntaxKind::Unknown, replicated};
     }
 }
 
@@ -117,9 +123,7 @@ const std::vector<Fact>& facts() {
         {"is_replication_brace", [](const svfmt::Tok& t) { return t.immutable.topology.is_replication_brace; },
          [](const Owner& o) {
              return o.kind == TokenKind::OpenBrace &&
-                    ((o.owner == SyntaxKind::ConcatenationExpression &&
-                      o.grandparent == SyntaxKind::MultipleConcatenationExpression) ||
-                     o.owner == SyntaxKind::ReplicatedAssignmentPattern);
+                    (o.replicated || o.owner == SyntaxKind::ReplicatedAssignmentPattern);
          }},
         {"enum body",
          [](const svfmt::Tok& t) {
