@@ -201,7 +201,7 @@ class Oracle(unittest.TestCase):
     def fuzz(self, server_args: str, seconds: str = "5") -> tuple[int, float]:
         return run_fuzz("--server", f"{FAKE} {server_args}", "--root", str(CORPUS),
                         "--seed", "1", "--seconds", seconds, "--out", str(self.out),
-                        "--reply-timeout", "2")
+                        "--reply-timeout", "2", "--command-timeout", "30")
 
     def test_clean_server_passes(self):
         code, _ = self.fuzz("")

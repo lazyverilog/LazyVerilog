@@ -336,8 +336,9 @@ class Runner:
     def __init__(self, client: Client, record: list[dict] | SessionFile, reply_timeout: float,
                  command_timeout: float | None = None):
         self.client, self.record, self.reply_timeout = client, record, reply_timeout
-        # workspace/executeCommand (lintAll compiles the project) and everything
-        # queued behind it get this instead of reply_timeout.
+        # workspace/executeCommand (lintAll compiles the project), initialize
+        # (the server starting up, slow on a loaded machine) and everything
+        # queued behind them get this instead of reply_timeout.
         self.command_timeout = command_timeout or reply_timeout
         self.pending: dict = {}           # id -> (sent_at, method, behind a command)
         self.answers: dict = {}           # id -> response, for ids in `keep`
@@ -361,7 +362,7 @@ class Runner:
         if "id" in msg and "method" in msg:
             # Decided at send time: the command's answer can be read before the
             # answers queued behind it, which still waited out the whole command.
-            behind = any(m == "workspace/executeCommand"
+            behind = any(m in ("workspace/executeCommand", "initialize")
                          for m in [msg["method"]] + [p[1] for p in self.pending.values()])
             self.pending[msg["id"]] = (time.monotonic(), msg["method"], behind)
         self.client.send(msg)  # queued; a dead server shows up as EOF in poll()
