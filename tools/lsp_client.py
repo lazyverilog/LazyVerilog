@@ -49,6 +49,9 @@ class Client:
         # Neovim's on_refresh does for every visible buffer; None ignores it.
         self.refresh_params = None
         self.refresh_rerequests = 0
+        # Server->client request method -> function(params) giving the result
+        # to answer with; any other request is answered null.
+        self.request_answers = {}
         self.cv = threading.Condition()
         threading.Thread(target=self._read_loop, daemon=True).start()
         threading.Thread(target=self._write_loop, daemon=True).start()
@@ -90,7 +93,9 @@ class Client:
                     if self.keep_notifications:
                         self.notifications.append((arrived, msg["method"], msg.get("params")))
                     if "id" in msg:      # server->client request, e.g. inlayHint/refresh
-                        self.send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
+                        answer = self.request_answers.get(msg["method"])
+                        result = answer(msg.get("params")) if answer else None
+                        self.send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
                     if (msg["method"] == "workspace/inlayHint/refresh"
                             and self.refresh_params is not None):
                         self.refresh_rerequests += 1

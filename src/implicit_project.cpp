@@ -181,6 +181,8 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     std::set<std::pair<uint64_t, uint64_t>> listed;
 
     while (!stack.empty()) {
+        if (limits.cancel && limits.cancel->load())
+            return give_up("cancelled");
         auto current = std::move(stack.back());
         stack.pop_back();
         const auto identity = directory_identity(current.dir);
@@ -198,10 +200,10 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
         fs::directory_iterator it(current.dir, fs::directory_options::skip_permission_denied, ec);
         const fs::directory_iterator done;
         for (; !ec && it != done; it.increment(ec)) {
-            if (++entries > limits.max_dir_entries)
+            if (++entries > limits.max_dir_entries && !limits.unbounded)
                 return give_up("more than " + std::to_string(limits.max_dir_entries) +
                                " directory entries");
-            if ((entries & 1023) == 0 &&
+            if ((entries & 1023) == 0 && !limits.unbounded &&
                 std::chrono::steady_clock::now() - start > limits.max_time)
                 return give_up("scanning took longer than " +
                                std::to_string(limits.max_time.count()) + " ms");
@@ -258,7 +260,7 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
             const auto size = entry.file_size(size_ec);
             sources.emplace_back(normalize_filesystem_path(entry.path()).string(),
                                  size_ec ? 0 : size);
-            if (sources.size() > limits.max_source_files)
+            if (sources.size() > limits.max_source_files && !limits.unbounded)
                 return give_up("more than " + std::to_string(limits.max_source_files) +
                                " source files");
         }
@@ -289,4 +291,34 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     if (scan.include_dirs.size() > limits.max_include_dirs)
         scan.include_dirs.resize(limits.max_include_dirs);
     return scan;
+}
+
+std::optional<bool> ImplicitScanConsent::answer(const std::string& root) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = answers_.find(root);
+    return it == answers_.end() ? std::nullopt : std::optional<bool>(it->second);
+}
+
+void ImplicitScanConsent::remember(const std::string& root, bool go_on) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    answers_[root] = go_on;
+}
+
+ImplicitScan scan_implicit_root_with_consent(const fs::path& root, const std::vector<std::string>& exclude,
+                                             const ImplicitScanLimits& limits,
+                                             ImplicitScanConsent& consent, const ImplicitScanAsk& ask) {
+    const std::string key = normalize_filesystem_path(root).string();
+    ImplicitScanLimits unbounded = limits;
+    unbounded.unbounded = true;
+    const auto answered = consent.answer(key);
+    if (answered == true)
+        return scan_implicit_root(root, exclude, unbounded);
+    ImplicitScan scan = scan_implicit_root(root, exclude, limits);
+    if (!scan.over_limit || answered == false)
+        return scan;
+    const auto go_on = ask(scan.over_limit_reason);
+    if (!go_on)
+        return scan;
+    consent.remember(key, *go_on);
+    return *go_on ? scan_implicit_root(root, exclude, unbounded) : scan;
 }

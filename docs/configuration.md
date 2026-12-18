@@ -30,8 +30,15 @@ An implicit project is a guess, so it does less than a filelist:
   `$XDG_CACHE_HOME/lazyverilog/i` (default `~/.cache/lazyverilog/i`) elsewhere.
 
 The home directory, the folders above it, and a drive or filesystem root are never indexed this way.
-A folder is not indexed at all when it holds more than 5000 source files or 300000 entries, or takes
-longer than 5 seconds to list. The server then shows one message and works on open files only. Add a
+A folder that holds more than 5000 source files or 300000 entries, or takes longer than 5 seconds to
+list, is not indexed until you say so. The server asks once, with **Index anyway** and **Skip**:
+
+- **Index anyway** lists the whole folder with no limit and indexes it. A large tree can take a while
+  and use a lot of memory (opentitan's 4000 sources peak at about 1 GB while they index).
+- **Skip**, or closing the question, leaves the folder unindexed. The server works on open files only.
+
+The answer holds until the editor restarts; `lazyverilog.rescan` does not ask again. An editor that
+cannot ask shows a message instead, and the folder is skipped. To avoid the question, add a
 `lazyverilog.toml`, or exclude directories (below).
 
 When you save a new `lazyverilog.toml` in the folder, the folder becomes an ordinary project. The

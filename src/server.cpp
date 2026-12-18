@@ -93,6 +93,11 @@
 DEFINE_REQUEST_RESPONSE_TYPE(wp_inlayHintRefresh, JsonNull, JsonNull,
                              "workspace/inlayHint/refresh");
 
+// lspcpp's own WindowShowMessage names the method "window/showMessage" (the
+// notification) and cannot read the `null` a dismissed question answers.
+DEFINE_REQUEST_RESPONSE_TYPE(Req_ShowMessageRequest, ShowMessageRequestParams,
+                             optional<MessageActionItem>, "window/showMessageRequest");
+
 /// `workspace.inlayHint.refreshSupport` from an `initialize` message, or nullopt
 /// for any other message.  Read off the wire because lspcpp's workspace client
 /// capabilities have no `inlayHint` member.
@@ -588,8 +593,9 @@ LazyVerilogServer::~LazyVerilogServer() {
     // client that never sends exit) gets the same guarantee from here.
     impl_->request_pool.shutdown();
     // Implicit scans apply their result through the analyzer and the endpoint.
-    // Each is bounded by ImplicitScanLimits::max_time, and one finishing now
-    // sees `stopping_` and applies nothing.
+    // Each reads `stopping_` as its cancel flag (an unbounded one has no time
+    // limit), as does one waiting on the user's answer, and one finishing now
+    // applies nothing.
     stopping_ = true;
     // The entries stay: a running worker looks its own up when it finishes.
     std::vector<std::thread> scans;
@@ -958,7 +964,13 @@ void LazyVerilogServer::consider_implicit_root(const std::filesystem::path& root
     auto& worker = scan_workers_[key];
     worker.thread = std::thread([this, key, exclude = implicit_exclude_] {
         for (;;) {
-            apply_implicit_scan(key, scan_implicit_root(key, exclude));
+            ImplicitScanLimits limits;
+            limits.cancel = &stopping_;
+            apply_implicit_scan(key, scan_implicit_root_with_consent(
+                                         key, exclude, limits, implicit_consent_,
+                                         [this, &key](const std::string& reason) {
+                                             return ask_to_index_past_limit(key, reason);
+                                         }));
             std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
             auto& self = scan_workers_.at(key);
             if (!self.again || stopping_) {
@@ -984,10 +996,15 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
     std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
     if (stopping_)
         return;
+    // A workspace folder removed while the scan ran, or while the user was
+    // asked about it, is no project any more.
+    if (!implicit_considered_.count(root))
+        return;
     if (scan.over_limit) {
-        show_warning("lazyverilog: " + root + " is too large to index without a config (" +
-                     scan.over_limit_reason +
-                     "). Add a lazyverilog.toml, or narrow it with implicitProjectExclude.");
+        // The user was asked (ask_to_index_past_limit()) and said no, or will
+        // be asked again.
+        std::cerr << "[lazyverilog] not indexing " << root << " as an implicit project ("
+                  << scan.over_limit_reason << ")\n";
         // A rescan that crossed a limit takes the earlier scan down with it.
         if (implicit_scans_.erase(root))
             reload_all_projects();
@@ -1000,6 +1017,50 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
     // Open buffers under the root parsed before its include path existed, and
     // no edit is coming to parse them again.
     analyzer_.reparse_open_documents_under(std::filesystem::path(root));
+}
+
+std::optional<bool> LazyVerilogServer::ask_to_index_past_limit(const std::string& root,
+                                                             const std::string& reason) {
+    static const std::string kIndex = "Index anyway";
+    static const std::string kSkip = "Skip";
+    const std::string too_large =
+        "lazyverilog: " + root + " is too large to index without a config (" + reason + ").";
+    std::optional<lsp::future<lsp::ResponseOrError<Req_ShowMessageRequest::response>>> answer;
+    {
+        std::lock_guard<std::mutex> outbound_lock(outbound_mutex_);
+        try {
+            auto req = impl_->remote_endpoint.createRequest<Req_ShowMessageRequest::request>();
+            req.params.type = lsMessageType::Warning;
+            req.params.message = too_large + " Index it anyway? A lazyverilog.toml, or "
+                                             "implicitProjectExclude, avoids this question.";
+            MessageActionItem index;
+            index.title = kIndex;
+            MessageActionItem skip;
+            skip.title = kSkip;
+            req.params.actions = {index, skip};
+            answer.emplace(impl_->remote_endpoint.send(req));
+        } catch (const std::exception& e) {
+            std::cerr << "[lazyverilog] showMessageRequest error: " << e.what() << "\n";
+        }
+    }
+    const std::string no_question =
+        too_large + " Add a lazyverilog.toml, or narrow it with implicitProjectExclude.";
+    if (!answer) {
+        show_warning(no_question);
+        return false;
+    }
+    // The scan worker waits for the user, however long; shutdown does not.
+    while (answer->wait_for(std::chrono::milliseconds(200)) != lsp::future_status::ready)
+        if (stopping_)
+            return std::nullopt;
+    const auto reply = answer->get();
+    // A client that cannot ask: warn as before the question existed.
+    if (reply.IsError()) {
+        show_warning(no_question);
+        return false;
+    }
+    // A dismissed question answers null: no.
+    return reply.response.result && reply.response.result->title == kIndex;
 }
 
 void LazyVerilogServer::show_warning(const std::string& message) {

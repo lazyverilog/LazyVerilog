@@ -39,7 +39,7 @@ ctest --test-dir build                     # all
 - Same-name modules: rank, don't filter. `find_module()` / `by_path_proximity()` share `path_proximity_score()` (shared prefix, then depth; ties by path via `Analyzer::sorted_by_path()`, headers first). Scans iterate an ordered list (`nearest_shard_answer()` etc.) — don't add per-scan ranking.
 - References/rename: `file_can_mean_target()` filters per file; files in no project and the asker's project are always admitted. Never put the project in `SymbolID`.
 - `normalize_filesystem_path()` memo: invalidate only on config invalidation and watcher create/delete, never on change.
-- Implicit projects (`src/implicit_project.cpp`): scan on its own thread, applied under `projects_mutex_` via `reload_all_projects()` (explicit first, implicit sorted after). Over a limit ⇒ give up, never truncate. Filelist entries inside an implicit root keep the defaults.
+- Implicit projects (`src/implicit_project.cpp`): scan on its own thread, applied under `projects_mutex_` via `reload_all_projects()` (explicit first, implicit sorted after). Over a limit ⇒ never truncate: ask the user once per session (`ImplicitScanConsent`, `window/showMessageRequest`); yes rescans unbounded, no or a client that cannot ask gives up. Filelist entries inside an implicit root keep the defaults.
 - Guards: `[module-proximity]` (assert both directions), `[parse-inputs]`, `[project-root]`, `[implicit-project]`, `implicit-project-smoke`.
 
 ## Index Shard Cache
