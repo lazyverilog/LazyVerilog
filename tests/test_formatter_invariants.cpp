@@ -6,7 +6,8 @@
 // having written that case down first:
 //   - idempotency: formatting the output again changes nothing
 //   - alignment: every token AlignPass gave a column renders at that column
-//   - tightness: an aligned column is no wider than its widest member needs
+//   - tightness: an aligned column is no wider than its widest member, or
+//     the section before it on a neighbouring line, needs
 //   - line length: a call left on one line past the limit could not break
 //   - call estimate: the width WrapPass predicts for a whole call's line is
 //     the rendered width
@@ -302,9 +303,20 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 
 // With no minimum widths, an aligned column on consecutive lines must touch
 // at least one of its members: padding every member is wasted width.
+//
+// The port and declaration aligners lay a line out in sections (type, packed
+// dimension, name, ...), each as wide as its widest member in the group.  A
+// section may be widest on a line that has nothing in the next one:
+//
+//   input  alu_op_e       op_i,   <- the type section ends here
+//   input  logic    [7:0] a_i,    <- so `[` starts after it on every line
+//
+// That column is not loose: the line that fills the section before it is
+// in the same aligned block, just without a member of its own.
 void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
-    // target column -> (last line seen, run start line, smallest slack in run)
-    struct Run { int target, last, start, slack; };
+    // target column -> (last line seen, run start line, smallest slack in run,
+    // the blanks a member keeps before the column)
+    struct Run { int target, last, start, slack, gap; };
     std::map<int, Run> runs;
     std::vector<Run> done;
     // A line holding only a comment does not end a run: `// .rst(rst),`
@@ -327,20 +339,69 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         // (`.d (`, `clk ;`), whatever the token's own spacing asks for.
         // A token that hugs what precedes it (`S1 =3'd4,` with
         // assignment_operator_spacing = "before") is touched too.
-        const int slack = std::max(0, gap_before(r, i) - std::max(d.spaces_before, 1));
+        const int keep = std::max(d.spaces_before, 1);
+        const int slack = std::max(0, gap_before(r, i) - keep);
         const int line = r.trace.line[i];
         auto it = runs.find(a.target_column);
         if (it != runs.end() && adjacent(it->second.last, line)) {
             it->second.last = line;
             it->second.slack = std::min(it->second.slack, slack);
+            it->second.gap = std::min(it->second.gap, keep);
         } else {
             if (it != runs.end()) done.push_back(it->second);
-            runs[a.target_column] = {a.target_column, line, line, slack};
+            runs[a.target_column] = {a.target_column, line, line, slack, keep};
         }
     }
     for (const auto& [target, run] : runs) done.push_back(run);
+    // Per line, its visible code tokens in order, and the widest column a
+    // token on it was aligned to: a neighbour aligned past a column is in
+    // the same block.
+    std::vector<std::vector<size_t>> line_tokens(r.lines.size());
+    std::vector<int> widest_target(r.lines.size(), -1);
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        if (!visible(r, i) || !svfmt::is_code_token(r.tokens[i]))
+            continue;
+        const int line = r.trace.line[i];
+        line_tokens[line].push_back(i);
+        const auto& a = r.tokens[i].mutable_.align;
+        if (a.enabled && a.target_column >= 0 && !at_line_start(r, i))
+            widest_target[line] = std::max(widest_target[line], a.target_column);
+    }
+    // Does `line` end a section exactly where the column's members keep
+    // their blanks, and jump from there to a column aligned past it?  Text
+    // that merely runs across the column (a comment, another aligner's
+    // declaration) does not end a section there.
+    auto ends_section_at = [&](int line, int target, int gap) {
+        const auto& toks = line_tokens[line];
+        for (size_t n = 0; n + 1 < toks.size(); ++n) {
+            const size_t i = toks[n], j = toks[n + 1];
+            const int end = r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text);
+            const auto& next = r.tokens[j].mutable_.align;
+            if (end == target - gap && next.enabled && next.target_column > target &&
+                r.trace.column[j] == next.target_column)
+                return true;
+        }
+        return false;
+    };
+    auto section_filled = [&](const Run& run) {
+        for (int k = run.start; k <= run.last; ++k)
+            if (code_line[k] && ends_section_at(k, run.target, run.gap))
+                return true;
+        for (int step : {-1, 1}) {
+            for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < static_cast<int>(r.lines.size());
+                 k += step) {
+                if (!code_line[k])
+                    continue;  // a comment line inside the block
+                if (widest_target[k] <= run.target)
+                    break;
+                if (ends_section_at(k, run.target, run.gap))
+                    return true;
+            }
+        }
+        return false;
+    };
     for (const Run& run : done) {
-        if (run.slack <= 0 || run.last == run.start)
+        if (run.slack <= 0 || run.last == run.start || section_filled(run))
             continue;
         rep.add("align-loose", f, c, run.start,
                 "column " + std::to_string(run.target) + " padded by " + std::to_string(run.slack) +

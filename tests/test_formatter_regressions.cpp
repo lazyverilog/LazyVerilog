@@ -437,6 +437,69 @@ TEST_CASE("formatter regression: a fork keeps its label", "[formatter][regressio
                                   "endmodule\n");
 }
 
+TEST_CASE("formatter regression: statement alignment leaves qualified declarations alone", "[formatter][regression]") {
+    // `const int c = 1;` is a declaration like `int d = 1;`: its columns
+    // belong to var_declaration.align.  statement.align padded it, and the
+    // assignments after it were pushed out to its `=`.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string out = format_stable("module m;\n"
+                                          "const int c = 1;\n"
+                                          "const int cc = 2;\n"
+                                          "initial begin\n"
+                                          "automatic int e = 1;\n"
+                                          "automatic int ee = 2;\n"
+                                          "static int s = 1;\n"
+                                          "var logic v = 1;\n"
+                                          "x = 1;\n"
+                                          "yy = 2;\n"
+                                          "end\n"
+                                          "endmodule\n"
+                                          "class k;\n"
+                                          "rand int r = 1;\n"
+                                          "local int lo = 2;\n"
+                                          "function void f();\n"
+                                          "local::x = 1;\n"
+                                          "yy = 2;\n"
+                                          "endfunction\n"
+                                          "endclass\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("  rand int r = 1;\n  local int lo = 2;\n") != std::string::npos);
+    CHECK(out.find("    local::x = 1;\n    yy       = 2;\n") != std::string::npos);
+    CHECK(out.find("  const int c = 1;\n  const int cc = 2;\n") != std::string::npos);
+    CHECK(out.find("    automatic int e = 1;\n    automatic int ee = 2;\n") != std::string::npos);
+    CHECK(out.find("    static int s = 1;\n    var logic v = 1;\n") != std::string::npos);
+    CHECK(out.find("    x  = 1;\n    yy = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: a comparing <= is no statement alignment column", "[formatter][regression]") {
+    // A constraint's `size <= 8` compares.  SpacingPass spaced it as a
+    // binary operator while statement.align measured it as an assignment,
+    // so with different spacings for the two its `<=` overran its column.
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.spacing.binary_operator_spacing = "before";
+    opts.spacing.assignment_operator_spacing = "none";
+    const std::string out = format_stable("class c;\n"
+                                          "constraint k {\n"
+                                          "if (op == 2) {\n"
+                                          "size <= 8;\n"
+                                          "}\n"
+                                          "}\n"
+                                          "endclass\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    svfmt::TokenStream tokens =
+        svfmt::TokenCollector("class c;\nconstraint k {\nif (op == 2) {\nsize <= 8;\n}\n}\nendclass\n", opts)
+            .collect();
+    svfmt::run_format_passes(tokens, opts);
+    for (const auto& t : tokens)
+        if (t.lex.kind == slang::parsing::TokenKind::LessThanEquals)
+            CHECK(t.mutable_.align.target_column < 0);
+    CHECK(out.find("      size <=8;\n") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
     // cva6: `{{CVA6Cfg.XLEN - 32 {r[31]}}, r}`.  The multiplier binds to its
     // braces whatever it is -- an operator, a member select, a call, a

@@ -5791,8 +5791,22 @@ public:
                 ln.indent = tokens[cur_first].mutable_.indent.base_indent;
             if (cur_first != npos && yields(cur_first))
                 ln.yields = ln.disabled = true;
+            // A declaration's columns belong to var_declaration.align, its
+            // qualified forms (`const int c = 1;`, `automatic int e = 1;`,
+            // `rand`, `static`, `var`, `local`, `protected`) included --
+            // but not `local::x = 1;`, which assigns.
+            const bool qualified_declaration =
+                cur_first != npos &&
+                (is_var_decl_leading_keyword(tokens[cur_first].lex.kind) ||
+                 kind_is(tokens[cur_first], TK::VarKeyword) ||
+                 ((kind_is(tokens[cur_first], TK::LocalKeyword) ||
+                   kind_is(tokens[cur_first], TK::ProtectedKeyword)) &&
+                  !kind_is(tokens[next_code(tokens, cur_first + 1, end_idx) == npos
+                                      ? cur_first
+                                      : next_code(tokens, cur_first + 1, end_idx)],
+                           TK::DoubleColon)));
             if (cur_first != npos &&
-                (is_type_keyword(tokens[cur_first].lex.kind) ||
+                (qualified_declaration ||
                  is_port_direction(tokens[cur_first].lex.kind) ||
                  ((kind_is(tokens[cur_first], TK::ParameterKeyword) ||
                    kind_is(tokens[cur_first], TK::LocalParamKeyword) ||
@@ -5871,9 +5885,11 @@ public:
                 else if (kind_is(tok, TK::CloseBracket)  && bd > 0)   --bd;
                 else if (kind_is(tok, TK::OpenBrace))    ++brd;
                 else if (kind_is(tok, TK::CloseBrace)   && brd > 0)   --brd;
+                // A constraint's `size <= 8` compares: SpacingPass spaces it
+                // as the binary operator it is, so it is no `=` column.
                 if (pd == 0 && bd == 0 && brd == 0 &&
                     !tok.mutable_.macro.suppress_alignment &&
-                    is_assignment_op(tok.lex.kind)) {
+                    is_assignment_op(tok.lex.kind) && !is_relational_less_equal(tokens, k)) {
                     ln.assign_idx = k;
                     break;
                 }
