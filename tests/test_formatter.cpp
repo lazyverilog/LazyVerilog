@@ -4679,6 +4679,35 @@ TEST_CASE("formatter: array subscript with hierarchical ref not misidentified as
     CHECK(format_source(expected, opts) == expected);
 }
 
+TEST_CASE("formatter: a member select after a subscript is a statement, not a declaration", "[formatter][align]") {
+    // #237: `axil_in_ifs` read as the type, `[i]` as its packed dimension
+    // and `awready` past the `.` as the declarator.
+    FormatOptions opts;
+    opts.var_declaration.align = true;
+    const std::string stmts = "    axil_in_ifs[i].awready = s_axil_awready;\n"
+                              "    a[i][j].b = c;\n"
+                              "    a[i].b[j] = c;\n"
+                              "    a[i].b.c = c;\n"
+                              "    foo[3].bar = 1;\n";
+    const std::string src = "module m;\n  always_comb begin\n" + stmts + "  end\n  assign x[i].y = z;\nendmodule\n";
+    CHECK(format_source(src, opts) == src);
+
+    // A modport type keeps aligning: its `.` comes right after the first
+    // name.  So does a `.` in an initializer, past the `=`.
+    opts.var_declaration.section1_min_width = 0;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+    const std::string decls = "module m;\n  my_if.mp ifp;\n  logic [3:0] a;\n  int b = c.d;\nendmodule\n";
+    const std::string aligned = "module m;\n"
+                                "  my_if.mp       ifp      ;\n"
+                                "  logic    [3:0] a        ;\n"
+                                "  int            b   = c.d;\n"
+                                "endmodule\n";
+    CHECK(format_source(decls, opts) == aligned);
+    CHECK(format_source(aligned, opts) == aligned);
+}
+
 TEST_CASE("formatter: else if stays on same line", "[formatter][wrap]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;

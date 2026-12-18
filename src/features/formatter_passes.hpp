@@ -1300,6 +1300,11 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
             // just as the assignments above do.
             else if (pd == 0 && bd == 0 && brd == 0 && is_expression_operator(tokens[k].lex.kind))
                 return false;
+            // `ifs[i].ready = r;` -- a member select (#237).  A
+            // declaration has no `.` between its type and its `=`: a
+            // modport type's `.` is part of the type, before type_last.
+            else if (pd == 0 && bd == 0 && brd == 0 && k > type_last && kind_is(tokens[k], TK::Dot))
+                return false;
             // `x[0]: y = 1;` -- a case label with a select.  No
             // declaration holds a case item's colon; without this
             // `x` reads as the type and `[0]` as its dimension.
