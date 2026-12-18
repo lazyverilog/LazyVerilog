@@ -6906,9 +6906,17 @@ TEST_CASE("formatter regression: comments and macros between aligned parameter o
     CHECK(params(".WIDTH(8), `PARAMS, .D(4)") ==
           "  sub #(\n    .WIDTH (8),\n    `PARAMS,\n    .D     (4)\n  ");
     CHECK(params("`PARAMS, .WIDTH(8)") == "  sub #(`PARAMS, .WIDTH(8)");
-    // A port row led by `, /* c */` keeps the shared column.
-    CHECK(format_stable("module m;\nsub u (\n.data_in_long(d)\n`ifdef SCAN\n, /* scan */ .se(se)\n`endif\n);\nendmodule\n", o)
-              .find("    , /* scan */ .se(se)\n") != std::string::npos);
+    // A port row led by `, /* c */` shares the column, measured with them:
+    // the `(` of both rows line up.
+    const std::string scan =
+        format_stable("module m;\nsub u (\n.data_in_long(d)\n`ifdef SCAN\n, /* scan */ .se(se)\n`endif\n);\nendmodule\n", o);
+    CHECK(scan.find("    .data_in_long    (d )\n") != std::string::npos);
+    CHECK(scan.find("    , /* scan */ .se (se)\n") != std::string::npos);
+    // Only the last line of a comment there is on the row.
+    const std::string two_lines = format_stable(
+        "module m;\nsub #(.P0(0) // l\n, /* a\nbb */ .P1(1), .PPPPPPP2(2)) u (.c(c));\nendmodule\n", o);
+    CHECK(two_lines.find("    .P0       (0) // l\n    , /* a\nbb */ .P1     (1),\n    .PPPPPPP2 (2)\n") !=
+          std::string::npos);
 }
 
 TEST_CASE("formatter regression: lists below a hanging parameter list", "[formatter][regression]") {
@@ -7736,4 +7744,73 @@ TEST_CASE("formatter regression: a line continuation after an ifdef stays on its
                             "endmodule\n";
     const std::string once = format_stable(src);
     CHECK(once.find("`ifdef X \\\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: comments that trail a list opener or separator stay on its line",
+          "[formatter][regression]") {
+    // A comment is trailing or own-line by where the input put it, and the
+    // output must put it there again.  `( /* a */ /* b */` kept only the
+    // first on the opener's line, and `, /* t */ // more` moved `/* t */` to
+    // lead the next item; read again, either was an own-line comment, and
+    // the second format moved it.
+    const std::string input = R"SV(module m;
+  sub u_p (/* a */ /* b */ .clk(clk), .dd(d));
+  sub #(.A(1), /* t */ // more
+        .C(3)) u_c (.x(x));
+  initial z = fn(aa, /* t */ // more
+                 bb);
+endmodule
+)SV";
+    const std::string expected = R"SV(module m;
+  sub u_p( /* a */ /* b */
+    .clk(clk),
+    .dd(d)
+  );
+  sub #(
+    .A(1), /* t */ // more
+    .C(3)
+  ) u_c(
+    .x(x)
+  );
+  initial
+    z = fn(
+          aa, /* t */ // more
+          bb
+        );
+endmodule
+)SV";
+    CHECK(format_stable(input) == expected);
+    // Between two connections: the comments the input ended a line with
+    // stay at that line's end, and the ones that lead a connection lead it
+    // on its line.  A comma kept in front of its item keeps them too.
+    const std::string ports = R"SV(module m;
+  sub u_i (.a(a), /* a */ /* b */
+           .b(b), /* c */
+           /* d */ .c(c), // l
+           /* e */ /* f */ .d(d));
+  sub #(.P0(0) // l
+        , /* a */
+        .P1(1)) u_l (.c(c));
+endmodule
+)SV";
+    const std::string ports_expected = R"SV(module m;
+  sub u_i(
+    .a(a), /* a */ /* b */
+    .b(b), /* c */
+    /* d */ .c(c), // l
+    /* e */ /* f */ .d(d)
+  );
+  sub #(
+    .P0(0) // l
+    , /* a */ .P1(1)
+  ) u_l(
+    .c(c)
+  );
+endmodule
+)SV";
+    CHECK(format_stable(ports) == ports_expected);
+    // After a directive, the comment that starts a line keeps a line of its
+    // own: read again it is that line's comment, not the comma's.
+    const std::string directive = format_stable("module m;\nsub u (.a(a),\n`ifdef X\n/* t */ /* v */ .b(b),\n`endif\n.c(c));\nendmodule\n");
+    CHECK(directive.find("`ifdef X\n    /* t */\n    /* v */\n    .b(b),\n") != std::string::npos);
 }
