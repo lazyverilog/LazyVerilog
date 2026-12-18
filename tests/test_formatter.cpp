@@ -4706,6 +4706,23 @@ TEST_CASE("formatter: a member select after a subscript is a statement, not a de
                                 "endmodule\n";
     CHECK(format_source(decls, opts) == aligned);
     CHECK(format_source(aligned, opts) == aligned);
+
+    // A `.` before any subscript is no member select: a virtual interface's
+    // modport, a parameterized one, a net delay named hierarchically.
+    const std::string virt = "class c;\n"
+                             "  virtual my_if.mp            vif ;\n"
+                             "  int                         x   ;\n"
+                             "  virtual my_if #(8).mp       vif2;\n"
+                             "  logic                 [7:0] yy  ;\n"
+                             "endclass\n";
+    CHECK(format_source("class c;\n  virtual my_if.mp vif;\n  int x;\n  virtual my_if #(8).mp vif2;\n"
+                        "  logic [7:0] yy;\nendclass\n",
+                        opts) == virt);
+    const std::string net = "module m;\n"
+                            "  wire #top.d       w  ;\n"
+                            "  logic       [3:0] abc;\n"
+                            "endmodule\n";
+    CHECK(format_source("module m;\n  wire #top.d w;\n  logic [3:0] abc;\nendmodule\n", opts) == net);
 }
 
 TEST_CASE("formatter: else if stays on same line", "[formatter][wrap]") {
