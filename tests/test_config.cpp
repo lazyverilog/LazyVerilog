@@ -106,6 +106,30 @@ TEST_CASE("config: the repository's own lazyverilog.toml has no unknown keys", "
     CHECK(warning.empty());
 }
 
+TEST_CASE("config: the removed line_length options warn and point at column_limit", "[config]") {
+    auto dir = make_temp_toml(R"(
+[format.function_call]
+line_length = 80
+
+[format.function_declaration]
+line_length = 70
+)");
+    std::string warning;
+    ConfigWarning warning_detail;
+    Config cfg = load_config(dir, &warning, &warning_detail);
+    // Ignored: the global limit keeps its default.
+    CHECK(cfg.format.column_limit == 100);
+    const auto& errs = warning_detail.validation_errors;
+    auto has = [&](const std::string& needle) {
+        return std::any_of(errs.begin(), errs.end(), [&](const std::string& e) {
+            return e.find(needle) != std::string::npos;
+        });
+    };
+    CHECK(has("[format.function_call].line_length: removed, use [format].column_limit; ignored (line 3)"));
+    CHECK(has("[format.function_declaration].line_length: removed, use [format].column_limit; ignored (line 6)"));
+    CHECK(errs.size() == 2);
+}
+
 TEST_CASE("config: parse all sections correctly", "[config]") {
     auto dir = make_temp_toml(R"(
 [design]
@@ -126,6 +150,7 @@ indent_size = 4
 blank_lines_between_items = 2
 default_indent_level_inside_outmost_block = 0
 tab_align = true
+column_limit = 90
 format_off_comment_pattern = "// lazyverilog: off"
 format_on_comment_pattern = "// lazyverilog: on"
 
@@ -159,7 +184,6 @@ instance_parameter_between_paren_width = 6
 
 [format.function_call]
 break_policy = "always"
-line_length = 80
 arg_count = 3
 layout = "hanging"
 space_before_paren = true
@@ -167,7 +191,6 @@ space_inside_paren = true
 
 [format.function_declaration]
 layout = "hanging"
-line_length = 70
 space_before_paren = true
 
 [format.macros]
@@ -312,14 +335,13 @@ autoarg_on_save = true
     CHECK(cfg.format.instance.instance_parameter_name_width == 14);
     CHECK(cfg.format.instance.instance_parameter_between_paren_width == 6);
 
+    CHECK(cfg.format.column_limit == 90);
     CHECK(cfg.format.function_call.break_policy == "always");
-    CHECK(cfg.format.function_call.line_length == 80);
     CHECK(cfg.format.function_call.arg_count == 3);
     CHECK(cfg.format.function_call.layout == "hanging");
     CHECK(cfg.format.function_call.space_before_paren == true);
     CHECK(cfg.format.function_call.space_inside_paren == true);
     CHECK(cfg.format.function_declaration.layout == "hanging");
-    CHECK(cfg.format.function_declaration.line_length == 70);
     CHECK(cfg.format.function_declaration.space_before_paren == true);
     auto has_macro = [](const std::vector<std::string>& names, const char* name) {
         return std::find(names.begin(), names.end(), name) != names.end();
@@ -457,6 +479,7 @@ blank_lines_between_items = -1
 default_indent_level_inside_outmost_block = 2
 enable_format_on_save = "true"
 tab_align = 1
+column_limit = 0
 format_off_comment_pattern = false
 format_on_comment_pattern = 7
 log_path = 99
@@ -525,6 +548,8 @@ use_named_arguments = "yes"
     CHECK(has_error("[format].format_off_comment_pattern: expected string, got boolean"));
     CHECK(has_error("[format.function_call].break_policy: expected string, got boolean"));
     CHECK(has_error("[format.function_call].arg_count: integer -2 out of range [-1, 10000]"));
+    CHECK(has_error("[format].column_limit: integer 0 out of range [1, 10000]"));
+    CHECK(has_error("[format.function_call].line_length: removed, use [format].column_limit"));
     CHECK(has_error("[format.macros].statement_like: expected array of strings, got string"));
     CHECK(has_error("[format.macros].declaration_like[1]: expected string, got integer"));
     CHECK(has_error("[lint.naming].severity: expected string, got boolean"));

@@ -42,7 +42,7 @@ Pick themes that cross features, because single-feature cases are already covere
   between `end` and `: label`, at end of file without newline, `/* */` spanning lines mid-expression.
 - Preprocessor everywhere: `` `ifdef `` between `if` and `else`, inside a port list, in a case item list,
   `` `define `` with line continuations, macro calls as statements, as types, as port names.
-- Long lines near the `line_length` boundary (exactly N, N+1 columns); deep nesting; empty bodies.
+- Long lines near the `column_limit` boundary (exactly N, N+1 columns); deep nesting; empty bodies.
 - Rare syntax: `let`, `checker`, `program`, `config`, `primitive`, `specify`, `clocking`, `covergroup`
   with `cross`/`binsof`, `randsequence`, `bind`, `alias`, `export "DPI-C"`, `interconnect`,
   streaming operators `{<<8{x}}`, `inside {[a:b]}`, `tagged`, `matches`, `$` in ranges, `'{default:0}`.
@@ -57,7 +57,7 @@ Write 3 or more `*.toml` files in one config dir (each a full `[format]` section
 2. `repo.toml`: the `[format*]` sections of the repo's `lazyverilog.toml`.
 3. `alt*.toml`: aggressive values: `indent_size = 3`, `tab_align = true`, `begin_newline = true`,
    `wrap_end_else_clauses = false`, every spacing option at a non-default value, `function_call`
-   `layout = "block"` + `break_policy = "always"`, small `line_length`, `align = true` with
+   `layout = "block"` + `break_policy = "always"`, small `column_limit`, `align = true` with
    `align_adaptive = false`, `default_indent_level_inside_outmost_block = 0`.
 
 ## 5. Run
@@ -87,7 +87,7 @@ EOF
 
 Good probes: each `align` option with `align_adaptive = false` and min widths of 0 or 1 (the
 measured widths decide every column then), each option at its boundary value
-(`line_length` exactly at the line width, ±1), `tab_align` with each aligner, and every
+(`column_limit` exactly at the line width, ±1), `tab_align` with each aligner, and every
 documented example in `docs/formatter/options.md` (doc and behavior must agree).
 
 ## 6. Minimize

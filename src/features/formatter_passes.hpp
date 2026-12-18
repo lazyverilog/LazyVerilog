@@ -4634,9 +4634,7 @@ public:
                     instance ? opts_.instance.parameter_layout : opts_.module.parameter_layout;
                 bool block = layout != "hanging" || comment_after_open;
                 const int one_line =
-                    geo.one_line_list_width(open, close,
-                                        declaration ? opts_.function_declaration.line_length
-                                                    : opts_.function_call.line_length);
+                    geo.one_line_list_width(open, close, opts_.column_limit);
                 const bool directive = parameter_list_contains_directive(tokens, open, close);
                 bool breaks_inside = directive;
                 for (size_t k = open + 1; k < close && !breaks_inside; ++k)
@@ -4645,8 +4643,8 @@ public:
                                      tokens[k].immutable.comment.role == CommentRole::OwnLine);
                 bool expand = declaration
                     ? block || items.size() > 1 || directive ||
-                      one_line > opts_.function_declaration.line_length
-                    : breaks_inside || one_line > opts_.function_call.line_length;
+                      one_line > opts_.column_limit
+                    : breaks_inside || one_line > opts_.column_limit;
                 // Named overrides of an aligned instance take a line each, as
                 // its ports do; a single one has nothing to align with.
                 if (instance && opts_.instance.align) {
@@ -4717,7 +4715,7 @@ public:
                                          kind_is(tokens[kw], TK::CheckerKeyword));
             }
             if (is_decl) {
-                int approx = geo.one_line_list_width(open, close, opts_.function_declaration.line_length);
+                int approx = geo.one_line_list_width(open, close, opts_.column_limit);
                 // `function int f( // why` -- a comment right after the `(`
                 // ends that line, so the arguments cannot hang from it: the
                 // list is laid out as a block whatever its length.
@@ -4752,7 +4750,7 @@ public:
                 if ((comment_after_open || comment_before_close) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
-                } else if (comment_between || approx > opts_.function_declaration.line_length) {
+                } else if (comment_between || approx > opts_.column_limit) {
                     bool hanging = opts_.function_declaration.layout == "hanging";
                     apply_list(open, hanging ? WrapListKind::FunctionDeclHanging
                                              : WrapListKind::FunctionDeclBlock,
@@ -4777,7 +4775,7 @@ public:
                     // the limit: after the `(` for a hanging list, one indent
                     // past the callee for a block list.  A call already past
                     // the limit would only push them further right.
-                    const int limit = opts_.function_call.line_length;
+                    const int limit = opts_.column_limit;
                     const int open_col = geo.column(open);
                     const int open_end = open_col + 1;
                     const int call_end = open_col + geo.width(open, close + 1);

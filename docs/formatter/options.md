@@ -116,6 +116,41 @@ With the default port widths (`12`, already a multiple of 4) the two settings gi
 
 ---
 
+### `column_limit`
+
+The widest a line may be, indentation included: a call, a function or task declaration's port list,
+and a parameter list break when keeping them on one line would pass it (calls only with
+`function_call.break_policy = "auto"`). The limit is a column, so a call nested four levels deep breaks
+at the same column as one at the top level.
+
+```toml
+[format]
+column_limit = 100
+```
+
+A list is measured up to its closing `)`; a `;` or `,` after it is not counted. The single-line call
+below ends at column 30.
+
+```systemverilog
+// column_limit = 40
+    sum(.i_a(i_a2), .i_b(i_b));
+
+// column_limit = 20
+    sum(
+      .i_a(i_a2),
+      .i_b(i_b)
+    );
+```
+
+A call is not broken when that would not help: when the arguments would still start past the limit
+after the break (after the `(` for `layout = "hanging"`, one indent past the call's name for
+`"block"`).
+
+It replaces `[format.function_call].line_length` and `[format.function_declaration].line_length`.
+Those keys are no longer read: a config that still sets one gets a warning naming `column_limit`.
+
+---
+
 
 ### `log_path`
 
@@ -718,7 +753,7 @@ The names of one declaration (`valid, ready`) share the name section, and so do 
 dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
 them, with no extra space. In a group with initializers, the `=` column leaves one space after the widest
 names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
-blanks before that `;` do not count toward `function_call.line_length`.
+blanks before that `;` do not count toward `column_limit`.
 
 ```systemverilog
 // align = true, section1..4_min_width = 0
@@ -1009,45 +1044,12 @@ When to break function call arguments onto separate lines.
 
 - `"never"` — always single-line
 - `"always"` — always break (if args exist)
-- `"auto"` — break when line exceeds `line_length` or argument count exceeds `arg_count`
+- `"auto"` — break when the line passes [`column_limit`](#column-limit) or argument count exceeds `arg_count`
 
 ```toml
 [format.function_call]
 break_policy = "auto"
 ```
-
----
-
-### `line_length`
-
-When `break_policy = "auto"`, break if the single-line rendering exceeds this character width.
-The width is the whole line as it will be written, indentation included, so the limit is a
-column and a call nested four levels deep breaks at the same column as one at the top level.
-
-```toml
-[format.function_call]
-line_length = 100
-```
-
-The width is measured up to the call's closing `)`; a `;` or `,` after it is not counted. The
-single-line call below ends at column 30.
-
-```systemverilog
-// break_policy = auto
-// line_length = 40
-    sum(.i_a(i_a2), .i_b(i_b));
-
-// break_policy = auto
-// line_length = 20
-    sum(
-      .i_a(i_a2),
-      .i_b(i_b)
-    );
-```
-
-A call is not broken when that would not help: when the arguments would still start past the limit
-after the break (after the `(` for `layout = "hanging"`, one indent past the call's name for
-`"block"`).
 
 ---
 
@@ -1152,6 +1154,8 @@ How to indent broken port arguments.
 - `"block"` — ports indented one level from the declaration
 - `"hanging"` — ports aligned to the opening parenthesis
 
+A declaration breaks when it passes [`column_limit`](#column-limit).
+
 ```toml
 [format.function_declaration]
 layout = "block"
@@ -1167,29 +1171,6 @@ function void foo(
 // layout = "hanging"
 function void foo(input logic a,
                   input logic b);
-```
-
----
-
-### `line_length`
-
-Declarations shorter than this stay single-line. Declarations exceeding this are broken according to `layout`.
-The width includes the declaration's indentation, as it does for `function_call.line_length`.
-
-```toml
-[format.function_declaration]
-line_length = 100
-```
-
-```systemverilog
-// line_length = 100, short declaration stays single-line
-function void foo(input logic a, input logic b);
-
-// line_length = 40, same declaration breaks
-function void foo(
-  input logic a,
-  input logic b
-);
 ```
 
 ---
