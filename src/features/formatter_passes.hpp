@@ -3115,9 +3115,16 @@ public:
         // only what an expression holds outside its parentheses and brackets;
         // anything else -- `,`, a `:` (`'{a: {x}}` gives a key a value), the
         // `<<` of a stream (`{<<8{x}}`) -- means the brace is no replication's.
+        // A multiplier ends in an operand: `{e & {f}}` and `{c ? {x} : {y}}`
+        // hold braces that are operands themselves.
+        auto ends_operand = [](TK k) {
+            return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
+                   k == TK::RealLiteral || k == TK::UnbasedUnsizedLiteral ||
+                   k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
+        };
         auto in_multiplier = [](TK k) {
             return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
-                   k == TK::Question || k == TK::RealLiteral || k == TK::IntegerBase ||
+                   k == TK::RealLiteral || k == TK::IntegerBase ||
                    k == TK::UnbasedUnsizedLiteral || k == TK::SystemIdentifier ||
                    k == TK::Dot || k == TK::DoubleColon || k == TK::UnitSystemName ||
                    k == TK::Dollar || (is_binary_op(k) && k != TK::InsideKeyword) ||
@@ -3127,6 +3134,8 @@ public:
             if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_brace_block)
                 continue;
             size_t k = prev_code(tokens, i);
+            if (k == npos || !ends_operand(tokens[k].lex.kind))
+                continue;
             bool operand = false;
             while (k != npos) {
                 const TK kind = tokens[k].lex.kind;

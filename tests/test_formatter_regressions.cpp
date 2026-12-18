@@ -450,6 +450,11 @@ TEST_CASE("formatter regression: a replication count may be any expression", "[f
                                           "assign g = '{a: {x}, default: {y}};\n"
                                           "assign h = {{CFG.W} {1'b0}};\n"
                                           "assign i = {<<8 {x}};\n"
+                                          "assign j = {c ? {x} : {y}};\n"
+                                          "assign k = {p == {q, r}, s};\n"
+                                          "assign l = {e & {f, g}};\n"
+                                          "assign n = {~{i, j}};\n"
+                                          "assign o = '{w + {z}, 1};\n"
                                           "endmodule\n");
     INFO("formatted:\n" << out);
     CHECK(out.find("assign a = {{W - 1{1'b0}}, b};") != std::string::npos);
@@ -460,6 +465,12 @@ TEST_CASE("formatter regression: a replication count may be any expression", "[f
     CHECK(out.find("assign g = '{a : {x}, default : {y}};") != std::string::npos);
     CHECK(out.find("assign h = {{CFG.W}{1'b0}};") != std::string::npos);
     CHECK(out.find("assign i = {<<8{x}};") != std::string::npos);
+    // A multiplier ends in an operand: a brace after an operator is an operand.
+    CHECK(out.find("assign j = {c ? {x} : {y}};") != std::string::npos);
+    CHECK(out.find("assign k = {p == {q, r}, s};") != std::string::npos);
+    CHECK(out.find("assign l = {e & {f, g}};") != std::string::npos);
+    CHECK(out.find("assign n = {~{i, j}};") != std::string::npos);
+    CHECK(out.find("assign o = '{w + {z}, 1};") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: indexes inside concatenations and calls stay closed up", "[formatter][regression]") {
