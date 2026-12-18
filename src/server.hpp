@@ -158,6 +158,11 @@ class LazyVerilogServer {
     /// The implicit half of reload_all_projects(): add each scan's files to the
     /// index and register its include path.  No defines, no compilation.
     void fold_implicit_root(const std::string& root, const ImplicitScan& scan);
+    /// Ask the user, with window/showMessageRequest, whether to index @p root
+    /// though a scan crossed the limit @p reason names.  Blocks the scan
+    /// worker until the answer; nullopt once the server is stopping.  A
+    /// client that cannot ask gets the old warning, and the answer is no.
+    std::optional<bool> ask_to_index_past_limit(const std::string& root, const std::string& reason);
     /// window/showMessage at warning level, from any thread.
     void show_warning(const std::string& message);
     /// client/registerCapability for workspace/didChangeWatchedFiles;
@@ -225,6 +230,9 @@ class LazyVerilogServer {
     /// The scans that succeeded, by root.  Ordered: reload folds them in this
     /// order, after every explicit project.
     std::map<std::string, ImplicitScan> implicit_scans_;
+    /// The user's answers to "index this root past its limits?", for the
+    /// session.  Survives `lazyverilog.rescan`.
+    ImplicitScanConsent implicit_consent_;
     /// Directories whose VCS root `auto` mode has already looked for.
     std::set<std::string> vcs_checked_dirs_;
     /// At most one scan worker per root.  A rescan that arrives while one runs

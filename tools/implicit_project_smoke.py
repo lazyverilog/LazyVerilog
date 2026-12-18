@@ -13,7 +13,10 @@ sub.sv must answer on the instances in top.sv: go-to-definition, hover,
 AutoInst, named-port completion and parameter signature help, and the include
 must resolve.  `lazyverilog.rescan`, sent many times, must keep at most one scan
 worker per root.  With `implicitProject = "off"` none of it happens, as before
-implicit projects existed.  Either way nothing may be written into the tree:
+implicit projects existed.  A tree past the scan's file limit asks once, with
+window/showMessageRequest, whether to index it anyway: "Index anyway" indexes it
+(and a rescan does not ask again), a dismissed question indexes nothing.
+Either way nothing may be written into the tree:
 shards go to the user cache, which this script points at a temporary directory.
 
     tools/implicit_project_smoke.py --binary build/lazyverilog-lsp
@@ -133,6 +136,67 @@ def run(binary: str, ws: Path, mode: str | None, timeout: float) -> dict:
     return out
 
 
+LIMIT = 5000  # ImplicitScanLimits::max_source_files
+
+
+def run_past_limit(binary: str, ws: Path, answer: str | None, timeout: float) -> dict:
+    """Open top.sv in a tree past the file limit and answer the question."""
+    top = ws / "rtl" / "top.sv"
+    uri = top.as_uri()
+    client = Client([str(Path(binary).resolve())], str(ws), capture_stderr=True)
+    asked = []
+
+    def reply(params):
+        asked.append(params)
+        return {"title": answer} if answer else None
+
+    client.request_answers["window/showMessageRequest"] = reply
+    client.request("initialize", {
+        "processId": os.getpid(),
+        "rootUri": ws.as_uri(),
+        "workspaceFolders": [{"uri": ws.as_uri(), "name": ws.name}],
+        "capabilities": {"workspace": {"workspaceFolders": True}},
+    })
+    client.notify("initialized", {})
+    client.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri, "languageId": "systemverilog", "version": 1, "text": TOP}})
+
+    def reaches_sub() -> bool:
+        _, msg = client.request("textDocument/definition", {
+            "textDocument": {"uri": uri}, "position": {"line": 2, "character": 3}})
+        result = msg.get("result") or []
+        if isinstance(result, dict):
+            result = [result]
+        return any((r.get("uri") or r.get("targetUri") or "").endswith("/sub.sv") for r in result)
+
+    out = {"definition": False}
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if reaches_sub():
+            out["definition"] = True
+            break
+        # A "no" is settled once the question was answered and the scan done.
+        if asked and not answer:
+            client.wait_quiet(1.0, cap=10.0)
+            out["definition"] = reaches_sub()
+            break
+        time.sleep(0.25)
+    client.request("workspace/executeCommand", {"command": "lazyverilog.rescan", "arguments": []})
+    client.wait_quiet(1.0, cap=30.0)
+    out["after_rescan"] = reaches_sub()
+    out["asked"] = asked
+    with client.cv:
+        out["warnings"] = [params.get("message", "") for _, method, params in client.notifications
+                           if method == "window/showMessage" and params]
+    client.request("shutdown", None, timeout=10)
+    client.notify("exit", None)
+    try:
+        client.proc.wait(timeout=10)
+    except Exception:
+        client.proc.kill()
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--binary", required=True)
@@ -182,6 +246,31 @@ def main() -> int:
             failures.append(f"off: sub.sv answered with implicit projects off: {off}")
         if not any("defs.svh" in m for m in off["messages"]):
             failures.append(f"off: expected an unresolved-include diagnostic, got {off['messages']}")
+
+        big = tmp / "big"
+        (big / "rtl").mkdir(parents=True)
+        (big / "gen").mkdir()
+        (big / "rtl" / "top.sv").write_text(TOP)
+        (big / "rtl" / "sub.sv").write_text(SUB)
+        for i in range(LIMIT):
+            (big / "gen" / f"g{i}.sv").write_text("")
+        yes = run_past_limit(args.binary, big, "Index anyway", args.timeout)
+        if len(yes["asked"]) != 1:
+            failures.append(f"past the limit: asked {len(yes['asked'])} times (want once, "
+                            "and not again on rescan)")
+        elif [a.get("title") for a in yes["asked"][0].get("actions", [])] != ["Index anyway", "Skip"]:
+            failures.append(f"past the limit: unexpected question {yes['asked'][0]}")
+        if not yes["definition"] or not yes["after_rescan"]:
+            failures.append(f"past the limit, answered Index anyway: definition did not reach sub.sv "
+                            f"({yes['definition']}, after rescan {yes['after_rescan']})")
+        dismissed = run_past_limit(args.binary, big, None, args.timeout)
+        if len(dismissed["asked"]) != 1:
+            failures.append(f"past the limit, dismissed: asked {len(dismissed['asked'])} times "
+                            "(want once, and not again on rescan)")
+        if dismissed["definition"] or dismissed["after_rescan"]:
+            failures.append("past the limit, dismissed: the tree was indexed anyway")
+        if dismissed["warnings"]:
+            failures.append(f"past the limit, dismissed: warned after the question: {dismissed['warnings']}")
 
         written = [str(p) for p in ws.rglob(".cache")]
         if written:

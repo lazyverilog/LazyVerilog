@@ -1,9 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,6 +52,12 @@ struct ImplicitScanLimits {
     /// (in sorted order) rather than giving up; tests/rtl's seven designs
     /// together have 182.
     size_t max_include_dirs = 256;
+    /// No limit on files, entries or time: the user said to go on past them
+    /// (ImplicitScanConsent).  The include path still truncates.
+    bool unbounded = false;
+    /// Set from another thread to stop the scan (the server is exiting); the
+    /// scan then gives up whatever the other limits say.
+    const std::atomic<bool>* cancel = nullptr;
 };
 
 struct ImplicitScan {
@@ -75,6 +85,33 @@ struct ImplicitScan {
 ImplicitScan scan_implicit_root(const std::filesystem::path& root,
                                 const std::vector<std::string>& exclude = {},
                                 const ImplicitScanLimits& limits = {});
+
+/// The user's answer to "index this root past its limits?", by normalized
+/// root, for the session: asked once, never written to disk.  Thread-safe:
+/// scan workers of different roots share it.
+class ImplicitScanConsent {
+public:
+    /// true: go on without limits; false: give up; nullopt: not asked yet.
+    std::optional<bool> answer(const std::string& root) const;
+    void remember(const std::string& root, bool go_on);
+
+private:
+    mutable std::mutex mutex_;
+    std::map<std::string, bool> answers_;
+};
+
+/// Asks the user whether to index a root past the limit @p reason names.
+/// nullopt when no answer can be had (the server is shutting down): that is
+/// not remembered, and the scan gives up this time.
+using ImplicitScanAsk = std::function<std::optional<bool>(const std::string& reason)>;
+
+/// scan_implicit_root(), and when it crosses a limit, ask (once per root per
+/// session) whether to go on: yes scans again with no limits, as every later
+/// scan of the root does; no gives up as scan_implicit_root() does.
+ImplicitScan scan_implicit_root_with_consent(const std::filesystem::path& root,
+                                             const std::vector<std::string>& exclude,
+                                             const ImplicitScanLimits& limits,
+                                             ImplicitScanConsent& consent, const ImplicitScanAsk& ask);
 
 /// Glob match of @p path (relative, '/'-separated) against @p pattern: `*` and
 /// `?` stop at '/', `**` crosses it.

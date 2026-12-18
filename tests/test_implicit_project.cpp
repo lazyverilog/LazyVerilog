@@ -4,11 +4,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -128,6 +130,99 @@ TEST_CASE("implicit scan gives up rather than truncating past a limit", "[implic
     ImplicitScanLimits entries;
     entries.max_dir_entries = 3;
     CHECK(scan_implicit_root(tree.root, {}, entries).over_limit);
+}
+
+TEST_CASE("an implicit scan past a limit asks once, and a yes scans without limits",
+          "[implicit-project]") {
+    ScanTree tree("consent");
+    for (int i = 0; i < 5; ++i)
+        tree.write("rtl/m" + std::to_string(i) + ".sv");
+    ImplicitScanLimits limits;
+    limits.max_source_files = 4;
+    const std::string root = normalize_filesystem_path(tree.root).string();
+
+    SECTION("yes") {
+        ImplicitScanConsent consent;
+        std::vector<std::string> asked;
+        auto yes = [&](const std::string& reason) -> std::optional<bool> {
+            asked.push_back(reason);
+            return true;
+        };
+        auto scan = scan_implicit_root_with_consent(tree.root, {}, limits, consent, yes);
+        CHECK_FALSE(scan.over_limit);
+        CHECK(scan.files.size() == 5);
+        REQUIRE(asked.size() == 1);
+        CHECK(asked[0].find("4 source files") != std::string::npos);
+        // Remembered for the session: the next scan of the root asks nothing.
+        tree.write("rtl/m5.sv");
+        scan = scan_implicit_root_with_consent(tree.root, {}, limits, consent, yes);
+        CHECK(scan.files.size() == 6);
+        CHECK(asked.size() == 1);
+        CHECK(consent.answer(root) == std::optional<bool>(true));
+    }
+    SECTION("no") {
+        ImplicitScanConsent consent;
+        int asked = 0;
+        auto no = [&](const std::string&) -> std::optional<bool> {
+            ++asked;
+            return false;
+        };
+        auto scan = scan_implicit_root_with_consent(tree.root, {}, limits, consent, no);
+        CHECK(scan.over_limit);
+        CHECK(scan.files.empty());
+        scan = scan_implicit_root_with_consent(tree.root, {}, limits, consent, no);
+        CHECK(scan.over_limit);
+        CHECK(asked == 1);
+    }
+    SECTION("no chance to answer: shutting down") {
+        ImplicitScanConsent consent;
+        int asked = 0;
+        auto gone = [&](const std::string&) -> std::optional<bool> {
+            ++asked;
+            return std::nullopt;
+        };
+        CHECK(scan_implicit_root_with_consent(tree.root, {}, limits, consent, gone).over_limit);
+        // Not taken as an answer: a later scan asks again.
+        CHECK_FALSE(consent.answer(root).has_value());
+        CHECK(scan_implicit_root_with_consent(tree.root, {}, limits, consent, gone).over_limit);
+        CHECK(asked == 2);
+    }
+    SECTION("a yes lifts the entry limit too") {
+        ImplicitScanConsent consent;
+        ImplicitScanLimits entries;
+        entries.max_dir_entries = 3;
+        auto yes = [&](const std::string&) -> std::optional<bool> { return true; };
+        auto scan = scan_implicit_root_with_consent(tree.root, {}, entries, consent, yes);
+        CHECK_FALSE(scan.over_limit);
+        CHECK(scan.files.size() == 5);
+    }
+    SECTION("within the limits nothing is asked") {
+        ImplicitScanConsent consent;
+        limits.max_source_files = 5;
+        bool asked = false;
+        auto ask = [&](const std::string&) -> std::optional<bool> {
+            asked = true;
+            return true;
+        };
+        CHECK(scan_implicit_root_with_consent(tree.root, {}, limits, consent, ask).files.size() == 5);
+        CHECK_FALSE(asked);
+    }
+}
+
+TEST_CASE("a cancelled implicit scan gives up, unbounded or not", "[implicit-project]") {
+    ScanTree tree("cancel");
+    for (int i = 0; i < 3; ++i)
+        tree.write("rtl/m" + std::to_string(i) + ".sv");
+    std::atomic<bool> cancel{true};
+    ImplicitScanLimits limits;
+    limits.cancel = &cancel;
+    CHECK(scan_implicit_root(tree.root, {}, limits).over_limit);
+    limits.unbounded = true;
+    auto scan = scan_implicit_root(tree.root, {}, limits);
+    CHECK(scan.over_limit);
+    CHECK(scan.files.empty());
+    cancel = false;
+    CHECK(scan_implicit_root(tree.root, {}, limits).files.size() == 3);
 }
 
 TEST_CASE("implicit scan order does not depend on directory listing order",
