@@ -191,10 +191,13 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
 // aligned column and end past `column_limit` (a trailing `//` comment not
 // counted), the one with the widest text of its own -- padding left out --
 // in each run of such lines.  That line is what widens its group's columns;
-// the others may fit once it has left.  A line whose indent an aligned line
+// the others may fit once it has left.  Lines past the limit even without
+// their padding leave first, all of a run at once; with `every` set (the
+// caller's bound on rounds) every named line leaves.  A line whose indent an aligned line
 // before it moved (a hanging list's later lines) names that aligned line.
 // Lines are named by their first token (AlignPass::line_starts()).
-inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const FormatOptions& opts) {
+inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const FormatOptions& opts,
+                                             bool every = false) {
     std::vector<size_t> out;
     if (std::none_of(tokens.begin(), tokens.end(),
                      [](const Tok& t) { return t.mutable_.align.enabled || t.mutable_.align.indent_shift != 0; }))
@@ -276,12 +279,19 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
             ++line;
             continue;
         }
+        // The lines past the limit even unpadded leave first, all at once:
+        // with them gone the others may fit.  Else the widest leaves.
+        const size_t before = out.size();
         size_t best = line;
         size_t end = line;
-        for (; end < lines && names[end] != npos; ++end)
+        for (; end < lines && names[end] != npos; ++end) {
+            if (every || width[end] - padding[end] > opts.column_limit)
+                out.push_back(names[end]);
             if (width[end] - padding[end] > width[best] - padding[best])
                 best = end;
-        out.push_back(names[best]);
+        }
+        if (out.size() == before)
+            out.push_back(names[best]);
         line = end;
     }
     return out;
@@ -305,10 +315,13 @@ inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
     // `column_limit` leaves its group, which splits there, and the groups are
     // aligned again.  A line leaves at most once, so this ends.
     AlignPass align(opts);
-    for (;;) {
+    // The widest line leaves first, one per run a round; past 16 rounds every
+    // overflowing line leaves at once, so a file renders a bounded number of
+    // times.
+    for (int round = 0;; ++round) {
         align.run(tokens);
         bool again = false;
-        for (size_t line : lines_to_give_way(tokens, opts))
+        for (size_t line : lines_to_give_way(tokens, opts, round >= 16))
             again = align.yield_line(line) || again;
         if (!again)
             break;

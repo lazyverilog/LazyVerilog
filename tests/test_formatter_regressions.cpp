@@ -7663,6 +7663,54 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     }
 }
 
+TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
+    // Each round renders the file and takes the widest overflowing line out
+    // of each run of them.  A run of lines all past the limit took one round
+    // a line: O(n^2), 1.8 s for 1000 declarations.  They leave together now,
+    // and past 16 rounds every overflowing line leaves at once.  Ratio
+    // against the same group four times longer, min of interleaved runs:
+    // linear is 4, quadratic 16.
+    auto group = [](int n, bool already_long) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < n; ++i) {
+            // Already long: every line past 60 unaligned, each a column
+            // wider.  Else every line fits alone and only the widest name's
+            // padding pushes the rest past the limit.
+            const std::string name = "s" + std::to_string(100000 + i) +
+                                     std::string(already_long ? 0 : i * 40 / n, 'x');
+            s += "logic " + name + " = " + std::string(already_long ? 60 + i : 20, 'y') + ";\n";
+        }
+        return s + "endmodule\n";
+    };
+    FormatOptions o;
+    o.column_limit = 60;
+    o.var_declaration.align = true;
+    o.var_declaration.section1_min_width = 0;
+    o.var_declaration.section2_min_width = 0;
+    o.var_declaration.section3_min_width = 0;
+    o.var_declaration.section4_min_width = 0;
+    constexpr int kLines = 150;
+    constexpr int kRuns = 5;
+    for (bool already_long : {true, false}) {
+        CAPTURE(already_long);
+        const std::string small = group(kLines, already_long);
+        const std::string large = group(kLines * 4, already_long);
+        double small_best = 1e9, large_best = 1e9;
+        for (int r = 0; r < kRuns; ++r) {
+            for (int side = 0; side < 2; ++side) {
+                const auto t0 = std::chrono::steady_clock::now();
+                const std::string out = format_source(side ? large : small, o);
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                REQUIRE(!out.empty());
+                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+            }
+        }
+        const double ratio = large_best / small_best;
+        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+        CHECK(ratio < 12.0);
+    }
+}
+
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
     // `sub u1 (...), u2 (...), ...;` -- is_instance_port_open() and
     // is_gate_terminal_open() asked each instance about the one before it,
