@@ -346,33 +346,46 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         if (it != runs.end() && adjacent(it->second.last, line)) {
             it->second.last = line;
             it->second.slack = std::min(it->second.slack, slack);
+            it->second.gap = std::min(it->second.gap, keep);
         } else {
             if (it != runs.end()) done.push_back(it->second);
             runs[a.target_column] = {a.target_column, line, line, slack, keep};
         }
     }
     for (const auto& [target, run] : runs) done.push_back(run);
-    // The widest aligned column of each line: a neighbour aligned past a
-    // column belongs to the same sectioned block.
+    // Per line, its visible code tokens in order, and the widest column a
+    // token on it was aligned to: a neighbour aligned past a column is in
+    // the same block.
+    std::vector<std::vector<size_t>> line_tokens(r.lines.size());
     std::vector<int> widest_target(r.lines.size(), -1);
     for (size_t i = 0; i < r.tokens.size(); ++i) {
+        if (!visible(r, i) || !svfmt::is_code_token(r.tokens[i]))
+            continue;
+        const int line = r.trace.line[i];
+        line_tokens[line].push_back(i);
         const auto& a = r.tokens[i].mutable_.align;
-        if (a.enabled && a.target_column >= 0 && visible(r, i) && !at_line_start(r, i))
-            widest_target[r.trace.line[i]] = std::max(widest_target[r.trace.line[i]], a.target_column);
+        if (a.enabled && a.target_column >= 0 && !at_line_start(r, i))
+            widest_target[line] = std::max(widest_target[line], a.target_column);
     }
-    // Does `line` hold text right up to the blanks a member keeps before
-    // `target`?
-    auto fills_up_to = [&](int line, int target, int gap) {
-        const int col = target - gap - 1;
-        if (col < 0)
-            return false;
-        const std::string& s = r.lines[line];
-        const size_t at = byte_of_column(s, col);
-        return at < s.size() && s[at] != ' ';
+    // Does `line` end a section exactly where the column's members keep
+    // their blanks, and jump from there to a column aligned past it?  Text
+    // that merely runs across the column (a comment, another aligner's
+    // declaration) does not end a section there.
+    auto ends_section_at = [&](int line, int target, int gap) {
+        const auto& toks = line_tokens[line];
+        for (size_t n = 0; n + 1 < toks.size(); ++n) {
+            const size_t i = toks[n], j = toks[n + 1];
+            const int end = r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text);
+            const auto& next = r.tokens[j].mutable_.align;
+            if (end == target - gap && next.enabled && next.target_column > target &&
+                r.trace.column[j] == next.target_column)
+                return true;
+        }
+        return false;
     };
     auto section_filled = [&](const Run& run) {
         for (int k = run.start; k <= run.last; ++k)
-            if (fills_up_to(k, run.target, run.gap))
+            if (code_line[k] && ends_section_at(k, run.target, run.gap))
                 return true;
         for (int step : {-1, 1}) {
             for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < static_cast<int>(r.lines.size());
@@ -381,7 +394,7 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
                     continue;  // a comment line inside the block
                 if (widest_target[k] <= run.target)
                     break;
-                if (fills_up_to(k, run.target, run.gap))
+                if (ends_section_at(k, run.target, run.gap))
                     return true;
             }
         }
