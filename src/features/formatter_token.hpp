@@ -22,6 +22,86 @@ inline std::string lower_ascii(std::string_view text) {
     return out;
 }
 
+// The columns a character takes in a monospace editor: two for East Asian
+// wide and fullwidth characters (Hangul, CJK, fullwidth forms, emoji), none
+// for combining marks and zero-width characters, one for the rest.
+inline int char_columns(char32_t c) {
+    if ((c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) ||
+        (c >= 0x200B && c <= 0x200F) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) ||
+        (c >= 0xFE20 && c <= 0xFE2F) || c == 0xFEFF)
+        return 0;
+    if ((c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) ||
+        (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) ||
+        (c >= 0xA960 && c <= 0xA97F) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) ||
+        (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) ||
+        (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x20000 && c <= 0x3FFFD))
+        return 2;
+    return 1;
+}
+
+// The columns of `text` from byte `i` on, past its ASCII prefix.
+inline int text_columns_from(std::string_view text, size_t i, int cols) {
+    while (i < text.size()) {
+        const unsigned char b = static_cast<unsigned char>(text[i]);
+        if (b < 0x80) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        const size_t len = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+        if (len == 1 || i + len > text.size()) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        char32_t c = b & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
+        bool ok = true;
+        for (size_t k = 1; k < len && ok; ++k) {
+            const unsigned char cb = static_cast<unsigned char>(text[i + k]);
+            ok = (cb & 0xC0) == 0x80;
+            c = (c << 6) | (cb & 0x3F);
+        }
+        if (!ok) {
+            ++cols;
+            ++i;
+            continue;
+        }
+        cols += char_columns(c);
+        i += len;
+    }
+    return cols;
+}
+
+// The columns `text` (one line) takes: column_limit and the aligned columns
+// count these, not bytes, so a line of Hangul or of accented names measures
+// what it shows.  A byte that is not valid UTF-8 takes one column.
+inline int text_columns(std::string_view text) {
+    // Most text is ASCII: a column a byte.
+    for (size_t i = 0; i < text.size(); ++i)
+        if (static_cast<unsigned char>(text[i]) >= 0x80)
+            return text_columns_from(text, i, static_cast<int>(i));
+    return static_cast<int>(text.size());
+}
+
+// The byte of `line` that column `col` starts at (its size past the end).
+inline size_t byte_at_column(std::string_view line, int col) {
+    size_t b = 0;
+    for (int c = 0; b < line.size() && c < col;) {
+        size_t n = b + 1;
+        while (n < line.size() && (static_cast<unsigned char>(line[n]) & 0xC0) == 0x80)
+            ++n;
+        c += text_columns(line.substr(b, n - b));
+        b = n;
+    }
+    return b;
+}
+
+// The columns of the last line of `text`, after its last line break.
+inline int last_line_columns(std::string_view text) {
+    const size_t nl = text.rfind('\n');
+    return text_columns(nl == std::string_view::npos ? text : text.substr(nl + 1));
+}
+
 // -----------------------------------------------------------------------------
 // Immutable fact layers
 // -----------------------------------------------------------------------------
@@ -44,6 +124,9 @@ struct LexemeFacts {
     slang::parsing::TokenKind kind{slang::parsing::TokenKind::Unknown};
 
     std::string text;
+    // The columns `text` takes (text_columns()), kept by token_width() the
+    // first time it is asked: widths are measured over and over.
+    mutable int columns{-1};
     slang::syntax::SyntaxKind directive_kind{slang::syntax::SyntaxKind::Unknown};
 
     slang::SourceRange range;

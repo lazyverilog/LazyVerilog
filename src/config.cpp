@@ -440,7 +440,7 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                       cfg.format.enable_format_on_save, value_errors);
             read_bool(f, "tab_align", "[format].tab_align", cfg.format.tab_align,
                       value_errors);
-            read_int(f, "column_limit", "[format].column_limit", 1, 10000,
+            read_int(f, "column_limit", "[format].column_limit", 0, 10000,
                      cfg.format.column_limit, value_errors);
             read_string(f, "format_off_comment_pattern",
                         "[format].format_off_comment_pattern",

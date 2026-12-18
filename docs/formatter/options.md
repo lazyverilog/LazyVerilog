@@ -123,10 +123,17 @@ and a parameter list break when keeping them on one line would pass it (calls on
 `function_call.break_policy = "auto"`). The limit is a column, so a call nested four levels deep breaks
 at the same column as one at the top level.
 
+The default, `0`, is no limit: nothing breaks for length and alignment never gives way, as with
+clang-format's `ColumnLimit: 0`. Set a width to turn it on.
+
 ```toml
 [format]
-column_limit = 100
+column_limit = 100   # default 0: no limit
 ```
+
+Widths are counted in columns as a monospace editor shows them, not in bytes: a Hangul, CJK or
+fullwidth character takes two columns and a combining mark none. Aligned columns are counted the same
+way, so a column after a string of Hangul lines up on screen.
 
 A list is measured up to its closing `)`; a `;` or `,` after it is not counted. The single-line call
 below ends at column 30.

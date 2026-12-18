@@ -770,10 +770,14 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # A sanitized server is several times slower: lazyverilog.lintAll compiles the
     # whole project and outlasts the default 10 s reply timeout under ASan.
+    # lintAll also outlasts 10 s on a loaded machine (ctest -j), so commands
+    # get their own, longer timeout; a real hang still fails.
     set(LAZYVERILOG_FUZZ_REPLY_TIMEOUT 10)
+    set(LAZYVERILOG_FUZZ_COMMAND_TIMEOUT 30)
     set(LAZYVERILOG_FUZZ_SMOKE_TIMEOUT 120)
     if(LAZYVERILOG_SANITIZE)
         set(LAZYVERILOG_FUZZ_REPLY_TIMEOUT 60)
+        set(LAZYVERILOG_FUZZ_COMMAND_TIMEOUT 120)
         set(LAZYVERILOG_FUZZ_SMOKE_TIMEOUT 300)
     endif()
     add_test(
@@ -787,6 +791,7 @@ if(Python3_Interpreter_FOUND)
                 --root ${CMAKE_CURRENT_SOURCE_DIR}/tests/rtl/hpc60
                 --seed 1 --seconds 60
                 --reply-timeout ${LAZYVERILOG_FUZZ_REPLY_TIMEOUT}
+                --command-timeout ${LAZYVERILOG_FUZZ_COMMAND_TIMEOUT}
                 --out ${CMAKE_CURRENT_BINARY_DIR}/fuzz-smoke
     )
     set_tests_properties(lsp-fuzz-smoke PROPERTIES TIMEOUT ${LAZYVERILOG_FUZZ_SMOKE_TIMEOUT})
@@ -798,6 +803,7 @@ if(Python3_Interpreter_FOUND)
                 --server "'$<TARGET_FILE:lazyverilog-lsp>'"
                 --replay ${LAZYVERILOG_FUZZ_SESSIONS}
                 --reply-timeout ${LAZYVERILOG_FUZZ_REPLY_TIMEOUT}
+                --command-timeout ${LAZYVERILOG_FUZZ_COMMAND_TIMEOUT}
                 --out ${CMAKE_CURRENT_BINARY_DIR}/fuzz-replay
     )
     add_test(

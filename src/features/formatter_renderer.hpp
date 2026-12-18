@@ -126,10 +126,10 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
             out.append(text.data(), text.size());
             size_t last_nl = last_newline_offset(text);
             if (last_nl == std::string::npos) {
-                col += static_cast<int>(text.size());
+                col += text_columns(text);
                 at_line_start = false;
             } else {
-                col = static_cast<int>(text.size() - last_nl - 1);
+                col = last_line_columns(text);
                 at_line_start = col == 0;
             }
             if (tok.mutable_.wrap.must_break_after && !at_line_start) {
@@ -163,14 +163,15 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
             const size_t before = out.size();
             append_shifted_comment(out, tok.lex.text, shift);
             const size_t nl = out.rfind('\n');
-            col = static_cast<int>(out.size() - (nl == std::string::npos || nl < before ? before : nl + 1));
+            col = nl == std::string::npos || nl < before
+                      ? col + text_columns(std::string_view(out).substr(before))
+                      : text_columns(std::string_view(out).substr(nl + 1));
         } else {
             out += tok.lex.text;
             // It leaves the column after its last line break, as a
             // passthrough token does.
             const size_t nl = last_newline_offset(tok.lex.text);
-            col = nl == std::string::npos ? col + static_cast<int>(tok.lex.text.size())
-                                          : static_cast<int>(tok.lex.text.size() - nl - 1);
+            col = nl == std::string::npos ? col + token_width(tok) : last_line_columns(tok.lex.text);
         }
 
         if (tok.mutable_.wrap.must_break_after) {
@@ -212,7 +213,7 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
         size_t end = nl;
         while (end > pos && (text[end - 1] == '\r' || text[end - 1] == ' ')) --end;
         line_pos.push_back(pos);
-        width.push_back(static_cast<int>(end - pos));
+        width.push_back(text_columns(std::string_view(text).substr(pos, end - pos)));
         pos = nl + 1;
     }
     const size_t lines = width.size();
@@ -226,10 +227,12 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
         const size_t line = on_line(i);
         if (tokens[i].lex.comment_kind != CommentLexemeKind::Line || line == lines || trace.column[i] >= width[line])
             continue;
-        int end = trace.column[i];
-        while (end > 0 && text[line_pos[line] + end - 1] == ' ') --end;
+        const size_t next = line + 1 < lines ? line_pos[line + 1] : text.size() + 1;
+        const std::string_view whole = std::string_view(text).substr(line_pos[line], next - 1 - line_pos[line]);
+        size_t end = byte_at_column(whole, trace.column[i]);
+        while (end > 0 && whole[end - 1] == ' ') --end;
         if (end > 0)
-            width[line] = std::min(width[line], end);
+            width[line] = std::min(width[line], text_columns(whole.substr(0, end)));
     }
     // The padding alignment put on each line: blanks past a token's own
     // spacing before an aligned column, and a moved indent.
@@ -254,7 +257,7 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
     std::vector<size_t> names(lines, npos);
     for (size_t k = 0; k < tokens.size(); ++k) {
         const size_t line = on_line(k);
-        if (line == lines || width[line] <= opts.column_limit || names[line] != npos)
+        if (line == lines || width[line] <= opts.line_limit() || names[line] != npos)
             continue;
         const auto& a = tokens[k].mutable_.align;
         if (a.enabled && a.target_column >= 0) {
@@ -288,7 +291,7 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
         size_t best = line;
         size_t end = line;
         for (; end < lines && names[end] != npos; ++end) {
-            if (every || width[end] - padding[end] > opts.column_limit)
+            if (every || width[end] - padding[end] > opts.line_limit())
                 out.push_back(names[end]);
             if (width[end] - padding[end] > width[best] - padding[best])
                 best = end;

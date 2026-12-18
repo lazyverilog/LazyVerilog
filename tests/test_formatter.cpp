@@ -2400,8 +2400,7 @@ TEST_CASE("formatter: non-ANSI port declarations keep five-section alignment", "
         "input                            i_d44333                   , i_dd44321                  ;\n"
         "input                            i_d44334                   ;\n"
         "output    logic unsigned [0:0]   VDD                        , VSS                        ; // output\n"
-        // Aligned, this line would end past column_limit: it leaves the group.
-        "output packet_tttttttttttttt [0:0] test, VSS; /* output */ // test\n"
+        "output    packet_tttttttttttttt [0:0] test                  , VSS                        ; /* output */ // test\n"
         "endmodule\n";
 
     std::string formatted;
@@ -3876,6 +3875,9 @@ TEST_CASE("formatter: constraint dist list stays multiline", "[formatter]") {
 
 TEST_CASE("formatter: class extends parameter layout uses parameter layout", "[formatter]") {
     Config cfg = load_config(".");
+    // The list breaks for length: ctest runs this from build/, where no
+    // lazyverilog.toml sets a limit.
+    cfg.format.column_limit = 100;
     std::string input =
         "class dma_scoreboard extends cip_base_scoreboard #(.CFG_T(dma_env_cfg), "
         ".RAL_T(dma_reg_block), .COV_T(dma_env_cov));\n"
