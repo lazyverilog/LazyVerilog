@@ -106,12 +106,13 @@ module t_core_top import t_core_pkg::*; (
     .op_i    (t_core_pkg::ALU_ADD),
     .a_i     (64'(sext12(12'hfff))),
     .b_i     ({32'h0, 32'hdead_beef}),
-    .ex_i    ('{valid: 1'b0, mpp: PRIV_U, cause: 32'(0)}),
+    .ex_i    (excp_t'{valid: 1'b0, mpp: PRIV_U, cause: 32'(0)}),
     .result_o(res),
     .less_o  (lt)
   );
 endmodule
 
+import t_core_pkg::*;
 class t_core_trace;
   string       name;
   int unsigned count;
