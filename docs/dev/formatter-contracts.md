@@ -15,6 +15,21 @@ output each; these catch the corner cases nobody wrote an example for.
 
 Add a file to `formatter_corpus/` when a bug needs a shape the corpus lacks.
 
+`LAZYVERILOG_FORMAT_CORPUS` (directories, separated as `PATH` is) adds every
+`.sv`/`.svh`/`.v` file under them to the corpus the oracles and the
+syntax-coverage test read (`tests/formatter_corpus.hpp`). The nightly
+formatter corpus job points it at the pinned external corpora; locally:
+
+```bash
+scripts/fetch-corpora.sh ibex cva6 cv32e40p
+LAZYVERILOG_FORMAT_CORPUS=$PWD/tests/rtl/ibex:$PWD/tests/rtl/cva6:$PWD/tests/rtl/cv32e40p \
+  build/lazyverilog-tests "[align-oracle],[cst-oracle],[syntax-coverage]"
+```
+
+The repo corpus is small: in December 2026 it held 519 parent/child syntax
+shapes against 1,874 in ibex, cva6 and cv32e40p, and not one `a[i].b = c;`
+(#237). `[syntax-coverage]` lists the missing shapes, most frequent first.
+
 ## Configs
 
 The default options, every aligner on, and 200 seeded random mixes drawn
@@ -154,6 +169,37 @@ expansions, included files -- are skipped. The hpc60 blocks `include a
 header the test does not resolve, so only the style files are checked.
 
 A new topology fact gets a row here and in `facts()`.
+
+## Align oracle
+
+The aligners also decide from the tokens around them which lines are theirs.
+`tests/test_formatter_align_oracle.cpp` formats each cleanly parsing corpus
+file with no aligner on and with one aligner on, and checks that every code
+token whose blanks before it (or whose column, at a line start) changed sits
+inside a syntax node that aligner owns:
+
+| Aligner | Syntax |
+| --- | --- |
+| `var_declaration` | data, net and genvar declarations; class properties; struct members |
+| `port_declaration` | port declarations and ANSI/non-ANSI port lists |
+| `statement` | expression statements, continuous and procedural assigns, parameter declarations, coverpoint bins |
+| `instance` | module, interface and gate instantiations |
+| `enum_declaration` | enum types |
+| `modport` | modport declarations |
+
+`axil_in_ifs[i].awready = r;` padded as a declaration (#237) fails it. A new
+aligner gets a row here and in `aligners()`.
+
+## Nightly corpus job
+
+`.github/workflows/formatter-corpus-nightly.yml` runs, over ibex, cva6 and
+cv32e40p: the two oracles; `tools/format_corpus_sweep.py` (no refusal, no
+crash, idempotent) under each config in `tests/fixtures/format_sweep/`; the
+syntax-coverage list; and, in a second job, line and branch coverage of
+`src/features/formatter*` by the `[formatter]` tests
+(`-DLAZYVERILOG_COVERAGE=ON`, gcovr). Reports are in the job summary and the
+uploaded artifacts. `format_corpus_sweep.py --baseline <old fmt>` also lists
+the files whose output a change moves, for review.
 
 ## Broken code
 
