@@ -243,6 +243,9 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
             padding[line] += a.indent_shift;
         if (!a.enabled || on_line(k - 1) != line || is_passthrough(tokens[k - 1]))
             continue;
+        // A trailing `//` comment's width does not count, nor its padding.
+        if (tokens[k].lex.comment_kind == CommentLexemeKind::Line)
+            continue;
         const int gap = trace.column[k] - (trace.column[k - 1] + token_width(tokens[k - 1]));
         padding[line] += std::max(0, gap - compose(tokens[k]).spaces_before);
     }
