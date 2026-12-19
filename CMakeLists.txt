@@ -221,6 +221,49 @@ if(_in_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: an array method's iterator outside procedural code.  `assign w =
+# arr.sum(x) with (x * 2);` and `.p(arr.sum(e) with (e * 2))` -- slang v12.2
+# called `x` an automatic variable referred to from a non-procedural context,
+# an error, though the iterator lives only while the method runs.  A foreach
+# loop variable still is one.  Backport of upstream b66176e (after v12.2);
+# drop this once the pinned slang has it.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_it_header "${slang_SOURCE_DIR}/include/slang/ast/symbols/VariableSymbols.h")
+set(_it_symbols "${slang_SOURCE_DIR}/source/ast/symbols/VariableSymbols.cpp")
+set(_it_exprs "${slang_SOURCE_DIR}/source/ast/expressions/MiscExpressions.cpp")
+file(READ "${_it_header}" _it_header_source)
+string(FIND "${_it_header_source}" "bool isLoopVariable" _it_done)
+if(_it_done EQUAL -1)
+    file(READ "${_it_symbols}" _it_symbols_source)
+    file(READ "${_it_exprs}" _it_exprs_source)
+    set(_it_h_old "    std::string_view indexMethodName;\n")
+    set(_it_h_new "    std::string_view indexMethodName;\n\n    /// lazyverilog patch (upstream b66176e): a foreach loop variable, not an\n    /// iterator that lives only for one expression (an array method's `with`).\n    bool isLoopVariable = false;\n")
+    set(_it_s_old "    TempVarSymbol(SymbolKind::Iterator, name, loc, VariableLifetime::Automatic),\n    arrayType(arrayType) {")
+    set(_it_s_new "    TempVarSymbol(SymbolKind::Iterator, name, loc, VariableLifetime::Automatic),\n    arrayType(arrayType), isLoopVariable(true) {")
+    set(_it_e1_old "        auto& var = symbol.as<VariableSymbol>();\n        if (symbol.kind == SymbolKind::ClassProperty) {")
+    set(_it_e1_new "        auto& var = symbol.as<VariableSymbol>();\n\n        // lazyverilog patch (upstream b66176e): pattern variables and iterators that\n        // live only for one expression can be referenced where automatics cannot.\n        const bool isExprScopedTemp = var.kind == SymbolKind::PatternVar ||\n                                      (var.kind == SymbolKind::Iterator &&\n                                       !var.as<IteratorSymbol>().isLoopVariable);\n\n        if (symbol.kind == SymbolKind::ClassProperty) {")
+    set(_it_e2_old "flags.has(DisallowedAutoVarContexts) &&\n                 var.kind != SymbolKind::PatternVar) {")
+    set(_it_e2_new "flags.has(DisallowedAutoVarContexts) &&\n                 !isExprScopedTemp) {")
+    foreach(_it_pair "_it_header_source;_it_h_old" "_it_symbols_source;_it_s_old" "_it_exprs_source;_it_e1_old"
+                     "_it_exprs_source;_it_e2_old")
+        list(GET _it_pair 0 _it_src)
+        list(GET _it_pair 1 _it_old)
+        string(FIND "${${_it_src}}" "${${_it_old}}" _it_at)
+        string(FIND "${${_it_src}}" "${${_it_old}}" _it_last REVERSE)
+        if(_it_at EQUAL -1 OR NOT _it_at EQUAL _it_last)
+            message(FATAL_ERROR "Could not patch slang's expression-scoped iterators; re-derive the patch.")
+        endif()
+    endforeach()
+    string(REPLACE "${_it_h_old}" "${_it_h_new}" _it_header_source "${_it_header_source}")
+    string(REPLACE "${_it_s_old}" "${_it_s_new}" _it_symbols_source "${_it_symbols_source}")
+    string(REPLACE "${_it_e1_old}" "${_it_e1_new}" _it_exprs_source "${_it_exprs_source}")
+    string(REPLACE "${_it_e2_old}" "${_it_e2_new}" _it_exprs_source "${_it_exprs_source}")
+    file(WRITE "${_it_header}" "${_it_header_source}")
+    file(WRITE "${_it_symbols}" "${_it_symbols_source}")
+    file(WRITE "${_it_exprs}" "${_it_exprs_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: readHeader() builds a std::filesystem::path from the include name,
 # which throws on Windows when the name does not convert (malformed UTF-8 on
 # MinGW, a character outside the ANSI code page on MSVC).  Nothing above
