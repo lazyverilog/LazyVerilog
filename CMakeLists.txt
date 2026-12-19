@@ -187,6 +187,27 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: `.ex_i(excp_t'{valid: 1'b0})` -- the implicit net search went through
+# the whole port connection, an assignment pattern's member keys included, and
+# made `valid` an implicit net.  A key is a member name, a type or a constant
+# index, never a net: search only the item's value.  Backport of upstream
+# 9692cc3 (after v12.2); drop this once the pinned slang has it.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/ast/Expression.cpp" _in_source)
+string(FIND "${_in_source}" "void handle(const AssignmentPatternItemSyntax& item)" _in_done)
+if(_in_done EQUAL -1)
+    set(_in_old "        void handle(const NameSyntax& nameSyntax) {\n            if (nameSyntax.kind != SyntaxKind::IdentifierName)")
+    string(FIND "${_in_source}" "${_in_old}" _in_at)
+    if(_in_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's implicit net search; re-derive the patch.")
+    endif()
+    string(REPLACE "${_in_old}"
+           "        // lazyverilog patch: an assignment pattern key is never an implicit net.\n        void handle(const AssignmentPatternItemSyntax& item) { item.expr->visit(*this); }\n\n${_in_old}"
+           _in_source "${_in_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/ast/Expression.cpp" "${_in_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: readHeader() builds a std::filesystem::path from the include name,
 # which throws on Windows when the name does not convert (malformed UTF-8 on
 # MinGW, a character outside the ANSI code page on MSVC).  Nothing above

@@ -740,3 +740,23 @@ TEST_CASE("lint-fix: no fix inside a macro expansion", "[lint-fix]") {
     }
     CHECK(seen);
 }
+
+TEST_CASE("slang patch: assignment pattern keys in a port connection are not implicit nets", "[lint][slang-patch]") {
+    // `.ex_i(excp_t'{valid: 1'b0})` -- slang v12.2 searched the whole
+    // connection for undeclared names, the pattern's member keys included,
+    // and made `valid` an implicit net.  Backport of upstream 9692cc3; see
+    // CMakeLists.txt.
+    auto implicit_nets = [](std::string_view source) {
+        int n = 0;
+        for (const auto& d : compile_and_collect(source))
+            n += d.code == "implicit-net";
+        return n;
+    };
+    CHECK(implicit_nets("typedef struct packed { logic valid; logic [3:0] cause; } excp_t;\n"
+                        "module sub (input excp_t ex_i); endmodule\n"
+                        "module top; sub u (.ex_i(excp_t'{valid: 1'b0, cause: 4'd0})); endmodule\n") == 0);
+    // The value of an item is still searched: an undeclared name there is one.
+    CHECK(implicit_nets("typedef struct packed { logic valid; logic [3:0] cause; } excp_t;\n"
+                        "module sub (input excp_t ex_i); endmodule\n"
+                        "module top; sub u (.ex_i(excp_t'{valid: undeclared, cause: 4'd0})); endmodule\n") == 1);
+}
