@@ -201,7 +201,8 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
     std::string text;
     for (const auto& m : mismatches) text += m + "\n";
     INFO(text);
-    // The repo's files that parse with their include dirs: 84 of 88.
+    // Nearly every repo file parses with its include dirs and defines; the
+    // few that do not are fragments.  Far fewer means the inputs broke.
     CHECK(checked_files - checked_external >= 80);
     // Many external files use a macro or header from another directory and
     // do not parse with their own; ibex, cva6 and cv32e40p leave about 830
