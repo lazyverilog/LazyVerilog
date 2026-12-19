@@ -8401,4 +8401,17 @@ TEST_CASE("formatter regression: a declaration its attribute pushes off the colu
                                            o);
     INFO("formatted:\n" << fits);
     CHECK(fits.find("  longint unsigned       wide_q;\n  (* k *) bit      [3:0] n     ;\n") != std::string::npos);
+
+    // Pushed past the type column but still on the name column: it lands
+    // there, so it widens the columns after it as any line does.
+    const std::string lands = format_stable("module m;\n"
+                                            "  logic [31:0] d;\n"
+                                            "  (* k *) bit b_long_name = 1'b0;\n"
+                                            "  logic c = 0;\n"
+                                            "endmodule\n",
+                                            o);
+    INFO("formatted:\n" << lands);
+    CHECK(lands.find("  logic [31:0] d                 ;\n"
+                     "  (* k *) bit  b_long_name = 1'b0;\n"
+                     "  logic        c           = 0   ;\n") != std::string::npos);
 }

@@ -6155,36 +6155,49 @@ public:
                 //   b [1:0] = very_long_rhs;
                 int group_trailing_width = 0;
                 // `(* keep *) logic [3:0] a;` -- where the line's type
-                // renders, past its attribute.  The type column comes from
-                // the types alone; a line whose attribute pushes its type
-                // past that column lands on none of the columns after it,
-                // so it widens none of them.
+                // renders, past its attribute.  A line whose attribute
+                // pushes its name past the group's shared name column lands
+                // on none of the columns from there on, so it widens none
+                // of them: it counts for the type column only.
                 auto type_start = [&](size_t li) {
                     const VarDeclLine& vl = items[li].vl;
                     return rendered_width(tokens, items[li].start, vl.first + 1) - token_width(tokens[vl.first]);
                 };
-                auto type_width = [&](const VarDeclLine& vl) {
-                    return rendered(vl.first, vl.packed_dim != npos ? vl.packed_dim : vl.first_name);
-                };
-                VarDeclGroup types;
-                for (size_t li = i; li < j; ++li)
-                    if (items[li].decl)
-                        types.type = std::max(types.type, type_width(items[li].vl));
-                const int type_column = var_decl_sections(types, opts_).type;
-                for (size_t li = i; li < j; ++li) {
-                    if (!items[li].decl)
-                        continue;
-                    const VarDeclLine& vl = items[li].vl;
-                    const int start = type_start(li);
-                    if (start > 0 && start + type_width(vl) + 1 > type_column) {
-                        group.type = std::max(group.type, type_width(vl));
-                        continue;
+                std::vector<char> pushed(j - i, 0);
+                auto collect = [&] {
+                    group = VarDeclGroup{};
+                    group_trailing_width = 0;
+                    for (size_t li = i; li < j; ++li) {
+                        if (!items[li].decl)
+                            continue;
+                        const VarDeclLine& vl = items[li].vl;
+                        if (pushed[li - i]) {
+                            group.type = std::max(
+                                group.type, rendered(vl.first, vl.packed_dim != npos ? vl.packed_dim : vl.first_name));
+                            continue;
+                        }
+                        add_var_decl_to_group(tokens, vl, group, rendered, gap_before);
+                        if (vl.eq != npos && !vl.continued)
+                            group_trailing_width = std::max(
+                                group_trailing_width, rendered(vl.eq, vl.semi) + escaped_name_gap(tokens, vl.semi));
                     }
-                    add_var_decl_to_group(tokens, vl, group, rendered, gap_before);
-                    if (vl.eq != npos && !vl.continued)
-                        group_trailing_width = std::max(
-                            group_trailing_width, rendered(vl.eq, vl.semi) + escaped_name_gap(tokens, vl.semi));
+                };
+                collect();
+                bool any_pushed = false;
+                {
+                    const VarDeclSections all = var_decl_sections(group, opts_);
+                    for (size_t li = i; li < j; ++li) {
+                        if (!items[li].decl)
+                            continue;
+                        const int start = type_start(li);
+                        if (start > 0 &&
+                            var_decl_columns(tokens, items[li].vl, all, start, opts_, rendered, gap_before).name >
+                                all.type + all.packed)
+                            pushed[li - i] = any_pushed = true;
+                    }
                 }
+                if (any_pushed)
+                    collect();
 
                 const VarDeclSections sec = var_decl_sections(group, opts_);
                 const int section4 = var_decl_initializer_width(group_trailing_width, opts_);
