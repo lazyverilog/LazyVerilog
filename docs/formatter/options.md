@@ -1187,7 +1187,9 @@ How to indent broken port arguments.
 - `"block"` — ports indented one level from the declaration
 - `"hanging"` — ports aligned to the opening parenthesis
 
-A declaration breaks when it passes [`column_limit`](#column-limit).
+A declaration breaks when it passes [`column_limit`](#column-limit), or when a
+port holds a `struct`/`union` body (`input struct packed {...} p`): the body's
+members go one level in from that port.
 
 ```toml
 [format.function_declaration]

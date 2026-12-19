@@ -207,7 +207,7 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
     CHECK(mismatches.empty());
 }
 
-TEST_CASE("enclosing_open is the innermost open bracket", "[formatter][cst-oracle]") {
+TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[formatter][cst-oracle]") {
     // SyntaxPass computes it in one pass from the token before; check that
     // against walking back over closed groups, on every corpus file.
     auto walk = [](const svfmt::TokenStream& tokens, size_t idx) {
@@ -227,18 +227,58 @@ TEST_CASE("enclosing_open is the innermost open bracket", "[formatter][cst-oracl
         }
         return svfmt::npos;
     };
+    // `struct packed {`: the struct or union keyword is in the brace's
+    // header, before any `;`, `{` or `}` -- walking back from the brace.  A
+    // macro call's arguments are skipped whole, and a brace inside them looks
+    // no further back than the call's `(`.
+    auto body_walk = [](const svfmt::TokenStream& tokens, size_t brace) {
+        if (tokens[brace].lex.kind != TokenKind::OpenBrace)
+            return false;
+        auto macro_before = [&](size_t open) {
+            for (size_t m = open; m > 0; --m)
+                if (svfmt::is_code_token(tokens[m - 1]))
+                    return tokens[m - 1].lex.kind == TokenKind::MacroUsage;
+            return false;
+        };
+        for (size_t n = brace; n > 0; --n) {
+            const auto& t = tokens[n - 1];
+            if (!svfmt::is_code_token(t))
+                continue;
+            const TokenKind k = t.lex.kind;
+            if (k == TokenKind::CloseParenthesis) {
+                const size_t open = t.immutable.syntax.matching_token;
+                if (open != svfmt::npos && open < n - 1 && macro_before(open)) {
+                    n = open + 1;
+                    continue;
+                }
+            }
+            if (k == TokenKind::OpenParenthesis && macro_before(n - 1))
+                return false;
+            if (k == TokenKind::Semicolon || k == TokenKind::OpenBrace || k == TokenKind::CloseBrace)
+                return false;
+            if (k == TokenKind::StructKeyword || k == TokenKind::UnionKeyword)
+                return true;
+        }
+        return false;
+    };
     FormatOptions opts;
-    int mismatches = 0, files = 0;
+    int mismatches = 0, body_mismatches = 0, files = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
         svfmt::TokenStream tokens = svfmt::TokenCollector(f.text, opts).collect();
         svfmt::run_format_passes(tokens, opts);
         ++files;
-        for (size_t i = 0; i < tokens.size(); ++i)
+        for (size_t i = 0; i < tokens.size(); ++i) {
             if (tokens[i].immutable.syntax.enclosing_open != walk(tokens, i)) {
                 if (mismatches++ < 5)
                     UNSCOPED_INFO(f.name << " token " << i << " `" << tokens[i].lex.text << "`");
             }
+            if (tokens[i].immutable.syntax.opens_struct_body != body_walk(tokens, i)) {
+                if (body_mismatches++ < 5)
+                    UNSCOPED_INFO(f.name << " brace " << i << " struct body fact differs");
+            }
+        }
     }
+    CHECK(body_mismatches == 0);
     INFO("files " << files);
     CHECK(files > 10);
     CHECK(mismatches == 0);

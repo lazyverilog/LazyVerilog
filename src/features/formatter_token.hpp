@@ -221,6 +221,9 @@ struct SyntaxFacts {
     // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
     // not closed before it, or npos -- also npos past a close with no match.
     size_t enclosing_open{npos};
+    // `{` that opens a struct or union body (`struct packed {`, `union tagged
+    // {`): its header, back to the last `;`, `{` or `}`, holds the keyword.
+    bool opens_struct_body{false};
 
     int paren_depth{0};
     int bracket_depth{0};

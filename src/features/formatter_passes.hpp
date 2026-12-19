@@ -1122,30 +1122,10 @@ struct VarDeclLine {
     bool continued{false};
 };
 
+// `struct packed {` and `union tagged packed {` -- SyntaxFacts::
+// opens_struct_body, which SyntaxPass sets (mark_struct_bodies()).
 inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size() || !kind_is(tokens[brace], TK::OpenBrace))
-        return false;
-
-    // `struct packed {` and `union tagged packed {` have qualifiers between
-    // the keyword and the body brace.  Looking only at prev_code(openBrace)
-    // misses those cases and leaves the first field on the same line:
-    //
-    //     typedef struct packed {logic valid;
-    //
-    // Scan backward within the declaration header until a statement / prior
-    // brace boundary.  This keeps expression braces and aggregate literals out
-    // while treating all struct/union body forms consistently.
-    for (size_t n = brace; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i]))
-            continue;
-        if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace) ||
-            kind_is(tokens[i], TK::CloseBrace))
-            break;
-        if (kind_is(tokens[i], TK::StructKeyword) || kind_is(tokens[i], TK::UnionKeyword))
-            return true;
-    }
-    return false;
+    return brace < tokens.size() && tokens[brace].immutable.syntax.opens_struct_body;
 }
 
 // The innermost bracket open before `idx` that is not closed before it, or
@@ -2861,6 +2841,41 @@ class SyntaxPass final {
         }
     }
 
+    // SyntaxFacts::opens_struct_body, in one pass: a `{` opens a struct or
+    // union body when the keyword is in its header -- the code since the last
+    // `;`, `{` or `}`.  Qualifiers sit between (`struct packed {`, `union
+    // tagged packed {`); expression braces and aggregate literals have none.
+    // A macro call's arguments are their own header: `` `FOO(struct) z =
+    // {a, b}`` opens no body after the call.
+    static void mark_struct_bodies(TokenStream& tokens) {
+        bool keyword = false;
+        std::vector<std::pair<size_t, bool>> calls;  // macro argument close, keyword before
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            t.immutable.syntax.opens_struct_body = kind_is(t, TK::OpenBrace) && keyword;
+            if (!is_code_token(t))
+                continue;
+            if (!calls.empty() && i == calls.back().first) {
+                keyword = calls.back().second;
+                calls.pop_back();
+                continue;
+            }
+            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.matching_token != npos &&
+                t.immutable.syntax.matching_token > i) {
+                const size_t macro = prev_code(tokens, i);
+                if (macro != npos && kind_is(tokens[macro], TK::MacroUsage)) {
+                    calls.push_back({t.immutable.syntax.matching_token, keyword});
+                    keyword = false;
+                    continue;
+                }
+            }
+            if (kind_is(t, TK::Semicolon) || kind_is(t, TK::OpenBrace) || kind_is(t, TK::CloseBrace))
+                keyword = false;
+            else if (kind_is(t, TK::StructKeyword) || kind_is(t, TK::UnionKeyword))
+                keyword = true;
+        }
+    }
+
 public:
     void run(TokenStream& tokens) {
         mark_header_keywords(tokens);
@@ -3078,6 +3093,7 @@ public:
         mark_named_items(tokens);
         mark_use_clause_colons(tokens);
         mark_enclosing_opens(tokens);
+        mark_struct_bodies(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             // `bins t = (1 [->2] => 0);` -- a transition list repeats a value the
             // way a sequence repeats an expression, and sits in parentheses.
@@ -4080,6 +4096,13 @@ public:
                      (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment())))
                     t.mutable_.wrap.must_break_after = true;
             }
+            // A struct or union body's `}` starts its line, also after a
+            // member with no `;` of its own (`` `FIELD(b) }``) inside
+            // parentheses, where a macro does not end a statement's line.
+            if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token < i &&
+                is_struct_or_union_body_brace(tokens, t.immutable.syntax.matching_token) &&
+                !is_empty_brace_pair(tokens, t.immutable.syntax.matching_token))
+                t.mutable_.wrap.must_break_before = true;
             if (opts_.statement.wrap_end_else_clauses && !block_keyword_in_argument && kind_is(t, TK::ElseKeyword) && i > 0 && (kind_is(tokens[i - 1], TK::EndKeyword) || kind_is(tokens[i - 1], TK::CloseBrace))) t.mutable_.wrap.must_break_before = true;
             // else always breaks unless wrap_end_else_clauses handled it above
             if (kind_is(t, TK::ElseKeyword) && !property_keyword && !block_keyword_in_argument) {
@@ -4410,8 +4433,14 @@ public:
                 // `mem[h(a, b)]`) is an operand, like a call inside another
                 // call's arguments: breaking it one argument per line splits
                 // the declaration or select around it.
-                nested_argument_open[i] = !argument_stack.empty() ||
-                                          tokens[i].immutable.syntax.bracket_depth > 0;
+                bool nested = !argument_stack.empty();
+                // A struct or union body inside the list (`#(parameter type t
+                // = struct {...})`) holds declarations: a call in a member's
+                // initializer is a statement's call, as in a typedef.
+                for (size_t o = tokens[i].immutable.syntax.enclosing_open;
+                     nested && o != npos && o > argument_stack.back(); o = tokens[o].immutable.syntax.enclosing_open)
+                    nested = !is_struct_or_union_body_brace(tokens, o);
+                nested_argument_open[i] = nested || tokens[i].immutable.syntax.bracket_depth > 0;
                 // A `#(...)` list is a list of values too: the paren of a
                 // named override `.W(16)` inside it is an operand, not a call.
                 if (tokens[i].immutable.topology.starts_argument_list ||
@@ -4643,10 +4672,16 @@ public:
                     !is_passthrough(tokens[close - 1]) &&
                     (tokens[close - 1].lex.comment_kind == CommentLexemeKind::Line ||
                      tokens[close - 1].immutable.comment.role == CommentRole::OwnLine);
+                // `f(input struct packed {...} x)` -- a body spans lines, so
+                // the formals break, and its lines take their indent from the
+                // formal (assign_list_indents()), as in a parameter list.
+                bool has_body = false;
+                for (size_t k = open + 1; k < close && !has_body; ++k)
+                    has_body = is_struct_or_union_body_brace(tokens, k);
                 if ((comment_after_open || comment_before_close) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
-                } else if (comment_between || approx > opts_.line_limit()) {
+                } else if (comment_between || approx > opts_.line_limit() || has_body) {
                     bool hanging = opts_.function_declaration.layout == "hanging";
                     apply_list(open, hanging ? WrapListKind::FunctionDeclHanging
                                              : WrapListKind::FunctionDeclBlock,
