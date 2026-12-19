@@ -8414,6 +8414,7 @@ TEST_CASE("formatter regression: a declaration its attribute pushes off the colu
     CHECK(lands.find("  logic [31:0] d                 ;\n"
                      "  (* k *) bit  b_long_name = 1'b0;\n"
                      "  logic        c           = 0   ;\n") != std::string::npos);
+}
 
 // tools/mutate_formatter.py: decisions no other test pinned.
 
