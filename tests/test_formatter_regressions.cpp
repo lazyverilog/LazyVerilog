@@ -500,6 +500,64 @@ TEST_CASE("formatter regression: a comparing <= is no statement alignment column
     CHECK(out.find("      size <=8;\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: a struct body inside a parameter list is laid out as a block",
+          "[formatter][regression]") {
+    // cva6 cva6.sv, common_cells ecc_decode.sv: `parameter type t = struct
+    // packed {...}`.  The members' `;` sit inside the parameter list's
+    // parentheses; they still end their lines, as in a typedef.
+    const std::string out = format_stable("module m #(\n"
+                                          "  parameter type pair_t = struct packed {\n"
+                                          "    logic a;\n"
+                                          "    logic [1:0] b;\n"
+                                          "  }\n"
+                                          ") ();\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("struct packed {\n    logic a;\n    logic [1:0] b;\n  }\n)") != std::string::npos);
+
+    // cva6.sv: members with comments keep the body's indent, not the
+    // parameter list's.
+    const std::string commented = format_stable("module m #(\n"
+                                                "  parameter type exc_t = struct packed {\n"
+                                                "    logic [7:0] cause; // why\n"
+                                                "    logic [7:0] tval; // what\n"
+                                                "    // own line\n"
+                                                "    logic valid;\n"
+                                                "  },\n"
+                                                "  parameter int W = 1\n"
+                                                ") ();\n"
+                                                "endmodule\n");
+    INFO("formatted:\n" << commented);
+    CHECK(commented.find("struct packed {\n"
+                         "    logic [7:0] cause; // why\n"
+                         "    logic [7:0] tval; // what\n"
+                         "    // own line\n"
+                         "    logic valid;\n"
+                         "  },\n"
+                         "  parameter int W = 1\n") != std::string::npos);
+
+    // Hanging: the body goes one level in from the item's column.
+    FormatOptions hanging;
+    hanging.module.parameter_layout = "hanging";
+    const std::string hung = format_stable("module m #(\n"
+                                           "  parameter type exc_t = struct packed {\n"
+                                           "    logic [7:0] cause; // why\n"
+                                           "    // own line\n"
+                                           "    logic valid;\n"
+                                           "  },\n"
+                                           "  parameter int W = 1\n"
+                                           ") ();\n"
+                                           "endmodule\n",
+                                           hanging);
+    INFO("formatted:\n" << hung);
+    CHECK(hung.find("module m #(parameter type exc_t = struct packed {\n"
+                    "             logic [7:0] cause; // why\n"
+                    "             // own line\n"
+                    "             logic valid;\n"
+                    "           },\n"
+                    "           parameter int W = 1)") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
     // cva6: `{{CVA6Cfg.XLEN - 32 {r[31]}}, r}`.  The multiplier binds to its
     // braces whatever it is -- an operator, a member select, a call, a

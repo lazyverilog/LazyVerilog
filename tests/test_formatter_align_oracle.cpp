@@ -78,9 +78,10 @@ const std::vector<Aligner>& aligners() {
          }},
         {"statement", [](FormatOptions& o) { o.statement.align = true; },
          [](const Ancestors& a) {
-             // A coverpoint's `bins b = {...};` aligns like an assignment.
+             // A coverpoint's `bins b = {...};` and a cross's `bins b =
+             // binsof(...)` align like assignments.
              return has(a, {SyntaxKind::ExpressionStatement, SyntaxKind::ContinuousAssign,
-                            SyntaxKind::CoverageBins, SyntaxKind::CoverageOption,
+                            SyntaxKind::CoverageBins, SyntaxKind::BinsSelection, SyntaxKind::CoverageOption,
                             SyntaxKind::ProceduralAssignStatement, SyntaxKind::ProceduralForceStatement,
                             SyntaxKind::ParameterDeclarationStatement});
          }},

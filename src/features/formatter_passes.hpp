@@ -3576,6 +3576,26 @@ inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brac
     return false;
 }
 
+// The innermost bracket open before `idx` that is not closed before it, or
+// npos.
+inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
+    for (size_t n = idx; n > 0; --n) {
+        const size_t i = n - 1;
+        const TK k = tokens[i].lex.kind;
+        if (k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace) {
+            const size_t open = tokens[i].immutable.syntax.matching_token;
+            if (open == npos || open >= i)
+                return npos;
+            n = open + 1;  // the loop steps to the token before the open
+            continue;
+        }
+        if (k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
+            k == TK::ApostropheOpenBrace)
+            return i;
+    }
+    return npos;
+}
+
 // MacroClassifier + MacroRole — used by MacroPass to categorise macro tokens.
 enum class MacroRole { ObjectLikeExpr, FunctionLikeExpr, StatementLike, DeclarationLike, ControlFlowLike, BlockBeginLike, BlockEndLike, StatementTerminatorLike };
 
@@ -3864,7 +3884,11 @@ public:
                 tokens[i - 1].immutable.comment.role == CommentRole::Trailing &&
                 tokens[i - 1].lex.comment_kind == CommentLexemeKind::Line)
                 t.mutable_.wrap.must_break_before = true;
-            if (kind_is(t, TK::Semicolon) && t.immutable.syntax.paren_depth == 0) {
+            // A struct member's `;` ends its line inside parentheses too:
+            // `parameter type t = struct packed { logic a; logic b; }`.
+            if (kind_is(t, TK::Semicolon) &&
+                (t.immutable.syntax.paren_depth == 0 ||
+                 is_struct_or_union_body_brace(tokens, innermost_open(tokens, i)))) {
                 // Every statement-ending `;` ends its line -- including one
                 // before a delay (`@(posedge clk); #1 x = y;`), which used to
                 // be exempt.  The module-header `import p::*; #(...)` that
@@ -4777,19 +4801,57 @@ private:
             tokens[k].mutable_.wrap.line_indent = std::max(0, indent);
             tokens[k].mutable_.wrap.indent_anchor = anchor;
         };
+        // A struct or union body inside an item (`parameter type t = struct
+        // packed { ... }`) is a block: its members go one level in from the
+        // line its `{` is on, and its `}` back at that line's indent.
+        struct Body {
+            size_t close;
+            int line;
+        };
         auto set_item_indent = [&](size_t first, size_t last, int indent, size_t anchor) {
             if (first >= tokens.size()) return;
             set_indent(first, indent, anchor);
+            std::vector<Body> bodies;
+            int cur = indent;  // the indent of the line `k` is on
+            auto open_body = [&](size_t k) {
+                const size_t close = tokens[k].immutable.syntax.matching_token;
+                if (close != npos && close > k && is_struct_or_union_body_brace(tokens, k))
+                    bodies.push_back({close, cur});
+            };
+            open_body(first);
             for (size_t k = first + 1; k <= last && k < tokens.size(); ++k) {
                 // Conditional directives stay at column 0; one nested inside
                 // an item must not take the item's indent.
                 if (is_conditional_preprocessor_directive(tokens[k]))
                     continue;
-                if (tokens[k].mutable_.wrap.must_break_before ||
-                    (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                     tokens[k].immutable.comment.role == CommentRole::OwnLine))
-                    set_indent(k, indent, anchor);
+                // In a body, a line also starts after a `;` or `{` that ends
+                // the one before.
+                const bool starts_line = tokens[k].mutable_.wrap.must_break_before ||
+                                         (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
+                                          tokens[k].immutable.comment.role == CommentRole::OwnLine) ||
+                                         (!bodies.empty() && tokens[k - 1].mutable_.wrap.must_break_after);
+                if (!bodies.empty() && k == bodies.back().close) {
+                    if (starts_line) {
+                        cur = bodies.back().line;
+                        set_indent(k, cur, anchor);
+                    }
+                    bodies.pop_back();
+                    continue;
+                }
+                if (starts_line) {
+                    cur = bodies.empty() ? indent : bodies.back().line + opts_.indent_size;
+                    set_indent(k, cur, anchor);
+                }
+                open_body(k);
             }
+        };
+        // Is `k` inside a struct or union body that is itself inside the
+        // list `open` opens?
+        auto in_struct_body = [&](size_t k, size_t open) {
+            for (size_t o = innermost_open(tokens, k); o != npos && o > open; o = innermost_open(tokens, o))
+                if (is_struct_or_union_body_brace(tokens, o))
+                    return true;
+            return false;
         };
 
         for (size_t open = 0; open < tokens.size(); ++open) {
@@ -4836,7 +4898,8 @@ private:
             for (size_t k = open + 1; k < close; ++k) {
                 if (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
                     (tokens[k].immutable.comment.role == CommentRole::OwnLine ||
-                     tokens[k].mutable_.wrap.must_break_before))
+                     tokens[k].mutable_.wrap.must_break_before) &&
+                    !in_struct_body(k, open))
                     set_indent(k, r.item, r.anchor);
                 if ((kind == WrapListKind::ModuleParametersBlock ||
                      kind == WrapListKind::ModuleParametersHanging ||

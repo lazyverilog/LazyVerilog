@@ -99,8 +99,12 @@ const std::vector<Fact>& facts() {
         // modport's import.  A `typedef class c;` forward declaration too.
         {"is_prototype", [](const svfmt::Tok& t) { return t.immutable.topology.is_prototype; },
          [](const Owner& o) {
+             // slang puts the `class` of `typedef class c;` in a
+             // ForwardTypeRestriction under the declaration.
              if (o.kind == TokenKind::ClassKeyword)
-                 return o.owner == SyntaxKind::ForwardTypedefDeclaration;
+                 return o.owner == SyntaxKind::ForwardTypedefDeclaration ||
+                        (o.owner == SyntaxKind::ForwardTypeRestriction &&
+                         o.grandparent == SyntaxKind::ForwardTypedefDeclaration);
              if (!is_subroutine_keyword(o.kind))
                  return false;
              return o.owner == SyntaxKind::DPIExport ||
