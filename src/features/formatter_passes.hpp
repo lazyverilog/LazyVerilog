@@ -4696,16 +4696,12 @@ public:
                 // A directive among the formals ends its lines as a comment
                 // does, and one on the list's first or last line leaves
                 // nothing to hang from or close on, as in a parameter list.
-                // At the list's own depth: one inside a formal's
-                // parentheses is that formal's business.
+                // At any depth: one inside a formal's own parentheses
+                // (`b = h(`ifdef ...)`) still spans lines, and a list that
+                // spans lines breaks at every formal.
                 bool directive_between = false;
                 for (size_t k = open + 1; k < close && !directive_between; ++k)
-                    directive_between = tokens[k].lex.is_directive &&
-                                        tokens[k].immutable.syntax.paren_depth == inner &&
-                                        tokens[k].immutable.syntax.bracket_depth ==
-                                            tokens[open].immutable.syntax.bracket_depth &&
-                                        tokens[k].immutable.syntax.brace_depth ==
-                                            tokens[open].immutable.syntax.brace_depth;
+                    directive_between = tokens[k].lex.is_directive;
                 comment_between = comment_between || directive_between;
                 if ((comment_after_open || comment_before_close || list_edge_is_directive(tokens, open, close)) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {

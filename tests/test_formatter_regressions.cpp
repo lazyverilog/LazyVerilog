@@ -8513,7 +8513,7 @@ TEST_CASE("formatter regression: a directive among a function's formals breaks t
                                     "endfunction\n");
 }
 
-TEST_CASE("formatter regression: a directive at a list's edge counts past a comment, and only at the list's depth",
+TEST_CASE("formatter regression: a directive at a list's edge counts past a comment, and one in a formal's parentheses too",
           "[formatter][regression]") {
     FormatOptions hanging;
     hanging.module.parameter_layout = "hanging";
@@ -8543,8 +8543,8 @@ TEST_CASE("formatter regression: a directive at a list's edge counts past a comm
     CHECK(formals.find("function automatic int f(\n  input int b,\n") != std::string::npos);
     CHECK(formals.find("\n);\n") != std::string::npos);
 
-    // A directive inside a formal's own parentheses is the formal's
-    // business: the formals do not break for it.
+    // A directive inside a formal's own parentheses still spans lines:
+    // the formals break, one a line.
     const std::string nested = format_stable("function automatic int f(input int b = h(\n"
                                              "`ifdef X\n"
                                              "1\n"
@@ -8555,6 +8555,6 @@ TEST_CASE("formatter regression: a directive at a list's edge counts past a comm
                                              "  return b;\n"
                                              "endfunction\n");
     INFO("formatted:\n" << nested);
-    CHECK(nested.find("function automatic int f(input int b = h(\n") != std::string::npos);
-    CHECK(nested.find("), input int c);\n") != std::string::npos);
+    CHECK(nested.find("function automatic int f(\n  input int b = h(\n") != std::string::npos);
+    CHECK(nested.find("  input int c\n);\n") != std::string::npos);
 }
