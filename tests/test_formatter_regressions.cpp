@@ -8512,3 +8512,49 @@ TEST_CASE("formatter regression: a directive among a function's formals breaks t
                                     "  return b;\n"
                                     "endfunction\n");
 }
+
+TEST_CASE("formatter regression: a directive at a list's edge counts past a comment, and only at the list's depth",
+          "[formatter][regression]") {
+    FormatOptions hanging;
+    hanging.module.parameter_layout = "hanging";
+    hanging.function_declaration.layout = "hanging";
+    // `` `endif // WIDE `` -- the comment ends the directive's line; the
+    // directive still stands right before the `)`.
+    const std::string param = format_stable("module m #(parameter int D = 4,\n"
+                                            "`ifdef WIDE\n"
+                                            "  parameter int W = 64\n"
+                                            "`endif // WIDE\n"
+                                            ") ();\n"
+                                            "endmodule\n",
+                                            hanging);
+    INFO("formatted:\n" << param);
+    CHECK(param.find("module m #(\n  parameter int D = 4,\n") != std::string::npos);
+    CHECK(param.find("`endif // WIDE\n)();\n") != std::string::npos);
+
+    const std::string formals = format_stable("function automatic int f(input int b,\n"
+                                              "`ifdef WIDE\n"
+                                              "  input int c\n"
+                                              "`endif /* WIDE */\n"
+                                              ");\n"
+                                              "  return b;\n"
+                                              "endfunction\n",
+                                              hanging);
+    INFO("formatted:\n" << formals);
+    CHECK(formals.find("function automatic int f(\n  input int b,\n") != std::string::npos);
+    CHECK(formals.find("\n);\n") != std::string::npos);
+
+    // A directive inside a formal's own parentheses is the formal's
+    // business: the formals do not break for it.
+    const std::string nested = format_stable("function automatic int f(input int b = h(\n"
+                                             "`ifdef X\n"
+                                             "1\n"
+                                             "`else\n"
+                                             "2\n"
+                                             "`endif\n"
+                                             "), input int c);\n"
+                                             "  return b;\n"
+                                             "endfunction\n");
+    INFO("formatted:\n" << nested);
+    CHECK(nested.find("function automatic int f(input int b = h(\n") != std::string::npos);
+    CHECK(nested.find("), input int c);\n") != std::string::npos);
+}

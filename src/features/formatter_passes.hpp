@@ -2385,9 +2385,15 @@ inline bool parameter_list_contains_directive(const TokenStream& tokens, size_t 
     return false;
 }
 
-// Is the token after `open` or the one before `close` a directive?
+// Is the first token after `open` or the last one before `close` a
+// directive, comments passed over (`` `endif // W `` right before the `)`)?
 inline bool list_edge_is_directive(const TokenStream& tokens, size_t open, size_t close) {
-    return open + 1 < close && (tokens[open + 1].lex.is_directive || tokens[close - 1].lex.is_directive);
+    size_t first = open + 1, last = close;
+    while (first < close && tokens[first].lex.comment_kind != CommentLexemeKind::None)
+        ++first;
+    while (last > first && tokens[last - 1].lex.comment_kind != CommentLexemeKind::None)
+        --last;
+    return first < last && (tokens[first].lex.is_directive || tokens[last - 1].lex.is_directive);
 }
 
 inline bool is_conditional_preprocessor_directive(const Tok& t) {
@@ -4690,9 +4696,16 @@ public:
                 // A directive among the formals ends its lines as a comment
                 // does, and one on the list's first or last line leaves
                 // nothing to hang from or close on, as in a parameter list.
+                // At the list's own depth: one inside a formal's
+                // parentheses is that formal's business.
                 bool directive_between = false;
                 for (size_t k = open + 1; k < close && !directive_between; ++k)
-                    directive_between = tokens[k].lex.is_directive;
+                    directive_between = tokens[k].lex.is_directive &&
+                                        tokens[k].immutable.syntax.paren_depth == inner &&
+                                        tokens[k].immutable.syntax.bracket_depth ==
+                                            tokens[open].immutable.syntax.bracket_depth &&
+                                        tokens[k].immutable.syntax.brace_depth ==
+                                            tokens[open].immutable.syntax.brace_depth;
                 comment_between = comment_between || directive_between;
                 if ((comment_after_open || comment_before_close || list_edge_is_directive(tokens, open, close)) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
