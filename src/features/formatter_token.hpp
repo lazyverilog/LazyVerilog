@@ -218,6 +218,9 @@ struct LexemeFacts {
 struct SyntaxFacts {
     size_t matching_token{npos};
     size_t stmt_end{npos};
+    // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
+    // not closed before it, or npos -- also npos past a close with no match.
+    size_t enclosing_open{npos};
 
     int paren_depth{0};
     int bracket_depth{0};

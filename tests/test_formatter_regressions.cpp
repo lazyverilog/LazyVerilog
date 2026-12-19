@@ -556,6 +556,76 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
                     "             logic valid;\n"
                     "           },\n"
                     "           parameter int W = 1)") != std::string::npos);
+
+    // A single parameter hangs the same way.
+    const std::string single = format_stable("module m #(\n"
+                                             "  parameter type t = struct packed {\n"
+                                             "    logic a; // c\n"
+                                             "    logic b;\n"
+                                             "  }\n"
+                                             ") ();\n"
+                                             "endmodule\n",
+                                             hanging);
+    INFO("formatted:\n" << single);
+    CHECK(single.find("module m #(parameter type t = struct packed {\n"
+                      "             logic a; // c\n"
+                      "             logic b;\n"
+                      "           })();\n") != std::string::npos);
+
+    // Its members are declarations: var_declaration.align takes them, as in
+    // a typedef.
+    FormatOptions aligned;
+    aligned.var_declaration.align = true;
+    aligned.var_declaration.align_adaptive = false;
+    aligned.var_declaration.section1_min_width = aligned.var_declaration.section2_min_width =
+        aligned.var_declaration.section3_min_width = aligned.var_declaration.section4_min_width = 0;
+    const std::string members = format_stable("module m #(\n"
+                                              "  parameter type t = struct packed {\n"
+                                              "    logic a;\n"
+                                              "    logic [3:0] bb;\n"
+                                              "  },\n"
+                                              "  parameter int W = 1\n"
+                                              ") ();\n"
+                                              "  typedef struct packed {\n"
+                                              "    logic a;\n"
+                                              "    logic [3:0] bb;\n"
+                                              "  } s_t;\n"
+                                              "endmodule\n",
+                                              aligned);
+    INFO("formatted:\n" << members);
+    const std::string body = "    logic       a ;\n    logic [3:0] bb;\n";
+    CHECK(members.find("struct packed {\n" + body + "  },") != std::string::npos);
+    CHECK(members.find("struct packed {\n" + body + "  } s_t;") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: port alignment leaves a struct-typed port's body alone",
+          "[formatter][regression]") {
+    // `input struct packed {...} p,` -- the body's members are declarations,
+    // not ports: port alignment padded them into its sections.  The port that
+    // holds the body is left as written; the ports around it still align.
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width =
+        opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width =
+            opts.port_declaration.section5_min_width = 0;
+    const std::string out = format_stable("module m (\n"
+                                          "  input struct packed {\n"
+                                          "    logic [3:0] a;\n"
+                                          "    logic b;\n"
+                                          "  } p,\n"
+                                          "  input logic [7:0] data_i,\n"
+                                          "  output logic valid_o\n"
+                                          ");\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("  input struct packed {\n"
+                   "    logic [3:0] a;\n"
+                   "    logic b;\n"
+                   "  } p,\n") != std::string::npos);
+    CHECK(out.find("  input  logic [7:0] data_i,\n"
+                   "  output logic       valid_o\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
