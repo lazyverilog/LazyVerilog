@@ -1122,6 +1122,38 @@ struct VarDeclLine {
     bool continued{false};
 };
 
+inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brace) {
+    if (brace >= tokens.size() || !kind_is(tokens[brace], TK::OpenBrace))
+        return false;
+
+    // `struct packed {` and `union tagged packed {` have qualifiers between
+    // the keyword and the body brace.  Looking only at prev_code(openBrace)
+    // misses those cases and leaves the first field on the same line:
+    //
+    //     typedef struct packed {logic valid;
+    //
+    // Scan backward within the declaration header until a statement / prior
+    // brace boundary.  This keeps expression braces and aggregate literals out
+    // while treating all struct/union body forms consistently.
+    for (size_t n = brace; n > 0; --n) {
+        size_t i = n - 1;
+        if (!is_code_token(tokens[i]))
+            continue;
+        if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace) ||
+            kind_is(tokens[i], TK::CloseBrace))
+            break;
+        if (kind_is(tokens[i], TK::StructKeyword) || kind_is(tokens[i], TK::UnionKeyword))
+            return true;
+    }
+    return false;
+}
+
+// The innermost bracket open before `idx` that is not closed before it, or
+// npos: SyntaxFacts::enclosing_open, which SyntaxPass sets.
+inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
+    return idx < tokens.size() ? tokens[idx].immutable.syntax.enclosing_open : npos;
+}
+
 // Can [first, end) open a variable declaration?  A leading type keyword is
 // not enough: `void'(...)` and `int'(x) ...` are casts,
 // `static function base #(T) create();` is a subroutine header, and
@@ -1130,7 +1162,10 @@ struct VarDeclLine {
 inline bool starts_variable_declaration(const TokenStream& tokens, size_t first, size_t end) {
     if (first == npos || end <= first)
         return false;
-    if (tokens[first].immutable.syntax.paren_depth > 0)
+    // A struct member is a declaration inside parentheses too:
+    // `parameter type t = struct packed { logic a; }`.
+    if (tokens[first].immutable.syntax.paren_depth > 0 &&
+        !is_struct_or_union_body_brace(tokens, innermost_open(tokens, first)))
         return false;
     const size_t nx = next_code(tokens, first + 1, end);
     if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
@@ -2806,6 +2841,26 @@ inline void mark_use_clause_colons(TokenStream& tokens) {
 // are parser-ish facts, not formatter decisions; downstream formatting-policy
 // passes must not mutate them.
 class SyntaxPass final {
+    // SyntaxFacts::enclosing_open, in one pass: a token's innermost open
+    // bracket follows from the token before it -- that token if it opens, the
+    // one its matched open has if it closes (the group between is closed),
+    // none past a close with no match, else the same as it.
+    static void mark_enclosing_opens(TokenStream& tokens) {
+        for (size_t i = 1; i < tokens.size(); ++i) {
+            const Tok& p = tokens[i - 1];
+            const TK k = p.lex.kind;
+            size_t enclosing = p.immutable.syntax.enclosing_open;
+            if (k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
+                k == TK::ApostropheOpenBrace) {
+                enclosing = i - 1;
+            } else if (k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace) {
+                const size_t open = p.immutable.syntax.matching_token;
+                enclosing = open == npos || open >= i - 1 ? npos : tokens[open].immutable.syntax.enclosing_open;
+            }
+            tokens[i].immutable.syntax.enclosing_open = enclosing;
+        }
+    }
+
 public:
     void run(TokenStream& tokens) {
         mark_header_keywords(tokens);
@@ -3022,6 +3077,7 @@ public:
         mark_instance_chains(tokens);
         mark_named_items(tokens);
         mark_use_clause_colons(tokens);
+        mark_enclosing_opens(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             // `bins t = (1 [->2] => 0);` -- a transition list repeats a value the
             // way a sequence repeats an expression, and sits in parentheses.
@@ -3550,51 +3606,6 @@ inline bool is_multiline_brace_construct(const TokenStream& tokens, size_t brace
     return false;
 }
 
-inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size() || !kind_is(tokens[brace], TK::OpenBrace))
-        return false;
-
-    // `struct packed {` and `union tagged packed {` have qualifiers between
-    // the keyword and the body brace.  Looking only at prev_code(openBrace)
-    // misses those cases and leaves the first field on the same line:
-    //
-    //     typedef struct packed {logic valid;
-    //
-    // Scan backward within the declaration header until a statement / prior
-    // brace boundary.  This keeps expression braces and aggregate literals out
-    // while treating all struct/union body forms consistently.
-    for (size_t n = brace; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i]))
-            continue;
-        if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace) ||
-            kind_is(tokens[i], TK::CloseBrace))
-            break;
-        if (kind_is(tokens[i], TK::StructKeyword) || kind_is(tokens[i], TK::UnionKeyword))
-            return true;
-    }
-    return false;
-}
-
-// The innermost bracket open before `idx` that is not closed before it, or
-// npos.
-inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
-    for (size_t n = idx; n > 0; --n) {
-        const size_t i = n - 1;
-        const TK k = tokens[i].lex.kind;
-        if (k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace) {
-            const size_t open = tokens[i].immutable.syntax.matching_token;
-            if (open == npos || open >= i)
-                return npos;
-            n = open + 1;  // the loop steps to the token before the open
-            continue;
-        }
-        if (k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
-            k == TK::ApostropheOpenBrace)
-            return i;
-    }
-    return npos;
-}
 
 // MacroClassifier + MacroRole — used by MacroPass to categorise macro tokens.
 enum class MacroRole { ObjectLikeExpr, FunctionLikeExpr, StatementLike, DeclarationLike, ControlFlowLike, BlockBeginLike, BlockEndLike, StatementTerminatorLike };
@@ -4519,8 +4530,15 @@ public:
                     breaks_inside = tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
                                     (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
                                      tokens[k].immutable.comment.role == CommentRole::OwnLine);
+                // A struct or union body (`parameter type t = struct packed
+                // {...}`) spans lines, so even one parameter holding it is
+                // laid out as a list: its body's lines take their indent from
+                // the item (assign_list_indents()).
+                bool has_body = false;
+                for (size_t k = open + 1; k < close && !has_body; ++k)
+                    has_body = is_struct_or_union_body_brace(tokens, k);
                 bool expand = declaration
-                    ? block || items.size() > 1 || directive ||
+                    ? block || items.size() > 1 || directive || has_body ||
                       one_line > opts_.line_limit()
                     : breaks_inside || one_line > opts_.line_limit();
                 // Named overrides of an aligned instance take a line each, as
@@ -6511,7 +6529,8 @@ public:
                     continue;
                 size_t dim = npos;
                 for (size_t k = ln.first + 1; k < ln.end; ++k) {
-                    if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma))
+                    if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
+                        kind_is(tokens[k], TK::OpenBrace))
                         break;
                     if (kind_is(tokens[k], TK::OpenBracket)) {
                         dim = k;
@@ -6602,6 +6621,14 @@ public:
                     const size_t row_last = items[run].last;
                     n = run;
                     const bool directed = is_port_direction(tokens[item.first].lex.kind);
+                    // `input struct packed { logic a; } p` -- the body's
+                    // lines are declarations, not ports: no section of the
+                    // port lines fits them, so the port is left as written.
+                    bool has_body = false;
+                    for (size_t k = item.first; k <= item.last && !has_body; ++k)
+                        has_body = is_struct_or_union_body_brace(tokens, k);
+                    if (has_body)
+                        continue;
                     // An interface port (`intf.mp bus`, `interface.slave b`) or
                     // a typed port with no direction: its type takes section1.
                     if (!directed && !kind_is(tokens[item.first], TK::InterfaceKeyword) &&

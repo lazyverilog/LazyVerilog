@@ -206,3 +206,40 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
         CHECK(checked_external >= 100);
     CHECK(mismatches.empty());
 }
+
+TEST_CASE("enclosing_open is the innermost open bracket", "[formatter][cst-oracle]") {
+    // SyntaxPass computes it in one pass from the token before; check that
+    // against walking back over closed groups, on every corpus file.
+    auto walk = [](const svfmt::TokenStream& tokens, size_t idx) {
+        for (size_t n = idx; n > 0; --n) {
+            const size_t i = n - 1;
+            const TokenKind k = tokens[i].lex.kind;
+            if (k == TokenKind::CloseParenthesis || k == TokenKind::CloseBracket || k == TokenKind::CloseBrace) {
+                const size_t open = tokens[i].immutable.syntax.matching_token;
+                if (open == svfmt::npos || open >= i)
+                    return svfmt::npos;
+                n = open + 1;
+                continue;
+            }
+            if (k == TokenKind::OpenParenthesis || k == TokenKind::OpenBracket || k == TokenKind::OpenBrace ||
+                k == TokenKind::ApostropheOpenBrace)
+                return i;
+        }
+        return svfmt::npos;
+    };
+    FormatOptions opts;
+    int mismatches = 0, files = 0;
+    for (const lvtest::CorpusFile& f : lvtest::corpus()) {
+        svfmt::TokenStream tokens = svfmt::TokenCollector(f.text, opts).collect();
+        svfmt::run_format_passes(tokens, opts);
+        ++files;
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (tokens[i].immutable.syntax.enclosing_open != walk(tokens, i)) {
+                if (mismatches++ < 5)
+                    UNSCOPED_INFO(f.name << " token " << i << " `" << tokens[i].lex.text << "`");
+            }
+    }
+    INFO("files " << files);
+    CHECK(files > 10);
+    CHECK(mismatches == 0);
+}
