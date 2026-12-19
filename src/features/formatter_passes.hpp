@@ -6154,10 +6154,32 @@ public:
                 //   a                ;
                 //   b [1:0] = very_long_rhs;
                 int group_trailing_width = 0;
+                // `(* keep *) logic [3:0] a;` -- where the line's type
+                // renders, past its attribute.  The type column comes from
+                // the types alone; a line whose attribute pushes its type
+                // past that column lands on none of the columns after it,
+                // so it widens none of them.
+                auto type_start = [&](size_t li) {
+                    const VarDeclLine& vl = items[li].vl;
+                    return rendered_width(tokens, items[li].start, vl.first + 1) - token_width(tokens[vl.first]);
+                };
+                auto type_width = [&](const VarDeclLine& vl) {
+                    return rendered(vl.first, vl.packed_dim != npos ? vl.packed_dim : vl.first_name);
+                };
+                VarDeclGroup types;
+                for (size_t li = i; li < j; ++li)
+                    if (items[li].decl)
+                        types.type = std::max(types.type, type_width(items[li].vl));
+                const int type_column = var_decl_sections(types, opts_).type;
                 for (size_t li = i; li < j; ++li) {
                     if (!items[li].decl)
                         continue;
                     const VarDeclLine& vl = items[li].vl;
+                    const int start = type_start(li);
+                    if (start > 0 && start + type_width(vl) + 1 > type_column) {
+                        group.type = std::max(group.type, type_width(vl));
+                        continue;
+                    }
                     add_var_decl_to_group(tokens, vl, group, rendered, gap_before);
                     if (vl.eq != npos && !vl.continued)
                         group_trailing_width = std::max(
