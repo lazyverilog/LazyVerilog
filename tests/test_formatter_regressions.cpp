@@ -8372,6 +8372,50 @@ TEST_CASE("formatter regression: wide emoji and symbols count two columns", "[fo
           "endmodule\n");
 }
 
+TEST_CASE("formatter regression: a declaration its attribute pushes off the columns widens none of them",
+          "[formatter][regression]") {
+    // `(* keep *) logic [3:0] a;` -- the attribute is no part of the
+    // declaration, so the line joins its neighbours' columns where it can;
+    // when the attribute pushes its type past the group's type column, it
+    // lands on none of them and must not pad the others for its dimension.
+    FormatOptions o;
+    o.var_declaration.align = true;
+    o.var_declaration.align_adaptive = false;
+    o.var_declaration.section1_min_width = o.var_declaration.section2_min_width =
+        o.var_declaration.section3_min_width = o.var_declaration.section4_min_width = 0;
+    const std::string out = format_stable("module m;\n"
+                                          "  (* keep *) logic [3:0] a, b;\n"
+                                          "  integer cycles;\n"
+                                          "  byte buf_q;\n"
+                                          "endmodule\n",
+                                          o);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("  (* keep *) logic [3:0] a, b;\n  integer cycles;\n  byte    buf_q ;\n") != std::string::npos);
+
+    // A short attribute before a narrow type still fits the column, and its
+    // line aligns with the rest.
+    const std::string fits = format_stable("module m;\n"
+                                           "  longint unsigned wide_q;\n"
+                                           "  (* k *) bit [3:0] n;\n"
+                                           "endmodule\n",
+                                           o);
+    INFO("formatted:\n" << fits);
+    CHECK(fits.find("  longint unsigned       wide_q;\n  (* k *) bit      [3:0] n     ;\n") != std::string::npos);
+
+    // Pushed past the type column but still on the name column: it lands
+    // there, so it widens the columns after it as any line does.
+    const std::string lands = format_stable("module m;\n"
+                                            "  logic [31:0] d;\n"
+                                            "  (* k *) bit b_long_name = 1'b0;\n"
+                                            "  logic c = 0;\n"
+                                            "endmodule\n",
+                                            o);
+    INFO("formatted:\n" << lands);
+    CHECK(lands.find("  logic [31:0] d                 ;\n"
+                     "  (* k *) bit  b_long_name = 1'b0;\n"
+                     "  logic        c           = 0   ;\n") != std::string::npos);
+}
+
 // tools/mutate_formatter.py: decisions no other test pinned.
 
 TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",
