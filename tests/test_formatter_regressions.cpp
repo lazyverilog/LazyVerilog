@@ -8371,3 +8371,31 @@ TEST_CASE("formatter regression: wide emoji and symbols count two columns", "[fo
           "string ccc = \"abcd\";\n"
           "endmodule\n");
 }
+
+// tools/mutate_formatter.py: decisions no other test pinned.
+
+TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",
+          "[formatter][regression]") {
+    // `input logic [3:0] bb;` in a module body is a port declaration:
+    // port_declaration.align owns it, and with that off it is not aligned.
+    FormatOptions opts;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    const std::string out = format_stable("module m(a, bb);\n"
+                                          "  input logic a;\n"
+                                          "  input logic [3:0] bb;\n"
+                                          "  logic c;\n"
+                                          "  logic [7:0] dd;\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("  input logic a;\n  input logic [3:0] bb;\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: an empty struct body stays one `{}`", "[formatter][regression]") {
+    // A body's `}` starts its line only when the body has members.
+    CHECK(format_stable("typedef struct packed {} e_t;\n") == "typedef struct packed {} e_t;\n");
+    const std::string out = format_stable("module m #(parameter type t = struct packed {}) ();\nendmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("struct packed {}\n") != std::string::npos);
+}

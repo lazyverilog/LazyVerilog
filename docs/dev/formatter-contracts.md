@@ -212,6 +212,18 @@ Codecov by OIDC (no token secret; needs the Codecov GitHub App on the org).
 `codecov.yml` keeps Codecov informational. `format_corpus_sweep.py --baseline <old fmt>` also lists
 the files whose output a change moves, for review.
 
+## Mutation testing
+
+`tools/mutate_formatter.py` breaks one classifier at a time on purpose
+(`is_var_decl_line`, `starts_variable_declaration`, `mark_struct_bodies`,
+the list decisions around struct bodies, ...), rebuilds the tests and runs
+`[formatter]~[scaling]`. A mutant the tests do not kill is a decision no
+test pins down: add a test that fails with it. Each mutant is one exact
+snippet of `formatter_passes.hpp` that must occur once, so a refactor that
+moves one makes the tool stop and ask for it to be re-derived. It takes one
+rebuild per mutant (about 10 minutes each), so it is run by hand, not in CI;
+add a mutant for each new classifier.
+
 ## Broken code
 
 The formatter must not let one syntax error spread past its own lines.
