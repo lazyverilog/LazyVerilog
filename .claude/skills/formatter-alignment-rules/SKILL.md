@@ -64,6 +64,15 @@ oracle checks; these edges are settled:
   `type_option.x = ...`.
 - **A comparison is not an assignment:** `size <= 8` in a constraint or a
   `randomize() with {...}` is never aligned as `<=`.
+- **A port whose type is a `struct`/`union` body** (`input struct packed
+  {...} p`) is left out of port alignment and written as it is; the other
+  ports align. Its members are a block one level in from the port, and
+  `var_declaration` aligns them. Not split between the two aligners.
+- **An attribute is no part of the declaration** (`(* keep *) logic a;`): the
+  line is read from the token after it and joins its neighbours' columns
+  where it lands on them. When the attribute pushes the line's name past the
+  shared name column, the line lands on none of the columns and widens none
+  of them (it counts for the type column only).
 
 ## Known history (do not repeat these mistakes)
 
