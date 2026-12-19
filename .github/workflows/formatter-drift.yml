@@ -12,6 +12,10 @@ on:
     paths:
       - "src/features/formatter*"
       - "src/config.*"
+      - "src/slang_source_manager.hpp"
+      - "tools/fmt_file.cpp"
+      - "CMakeLists.txt"
+      - "cmake/**"
       - "tools/format_corpus_sweep.py"
       - "tests/fixtures/format_sweep/**"
       - ".github/workflows/formatter-drift.yml"
@@ -31,9 +35,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # The pull request's merge commit, and for the base its first parent:
+      # main as it is now, so commits that landed on main after the branch
+      # left it do not show up as drift.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ matrix.side == 'base' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
+          fetch-depth: 2
+
+      - name: Check out the base
+        if: matrix.side == 'base'
+        run: git checkout --detach HEAD^1
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -53,8 +64,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Fetch corpora
         run: |

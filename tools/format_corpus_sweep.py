@@ -92,9 +92,8 @@ def shape(line: str) -> str:
 def hunks(old: str, new: str) -> list[list[str]]:
     """The changed lines of each unified-diff hunk, `-`/`+` prefixed."""
     out: list[list[str]] = []
-    for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0):
-        if line.startswith(("---", "+++")):
-            continue
+    # [2:]: the `---`/`+++` header; a changed line can start with those too.
+    for line in list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0))[2:]:
         if line.startswith("@@"):
             out.append([])
         elif out:
@@ -139,12 +138,14 @@ def drift_by_shape(drift: list[dict], orig: dict, top: int = 20) -> list[str]:
     files, the shape, and one example."""
     groups: dict[tuple, dict] = {}
     for r in drift:
-        for h in r["hunks"]:
+        # A file whose lines are all the same moved only its line endings or
+        # its final newline: one group of its own, so the groups add up.
+        for h in r["hunks"] or [["(line endings or final newline only)"]]:
             # The first line out and the first line in: a hunk that re-lays
             # a whole block groups with the others that do, whatever its body.
             minus = next((l for l in h if l[0] == "-"), None)
             plus = next((l for l in h if l[0] == "+"), None)
-            key = tuple(l[0] + shape(l[1:]) for l in (minus, plus) if l is not None)
+            key = tuple(l[0] + shape(l[1:]) for l in (minus, plus) if l is not None) or tuple(h)
             g = groups.setdefault(key, {"hunks": 0, "files": set(), "example": (orig[r["file"]], h)})
             g["hunks"] += 1
             g["files"].add(orig[r["file"]])
