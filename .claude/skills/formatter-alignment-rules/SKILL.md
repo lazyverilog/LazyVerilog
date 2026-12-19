@@ -1,13 +1,13 @@
 ---
 name: formatter-alignment-rules
-description: The owner's decided rules for lazyverilog formatter column alignment (var/port/enum/modport/statement aligners, align_adaptive, min widths, the space before "," and ";"). Read before changing any aligner in src/features/formatter_passes.hpp, before answering a formatter alignment issue, or before editing alignment docs in docs/formatter/options.md.
+description: The owner's decided rules for lazyverilog formatter column alignment (var/port/enum/modport/instance/statement aligners, align_adaptive, min widths, the space before "," and ";", which syntax each aligner owns, column_limit). Read before changing any aligner in src/features/formatter_passes.hpp, before answering a formatter alignment issue, or before editing alignment docs in docs/formatter/options.md.
 ---
 
 # Formatter alignment rules
 
-Decisions the owner made (2026-12-17). Follow them; ask the owner before
-changing any of them. Facts about the code are as of origin/main 23a01cb and
-may move; check the code before relying on a line number.
+Decisions the owner made (2026-12-17 to 2026-12-20). Follow them; ask the
+owner before changing any of them. Facts about the code are as of origin/main
+8f7117b and may move; check the code before relying on a line number.
 
 ## Design intent
 
@@ -35,29 +35,60 @@ may move; check the code before relying on a line number.
   `A       ,` / `BBBB = 1,`.
 - **`0` for a min width means only "no minimum"**, as for every option. It never
   selects a different mode.
+- **Fixed sections (verible style).** A declaration line is a fixed section
+  record: type, packed dimension, name, initializer. A line with no packed
+  dimension still leaves that section's width, so the packed dimension of
+  every line stands in one column after the widest type:
+  ```systemverilog
+  input  alu_op_e       op_i,
+  input  logic    [7:0] a_i,
+  ```
+  Not ibex style (dimension right after its own type). The tightness
+  invariant allows a section column to start at the previous section's widest.
+- **Alignment never breaks a line** (clang-format style). WrapPass measures
+  every line unaligned; AlignPass then gives way at `column_limit`: the widest
+  overflowing line of a run leaves its group (`lines_to_give_way()` ->
+  `yield_line()`), and the rest realign. Do not reintroduce padding
+  prediction in WrapPass. `column_limit = 0` (the default) is no limit.
+
+## What each aligner owns
+
+`docs/dev/formatter-contracts.md` ("Align oracle") has the table the align
+oracle checks; these edges are settled:
+
+- **Declarations belong to `var_declaration`**, also with `const`,
+  `automatic`, `static` or `var` in front: the `statement` aligner does not
+  take `const int c = 1;` as an assignment.
+- **`statement` takes covergroup lines shaped like assignments:** coverpoint
+  `bins` / `ignore_bins`, cross `bins b = binsof(...)`, and `option.x = ...` /
+  `type_option.x = ...`.
+- **A comparison is not an assignment:** `size <= 8` in a constraint or a
+  `randomize() with {...}` is never aligned as `<=`.
 
 ## Known history (do not repeat these mistakes)
 
-- `var_declaration` had two aligners: a legacy one (default
+- `var_declaration` once had two aligners: a legacy one (default
   `section1_min_width = 0`) and a section aligner gated on
   `section1_min_width > 0` (added in 1bd5937 with no stated reason). The docs
-  then called the 0 case a "simpler mode" (92b465f, written by Claude). The
-  owner never designed such a mode. Decision: one aligner, the section
-  aligner as the base; port the legacy behaviours the tests lock in. Work
-  started on m8 (Orca worktree `aligner-merge`); check for its PR before
-  starting this again.
+  called the 0 case a "simpler mode" (92b465f, written by Claude). The owner
+  never designed such a mode. They were merged into the section aligner in
+  #226 (ddf88a7); do not split them again.
 - The `AlignField` helper is the model for every column:
   `width(own) = adaptive ? max(min, own) : widest`.
-- Merging aligners changes output for many users: list every changed test
-  expectation in the PR body.
+- Changing an aligner changes output for many users: list every changed test
+  expectation in the PR body, and attach the external-corpus drift
+  (`tools/format_corpus_sweep.py --baseline`, grouped by shape; the
+  `formatter-drift` workflow posts it on each formatter PR).
 
 ## How to work on aligners
 
 - Reproduce with `build/lazyverilog-fmt` and a `lazyverilog.toml` in a scratch
-  dir; show output with `sed 's/$/|/'` so trailing spaces are visible.
-- WrapPass estimates the padding an aligner will add
-  (`statement_align_padding`). Change both together, or lines break as
-  `a` / `;` on separate lines.
+  dir beside the file; show output with `sed 's/$/|/'` so trailing spaces are
+  visible.
+- Guards to keep green: `[invariants]` (`align-past-limit`, tightness
+  `align-loose`, the aligner × mode matrix), `[align-oracle]`, `[cst-oracle]`,
+  and with `LAZYVERILOG_FORMAT_CORPUS` set, the same over ibex, cva6 and
+  cv32e40p. A new classifier gets a mutant in `tools/mutate_formatter.py`.
 - Before saying an option or behaviour is "by design", check `git log -S` /
   `git blame` for where it came from; a doc sentence is not proof.
 - Restate any new rule to the owner with examples (equal-length names,
