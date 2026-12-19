@@ -2845,12 +2845,30 @@ class SyntaxPass final {
     // union body when the keyword is in its header -- the code since the last
     // `;`, `{` or `}`.  Qualifiers sit between (`struct packed {`, `union
     // tagged packed {`); expression braces and aggregate literals have none.
+    // A macro call's arguments are their own header: `` `FOO(struct) z =
+    // {a, b}`` opens no body after the call.
     static void mark_struct_bodies(TokenStream& tokens) {
         bool keyword = false;
-        for (Tok& t : tokens) {
+        std::vector<std::pair<size_t, bool>> calls;  // macro argument close, keyword before
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
             t.immutable.syntax.opens_struct_body = kind_is(t, TK::OpenBrace) && keyword;
             if (!is_code_token(t))
                 continue;
+            if (!calls.empty() && i == calls.back().first) {
+                keyword = calls.back().second;
+                calls.pop_back();
+                continue;
+            }
+            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.matching_token != npos &&
+                t.immutable.syntax.matching_token > i) {
+                const size_t macro = prev_code(tokens, i);
+                if (macro != npos && kind_is(tokens[macro], TK::MacroUsage)) {
+                    calls.push_back({t.immutable.syntax.matching_token, keyword});
+                    keyword = false;
+                    continue;
+                }
+            }
             if (kind_is(t, TK::Semicolon) || kind_is(t, TK::OpenBrace) || kind_is(t, TK::CloseBrace))
                 keyword = false;
             else if (kind_is(t, TK::StructKeyword) || kind_is(t, TK::UnionKeyword))

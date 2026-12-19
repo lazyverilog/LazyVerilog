@@ -228,15 +228,32 @@ TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[format
         return svfmt::npos;
     };
     // `struct packed {`: the struct or union keyword is in the brace's
-    // header, before any `;`, `{` or `}` -- walking back from the brace.
+    // header, before any `;`, `{` or `}` -- walking back from the brace.  A
+    // macro call's arguments are skipped whole, and a brace inside them looks
+    // no further back than the call's `(`.
     auto body_walk = [](const svfmt::TokenStream& tokens, size_t brace) {
         if (tokens[brace].lex.kind != TokenKind::OpenBrace)
             return false;
+        auto macro_before = [&](size_t open) {
+            for (size_t m = open; m > 0; --m)
+                if (svfmt::is_code_token(tokens[m - 1]))
+                    return tokens[m - 1].lex.kind == TokenKind::MacroUsage;
+            return false;
+        };
         for (size_t n = brace; n > 0; --n) {
             const auto& t = tokens[n - 1];
             if (!svfmt::is_code_token(t))
                 continue;
             const TokenKind k = t.lex.kind;
+            if (k == TokenKind::CloseParenthesis) {
+                const size_t open = t.immutable.syntax.matching_token;
+                if (open != svfmt::npos && open < n - 1 && macro_before(open)) {
+                    n = open + 1;
+                    continue;
+                }
+            }
+            if (k == TokenKind::OpenParenthesis && macro_before(n - 1))
+                return false;
             if (k == TokenKind::Semicolon || k == TokenKind::OpenBrace || k == TokenKind::CloseBrace)
                 return false;
             if (k == TokenKind::StructKeyword || k == TokenKind::UnionKeyword)

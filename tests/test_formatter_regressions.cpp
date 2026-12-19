@@ -630,6 +630,12 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
     CHECK(macro_last.find("    logic a;\n    `FIELD(b)\n  } x\n);\n") != std::string::npos);
     CHECK(macro_last.find("    logic a;\n    `FIELD(b)\n  }\n)();\n") != std::string::npos);
 
+    // A `struct` in a macro's arguments opens no body after the call: the
+    // concatenation stays whole.  (The call ending its line is the macro
+    // statement heuristic, [format.macros].)
+    CHECK(format_stable("module m;\n  `FOO(struct) z = {a, b};\nendmodule\n") ==
+          "module m;\n  `FOO(struct)\n  z = {a, b};\nendmodule\n");
+
     // A call in a member's initializer breaks at the limit as it does in a
     // typedef: the parameter list around the body is not its argument list.
     FormatOptions limited;
