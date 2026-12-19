@@ -626,6 +626,114 @@ void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig
 
 } // namespace
 
+// Idempotency and every check above, for one file under one config.
+void check_invariants(const CorpusFile& f, const RunConfig& c, Report& rep) {
+    std::string once;
+    try {
+        once = format_source(f.text, c.opts);
+    } catch (const std::exception& e) {
+        rep.add("throws", f, c, 0, e.what());
+        return;
+    }
+    const std::string twice = format_source(once, c.opts);
+    if (twice != once) {
+        const auto a = split_lines(once), b = split_lines(twice);
+        size_t k = 0;
+        while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
+        rep.add("not-idempotent", f, c, static_cast<int>(k),
+                (k < a.size() ? a[k] : "<eof>") + "\n    became: " + (k < b.size() ? b[k] : "<eof>"));
+    }
+    const Rendered r = render(f.text, c.opts);
+    check_alignment(r, f, c, rep);
+    check_call_length(r, f, c, rep);
+    check_call_estimate(r, f, c, rep);
+    check_comment_roles(r, f, c, rep);
+    check_align_limit(r, f, c, rep);
+}
+
+// Each aligner alone, in each of its modes, with no limit and a tight one: a
+// fixed matrix, so every (aligner, mode, limit) runs on every corpus file.
+// The random mixes reach a given pair only by chance.
+enum class AlignMode { Adaptive, FixedZero, FixedDefault, TabAlign };
+
+struct MatrixConfig {
+    RunConfig run;
+    // Fixed widths, minimum widths 0, no tab stops: columns must be tight.
+    bool tight = false;
+};
+
+std::vector<MatrixConfig> matrix_configs() {
+    struct Aligner {
+        const char* name;
+        std::function<void(FormatOptions&, bool adaptive, bool zero)> set;
+    };
+    const std::vector<Aligner> aligners{
+        {"statement",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             o.statement.align = true;
+             o.statement.align_adaptive = adaptive;
+             if (zero) o.statement.lhs_min_width = 0;
+         }},
+        {"port_declaration",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             auto& p = o.port_declaration;
+             p.align = true;
+             p.align_adaptive = adaptive;
+             if (zero)
+                 p.section1_min_width = p.section2_min_width = p.section3_min_width = p.section4_min_width =
+                     p.section5_min_width = 0;
+         }},
+        {"var_declaration",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             auto& v = o.var_declaration;
+             v.align = true;
+             v.align_adaptive = adaptive;
+             if (zero) v.section1_min_width = v.section2_min_width = v.section3_min_width = v.section4_min_width = 0;
+         }},
+        {"instance",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             auto& i = o.instance;
+             i.align = true;
+             i.align_adaptive = adaptive;
+             if (zero)
+                 i.instance_port_name_width = i.instance_port_between_paren_width = i.instance_parameter_name_width =
+                     i.instance_parameter_between_paren_width = 0;
+         }},
+        {"enum_declaration",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             auto& e = o.enum_declaration;
+             e.align = true;
+             e.align_adaptive = adaptive;
+             if (zero) e.enum_name_min_width = e.enum_value_min_width = 0;
+         }},
+        {"modport",
+         [](FormatOptions& o, bool adaptive, bool zero) {
+             auto& m = o.modport;
+             m.align = true;
+             m.align_adaptive = adaptive;
+             if (zero) m.direction_min_width = m.signal_min_width = 0;
+         }},
+    };
+    const std::vector<std::pair<AlignMode, const char*>> modes{{AlignMode::Adaptive, "adaptive"},
+                                                               {AlignMode::FixedZero, "fixed min 0"},
+                                                               {AlignMode::FixedDefault, "fixed"},
+                                                               {AlignMode::TabAlign, "tab_align"}};
+    std::vector<MatrixConfig> out;
+    for (const Aligner& a : aligners)
+        for (const auto& [mode, mode_name] : modes)
+            for (int limit : {0, 60}) {
+                MatrixConfig m;
+                FormatOptions& o = m.run.opts;
+                a.set(o, mode == AlignMode::Adaptive || mode == AlignMode::TabAlign, mode == AlignMode::FixedZero);
+                o.tab_align = mode == AlignMode::TabAlign;
+                o.column_limit = limit;
+                m.tight = mode == AlignMode::FixedZero;
+                m.run.label = std::string(a.name) + " " + mode_name + (limit ? ", column_limit " + std::to_string(limit) : "");
+                out.push_back(std::move(m));
+            }
+    return out;
+}
+
 TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]") {
     REQUIRE(corpus().size() >= 18);
     Report rep;
@@ -635,29 +743,26 @@ TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]"
             // A big generated file is slow and repeats itself: default only.
             if (f.text.size() >= 64 * 1024 && &c != &all.front())
                 continue;
-            std::string once;
-            try {
-                once = format_source(f.text, c.opts);
-            } catch (const std::exception& e) {
-                rep.add("throws", f, c, 0, e.what());
-                continue;
-            }
-            const std::string twice = format_source(once, c.opts);
-            if (twice != once) {
-                const auto a = split_lines(once), b = split_lines(twice);
-                size_t k = 0;
-                while (k < a.size() && k < b.size() && a[k] == b[k]) ++k;
-                rep.add("not-idempotent", f, c, static_cast<int>(k),
-                        (k < a.size() ? a[k] : "<eof>") + "\n    became: " + (k < b.size() ? b[k] : "<eof>"));
-            }
-            const Rendered r = render(f.text, c.opts);
-            check_alignment(r, f, c, rep);
-            check_call_length(r, f, c, rep);
-            check_call_estimate(r, f, c, rep);
-            check_comment_roles(r, f, c, rep);
-            check_align_limit(r, f, c, rep);
+            check_invariants(f, c, rep);
         }
     }
+    INFO(rep.text());
+    CHECK(rep.items.empty());
+}
+
+TEST_CASE("formatter invariants hold for each aligner in each mode", "[formatter][invariants][matrix]") {
+    Report rep;
+    const std::vector<MatrixConfig> all = matrix_configs();
+    REQUIRE(all.size() == 48);
+    for (const MatrixConfig& m : all)
+        for (const CorpusFile& f : corpus()) {
+            if (f.text.size() >= 64 * 1024)
+                continue;
+            check_invariants(f, m.run, rep);
+            // A limit gives way: a column that yields is wider than its rest.
+            if (m.tight && m.run.opts.column_limit == 0)
+                check_tightness(render(f.text, m.run.opts), f, m.run, rep);
+        }
     INFO(rep.text());
     CHECK(rep.items.empty());
 }
