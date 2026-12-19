@@ -11,6 +11,7 @@
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_renderer.hpp"
 #include "formatter_corpus.hpp"
+#include "formatter_corpus_tree.hpp"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -38,18 +39,19 @@ struct Owner {
     bool replicated = false;
 };
 
-void collect(const SyntaxNode& node, const slang::SourceManager& sm, std::map<size_t, Owner>& out) {
+void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::BufferID buffer,
+             std::map<size_t, Owner>& out) {
     const SyntaxNode* owner = &node;
     for (size_t i = 0; i < node.getChildCount(); ++i) {
         if (const SyntaxNode* child = node.childNode(i)) {
-            collect(*child, sm, out);
+            collect(*child, sm, buffer, out);
             continue;
         }
         const slang::parsing::Token tok = node.childToken(i);
         if (!tok || tok.isMissing() || !owner)
             continue;
         const slang::SourceLocation loc = tok.location();
-        if (sm.isMacroLoc(loc) || !sm.isFileLoc(loc))
+        if (sm.isMacroLoc(loc) || !sm.isFileLoc(loc) || loc.buffer() != buffer)
             continue;
         const SyntaxNode* gp = owner->parent;
         const bool replicated =
@@ -157,16 +159,17 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
     int checked_files = 0;
     int checked_external = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
-        auto tree = slang::syntax::SyntaxTree::fromText(f.text);
-        bool clean = true;
-        for (const auto& d : tree->diagnostics())
-            clean = clean && !d.isError();
-        if (!clean)
+        // With its own directory and lazyverilog.f's include dirs and
+        // defines, as a project compiles it: a file that includes a header
+        // parses too.
+        const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
+        if (!parsed.clean)
             continue;
+        const auto& tree = parsed.tree;
         ++checked_files;
         checked_external += f.external;
         std::map<size_t, Owner> owners;
-        collect(tree->root(), tree->sourceManager(), owners);
+        collect(tree->root(), tree->sourceManager(), parsed.buffer, owners);
 
         FormatOptions opts;
         svfmt::TokenStream tokens = svfmt::TokenCollector(f.text, opts).collect();
@@ -198,10 +201,12 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
     std::string text;
     for (const auto& m : mismatches) text += m + "\n";
     INFO(text);
-    CHECK(checked_files >= 10);
-    // Most external files `include a header or use a macro defined in
-    // another file and do not parse alone; ibex, cva6 and cv32e40p leave
-    // about 750 that do.  Far fewer means the corpus did not load.
+    // Nearly every repo file parses with its include dirs and defines; the
+    // few that do not are fragments.  Far fewer means the inputs broke.
+    CHECK(checked_files - checked_external >= 80);
+    // Many external files use a macro or header from another directory and
+    // do not parse with their own; ibex, cva6 and cv32e40p leave about 830
+    // that do.  Far fewer means the corpus did not load.
     if (lvtest::external_corpus())
         CHECK(checked_external >= 100);
     CHECK(mismatches.empty());
