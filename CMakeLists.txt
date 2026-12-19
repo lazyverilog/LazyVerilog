@@ -187,6 +187,83 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: implicit nets in a port connection.  slang v12.2 searched the whole
+# connection expression for undeclared names and made each an implicit net --
+# also an assignment pattern's member keys (`.ex_i(excp_t'{valid: 1'b0})`),
+# array method iterators (`.p(a.sum(x) with (x * 2))`, which then failed as an
+# automatic in a non-procedural context) and `matches` pattern variables.
+# Upstream 9692cc3 (after v12.2) rewrote the search's visitor; splice its
+# visitor (cmake/slang/ImplicitNetVisitor.inc) over v12.2's.  Drop this once
+# the pinned slang has it.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/ast/Expression.cpp" _in_source)
+string(FIND "${_in_source}" "lazyverilog patch: implicit net search" _in_done)
+if(_in_done EQUAL -1)
+    string(FIND "${_in_source}" "void Expression::findPotentiallyImplicitNets(" _in_fn)
+    set(_in_begin_text "    struct Visitor : public SyntaxVisitor<Visitor> {")
+    set(_in_end_text "    Visitor visitor(context, results);")
+    set(_in_begin -1)
+    set(_in_end -1)
+    if(NOT _in_fn EQUAL -1)
+        string(SUBSTRING "${_in_source}" ${_in_fn} -1 _in_tail)
+        string(FIND "${_in_tail}" "${_in_begin_text}" _in_begin)
+        string(FIND "${_in_tail}" "${_in_end_text}" _in_end)
+    endif()
+    if(_in_fn EQUAL -1 OR _in_begin EQUAL -1 OR _in_end EQUAL -1 OR _in_end LESS _in_begin)
+        message(FATAL_ERROR "Could not patch slang's implicit net search; re-derive the patch.")
+    endif()
+    math(EXPR _in_begin "${_in_fn} + ${_in_begin}")
+    math(EXPR _in_end "${_in_fn} + ${_in_end}")
+    string(SUBSTRING "${_in_source}" 0 ${_in_begin} _in_head)
+    string(SUBSTRING "${_in_source}" ${_in_end} -1 _in_rest)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang/ImplicitNetVisitor.inc" _in_visitor)
+    file(WRITE "${slang_SOURCE_DIR}/source/ast/Expression.cpp" "${_in_head}${_in_visitor}${_in_rest}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Patch: an array method's iterator outside procedural code.  `assign w =
+# arr.sum(x) with (x * 2);` and `.p(arr.sum(e) with (e * 2))` -- slang v12.2
+# called `x` an automatic variable referred to from a non-procedural context,
+# an error, though the iterator lives only while the method runs.  A foreach
+# loop variable still is one.  Backport of upstream b66176e (after v12.2);
+# drop this once the pinned slang has it.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_it_header "${slang_SOURCE_DIR}/include/slang/ast/symbols/VariableSymbols.h")
+set(_it_symbols "${slang_SOURCE_DIR}/source/ast/symbols/VariableSymbols.cpp")
+set(_it_exprs "${slang_SOURCE_DIR}/source/ast/expressions/MiscExpressions.cpp")
+file(READ "${_it_header}" _it_header_source)
+string(FIND "${_it_header_source}" "bool isLoopVariable" _it_done)
+if(_it_done EQUAL -1)
+    file(READ "${_it_symbols}" _it_symbols_source)
+    file(READ "${_it_exprs}" _it_exprs_source)
+    set(_it_h_old "    std::string_view indexMethodName;\n")
+    set(_it_h_new "    std::string_view indexMethodName;\n\n    /// lazyverilog patch (upstream b66176e): a foreach loop variable, not an\n    /// iterator that lives only for one expression (an array method's `with`).\n    bool isLoopVariable = false;\n")
+    set(_it_s_old "    TempVarSymbol(SymbolKind::Iterator, name, loc, VariableLifetime::Automatic),\n    arrayType(arrayType) {")
+    set(_it_s_new "    TempVarSymbol(SymbolKind::Iterator, name, loc, VariableLifetime::Automatic),\n    arrayType(arrayType), isLoopVariable(true) {")
+    set(_it_e1_old "        auto& var = symbol.as<VariableSymbol>();\n        if (symbol.kind == SymbolKind::ClassProperty) {")
+    set(_it_e1_new "        auto& var = symbol.as<VariableSymbol>();\n\n        // lazyverilog patch (upstream b66176e): pattern variables and iterators that\n        // live only for one expression can be referenced where automatics cannot.\n        const bool isExprScopedTemp = var.kind == SymbolKind::PatternVar ||\n                                      (var.kind == SymbolKind::Iterator &&\n                                       !var.as<IteratorSymbol>().isLoopVariable);\n\n        if (symbol.kind == SymbolKind::ClassProperty) {")
+    set(_it_e2_old "flags.has(DisallowedAutoVarContexts) &&\n                 var.kind != SymbolKind::PatternVar) {")
+    set(_it_e2_new "flags.has(DisallowedAutoVarContexts) &&\n                 !isExprScopedTemp) {")
+    foreach(_it_pair "_it_header_source;_it_h_old" "_it_symbols_source;_it_s_old" "_it_exprs_source;_it_e1_old"
+                     "_it_exprs_source;_it_e2_old")
+        list(GET _it_pair 0 _it_src)
+        list(GET _it_pair 1 _it_old)
+        string(FIND "${${_it_src}}" "${${_it_old}}" _it_at)
+        string(FIND "${${_it_src}}" "${${_it_old}}" _it_last REVERSE)
+        if(_it_at EQUAL -1 OR NOT _it_at EQUAL _it_last)
+            message(FATAL_ERROR "Could not patch slang's expression-scoped iterators; re-derive the patch.")
+        endif()
+    endforeach()
+    string(REPLACE "${_it_h_old}" "${_it_h_new}" _it_header_source "${_it_header_source}")
+    string(REPLACE "${_it_s_old}" "${_it_s_new}" _it_symbols_source "${_it_symbols_source}")
+    string(REPLACE "${_it_e1_old}" "${_it_e1_new}" _it_exprs_source "${_it_exprs_source}")
+    string(REPLACE "${_it_e2_old}" "${_it_e2_new}" _it_exprs_source "${_it_exprs_source}")
+    file(WRITE "${_it_header}" "${_it_header_source}")
+    file(WRITE "${_it_symbols}" "${_it_symbols_source}")
+    file(WRITE "${_it_exprs}" "${_it_exprs_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: readHeader() builds a std::filesystem::path from the include name,
 # which throws on Windows when the name does not convert (malformed UTF-8 on
 # MinGW, a character outside the ANSI code page on MSVC).  Nothing above

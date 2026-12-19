@@ -740,3 +740,59 @@ TEST_CASE("lint-fix: no fix inside a macro expansion", "[lint-fix]") {
     }
     CHECK(seen);
 }
+
+TEST_CASE("slang patch: assignment pattern keys in a port connection are not implicit nets", "[lint][slang-patch]") {
+    // `.ex_i(excp_t'{valid: 1'b0})` -- slang v12.2 searched the whole
+    // connection for undeclared names, the pattern's member keys included,
+    // and made `valid` an implicit net.  Backport of upstream 9692cc3; see
+    // CMakeLists.txt.
+    auto implicit_nets = [](std::string_view source) {
+        int n = 0;
+        for (const auto& d : compile_and_collect(source))
+            n += d.code == "implicit-net";
+        return n;
+    };
+    CHECK(implicit_nets("typedef struct packed { logic valid; logic [3:0] cause; } excp_t;\n"
+                        "module sub (input excp_t ex_i); endmodule\n"
+                        "module top; sub u (.ex_i(excp_t'{valid: 1'b0, cause: 4'd0})); endmodule\n") == 0);
+    // The value of an item is still searched: an undeclared name there is one.
+    CHECK(implicit_nets("typedef struct packed { logic valid; logic [3:0] cause; } excp_t;\n"
+                        "module sub (input excp_t ex_i); endmodule\n"
+                        "module top; sub u (.ex_i(excp_t'{valid: undeclared, cause: 4'd0})); endmodule\n") == 1);
+    // An array method's iterator and `with` clause, and a `matches` pattern
+    // variable, are not nets either (the same upstream fix).
+    CHECK(implicit_nets("module sub (input int p); endmodule\n"
+                        "module top; int arr [4]; sub u1 (.p(arr.sum(x) with (x * 2)));\n"
+                        "  sub u2 (.p(arr.sum() with (item * 2))); endmodule\n") == 0);
+    CHECK(implicit_nets("typedef union tagged { void Invalid; int Valid; } vi_t;\n"
+                        "module sub (input int p); endmodule\n"
+                        "module top; vi_t w; sub u (.p(w matches tagged Valid .v &&& v > 0 ? v : 0)); endmodule\n") == 0);
+}
+
+TEST_CASE("slang patch: an array method's iterator is usable outside procedural code", "[lint][slang-patch]") {
+    // `assign w = arr.sum(x) with (x * 2);` -- slang v12.2 called `x` an
+    // automatic variable referred to from a non-procedural context, an
+    // error.  The iterator lives only while the method runs.  Backport of
+    // upstream b66176e; see CMakeLists.txt.  A foreach loop variable still is
+    // one (here: in a nonblocking assignment's timing control).
+    std::vector<std::string> automatic;
+    for (const auto& d : compile_and_collect("module sub (input int p); endmodule\n"
+                                             "module m;\n"
+                                             "  localparam int arr [3] = '{1, 2, 3};\n"
+                                             "  int j, k;\n"
+                                             "  wire integer w1 = arr.sum() with (item * 2);\n"
+                                             "  wire integer w2;\n"
+                                             "  assign w2 = arr.sum(x) with (x * 2);\n"
+                                             "  sub u (.p(arr.sum(e) with (e * 2)));\n"
+                                             "  initial begin\n"
+                                             "    j <= #(arr.sum() with (item)) 1;\n"
+                                             "    foreach (arr[i]) k <= #i 1;\n"
+                                             "  end\n"
+                                             "endmodule\n"))
+        if (d.message.find("automatic variable") != std::string::npos)
+            automatic.push_back(std::to_string(d.line + 1) + ": " + d.message);
+    INFO(automatic.size() << " diagnostics");
+    for (const auto& a : automatic) UNSCOPED_INFO(a);
+    REQUIRE(automatic.size() == 1);
+    CHECK(automatic[0].rfind("11: ", 0) == 0);
+}
