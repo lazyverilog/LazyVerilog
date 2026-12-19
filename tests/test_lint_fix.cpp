@@ -759,4 +759,12 @@ TEST_CASE("slang patch: assignment pattern keys in a port connection are not imp
     CHECK(implicit_nets("typedef struct packed { logic valid; logic [3:0] cause; } excp_t;\n"
                         "module sub (input excp_t ex_i); endmodule\n"
                         "module top; sub u (.ex_i(excp_t'{valid: undeclared, cause: 4'd0})); endmodule\n") == 1);
+    // An array method's iterator and `with` clause, and a `matches` pattern
+    // variable, are not nets either (the same upstream fix).
+    CHECK(implicit_nets("module sub (input int p); endmodule\n"
+                        "module top; int arr [4]; sub u1 (.p(arr.sum(x) with (x * 2)));\n"
+                        "  sub u2 (.p(arr.sum() with (item * 2))); endmodule\n") == 0);
+    CHECK(implicit_nets("typedef union tagged { void Invalid; int Valid; } vi_t;\n"
+                        "module sub (input int p); endmodule\n"
+                        "module top; vi_t w; sub u (.p(w matches tagged Valid .v &&& v > 0 ? v : 0)); endmodule\n") == 0);
 }

@@ -187,24 +187,37 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Patch: `.ex_i(excp_t'{valid: 1'b0})` -- the implicit net search went through
-# the whole port connection, an assignment pattern's member keys included, and
-# made `valid` an implicit net.  A key is a member name, a type or a constant
-# index, never a net: search only the item's value.  Backport of upstream
-# 9692cc3 (after v12.2); drop this once the pinned slang has it.
+# Patch: implicit nets in a port connection.  slang v12.2 searched the whole
+# connection expression for undeclared names and made each an implicit net --
+# also an assignment pattern's member keys (`.ex_i(excp_t'{valid: 1'b0})`),
+# array method iterators (`.p(a.sum(x) with (x * 2))`, which then failed as an
+# automatic in a non-procedural context) and `matches` pattern variables.
+# Upstream 9692cc3 (after v12.2) rewrote the search's visitor; splice its
+# visitor (cmake/slang/ImplicitNetVisitor.inc) over v12.2's.  Drop this once
+# the pinned slang has it.
 # ──────────────────────────────────────────────────────────────────────────────
 file(READ "${slang_SOURCE_DIR}/source/ast/Expression.cpp" _in_source)
-string(FIND "${_in_source}" "void handle(const AssignmentPatternItemSyntax& item)" _in_done)
+string(FIND "${_in_source}" "lazyverilog patch: implicit net search" _in_done)
 if(_in_done EQUAL -1)
-    set(_in_old "        void handle(const NameSyntax& nameSyntax) {\n            if (nameSyntax.kind != SyntaxKind::IdentifierName)")
-    string(FIND "${_in_source}" "${_in_old}" _in_at)
-    if(_in_at EQUAL -1)
+    string(FIND "${_in_source}" "void Expression::findPotentiallyImplicitNets(" _in_fn)
+    set(_in_begin_text "    struct Visitor : public SyntaxVisitor<Visitor> {")
+    set(_in_end_text "    Visitor visitor(context, results);")
+    set(_in_begin -1)
+    set(_in_end -1)
+    if(NOT _in_fn EQUAL -1)
+        string(SUBSTRING "${_in_source}" ${_in_fn} -1 _in_tail)
+        string(FIND "${_in_tail}" "${_in_begin_text}" _in_begin)
+        string(FIND "${_in_tail}" "${_in_end_text}" _in_end)
+    endif()
+    if(_in_fn EQUAL -1 OR _in_begin EQUAL -1 OR _in_end EQUAL -1 OR _in_end LESS _in_begin)
         message(FATAL_ERROR "Could not patch slang's implicit net search; re-derive the patch.")
     endif()
-    string(REPLACE "${_in_old}"
-           "        // lazyverilog patch: an assignment pattern key is never an implicit net.\n        void handle(const AssignmentPatternItemSyntax& item) { item.expr->visit(*this); }\n\n${_in_old}"
-           _in_source "${_in_source}")
-    file(WRITE "${slang_SOURCE_DIR}/source/ast/Expression.cpp" "${_in_source}")
+    math(EXPR _in_begin "${_in_fn} + ${_in_begin}")
+    math(EXPR _in_end "${_in_fn} + ${_in_end}")
+    string(SUBSTRING "${_in_source}" 0 ${_in_begin} _in_head)
+    string(SUBSTRING "${_in_source}" ${_in_end} -1 _in_rest)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang/ImplicitNetVisitor.inc" _in_visitor)
+    file(WRITE "${slang_SOURCE_DIR}/source/ast/Expression.cpp" "${_in_head}${_in_visitor}${_in_rest}")
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
