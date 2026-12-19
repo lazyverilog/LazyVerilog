@@ -209,8 +209,20 @@ syntax-coverage list; and, in a second job, line and branch coverage of
 (`-DLAZYVERILOG_COVERAGE=ON`, gcovr). Reports are in the job summary and the
 uploaded artifacts; the coverage job also uploads its Cobertura report to
 Codecov by OIDC (no token secret; needs the Codecov GitHub App on the org).
-`codecov.yml` keeps Codecov informational. `format_corpus_sweep.py --baseline <old fmt>` also lists
-the files whose output a change moves, for review.
+`codecov.yml` keeps Codecov informational.
+
+## Drift on pull requests
+
+`format_corpus_sweep.py --baseline <old fmt>` also formats each file with
+another build and groups how the output moved by shape: names, numbers and
+strings blanked, a dimension's contents collapsed to `[]`, keywords and
+whitespace kept, keyed on a hunk's first line out and first line in. A change
+that moves one construct everywhere reads as one group, with its count and an
+example. `.github/workflows/formatter-drift.yml` runs it on every pull
+request that touches the formatter: the pull request's build against its
+base's, over ibex, cva6 and cv32e40p, under the sweep configs, into the job
+summary. Drift is for review; a refused, crashing or non-idempotent file
+fails the job.
 
 ## Broken code
 
