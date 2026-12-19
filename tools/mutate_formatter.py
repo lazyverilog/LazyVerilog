@@ -8,8 +8,11 @@ mutant no test kills marks a decision the tests do not pin down.
 
 Each mutant replaces one exact snippet of src/features/formatter_passes.hpp
 (it must occur once).  The file is restored after every mutant, also on error
-or Ctrl-C.  Killed: the tests failed.  Survived: they passed.  Invalid: it did
-not build.  Exit status 1 when a mutant survives.  Slow: one rebuild of the
+or Ctrl-C; a copy is kept beside it while a mutant is in, so a run killed
+outright leaves formatter_passes.hpp.unmutated to restore from (the next run
+refuses to start until it is gone).  The test binary is left built from the
+last mutant: rebuild before using it.  Killed: the tests failed.  Survived: they passed.  Invalid: it did
+not build.  Exit status 1 when a mutant survives or does not build.  Slow: one rebuild of the
 test binary per mutant.  See docs/dev/formatter-contracts.md.
 """
 import argparse
@@ -78,9 +81,13 @@ MUTANTS = [
 ]
 
 
+BACKUP = SOURCE.with_name(SOURCE.name + ".unmutated")
+
+
 def run(cmd: list[str], timeout: int) -> tuple[int, str]:
     try:
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout)
         return r.returncode, (r.stdout + r.stderr)[-2000:]
     except subprocess.TimeoutExpired:
         return -1, f"timed out after {timeout} s"
@@ -90,12 +97,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", default="build", help="the configured build directory")
     ap.add_argument("--jobs", type=int, default=6)
-    ap.add_argument("--only", nargs="*", help="run only these mutants")
+    ap.add_argument("--only", nargs="+", help="run only these mutants")
     ap.add_argument("--tests", default="[formatter]~[scaling]",
                     help="Catch2 filter; timing tests are left out, a mutant can make them flaky")
     ap.add_argument("--summary", help="write a Markdown report here")
     args = ap.parse_args()
 
+    if BACKUP.exists():
+        print(f"error: {BACKUP} is left from a run that was killed: restore it over {SOURCE.name} "
+              "(or delete it if the source is already clean) first", file=sys.stderr)
+        return 2
+    unknown = sorted(set(args.only or []) - {m[0] for m in MUTANTS})
+    if unknown:
+        print(f"error: no such mutant: {', '.join(unknown)}", file=sys.stderr)
+        return 2
     original = SOURCE.read_bytes()
     text = original.decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
@@ -108,6 +123,7 @@ def main() -> int:
             return 2
 
     results = []
+    BACKUP.write_bytes(original)
     try:
         for name, what, old, new in mutants:
             start = time.time()
@@ -126,7 +142,9 @@ def main() -> int:
             print(f"{status:9} {name} ({results[-1][4]:.0f} s)", flush=True)
     finally:
         SOURCE.write_bytes(original)
+        BACKUP.unlink()
 
+    print("note: the test binary is built from the last mutant; rebuild before running the tests", file=sys.stderr)
     survived = [r for r in results if r[2] == "survived"]
     lines = [f"# Formatter mutation testing\n\n{len(results)} mutants: "
              f"{sum(r[2] == 'killed' for r in results)} killed, {len(survived)} survived, "
@@ -138,7 +156,7 @@ def main() -> int:
     print(report)
     if args.summary:
         Path(args.summary).write_text(report, encoding="utf-8")
-    return 1 if survived else 0
+    return 1 if survived or any(r[2] == "invalid" for r in results) else 0
 
 
 if __name__ == "__main__":
