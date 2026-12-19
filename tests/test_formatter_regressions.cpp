@@ -620,6 +620,16 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
                      "                          } x,\n"
                      "                          int y);\n") != std::string::npos);
 
+    // A macro last in the body (no `;` of its own) still leaves the `}` its
+    // own line, as in a typedef.
+    const std::string macro_last = format_stable("function void f(input struct packed { logic a; `FIELD(b) } x);\n"
+                                                 "endfunction\n"
+                                                 "module m #(parameter type t = struct packed { logic a; `FIELD(b) }) ();\n"
+                                                 "endmodule\n");
+    INFO("formatted:\n" << macro_last);
+    CHECK(macro_last.find("    logic a;\n    `FIELD(b)\n  } x\n);\n") != std::string::npos);
+    CHECK(macro_last.find("    logic a;\n    `FIELD(b)\n  }\n)();\n") != std::string::npos);
+
     // A call in a member's initializer breaks at the limit as it does in a
     // typedef: the parameter list around the body is not its argument list.
     FormatOptions limited;
@@ -7964,6 +7974,40 @@ TEST_CASE("formatter: a long parameter list formats in linear time with declarat
         for (int side = 0; side < 2; ++side) {
             const auto t0 = std::chrono::steady_clock::now();
             const std::string out = format_source(side ? large : small, opts);
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+        }
+    }
+    const double ratio = large_best / small_best;
+    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+    CHECK(ratio < 12.0);
+}
+
+TEST_CASE("formatter: calls in a concatenation after many arguments format in linear time",
+          "[formatter][scaling]") {
+    // `f(a0, ..., aN, {g(0), ..., g(N)})` -- WrapPass asks, at each `g(`,
+    // whether a struct body lies between it and `f(`; that asked whether the
+    // `{` opens one by walking back over every `aK`: O(n^2).  It is a
+    // SyntaxPass fact now.  Ratio against an input four times longer.
+    auto statement = [](int n) {
+        std::string s = "module m;\n  initial x = f(";
+        for (int i = 0; i < n; ++i)
+            s += "a" + std::to_string(i) + ", ";
+        s += "{";
+        for (int i = 0; i < n; ++i)
+            s += (i ? ", g(" : "g(") + std::to_string(i) + ")";
+        return s + "});\nendmodule\n";
+    };
+    constexpr int kArgs = 6000;
+    constexpr int kRuns = 3;
+    const std::string small = statement(kArgs);
+    const std::string large = statement(kArgs * 4);
+    double small_best = 1e9, large_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? large : small, FormatOptions{});
             const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             REQUIRE(!out.empty());
             (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
