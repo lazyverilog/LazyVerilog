@@ -4410,8 +4410,14 @@ public:
                 // `mem[h(a, b)]`) is an operand, like a call inside another
                 // call's arguments: breaking it one argument per line splits
                 // the declaration or select around it.
-                nested_argument_open[i] = !argument_stack.empty() ||
-                                          tokens[i].immutable.syntax.bracket_depth > 0;
+                bool nested = !argument_stack.empty();
+                // A struct or union body inside the list (`#(parameter type t
+                // = struct {...})`) holds declarations: a call in a member's
+                // initializer is a statement's call, as in a typedef.
+                for (size_t o = tokens[i].immutable.syntax.enclosing_open;
+                     nested && o != npos && o > argument_stack.back(); o = tokens[o].immutable.syntax.enclosing_open)
+                    nested = !is_struct_or_union_body_brace(tokens, o);
+                nested_argument_open[i] = nested || tokens[i].immutable.syntax.bracket_depth > 0;
                 // A `#(...)` list is a list of values too: the paren of a
                 // named override `.W(16)` inside it is an operand, not a call.
                 if (tokens[i].immutable.topology.starts_argument_list ||
@@ -4643,10 +4649,16 @@ public:
                     !is_passthrough(tokens[close - 1]) &&
                     (tokens[close - 1].lex.comment_kind == CommentLexemeKind::Line ||
                      tokens[close - 1].immutable.comment.role == CommentRole::OwnLine);
+                // `f(input struct packed {...} x)` -- a body spans lines, so
+                // the formals break, and its lines take their indent from the
+                // formal (assign_list_indents()), as in a parameter list.
+                bool has_body = false;
+                for (size_t k = open + 1; k < close && !has_body; ++k)
+                    has_body = is_struct_or_union_body_brace(tokens, k);
                 if ((comment_after_open || comment_before_close) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
-                } else if (comment_between || approx > opts_.line_limit()) {
+                } else if (comment_between || approx > opts_.line_limit() || has_body) {
                     bool hanging = opts_.function_declaration.layout == "hanging";
                     apply_list(open, hanging ? WrapListKind::FunctionDeclHanging
                                              : WrapListKind::FunctionDeclBlock,

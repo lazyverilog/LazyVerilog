@@ -596,6 +596,48 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
     const std::string body = "    logic       a ;\n    logic [3:0] bb;\n";
     CHECK(members.find("struct packed {\n" + body + "  },") != std::string::npos);
     CHECK(members.find("struct packed {\n" + body + "  } s_t;") != std::string::npos);
+
+    // A function's formal holding a body is laid out the same way: the list
+    // breaks, and the body goes one level in from its formal.
+    const std::string formal = "function automatic void f(input struct packed { logic a; logic b; } x, int y);\n"
+                               "endfunction\n";
+    const std::string fblock = format_stable(formal);
+    INFO("formatted:\n" << fblock);
+    CHECK(fblock.find("function automatic void f(\n"
+                      "  input struct packed {\n"
+                      "    logic a;\n"
+                      "    logic b;\n"
+                      "  } x,\n"
+                      "  int y\n"
+                      ");\n") != std::string::npos);
+    FormatOptions fhanging;
+    fhanging.function_declaration.layout = "hanging";
+    const std::string fhung = format_stable(formal, fhanging);
+    INFO("formatted:\n" << fhung);
+    CHECK(fhung.find("function automatic void f(input struct packed {\n"
+                     "                            logic a;\n"
+                     "                            logic b;\n"
+                     "                          } x,\n"
+                     "                          int y);\n") != std::string::npos);
+
+    // A call in a member's initializer breaks at the limit as it does in a
+    // typedef: the parameter list around the body is not its argument list.
+    FormatOptions limited;
+    limited.column_limit = 50;
+    const std::string init = format_stable("module m #(\n"
+                                           "  parameter type t = struct {\n"
+                                           "    int a = f(FIRST_LONG_CONSTANT, SECOND_LONG_CONSTANT, THIRD);\n"
+                                           "  }\n"
+                                           ") ();\n"
+                                           "endmodule\n",
+                                           limited);
+    INFO("formatted:\n" << init);
+    CHECK(init.find("    int a = f(\n"
+                    "              FIRST_LONG_CONSTANT,\n"
+                    "              SECOND_LONG_CONSTANT,\n"
+                    "              THIRD\n"
+                    "            );\n"
+                    "  }\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: port alignment leaves a struct-typed port's body alone",
@@ -7895,6 +7937,41 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
         // local ones before, so the limit sits between with room both ways.
         CHECK(ratio < 12.0);
     }
+}
+
+TEST_CASE("formatter: a long parameter list formats in linear time with declaration alignment",
+          "[formatter][scaling]") {
+    // var_declaration.align asks, at each line inside parentheses, which
+    // bracket encloses it (a struct body's members are declarations, a
+    // parameter list's items are not).  That walked back over the list from
+    // every line: O(n^2) in its length, 33 s for 32000 parameters.  It is a
+    // SyntaxPass fact now.  Ratio against a list four times longer, min of
+    // interleaved runs: linear is 4, quadratic 16.
+    auto header = [](int n) {
+        std::string s = "module m #(\n";
+        for (int i = 0; i < n; ++i)
+            s += (i ? ",\n" : "") + std::string("  parameter int P") + std::to_string(i) + " = 1";
+        return s + "\n) ();\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.var_declaration.align = true;
+    constexpr int kParams = 8000;
+    constexpr int kRuns = 3;
+    const std::string small = header(kParams);
+    const std::string large = header(kParams * 4);
+    double small_best = 1e9, large_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? large : small, opts);
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+        }
+    }
+    const double ratio = large_best / small_best;
+    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+    CHECK(ratio < 12.0);
 }
 
 TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
