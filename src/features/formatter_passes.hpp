@@ -2385,6 +2385,11 @@ inline bool parameter_list_contains_directive(const TokenStream& tokens, size_t 
     return false;
 }
 
+// Is the token after `open` or the one before `close` a directive?
+inline bool list_edge_is_directive(const TokenStream& tokens, size_t open, size_t close) {
+    return open + 1 < close && (tokens[open + 1].lex.is_directive || tokens[close - 1].lex.is_directive);
+}
+
 inline bool is_conditional_preprocessor_directive(const Tok& t) {
     if (!t.lex.is_directive)
         return false;
@@ -4550,7 +4555,11 @@ public:
                 const bool instance = !declaration && is_instance_parameter_open(tokens, open);
                 const std::string& layout =
                     instance ? opts_.instance.parameter_layout : opts_.module.parameter_layout;
-                bool block = layout != "hanging" || comment_after_open;
+                // `#(` `` `ifdef W `` -- a directive takes a line of its
+                // own: right after the `(` there is no first item to hang
+                // from, and right before the `)` no last item to close on.
+                const bool directive_at_edge = list_edge_is_directive(tokens, open, close);
+                bool block = layout != "hanging" || comment_after_open || directive_at_edge;
                 const int one_line =
                     geo.one_line_list_width(open, close, opts_.line_limit());
                 const bool directive = parameter_list_contains_directive(tokens, open, close);
@@ -4678,7 +4687,14 @@ public:
                 bool has_body = false;
                 for (size_t k = open + 1; k < close && !has_body; ++k)
                     has_body = is_struct_or_union_body_brace(tokens, k);
-                if ((comment_after_open || comment_before_close) &&
+                // A directive among the formals ends its lines as a comment
+                // does, and one on the list's first or last line leaves
+                // nothing to hang from or close on, as in a parameter list.
+                bool directive_between = false;
+                for (size_t k = open + 1; k < close && !directive_between; ++k)
+                    directive_between = tokens[k].lex.is_directive;
+                comment_between = comment_between || directive_between;
+                if ((comment_after_open || comment_before_close || list_edge_is_directive(tokens, open, close)) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
                 } else if (comment_between || approx > opts_.line_limit() || has_body) {

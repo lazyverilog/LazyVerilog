@@ -999,8 +999,9 @@ m_fifo #(.WIDTH( 8 )) u_fifo(
 ### `parameter_layout`
 
 Where the lines of a parameter override list go when it takes more than one: `"block"` puts them one level in, with the
-`)` on its own line; `"hanging"` lines them up under the first one. Independent of `[format.module].parameter_layout`,
-which is for parameter declarations.
+`)` on its own line; `"hanging"` lines them up under the first one, and gives way to `"block"` when a comment or a
+directive (`` `ifdef ``) stands right after the `#(`, or a directive right before the `)`. Independent of
+`[format.module].parameter_layout`, which is for parameter declarations.
 
 ```toml
 [format.instance]
@@ -1187,9 +1188,13 @@ How to indent broken port arguments.
 - `"block"` — ports indented one level from the declaration
 - `"hanging"` — ports aligned to the opening parenthesis
 
-A declaration breaks when it passes [`column_limit`](#column-limit), or when a
-port holds a `struct`/`union` body (`input struct packed {...} p`): the body's
-members go one level in from that port.
+A declaration breaks when it passes [`column_limit`](#column-limit), when a
+comment or a preprocessor directive (`` `ifdef ``) ends a line among its ports,
+or when a port holds a `struct`/`union` body (`input struct packed {...} p`):
+the body's members go one level in from that port. `"hanging"` gives way to
+`"block"` when a comment or a directive stands right after the `(`, or a
+directive right before the `)`: there is no first port to hang from, or no
+last one to close on.
 
 ```toml
 [format.function_declaration]
@@ -1244,7 +1249,9 @@ Controls module header formatting.
 ### `parameter_layout`
 
 - `"block"` — parameters indented one level
-- `"hanging"` — parameters aligned to `#(`
+- `"hanging"` — parameters aligned to `#(`; a block when a comment or a
+  preprocessor directive (`` `ifdef ``) stands right after the `#(`, or a
+  directive right before the `)`
 
 ```toml
 [format.module]
