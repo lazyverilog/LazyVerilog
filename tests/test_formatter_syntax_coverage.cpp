@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <string>
@@ -81,11 +82,23 @@ TEST_CASE("syntax shapes the formatter corpus lacks", "[formatter][syntax-covera
             missing.push_back({shape, seen});
     std::sort(missing.begin(), missing.end(),
               [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
+    // Most missing shapes are rare: weigh them by how often real code uses
+    // them.  "covered" is the share of the external corpus's parent/child
+    // pairs whose shape the repo corpus also holds.
+    long long total = 0, uncovered = 0;
+    for (const auto& [shape, seen] : external)
+        total += seen.count;
+    for (const auto& [shape, seen] : missing)
+        uncovered += seen.count;
+    const double covered = total ? 100.0 * static_cast<double>(total - uncovered) / static_cast<double>(total) : 0;
+    char covered_text[32];
+    std::snprintf(covered_text, sizeof covered_text, "%.1f%%", covered);
 
     std::string text = "# Syntax shapes in the external corpus and not in the repo corpus\n\n"
                        "repo shapes: " + std::to_string(repo.size()) +
                        ", external shapes: " + std::to_string(external.size()) +
-                       ", missing: " + std::to_string(missing.size()) + "\n\n"
+                       ", missing: " + std::to_string(missing.size()) +
+                       "; occurrences covered: " + covered_text + " of " + std::to_string(total) + "\n\n"
                        "| count | parent | child | example |\n|---:|---|---|---|\n";
     for (const auto& [shape, seen] : missing) {
         std::string example = seen.example;
@@ -106,5 +119,12 @@ TEST_CASE("syntax shapes the formatter corpus lacks", "[formatter][syntax-covera
                std::string(slang::syntax::toString(missing[i].first.second)) + "  " + missing[i].second.example +
                "\n";
     WARN("repo shapes " << repo.size() << ", external " << external.size() << ", missing " << missing.size()
-                        << "\n" << top);
+                        << ", occurrences covered " << covered_text << "\n" << top);
+    // The nightly holds the corpus to a floor: new syntax in the pinned
+    // external corpora, or a fixture removed, shows up here.
+    if (const char* min = std::getenv("LAZYVERILOG_SYNTAX_COVERAGE_MIN")) {
+        INFO("occurrences covered " << covered_text << ", floor " << min << "%; add fixtures for the top "
+                                    "missing shapes (tools/gen_expr_shapes.py writes the expression ones)");
+        CHECK(covered >= std::atof(min));
+    }
 }

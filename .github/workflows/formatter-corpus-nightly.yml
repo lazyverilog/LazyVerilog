@@ -57,6 +57,7 @@ jobs:
         env:
           LAZYVERILOG_FORMAT_CORPUS: ${{ github.workspace }}/tests/rtl/ibex:${{ github.workspace }}/tests/rtl/cva6:${{ github.workspace }}/tests/rtl/cv32e40p
           LAZYVERILOG_SYNTAX_COVERAGE_REPORT: ${{ github.workspace }}/out/syntax-coverage.md
+          LAZYVERILOG_SYNTAX_COVERAGE_MIN: "99"
         run: build/lazyverilog-tests "[syntax-coverage]"
 
       - name: Summary

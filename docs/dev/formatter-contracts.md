@@ -28,7 +28,16 @@ LAZYVERILOG_FORMAT_CORPUS=$PWD/tests/rtl/ibex:$PWD/tests/rtl/cva6:$PWD/tests/rtl
 
 The repo corpus is small: in December 2026 it held 519 parent/child syntax
 shapes against 1,874 in ibex, cva6 and cv32e40p, and not one `a[i].b = c;`
-(#237). `[syntax-coverage]` lists the missing shapes, most frequent first.
+(#237). `[syntax-coverage]` lists the missing shapes, most frequent first,
+and the share of the external corpus's parent/child pairs whose shape the
+repo corpus holds ("occurrences covered": most missing shapes occur once or
+twice). The nightly fails under `LAZYVERILOG_SYNTAX_COVERAGE_MIN` (99%).
+
+To close a gap: `tools/gen_expr_shapes.py <report> tests/fixtures/formatter_corpus/w_expr_shapes.sv`
+writes one line for each missing expression-in-expression or
+expression-in-context shape it has a template for, keeping the lines the
+file already has; the rest (statements, declarations, coverage, SVA) go in
+a hand-written fixture such as `x_tb_shapes.sv`.
 
 ## Configs
 
@@ -182,7 +191,7 @@ inside a syntax node that aligner owns:
 | --- | --- |
 | `var_declaration` | data, net and genvar declarations; class properties; struct members |
 | `port_declaration` | port declarations and ANSI/non-ANSI port lists |
-| `statement` | expression statements, continuous and procedural assigns, parameter declarations, coverpoint bins, `option`/`type_option` assignments |
+| `statement` | expression statements, continuous and procedural assigns, parameter declarations, coverpoint and cross bins, `option`/`type_option` assignments |
 | `instance` | module, interface and gate instantiations |
 | `enum_declaration` | enum types |
 | `modport` | modport declarations |
