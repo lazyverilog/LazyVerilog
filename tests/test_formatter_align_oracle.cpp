@@ -12,6 +12,7 @@
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_renderer.hpp"
 #include "formatter_corpus.hpp"
+#include "formatter_corpus_tree.hpp"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -32,19 +33,19 @@ using slang::syntax::SyntaxNode;
 // The syntax nodes a source token sits in, innermost first.
 using Ancestors = std::vector<SyntaxKind>;
 
-void collect(const SyntaxNode& node, const slang::SourceManager& sm, std::vector<SyntaxKind>& stack,
-             std::map<size_t, Ancestors>& out) {
+void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::BufferID buffer,
+             std::vector<SyntaxKind>& stack, std::map<size_t, Ancestors>& out) {
     stack.push_back(node.kind);
     for (size_t i = 0; i < node.getChildCount(); ++i) {
         if (const SyntaxNode* child = node.childNode(i)) {
-            collect(*child, sm, stack, out);
+            collect(*child, sm, buffer, stack, out);
             continue;
         }
         const slang::parsing::Token tok = node.childToken(i);
         if (!tok || tok.isMissing())
             continue;
         const slang::SourceLocation loc = tok.location();
-        if (sm.isMacroLoc(loc) || !sm.isFileLoc(loc))
+        if (sm.isMacroLoc(loc) || !sm.isFileLoc(loc) || loc.buffer() != buffer)
             continue;
         out[loc.offset()] = Ancestors(stack.rbegin(), stack.rend());
     }
@@ -140,17 +141,18 @@ TEST_CASE("each aligner moves only tokens of the syntax it aligns", "[formatter]
     int checked_files = 0;
     int checked_external = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
-        auto tree = slang::syntax::SyntaxTree::fromText(f.text);
-        bool clean = true;
-        for (const auto& d : tree->diagnostics())
-            clean = clean && !d.isError();
-        if (!clean)
+        // With its own directory and lazyverilog.f's include dirs and
+        // defines, as a project compiles it: a file that includes a header
+        // parses too.
+        const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
+        if (!parsed.clean)
             continue;
+        const auto& tree = parsed.tree;
         ++checked_files;
         checked_external += f.external;
         std::map<size_t, Ancestors> ancestors;
         std::vector<SyntaxKind> stack;
-        collect(tree->root(), tree->sourceManager(), stack, ancestors);
+        collect(tree->root(), tree->sourceManager(), parsed.buffer, stack, ancestors);
 
         const FormatOptions base_opts;
         const Rendered base = render(f.text, base_opts);
@@ -201,10 +203,11 @@ TEST_CASE("each aligner moves only tokens of the syntax it aligns", "[formatter]
     std::string text;
     for (const auto& m : findings) text += m + "\n";
     INFO(text);
-    CHECK(checked_files >= 10);
-    // Most external files `include a header or use a macro defined in
-    // another file and do not parse alone; ibex, cva6 and cv32e40p leave
-    // about 750 that do.  Far fewer means the corpus did not load.
+    // The repo's files that parse with their include dirs: 84 of 88.
+    CHECK(checked_files - checked_external >= 80);
+    // Many external files use a macro or header from another directory and
+    // do not parse with their own; ibex, cva6 and cv32e40p leave about 830
+    // that do.  Far fewer means the corpus did not load.
     if (lvtest::external_corpus())
         CHECK(checked_external >= 100);
     CHECK(findings.empty());

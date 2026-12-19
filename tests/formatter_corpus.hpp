@@ -31,6 +31,8 @@ struct CorpusFile {
     std::string text;
     // From LAZYVERILOG_FORMAT_CORPUS, not the repo.
     bool external = false;
+    // Where it was read from: its includes resolve against it.
+    std::string path;
 };
 
 // Directories named in LAZYVERILOG_FORMAT_CORPUS (separated as PATH is: `;`
@@ -75,8 +77,9 @@ inline const std::vector<CorpusFile>& corpus() {
         std::vector<CorpusFile> out;
         for (const auto& p : extra_corpus_files()) {
             std::ifstream in(p, std::ios::binary);
-            out.push_back(
-                {p.string(), std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()), true});
+            out.push_back({p.string(),
+                           std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()), true,
+                           p.string()});
         }
         for (const char* dir : {"tests/fixtures/formatter_corpus", "tests/rtl/hpc60",
                                 "tests/rtl/lazyverilog_formatter_corpus/rtl"}) {
@@ -91,7 +94,8 @@ inline const std::vector<CorpusFile>& corpus() {
             for (const auto& p : paths) {
                 std::ifstream in(p, std::ios::binary);
                 out.push_back({p.filename().string(),
-                               std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())});
+                               std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()), false,
+                               p.string()});
             }
         }
         return out;

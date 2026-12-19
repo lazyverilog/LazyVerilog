@@ -174,8 +174,12 @@ Only a `(` the grammar calls an argument or parameter list and the
 formatter missed is a mismatch.
 
 Tokens with no syntax node of their own -- inactive `ifdef` branches, macro
-expansions, included files -- are skipped. The hpc60 blocks `include a
-header the test does not resolve, so only the style files are checked.
+expansions, included files -- are skipped. Both oracles parse a file as a
+project compiles it (`tests/formatter_corpus_tree.hpp`): with its own
+directory and the `+incdir+` / `+define+` lines of a `lazyverilog.f` beside
+it as include dirs and defines, so the hpc60 blocks, which `include their
+`params.svh`, are checked too. Only the file's own tokens are compared; the
+header's are in another buffer.
 
 A new topology fact gets a row here and in `facts()`.
 
