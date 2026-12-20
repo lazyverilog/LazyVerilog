@@ -412,6 +412,15 @@ private:
         consume_text(std::string_view(source_).substr(cursor_, pos - cursor_), true);
     }
 
+    // Whether the next token starts a source line.  A frozen multi-line
+    // `` `define `` and a disabled region's body may hold the newline that
+    // ends them, so the line break before what follows is in that token's
+    // text and not in `pending_newlines_`.
+    bool at_source_line_start() const {
+        return pending_newlines_ > 0 || tokens_.empty() ||
+               (!tokens_.back().lex.text.empty() && tokens_.back().lex.text.back() == '\n');
+    }
+
     void add_token(slang::parsing::TokenKind kind, std::string_view text, size_t pos,
                    bool is_directive, bool whitespace_sensitive,
                    CommentLexemeKind comment_kind = CommentLexemeKind::None,
@@ -439,7 +448,7 @@ private:
         lex.is_format_on_marker = is_format_on_marker;
         lex.is_disabled_region_body = is_disabled_region_body;
         tok.immutable.input_trivia.original_newlines_before = pending_newlines_;
-        tok.immutable.input_trivia.starts_original_line = pending_newlines_ > 0 || tokens_.empty();
+        tok.immutable.input_trivia.starts_original_line = at_source_line_start();
         tok.immutable.input_trivia.original_column = col_;
         tokens_.push_back(std::move(tok));
 
@@ -494,7 +503,7 @@ private:
             // spacing.
             std::string_view marker = raw;
             size_t marker_pos = pos;
-            const bool starts_line = pending_newlines_ > 0 || tokens_.empty();
+            const bool starts_line = at_source_line_start();
             if (format_off && starts_line) {
                 size_t line_start = pos;
                 while (line_start > 0 && (source_[line_start - 1] == ' ' || source_[line_start - 1] == '\t'))
