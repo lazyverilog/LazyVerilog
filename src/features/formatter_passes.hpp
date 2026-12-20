@@ -3472,6 +3472,10 @@ private:
         std::vector<std::vector<Open>> branches;
         for (Tok& t : tokens) {
             if (is_conditional_preprocessor_directive(t)) {
+                // In a branch run the other branches are gone: what follows
+                // a resolved directive continues the code before it.
+                if (t.lex.branch_resolved)
+                    continue;
                 using SK = slang::syntax::SyntaxKind;
                 const SK directive = t.lex.directive_kind;
                 if (directive == SK::IfDefDirective || directive == SK::IfNDefDirective)
@@ -4863,6 +4867,14 @@ public:
                                    c.lex.comment_kind == CommentLexemeKind::Line;
                     }
                 }
+                // `fn(a,` / `` `ifdef Z `` / `d,` / `` `else `` / `long,` --
+                // a directive among the arguments ends its lines as a comment
+                // does, so the call breaks at every argument, as a function's
+                // formals do.  Each branch is laid out in a run of its own,
+                // and a call left to "fits" packed in one run and broke in
+                // another.
+                for (size_t k = open + 1; k < close && !do_break; ++k)
+                    do_break = is_conditional_preprocessor_directive(tokens[k]);
                 if (do_break && opts_.function_call.break_policy != "never") {
                     // `foo( // why` -- nothing to hang from: see the parameter
                     // list above.
@@ -5288,7 +5300,9 @@ private:
                     t.mutable_.wrap.continuation = true;
             }
             // Each branch of `` `ifdef `` continues from what preceded the
-            // `` `ifdef ``, not from the end of the branch before it.
+            // `` `ifdef ``, not from the end of the branch before it.  In a
+            // branch run the chain has one branch, so `` `else `` has
+            // nothing to restore; `` `endif `` still does (below).
             if (t.lex.is_directive) {
                 using SK = slang::syntax::SyntaxKind;
                 switch (t.lex.directive_kind) {
@@ -5298,7 +5312,7 @@ private:
                     break;
                 case SK::ElsIfDirective:
                 case SK::ElseDirective:
-                    if (!branches.empty()) {
+                    if (!branches.empty() && !t.lex.branch_resolved) {
                         prev = branches.back().prev;
                         opens = branches.back().opens;
                         questions = branches.back().questions;
@@ -5815,7 +5829,7 @@ public:
                 continue;
             }
 
-            if (is_conditional_preprocessor_directive(t)) {
+            if (is_conditional_preprocessor_directive(t) && !t.lex.branch_resolved) {
                 using SK = slang::syntax::SyntaxKind;
                 switch (t.lex.directive_kind) {
                 case SK::IfDefDirective:

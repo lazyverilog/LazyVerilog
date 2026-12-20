@@ -4,7 +4,7 @@
 // slang rejects also parse the output.
 #include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
-#include "features/formatter_renderer.hpp"
+#include "features/formatter_branches.hpp"
 #include "config.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <slang/diagnostics/DiagnosticEngine.h>
@@ -452,7 +452,7 @@ TEST_CASE("formatter regression: what follows `endif after a branch that closed 
                                             "  end\n"
                                             "endmodule\n");
     INFO("formatted:\n" << event);
-    CHECK(event.find("`endif\n    begin\n      q <= d;\n") != std::string::npos);
+    CHECK(event.find("`endif\n  begin\n    q <= d;\n  end\n") != std::string::npos);
     // `logic [7:0]` / `` `ifdef A `` / `a_q,` / `` `endif `` / `b_q;` -- the
     // `,` the branch ended on still continues the declaration.
     FormatOptions vopts;
@@ -502,6 +502,54 @@ TEST_CASE("formatter regression: a list holding only directives closes at its op
                                           "endmodule\n");
     INFO("formatted:\n" << cmt);
     CHECK(cmt.find("  assign y = a + // c\n    f( // e\n    );\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: an event list split by `ifdef keeps its branches and its block in step",
+          "[formatter][regression]") {
+    // Both branches continue from the `or` before the `` `ifdef ``, and the
+    // `begin` after the `)` starts the block the `end` closes.
+    const std::string out = format_stable("module m;\n"
+                                          "always_ff @(posedge clk or\n"
+                                          "`ifdef ASYNC_HIGH\n"
+                                          "posedge rst)\n"
+                                          "`else\n"
+                                          "negedge rst_n)\n"
+                                          "`endif\n"
+                                          "begin\n"
+                                          "q <= d;\n"
+                                          "end\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out == "module m;\n"
+                 "  always_ff @(posedge clk or\n"
+                 "`ifdef ASYNC_HIGH\n"
+                 "    posedge rst)\n"
+                 "`else\n"
+                 "    negedge rst_n)\n"
+                 "`endif\n"
+                 "  begin\n"
+                 "    q <= d;\n"
+                 "  end\n"
+                 "endmodule\n");
+    const std::string comma = format_stable("module m;\n"
+                                            "always @(posedge clk,\n"
+                                            "`ifdef A\n"
+                                            "posedge rst)\n"
+                                            "`else\n"
+                                            "negedge rst_n)\n"
+                                            "`endif\n"
+                                            "q2 <= d;\n"
+                                            "endmodule\n");
+    INFO("formatted:\n" << comma);
+    CHECK(comma == "module m;\n"
+                   "  always @(posedge clk,\n"
+                   "`ifdef A\n"
+                   "    posedge rst)\n"
+                   "`else\n"
+                   "    negedge rst_n)\n"
+                   "`endif\n"
+                   "    q2 <= d;\n"
+                   "endmodule\n");
 }
 
 TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
@@ -656,7 +704,7 @@ TEST_CASE("formatter regression: a comparing <= is no statement alignment column
     svfmt::TokenStream tokens =
         svfmt::TokenCollector("class c;\nconstraint k {\nif (op == 2) {\nsize <= 8;\n}\n}\nendclass\n", opts)
             .collect();
-    svfmt::run_format_passes(tokens, opts);
+    svfmt::format_tokens(tokens, opts);
     for (const auto& t : tokens)
         if (t.lex.kind == slang::parsing::TokenKind::LessThanEquals)
             CHECK(t.mutable_.align.target_column < 0);
@@ -7069,7 +7117,7 @@ TEST_CASE("formatter regression: an adaptive var_declaration delimiter column is
           "module m;\n  logic     a;\n  logic     valid, ready;\n  int       q [$];\n  string    s = \"abc\";\nendmodule\n");
 
     svfmt::TokenStream tokens = svfmt::TokenCollector(src, o).collect();
-    svfmt::run_format_passes(tokens, o);
+    svfmt::format_tokens(tokens, o);
     svfmt::RenderTrace trace;
     svfmt::render_tokens(tokens, &trace);
     for (size_t i = 0; i < tokens.size(); ++i) {
@@ -8117,6 +8165,40 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
         // local ones before, so the limit sits between with room both ways.
         CHECK(ratio < 12.0);
     }
+}
+
+TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
+    // Chains side by side share their branch runs (branch_runs()): 200
+    // `ifdef/`else chains take two layout runs, not 2^200.  Against the same
+    // file with each directive turned into a comment (one run, the same
+    // tokens), two runs plus the copies measure about 2.
+    auto file = [](bool directives) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < 200; ++i) {
+            const std::string n = std::to_string(i);
+            s += (directives ? "`ifdef A" : "// ifdef A") + n + "\n  assign a" + n + " = b" + n + " + c;\n" +
+                 (directives ? "`else\n" : "// else\n") + "  assign a" + n + " = d" + n + ";\n" +
+                 (directives ? "`endif\n" : "// endif\n");
+        }
+        return s + "endmodule\n";
+    };
+    const std::string chains = file(true), comments = file(false);
+    constexpr int kRuns = 7;
+    double chains_best = 1e9, comments_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? chains : comments, FormatOptions{});
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? chains_best : comments_best) = std::min(side ? chains_best : comments_best, s);
+        }
+    }
+    const double ratio = chains_best / comments_best;
+    INFO("comments " << comments_best << " s, chains " << chains_best << " s, ratio " << ratio);
+    // Two runs measure about 2; a third run or a per-run copy that grew with
+    // the file would pass 3.  Room for a busy machine.
+    CHECK(ratio < 5.0);
 }
 
 TEST_CASE("formatter: a long parameter list formats in linear time with declaration alignment",

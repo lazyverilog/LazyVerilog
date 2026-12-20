@@ -10,7 +10,7 @@
 
 #include "config.hpp"
 #include "features/formatter_lexer.hpp"
-#include "features/formatter_renderer.hpp"
+#include "features/formatter_branches.hpp"
 #include "formatter_corpus.hpp"
 #include "formatter_corpus_tree.hpp"
 
@@ -106,7 +106,7 @@ struct Rendered {
 Rendered render(const std::string& text, const FormatOptions& opts) {
     Rendered r;
     r.tokens = svfmt::TokenCollector(text, opts).collect();
-    svfmt::run_format_passes(r.tokens, opts);
+    svfmt::format_tokens(r.tokens, opts);
     svfmt::render_tokens(r.tokens, &r.trace);
     return r;
 }

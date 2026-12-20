@@ -1,0 +1,245 @@
+#pragma once
+
+// Formatting a file with conditional directives one branch selection at a
+// time.  See docs/superpowers/specs/2026-12-20-formatter-branch-runs-design.md.
+
+#include "formatter_renderer.hpp"
+
+#include <algorithm>
+#include <vector>
+
+namespace svfmt {
+
+namespace branch_detail {
+
+inline bool opens_chain(const Tok& t) {
+    using SK = slang::syntax::SyntaxKind;
+    return t.lex.is_directive &&
+           (t.lex.directive_kind == SK::IfDefDirective || t.lex.directive_kind == SK::IfNDefDirective);
+}
+inline bool next_branch(const Tok& t) {
+    using SK = slang::syntax::SyntaxKind;
+    return t.lex.is_directive &&
+           (t.lex.directive_kind == SK::ElsIfDirective || t.lex.directive_kind == SK::ElseDirective);
+}
+inline bool closes_chain(const Tok& t) {
+    return t.lex.is_directive && t.lex.directive_kind == slang::syntax::SyntaxKind::EndIfDirective;
+}
+
+} // namespace branch_detail
+
+// The runs a file needs: one presence mask per branch selection (mask[i]:
+// token i is in the run), in run order, duplicates dropped.  Empty when the
+// file takes one run: no conditional directive, improper nesting, a
+// format-off region inside a chain (it can swallow a directive), or more than
+// `max_runs` selections.
+//
+// A chain is one `ifdef/`ifndef ... `endif; its branches are numbered from 0
+// at each `elsif/`else, and a chain without `else has one more, empty,
+// branch.  A chain's level is its nesting depth.  A run picks one index per
+// level and every chain at that level takes that branch, or its last one if
+// it has fewer (so every run is code that compiles: a chain without `else
+// takes its empty branch), so N chains side by side take as many runs as the
+// widest of them, not the product.  A chain's directives are in every run
+// its chain is in.
+inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, size_t max_runs = 16) {
+    using namespace branch_detail;
+    struct Open { size_t branch; bool has_else; };
+    std::vector<Open> stack;
+    std::vector<size_t> count; // per level: the most branches a chain there has
+    std::vector<size_t> opener;  // the opening directive of each open chain
+    std::vector<size_t> branches_of(tokens.size(), 0); // per opening directive
+    bool any = false;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const Tok& t = tokens[i];
+        if (opens_chain(t)) {
+            stack.push_back({0, false});
+            opener.push_back(i);
+            any = true;
+        } else if (next_branch(t)) {
+            if (stack.empty() || stack.back().has_else)
+                return {};
+            ++stack.back().branch;
+            stack.back().has_else = t.lex.directive_kind == slang::syntax::SyntaxKind::ElseDirective;
+        } else if (closes_chain(t)) {
+            if (stack.empty())
+                return {};
+            const size_t level = stack.size() - 1;
+            const size_t branches = stack.back().branch + 1 + (stack.back().has_else ? 0 : 1);
+            if (count.size() <= level)
+                count.resize(level + 1, 0);
+            count[level] = std::max(count[level], branches);
+            branches_of[opener.back()] = branches;
+            stack.pop_back();
+            opener.pop_back();
+        } else if (!stack.empty() && t.lex.is_format_off_marker) {
+            return {};
+        }
+    }
+    if (!any || !stack.empty())
+        return {};
+    size_t total = 1;
+    for (size_t c : count) {
+        total *= c;
+        if (total > max_runs)
+            return {};
+    }
+
+    std::vector<std::vector<bool>> runs;
+    std::vector<size_t> idx(count.size(), 0);
+    for (size_t r = 0; r < total; ++r) {
+        // Mixed radix, level 0 most significant.
+        size_t rest = r;
+        for (size_t l = count.size(); l-- > 0;) {
+            idx[l] = rest % count[l];
+            rest /= count[l];
+        }
+        std::vector<bool> mask(tokens.size(), false);
+        // live[l]: the chain open at level l is present and in its selected
+        // branch, so the tokens at depth l + 1 are present.
+        std::vector<size_t> branch;     // current branch of each open chain
+        std::vector<size_t> selected;   // the branch the run takes in it
+        std::vector<bool> chain_present; // each open chain is present
+        auto inside_live = [&] {
+            for (size_t l = 0; l < branch.size(); ++l)
+                if (!chain_present[l] || branch[l] != selected[l])
+                    return false;
+            return true;
+        };
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const Tok& t = tokens[i];
+            if (opens_chain(t)) {
+                const bool present = inside_live();
+                const size_t level = branch.size();
+                branch.push_back(0);
+                selected.push_back(std::min(idx[level], branches_of[i] - 1));
+                chain_present.push_back(present);
+                mask[i] = present;
+            } else if (next_branch(t)) {
+                ++branch.back();
+                mask[i] = chain_present.back();
+            } else if (closes_chain(t)) {
+                mask[i] = chain_present.back();
+                branch.pop_back();
+                selected.pop_back();
+                chain_present.pop_back();
+            } else {
+                mask[i] = inside_live();
+            }
+        }
+        if (std::find(runs.begin(), runs.end(), mask) == runs.end())
+            runs.push_back(std::move(mask));
+    }
+    return runs;
+}
+
+// Every formatting caller enters here: format_source() and the test
+// harnesses, so they all test what a user gets.
+//
+// A file with conditional directives is laid out once per branch run
+// (branch_runs()): each run's copy of the stream holds one branch of every
+// chain, so the layout passes see code as it compiles.  A token takes its
+// layout from the first run it is in.  Alignment and blank lines then run
+// once over the merged lines, after SyntaxPass has filled in the facts of the
+// whole stream again (the renderer and AlignPass read them).  `runs_out`, if
+// given, receives each run's laid-out stream (for --log).
+inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
+                          std::vector<TokenStream>* runs_out = nullptr) {
+    const std::vector<std::vector<bool>> runs = branch_runs(tokens);
+    if (runs.empty()) {
+        run_format_passes(tokens, opts);
+        return;
+    }
+    // A token's owner is the first run it is in.  A conditional directive's
+    // is the first run it is in together with the token after it, since the
+    // gap after it (`` `else // 32bit ``) is decided there: `` `else `` is in
+    // run 0 too, but followed by `` `endif ``.
+    std::vector<size_t> owner(tokens.size(), npos);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const bool directive = is_conditional_preprocessor_directive(tokens[i]) && i + 1 < tokens.size();
+        for (size_t r = 0; r < runs.size() && owner[i] == npos; ++r)
+            if (runs[r][i] && (!directive || runs[r][i + 1]))
+                owner[i] = r;
+        for (size_t r = 0; r < runs.size() && owner[i] == npos; ++r)
+            if (runs[r][i])
+                owner[i] = r;
+    }
+    // For a continuation or list line: the line above it in its owning run,
+    // and that line's column there.
+    std::vector<size_t> above(tokens.size(), npos);
+    std::vector<int> above_column(tokens.size(), -1);
+    for (size_t r = 0; r < runs.size(); ++r) {
+        const std::vector<bool>& present = runs[r];
+        TokenStream run;
+        std::vector<size_t> full; // run index -> index in `tokens`
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!present[i])
+                continue;
+            run.push_back(tokens[i]);
+            full.push_back(i);
+            if (is_conditional_preprocessor_directive(run.back()))
+                run.back().lex.branch_resolved = true;
+        }
+        run_layout_passes(run, opts);
+        RenderTrace trace;
+        render_tokens(run, &trace);
+        auto remap = [&](size_t k) { return k < full.size() ? full[k] : npos; };
+        for (size_t k = 0; k < run.size(); ++k) {
+            const size_t i = full[k];
+            if (owner[i] != r)
+                continue;
+            MutableData m = run[k].mutable_;
+            // A continuation or list line: remember the line above it in
+            // this run (directives aside) and where that line started.
+            const bool starts = k > 0 && trace.line[k] >= 0 && trace.line[k] != trace.line[k - 1];
+            if (starts && (m.wrap.continuation || m.wrap.line_indent >= 0)) {
+                for (size_t j = k; j-- > 0;) {
+                    const bool line_start = j == 0 || (trace.line[j] >= 0 && trace.line[j] != trace.line[j - 1]);
+                    if (!line_start || is_conditional_preprocessor_directive(run[j]) || is_passthrough(run[j]))
+                        continue;
+                    above[i] = full[j];
+                    above_column[i] = trace.column[j];
+                    break;
+                }
+            }
+            m.wrap.list_open = remap(m.wrap.list_open);
+            m.wrap.indent_anchor = remap(m.wrap.indent_anchor);
+            m.indent.anchor_token = remap(m.indent.anchor_token);
+            tokens[i].mutable_ = m;
+        }
+        if (runs_out)
+            runs_out->push_back(std::move(run));
+    }
+    // A continuation or list line is indented from the line it continues,
+    // as its run placed that line.  That line can stand elsewhere in the
+    // merged lines: owned by another run, or moved there (run 1 pairs a
+    // chain's `else with an unrelated chain's empty branch, so `y = f(a,` is
+    // not under `ifdef A's `if (x)` in run 1 but is in run 0).  Such a line
+    // moves with the line above it.  A line that starts a statement does not.
+    // The line above comes first, so a few rounds settle nested ones.
+    std::vector<int> base(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i)
+        base[i] = tokens[i].mutable_.indent.base_indent;
+    for (int round = 0; round < 8; ++round) {
+        RenderTrace merged;
+        render_tokens(tokens, &merged);
+        bool moved = false;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const size_t a = above[i];
+            if (a >= tokens.size() || merged.column[a] < 0)
+                continue;
+            const int indent = std::max(0, base[i] + merged.column[a] - above_column[i]);
+            if (indent != tokens[i].mutable_.indent.base_indent) {
+                tokens[i].mutable_.indent.base_indent = indent;
+                moved = true;
+            }
+        }
+        if (!moved)
+            break;
+    }
+    SyntaxPass syntax;
+    syntax.run(tokens);
+    run_finish_passes(tokens, opts);
+}
+
+} // namespace svfmt

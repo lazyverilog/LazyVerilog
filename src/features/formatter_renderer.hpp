@@ -309,7 +309,12 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
 // changes, before WrapPass measures lines with it; and the line indents,
 // continuation lines and the ones WrapPass set on a broken list's lines,
 // after it.
-inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
+//
+// The layout passes decide line breaks, indents and spaces; the finish
+// passes align and set blank lines on the finished lines.  A file with
+// conditional directives runs the layout passes once per branch selection
+// and the finish passes once (formatter_branches.hpp).
+inline void run_layout_passes(TokenStream& tokens, const FormatOptions& opts) {
     SyntaxPass syntax; syntax.run(tokens);
     MacroPass macro(opts); macro.run(tokens);
     IndentPass indent(opts); indent.run_blocks(tokens);
@@ -317,6 +322,9 @@ inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
     CommentPass comment; comment.run(tokens);
     SpacingPass spacing(opts); spacing.run(tokens);
     indent.run_lines(tokens);
+}
+
+inline void run_finish_passes(TokenStream& tokens, const FormatOptions& opts) {
     // Alignment gives way at the limit: a line its columns push past
     // `column_limit` leaves its group, which splits there, and the groups are
     // aligned again.  A line leaves at most once, so this ends.
@@ -333,6 +341,11 @@ inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
             break;
     }
     BlankLinePass blank(opts); blank.run(tokens);
+}
+
+inline void run_format_passes(TokenStream& tokens, const FormatOptions& opts) {
+    run_layout_passes(tokens, opts);
+    run_finish_passes(tokens, opts);
 }
 
 } // namespace svfmt
