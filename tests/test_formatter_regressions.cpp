@@ -7215,9 +7215,10 @@ TEST_CASE("formatter regression: lists below a hanging parameter list", "[format
     FormatOptions o;
     o.instance.align = true;
     o.instance.parameter_layout = "hanging";
-    // Nothing follows the `(` on its line: no blank to count.
+    // A directive right after the `(` leaves nothing to hang from: a block,
+    // and the ports below it open from the `)`'s line.
     CHECK(format_stable("module m;\nsub #(\n`ifdef X\n.A(1),\n`endif\n.BBB(2)) u (.q(q));\nendmodule\n", o)
-              .find("\n        .BBB (2)) u (\n") != std::string::npos);
+              .find("\n    .BBB (2)\n  ) u (\n    .q (q)\n") != std::string::npos);
     // Ports are measured from the module's line, where they are put.
     const std::string call = "    .data (f(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbb))\n";
     CHECK(format_stable("module m;\na_rather_long_module_name_here #(.W(1), .D(2)) u[2] (\n" + call + ");\nendmodule\n", o)
@@ -8370,6 +8371,192 @@ TEST_CASE("formatter regression: wide emoji and symbols count two columns", "[fo
           "string bb  = \"\xE2\x9C\x85\xE2\x9A\xA1\";\n"
           "string ccc = \"abcd\";\n"
           "endmodule\n");
+}
+
+TEST_CASE("formatter regression: a directive on a hanging list's first or last line makes it a block",
+          "[formatter][regression]") {
+    // A hanging list lines its items up under the first one, on the `(`'s
+    // line, and closes on the last one's.  A directive takes a line of its
+    // own: right after the `(` there is no first item to hang from, and
+    // right before the `)` no last item to close on -- as with a comment
+    // there, the list is a block.
+    FormatOptions hanging;
+    hanging.module.parameter_layout = "hanging";
+    hanging.instance.parameter_layout = "hanging";
+    hanging.function_declaration.layout = "hanging";
+
+    CHECK(format_stable("module m #(\n"
+                        "`ifdef WIDE\n"
+                        "  parameter int W = 64,\n"
+                        "`else\n"
+                        "  parameter int W = 32,\n"
+                        "`endif\n"
+                        "  parameter int D = 4\n"
+                        ") ();\n"
+                        "endmodule\n",
+                        hanging) == "module m #(\n"
+                                    "`ifdef WIDE\n"
+                                    "  parameter int W = 64,\n"
+                                    "`else\n"
+                                    "  parameter int W = 32,\n"
+                                    "`endif\n"
+                                    "  parameter int D = 4\n"
+                                    ")();\n"
+                                    "endmodule\n");
+
+    CHECK(format_stable("module m #(\n"
+                        "  parameter int D = 4,\n"
+                        "`ifdef WIDE\n"
+                        "  parameter int W = 64\n"
+                        "`else\n"
+                        "  parameter int W = 32\n"
+                        "`endif\n"
+                        ") ();\n"
+                        "endmodule\n",
+                        hanging) == "module m #(\n"
+                                    "  parameter int D = 4,\n"
+                                    "`ifdef WIDE\n"
+                                    "  parameter int W = 64\n"
+                                    "`else\n"
+                                    "  parameter int W = 32\n"
+                                    "`endif\n"
+                                    ")();\n"
+                                    "endmodule\n");
+
+    // An instance's overrides decide the same way.
+    CHECK(format_stable("module t;\n"
+                        "  sub #(\n"
+                        "`ifdef WIDE\n"
+                        "    .W(64),\n"
+                        "`endif\n"
+                        "    .D(4)\n"
+                        "  ) u ();\n"
+                        "endmodule\n",
+                        hanging) == "module t;\n"
+                                    "  sub #(\n"
+                                    "`ifdef WIDE\n"
+                                    "    .W(64),\n"
+                                    "`endif\n"
+                                    "    .D(4)\n"
+                                    "  ) u();\n"
+                                    "endmodule\n");
+
+    // So do a function's formals.
+    CHECK(format_stable("function automatic int f(\n"
+                        "`ifdef WIDE\n"
+                        "  input longint a,\n"
+                        "`endif\n"
+                        "  input int b);\n"
+                        "  return b;\n"
+                        "endfunction\n",
+                        hanging) == "function automatic int f(\n"
+                                    "`ifdef WIDE\n"
+                                    "  input longint a,\n"
+                                    "`endif\n"
+                                    "  input int b\n"
+                                    ");\n"
+                                    "  return b;\n"
+                                    "endfunction\n");
+
+    // Between two items a directive leaves the list hanging.
+    CHECK(format_stable("module m #(parameter int D = 4,\n"
+                        "`ifdef WIDE\n"
+                        "  parameter int W = 64,\n"
+                        "`endif\n"
+                        "  parameter int E = 1) ();\n"
+                        "endmodule\n",
+                        hanging) == "module m #(parameter int D = 4,\n"
+                                    "`ifdef WIDE\n"
+                                    "           parameter int W = 64,\n"
+                                    "`endif\n"
+                                    "           parameter int E = 1)();\n"
+                                    "endmodule\n");
+}
+
+TEST_CASE("formatter regression: a directive among a function's formals breaks the list",
+          "[formatter][regression]") {
+    // Like a comment that ends a line between the formals: a list that
+    // breaks breaks at every formal.  Left to "fits", only the directive's
+    // own lines broke, and the formals after it landed at a continuation
+    // indent with the `)` on the last one.
+    CHECK(format_stable("function automatic int f(input int b,\n"
+                        "`ifdef WIDE\n"
+                        "  input longint a,\n"
+                        "`endif\n"
+                        "  input int c);\n"
+                        "  return b;\n"
+                        "endfunction\n") == "function automatic int f(\n"
+                                            "  input int b,\n"
+                                            "`ifdef WIDE\n"
+                                            "  input longint a,\n"
+                                            "`endif\n"
+                                            "  input int c\n"
+                                            ");\n"
+                                            "  return b;\n"
+                                            "endfunction\n");
+
+    FormatOptions hanging;
+    hanging.function_declaration.layout = "hanging";
+    CHECK(format_stable("function automatic int f(input int b,\n"
+                        "`ifdef WIDE\n"
+                        "  input longint a,\n"
+                        "`endif\n"
+                        "  input int c);\n"
+                        "  return b;\n"
+                        "endfunction\n",
+                        hanging) == "function automatic int f(input int b,\n"
+                                    "`ifdef WIDE\n"
+                                    "                         input longint a,\n"
+                                    "`endif\n"
+                                    "                         input int c);\n"
+                                    "  return b;\n"
+                                    "endfunction\n");
+}
+
+TEST_CASE("formatter regression: a directive at a list's edge counts past a comment, and one in a formal's parentheses too",
+          "[formatter][regression]") {
+    FormatOptions hanging;
+    hanging.module.parameter_layout = "hanging";
+    hanging.function_declaration.layout = "hanging";
+    // `` `endif // WIDE `` -- the comment ends the directive's line; the
+    // directive still stands right before the `)`.
+    const std::string param = format_stable("module m #(parameter int D = 4,\n"
+                                            "`ifdef WIDE\n"
+                                            "  parameter int W = 64\n"
+                                            "`endif // WIDE\n"
+                                            ") ();\n"
+                                            "endmodule\n",
+                                            hanging);
+    INFO("formatted:\n" << param);
+    CHECK(param.find("module m #(\n  parameter int D = 4,\n") != std::string::npos);
+    CHECK(param.find("`endif // WIDE\n)();\n") != std::string::npos);
+
+    const std::string formals = format_stable("function automatic int f(input int b,\n"
+                                              "`ifdef WIDE\n"
+                                              "  input int c\n"
+                                              "`endif /* WIDE */\n"
+                                              ");\n"
+                                              "  return b;\n"
+                                              "endfunction\n",
+                                              hanging);
+    INFO("formatted:\n" << formals);
+    CHECK(formals.find("function automatic int f(\n  input int b,\n") != std::string::npos);
+    CHECK(formals.find("\n);\n") != std::string::npos);
+
+    // A directive inside a formal's own parentheses still spans lines:
+    // the formals break, one a line.
+    const std::string nested = format_stable("function automatic int f(input int b = h(\n"
+                                             "`ifdef X\n"
+                                             "1\n"
+                                             "`else\n"
+                                             "2\n"
+                                             "`endif\n"
+                                             "), input int c);\n"
+                                             "  return b;\n"
+                                             "endfunction\n");
+    INFO("formatted:\n" << nested);
+    CHECK(nested.find("function automatic int f(\n  input int b = h(\n") != std::string::npos);
+    CHECK(nested.find("  input int c\n);\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a declaration its attribute pushes off the columns widens none of them",
