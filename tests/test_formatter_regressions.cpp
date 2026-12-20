@@ -8630,3 +8630,101 @@ TEST_CASE("formatter regression: an empty struct body stays one `{}`", "[formatt
     INFO("formatted:\n" << out);
     CHECK(out.find("struct packed {}\n") != std::string::npos);
 }
+
+TEST_CASE("formatter regression: statement.align counts the blank a comment or an escaped name puts before `=`",
+          "[formatter][regression]") {
+    // assignment_operator_spacing = "after" closes `=` up to its target, but
+    // a block comment or an escaped identifier in front of it keeps a blank.
+    // That blank is part of the line's own field: left out, the widest line's
+    // `=` landed one column right of the column it had set.
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.spacing.assignment_operator_spacing = "after";
+    auto equals_columns = [](const std::string& text) {
+        std::vector<size_t> cols;
+        std::istringstream in(text);
+        for (std::string line; std::getline(in, line);)
+            if (const size_t at = line.find("= "); at != std::string::npos)
+                cols.push_back(at);
+        return cols;
+    };
+
+    const std::string comments = format_stable("module t;\n"
+                                               "  always_comb begin\n"
+                                               "    a /* op */ = 1;\n"
+                                               "    b /* dest */ = 2;\n"
+                                               "    c = 3;\n"
+                                               "  end\n"
+                                               "endmodule\n",
+                                               opts);
+    INFO("formatted:\n" << comments);
+    CHECK(equals_columns(comments) == std::vector<size_t>{17, 17, 17});
+
+    const std::string escaped = format_stable("module t;\n"
+                                              "  always_comb begin\n"
+                                              "    \\bus+1 = 1;\n"
+                                              "    b = 2;\n"
+                                              "  end\n"
+                                              "endmodule\n",
+                                              opts);
+    INFO("formatted:\n" << escaped);
+    CHECK(equals_columns(escaped) == std::vector<size_t>{11, 11});
+
+    // A comment spanning lines is no part of the field, nor is its blank.
+    const std::string spanning = format_stable("module t;\n"
+                                               "  always_comb begin\n"
+                                               "    a /* x\n"
+                                               "    y */ = 1;\n"
+                                               "    b = 2;\n"
+                                               "    c = 3;\n"
+                                               "  end\n"
+                                               "endmodule\n",
+                                               opts);
+    INFO("formatted:\n" << spanning);
+    CHECK(spanning.find("\n    b= 2;\n    c= 3;\n") != std::string::npos);
+
+    // After an `assign ` prefix too.
+    const std::string prefixes = format_stable("module t;\n"
+                                               "  assign a /* op */ = 1;\n"
+                                               "  assign b = 2;\n"
+                                               "endmodule\n",
+                                               opts);
+    INFO("formatted:\n" << prefixes);
+    CHECK(equals_columns(prefixes) == std::vector<size_t>{20, 20});
+
+    // The blank is inside lhs_min_width, not added to it: `a /* op */ ` is
+    // 11 wide, so a minimum of 10 gives way and one of 12 holds.
+    opts.statement.lhs_min_width = 10;
+    const std::string under = format_stable("module t;\n"
+                                            "  always_comb begin\n"
+                                            "    a /* op */ = 1;\n"
+                                            "    c = 3;\n"
+                                            "  end\n"
+                                            "endmodule\n",
+                                            opts);
+    INFO("formatted:\n" << under);
+    CHECK(equals_columns(under) == std::vector<size_t>{15, 15});
+
+    opts.statement.lhs_min_width = 12;
+    const std::string min_width = format_stable("module t;\n"
+                                                "  always_comb begin\n"
+                                                "    a /* op */ = 1;\n"
+                                                "    c = 3;\n"
+                                                "  end\n"
+                                                "endmodule\n",
+                                                opts);
+    INFO("formatted:\n" << min_width);
+    CHECK(equals_columns(min_width) == std::vector<size_t>{16, 16});
+
+    opts.statement.lhs_min_width = 0;
+    opts.spacing.assignment_operator_spacing = "none";
+    const std::string none = format_stable("module t;\n"
+                                           "  always_comb begin\n"
+                                           "    a /* op */ = 1;\n"
+                                           "    c = 3;\n"
+                                           "  end\n"
+                                           "endmodule\n",
+                                           opts);
+    INFO("formatted:\n" << none);
+    CHECK(none.find("\n    a /* op */ =1;\n    c          =3;\n") != std::string::npos);
+}
