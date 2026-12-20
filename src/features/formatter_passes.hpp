@@ -5006,6 +5006,26 @@ private:
             if (tokens[close].mutable_.wrap.must_break_before)
                 set_indent(close, r.close, r.anchor);
         }
+        // `function int f(` / `` `ifdef W `` / `` `endif `` / `);` -- a list
+        // with no item but a directive is no list above, yet its lines are
+        // broken: its close goes back to where the opener's line starts.
+        for (size_t open = 0; open < tokens.size(); ++open) {
+            const TK ok = tokens[open].lex.kind;
+            if (ok != TK::OpenParenthesis && ok != TK::OpenBracket && ok != TK::OpenBrace &&
+                ok != TK::ApostropheOpenBrace)
+                continue;
+            const size_t close = tokens[open].immutable.syntax.matching_token;
+            if (close == npos || close <= open + 1 || close >= tokens.size())
+                continue;
+            bool code = false, directive = false;
+            for (size_t k = open + 1; k < close && !code; ++k) {
+                code = is_code_token(tokens[k]);
+                directive = directive || tokens[k].lex.is_directive;
+            }
+            if (code || !directive || !tokens[close - 1].mutable_.wrap.must_break_after)
+                continue;
+            set_indent(close, line_indent(line_start_of(open)), open);
+        }
     }
 
     // A comment inside an expression ends a line in the middle of it:
@@ -5176,8 +5196,23 @@ private:
                     // one led by a binary operator does.
                     (kind_is(t, TK::OrKeyword) &&
                      (t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.in_property_expr));
+                // `f(` / `` `ifdef W `` / `` `endif `` / `)` -- a delimiter
+                // with no code but a directive inside closes where its
+                // opener's line starts (WrapPass sets that indent).  One with
+                // only a comment (`f( // c` / `)`) still continues.  (`prev`
+                // is also the opener after `` `endif `` restores it, with the
+                // branches' code in between.)
+                bool empty_close = (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) ||
+                                    kind_is(t, TK::CloseBrace)) &&
+                                   t.immutable.syntax.matching_token == prev;
+                bool holds_directive = false;
+                for (size_t k = prev + 1; empty_close && k < i; ++k) {
+                    empty_close = !is_code_token(tokens[k]);
+                    holds_directive = holds_directive || tokens[k].lex.is_directive;
+                }
+                empty_close = empty_close && holds_directive;
                 if (continues && !list_boundary && !block_open && !case_header_end && !event_star &&
-                    !p.lex.in_attribute_instance)
+                    !empty_close && !p.lex.in_attribute_instance)
                     t.mutable_.wrap.continuation = true;
             }
             // Each branch of `` `ifdef `` continues from what preceded the
