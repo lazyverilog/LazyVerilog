@@ -444,12 +444,13 @@ inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
 
 // A `.` that opens a named connection, port expression or pattern variable
 // rather than a member select keeps a space after the token before it:
-// `, .b(x)`, a modport's `input .a(addr)`, and `tagged Valid .n`.
+// `, .b(x)`, a modport's `input .a(addr)`, `tagged Valid .n` and `'{a: .x}`.
 inline bool dot_keeps_space_after(const TokenStream& tokens, size_t dot) {
     const size_t p = prev_code(tokens, dot);
     if (p == npos)
         return false;
-    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind))
+    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
+        tokens[p].immutable.topology.is_pattern_key_colon)
         return true;
     const size_t pp = prev_code(tokens, p);
     return kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword);
