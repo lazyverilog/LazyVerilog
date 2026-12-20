@@ -164,6 +164,7 @@ that owns it, and these facts are compared with the grammar:
 | `is_replication_brace` | inner `{` of `{n{...}}` and `'{n{...}}` |
 | enum body (`WrapListKind::EnumBody`) | `{` of an enum type |
 | `is_block_name_colon` | `:` of a block name |
+| `is_pattern_key_colon` | `:` after a key of an assignment or structure pattern |
 | `starts_argument_list` | every `(` of an argument list is one (one way) |
 | `starts_parameter_list` | every `(` of a parameter port list or value assignment is one (one way) |
 

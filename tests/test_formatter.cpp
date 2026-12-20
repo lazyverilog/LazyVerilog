@@ -3757,8 +3757,48 @@ TEST_CASE("formatter: case item colon is found only at the item's own position",
     // statement's own label, which spaces like any statement label.
     CHECK(formatted.find("a ? b : c;") != std::string::npos);
     CHECK(formatted.find("D: lbl: y = 6;") != std::string::npos);
-    CHECK(formatted.find("'{default : 0}") != std::string::npos);
+    CHECK(formatted.find("'{default: 0}") != std::string::npos);
     CHECK(format_source(formatted, opts) == formatted);
+}
+
+TEST_CASE("formatter: a pattern key keeps its colon, a conditional's is spaced", "[formatter][spacing]") {
+    const FormatOptions opts;
+    const std::string expected = "module m;\n"
+                                 "  localparam p_t A = '{default: 0};\n"
+                                 "  localparam p_t B = '{x: 1, y: '{z: 2, default: '0}, default: c ? 1 : 2};\n"
+                                 "  localparam p_t C = '{int: 1, 0: 2, `K: 3, (a ? b : c): 4, pkg::X: 5};\n"
+                                 "  localparam p_t D = pkt_t'{a: b[7:0], c: f(x ? y : z)};\n"
+                                 "  localparam p_t E = '{a ? 1 : 2, b};\n"
+                                 "  localparam p_t F = '{K: '{2{c ? 1 : 0}}, L: {a, b ? c : d}};\n"
+                                 "  localparam p_t G = m[p_t'{x: 1, y: 2}];\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+    std::string spaced = expected;
+    for (size_t at = 0; (at = spaced.find(": ", at)) != std::string::npos; at += 3)
+        if (spaced[at - 1] != ' ') spaced.insert(at, " ");
+    CHECK(format_source(spaced, opts) == expected);
+
+    // A structure pattern binds a variable after its key.
+    const std::string matches = format_source("module m;\ninitial if (v matches '{a : .x, b : tagged V .y}) z = 1;\nendmodule\n", opts);
+    INFO("matches:\n" << matches);
+    CHECK(matches.find("'{a: .x, b: tagged V .y}") != std::string::npos);
+
+    // Each `ifdef branch answers the same `?`, or closes the same `(`.
+    const std::string branches = format_source("module m;\n"
+                                               "initial p = '{a: c ?\n`ifdef X\n1 :\n`else\n2 :\n`endif\n3, b : 4};\n"
+                                               "initial q = '{a:\n`ifdef X\nf(x,\n`else\ng(y,\n`endif\nz), b : 2};\n"
+                                               "endmodule\n", opts);
+    INFO("branches:\n" << branches);
+    CHECK(branches.find("1 :") != std::string::npos);
+    CHECK(branches.find("2 :") != std::string::npos);
+    CHECK(branches.find("b: 4") != std::string::npos);
+    CHECK(branches.find("b: 2") != std::string::npos);
+    CHECK(format_source(branches, opts) == branches);
+
+    // An unclosed pattern does not reach the statements after its `;`.
+    const std::string open = format_source("module m;\ninitial x = '{a;\nbind top : u1 chk c();\nendmodule\n", opts);
+    INFO("unclosed:\n" << open);
+    CHECK(open.find("top : u1") != std::string::npos);
 }
 
 TEST_CASE("formatter: macro that starts an expression statement stays on its line",
@@ -5136,7 +5176,7 @@ TEST_CASE("formatter: an expression brace does not shift the lines after it",
                         "logic y;\n"
                         "endmodule\n",
                         opts) == "module m;\n"
-                                 "  s_t s = '{a : 1'b1};\n"
+                                 "  s_t s = '{a: 1'b1};\n"
                                  "  logic x;\n"
                                  "  logic y;\n"
                                  "endmodule\n");

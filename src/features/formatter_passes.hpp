@@ -444,12 +444,13 @@ inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
 
 // A `.` that opens a named connection, port expression or pattern variable
 // rather than a member select keeps a space after the token before it:
-// `, .b(x)`, a modport's `input .a(addr)`, and `tagged Valid .n`.
+// `, .b(x)`, a modport's `input .a(addr)`, `tagged Valid .n` and `'{a: .x}`.
 inline bool dot_keeps_space_after(const TokenStream& tokens, size_t dot) {
     const size_t p = prev_code(tokens, dot);
     if (p == npos)
         return false;
-    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind))
+    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
+        tokens[p].immutable.topology.is_pattern_key_colon)
         return true;
     const size_t pp = prev_code(tokens, p);
     return kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword);
@@ -3282,6 +3283,7 @@ public:
         }
 
         mark_min_typ_max_colons(tokens);
+        mark_pattern_key_colons(tokens);
         mark_case_items_and_macro_statements(tokens);
 
         // The `while` after a `do`'s body.  Needs the macro-statement ends
@@ -3456,6 +3458,61 @@ private:
             else if (kind_is(t, TK::Colon)) {
                 if (o.questions > 0) --o.questions;
                 else t.immutable.topology.is_min_typ_max_colon = o.mintypmax;
+            }
+        }
+    }
+
+    // The `:` after a key directly inside `'{...}`, and not the one that
+    // answers a `?` there.
+    static void mark_pattern_key_colons(TokenStream& tokens) {
+        struct Open { bool pattern; int questions; };
+        std::vector<Open> opens;
+        // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
+        // the first did, and the code after `endif continues from the last.
+        std::vector<std::vector<Open>> branches;
+        for (Tok& t : tokens) {
+            if (is_conditional_preprocessor_directive(t)) {
+                using SK = slang::syntax::SyntaxKind;
+                const SK directive = t.lex.directive_kind;
+                if (directive == SK::IfDefDirective || directive == SK::IfNDefDirective)
+                    branches.push_back(opens);
+                else if (!branches.empty() && (directive == SK::ElsIfDirective || directive == SK::ElseDirective))
+                    opens = branches.back();
+                else if (!branches.empty() && directive == SK::EndIfDirective)
+                    branches.pop_back();
+                continue;
+            }
+            if (!is_code_token(t))
+                continue;
+            switch (t.lex.kind) {
+            case TK::ApostropheOpenBrace:
+            case TK::OpenBrace:
+            case TK::OpenParenthesis:
+            case TK::OpenBracket:
+                opens.push_back({kind_is(t, TK::ApostropheOpenBrace), 0});
+                break;
+            case TK::CloseBrace:
+            case TK::CloseParenthesis:
+            case TK::CloseBracket:
+                if (!opens.empty()) opens.pop_back();
+                break;
+            case TK::Semicolon:
+                // No pattern holds a `;`: this one was never closed.
+                while (!opens.empty() && opens.back().pattern) opens.pop_back();
+                break;
+            case TK::Comma:
+                if (!opens.empty()) opens.back().questions = 0;
+                break;
+            case TK::Question:
+                if (!opens.empty() && !t.lex.continues_vector_literal) ++opens.back().questions;
+                break;
+            case TK::Colon:
+                if (opens.empty()) break;
+                if (opens.back().questions > 0) --opens.back().questions;
+                else t.immutable.topology.is_pattern_key_colon = opens.back().pattern;
+                break;
+            default:
+                break;
             }
         }
     }
@@ -7769,7 +7826,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // Apostrophe-open-brace assignment patterns / casts.  Only a
     // cast's type (`pkt_t'{...}`) and an opening delimiter bind to the
     // pattern; after a comma, a pattern key's `:` or a `?` it is an
-    // operand like any other (`data : '{raw : 0}`, `c ? '{1} : '{2}`).
+    // operand like any other (`data: '{raw: 0}`, `c ? '{1} : '{2}`).
     // A padded `(` or `[` keeps its pad before a pattern as before
     // any other first token: `fn( '{1, 2}, x )`.
     if (kind_is(t, TK::ApostropheOpenBrace) &&
@@ -7848,8 +7905,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
 
     // Range/part-select
     // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range.
-    const bool t_range_colon = kind_is(t, TK::Colon) && (in_dim || t.immutable.topology.is_min_typ_max_colon);
-    const bool L_range_colon = kind_is(L, TK::Colon) && (in_dim || L.immutable.topology.is_min_typ_max_colon);
+    // A pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
+    auto range_colon = [&](const Tok& tok) {
+        return kind_is(tok, TK::Colon) && !tok.immutable.topology.is_pattern_key_colon &&
+               (in_dim || tok.immutable.topology.is_min_typ_max_colon);
+    };
+    const bool t_range_colon = range_colon(t);
+    const bool L_range_colon = range_colon(L);
     if (t_range_colon) spaces = wants_before(opts.spacing.range_colon_spacing) ? 1 : 0;
     if (L_range_colon) spaces = wants_after(opts.spacing.range_colon_spacing) ? 1 : 0;
     if (kind_is(t, TK::PlusColon) || kind_is(t, TK::MinusColon)) spaces = wants_before(opts.spacing.indexed_part_select_spacing) ? 1 : 0;
@@ -7972,6 +8034,10 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // `a_x: assert property ...`, `cp: coverpoint x;`, `g: if (P)`
     // -- a label names the statement or item that follows it.
     if (kind_is(t, TK::Colon) && t.immutable.topology.is_item_label_colon)
+        spaces = 0;
+    // `'{default: 0}`, `'{hi: a, lo: b}` -- a pattern's key names the value
+    // that follows it.
+    if (kind_is(t, TK::Colon) && t.immutable.topology.is_pattern_key_colon)
         spaces = 0;
     // `instance top.a use lib.cell:cfg;` -- in a config's `use` clause
     // the colon joins a cell to the configuration that binds it.  It is

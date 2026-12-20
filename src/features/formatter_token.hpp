@@ -303,6 +303,10 @@ struct TopologyFacts {
     // `cp: coverpoint x;`, `x: cross a, b;`.
     bool is_item_label_colon{false};
 
+    // The `:` after a key of an assignment pattern, `'{default: 0}`, or of a
+    // structure pattern, `matches '{a: .x}`.
+    bool is_pattern_key_colon{false};
+
     // The `:` in a config's `use` clause, `use lib.cell:cfg;`: a `use` comes
     // after the last `;` or block boundary before it.
     bool is_use_clause_colon{false};
