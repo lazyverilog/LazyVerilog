@@ -6891,6 +6891,9 @@ public:
                             break;
                         }
                     }
+                    // `input [7:0] a` -- the dimension is no type.
+                    if (type_first == packed_dim)
+                        type_first = npos;
                     int tw = type_first == npos
                                  ? 0
                                  : rendered_width(tokens, type_first, packed_dim != npos ? packed_dim : name);
@@ -7023,9 +7026,11 @@ public:
                         }
 
                         int packed_col = preferred_packed_col;
-                        if (d.packed_dim != npos && d.type_first != npos) {
-                            int packed_width = rendered_width(tokens, d.type_first, d.packed_dim);
-                            packed_col = std::max(packed_col, type_target + packed_width + 1);
+                        if (d.packed_dim != npos) {
+                            // With no type the dimension follows the direction.
+                            packed_col = std::max(packed_col, d.type_first != npos
+                                                                  ? type_target + d.typew + 1
+                                                                  : base + d.leadw + 1);
                             tokens[d.packed_dim].mutable_.align.enabled = true;
                             tokens[d.packed_dim].mutable_.align.target_column = packed_col;
                         }

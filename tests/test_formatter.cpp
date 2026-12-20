@@ -5142,6 +5142,33 @@ TEST_CASE("formatter: an expression brace does not shift the lines after it",
                                  "endmodule\n");
 }
 
+TEST_CASE("formatter: a port with no type leaves no blank for one", "[formatter][options]") {
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module a(input clk, input [15:0] data_i, input [5:0] syn_o, output [1:0] err_o);\n"
+                              "endmodule\n";
+    opts.port_declaration.align_adaptive = false;
+    const std::string fixed = format_source(input, opts);
+    INFO("fixed:\n" << fixed);
+    CHECK(fixed.find("  input         clk") != std::string::npos);
+    CHECK(fixed.find("  input  [15:0] data_i") != std::string::npos);
+    CHECK(fixed.find("  input  [5:0]  syn_o") != std::string::npos);
+    CHECK(fixed.find("  output [1:0]  err_o") != std::string::npos);
+    CHECK(format_source(fixed, opts) == fixed);
+
+    opts.port_declaration.align_adaptive = true;
+    const std::string adaptive = format_source(input, opts);
+    INFO("adaptive:\n" << adaptive);
+    CHECK(adaptive.find("  input [15:0] data_i") != std::string::npos);
+    CHECK(adaptive.find("  output [1:0] err_o") != std::string::npos);
+    CHECK(format_source(adaptive, opts) == adaptive);
+}
+
 TEST_CASE("formatter: an ANSI port default value stays after the port name", "[formatter][options]") {
     FormatOptions opts;
     opts.port_declaration.align = true;
