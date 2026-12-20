@@ -3879,12 +3879,8 @@ public:
                 t.mutable_.wrap.must_break_after = true;
             }
             // PP directives (ifdef/endif/else/define/…) are always on their own
-            // line -- except a conditional inside a dimension, which selects a
-            // bound (`` [`ifdef W 63 `else 31 `endif :0] ``) and reads best
-            // where it stands.  It is a complete lexeme, so staying inline is
-            // as safe as any other token.
-            if (t.lex.is_directive &&
-                !(is_conditional_preprocessor_directive(t) && t.immutable.syntax.bracket_depth > 0)) {
+            // line, inside a dimension too.
+            if (t.lex.is_directive) {
                 t.mutable_.wrap.must_break_before = true;
                 t.mutable_.wrap.must_break_after = true;
             }

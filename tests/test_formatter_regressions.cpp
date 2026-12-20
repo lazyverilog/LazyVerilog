@@ -381,7 +381,12 @@ TEST_CASE("formatter regression: a conditional directive inside a dimension ends
     const std::string out = format_stable(input);
     INFO("formatted:\n" << out);
     CHECK(parses_cleanly(out));
-    CHECK(out.find("  reg [`ifdef WIDE 63 `else 31 `endif :0] r;\n"
+    // A conditional directive has a line of its own at column 0, inside a
+    // dimension too.
+    CHECK(out.find("  reg [\n`ifdef WIDE\n") != std::string::npos);
+    CHECK(out.find("\n`else\n") != std::string::npos);
+    CHECK(out.find("\n`endif\n") != std::string::npos);
+    CHECK(out.find(":0] r;\n"
                    "  always @* begin\n"
                    "    case (r)\n"
                    "      2'd1: q = r + 1;\n") != std::string::npos);
