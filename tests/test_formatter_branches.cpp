@@ -191,3 +191,12 @@ TEST_CASE("branch runs: a call list split by a chain is stable", "[formatter][br
                  "endmodule\n",
                  opts);
 }
+
+TEST_CASE("branch runs: a comment after `else stays on its line", "[formatter][branch-runs]") {
+    // `else is in run 0 too, but it is followed by its comment only in run 1:
+    // the gap after it is decided where the comment is.
+    const std::string out = format_twice("module m;\n`ifdef A // 64bit\nassign a = 1;\n`else // 32bit\n"
+                                         "assign a = 2;\n`endif // A\nendmodule\n");
+    CHECK(out == "module m;\n`ifdef A // 64bit\n  assign a = 1;\n`else // 32bit\n  assign a = 2;\n`endif // A\n"
+                 "endmodule\n");
+}

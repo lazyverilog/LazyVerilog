@@ -8167,6 +8167,40 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     }
 }
 
+TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
+    // Chains side by side share their branch runs (branch_runs()): 200
+    // `ifdef/`else chains take two layout runs, not 2^200.  Against the same
+    // file with each directive turned into a comment (one run, the same
+    // tokens), two runs plus the copies measure about 2.
+    auto file = [](bool directives) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < 200; ++i) {
+            const std::string n = std::to_string(i);
+            s += (directives ? "`ifdef A" : "// ifdef A") + n + "\n  assign a" + n + " = b" + n + " + c;\n" +
+                 (directives ? "`else\n" : "// else\n") + "  assign a" + n + " = d" + n + ";\n" +
+                 (directives ? "`endif\n" : "// endif\n");
+        }
+        return s + "endmodule\n";
+    };
+    const std::string chains = file(true), comments = file(false);
+    constexpr int kRuns = 7;
+    double chains_best = 1e9, comments_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? chains : comments, FormatOptions{});
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? chains_best : comments_best) = std::min(side ? chains_best : comments_best, s);
+        }
+    }
+    const double ratio = chains_best / comments_best;
+    INFO("comments " << comments_best << " s, chains " << chains_best << " s, ratio " << ratio);
+    // Two runs measure about 2; a third run or a per-run copy that grew with
+    // the file would pass 3.  Room for a busy machine.
+    CHECK(ratio < 5.0);
+}
+
 TEST_CASE("formatter: a long parameter list formats in linear time with declaration alignment",
           "[formatter][scaling]") {
     // var_declaration.align asks, at each line inside parentheses, which

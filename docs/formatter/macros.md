@@ -92,6 +92,49 @@ endmodule
 - Multiline `` `define `` bodies are left verbatim.
 - Text between `// verilog_format: off` and `// verilog_format: on` is left verbatim.
 
+## How branches are formatted
+
+Each branch of an `` `ifdef `` is laid out with the code around it as it is when that branch is compiled.
+The formatter lays the file out once per branch selection and gives each line the layout from the first
+selection it is in, as clang-format does. So code outside a chain takes the layout it has with the first
+branch of every chain, and a later branch is indented as if it replaced the first.
+
+```systemverilog
+// input
+module m;
+always_ff @(posedge clk or
+`ifdef ASYNC_HIGH
+posedge rst)
+`else
+negedge rst_n)
+`endif
+begin
+q <= d;
+end
+endmodule
+
+// output
+module m;
+  always_ff @(posedge clk or
+`ifdef ASYNC_HIGH
+    posedge rst)
+`else
+    negedge rst_n)
+`endif
+  begin
+    q <= d;
+  end
+endmodule
+```
+
+- Chains side by side share their selections: a file of many `` `ifdef ``/`` `else `` chains is laid out twice.
+  A file that would need more than 16 selections (deeply nested chains), whose chains do not nest properly,
+  or with a `verilog_format: off` region inside a chain, is laid out once, with every branch in place.
+- Alignment works on the finished lines as before: instance and ANSI port columns still run across a chain,
+  and a directive line still ends a declaration's alignment group.
+- A list that a chain splits can mix layouts: its opening line follows the first branch, and a later branch's
+  items are indented as that branch lays them out.
+
 ## Choosing a role
 
 - Substitutes a value: `object_like_expr` or `function_like_expr`.

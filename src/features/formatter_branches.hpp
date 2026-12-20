@@ -150,8 +150,22 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         run_format_passes(tokens, opts);
         return;
     }
-    std::vector<bool> owned(tokens.size(), false);
-    for (const std::vector<bool>& present : runs) {
+    // A token's owner is the first run it is in.  A conditional directive's
+    // is the first run it is in together with the token after it, since the
+    // gap after it (`` `else // 32bit ``) is decided there: `` `else `` is in
+    // run 0 too, but followed by `` `endif ``.
+    std::vector<size_t> owner(tokens.size(), npos);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const bool directive = is_conditional_preprocessor_directive(tokens[i]) && i + 1 < tokens.size();
+        for (size_t r = 0; r < runs.size() && owner[i] == npos; ++r)
+            if (runs[r][i] && (!directive || runs[r][i + 1]))
+                owner[i] = r;
+        for (size_t r = 0; r < runs.size() && owner[i] == npos; ++r)
+            if (runs[r][i])
+                owner[i] = r;
+    }
+    for (size_t r = 0; r < runs.size(); ++r) {
+        const std::vector<bool>& present = runs[r];
         TokenStream run;
         std::vector<size_t> full; // run index -> index in `tokens`
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -166,9 +180,8 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         auto remap = [&](size_t k) { return k < full.size() ? full[k] : npos; };
         for (size_t k = 0; k < run.size(); ++k) {
             const size_t i = full[k];
-            if (owned[i])
+            if (owner[i] != r)
                 continue;
-            owned[i] = true;
             MutableData m = run[k].mutable_;
             m.wrap.list_open = remap(m.wrap.list_open);
             m.wrap.indent_anchor = remap(m.wrap.indent_anchor);
