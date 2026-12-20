@@ -132,8 +132,10 @@ endmodule
   or with a `verilog_format: off` region inside a chain, is laid out once, with every branch in place.
 - Alignment works on the finished lines as before: instance and ANSI port columns still run across a chain,
   and a directive line still ends a declaration's alignment group.
-- A list that a chain splits can mix layouts: its opening line follows the first branch, and a later branch's
-  items are indented as that branch lays them out.
+- A function call with a conditional directive among its arguments breaks at every argument, as a function's
+  formals and an instance's ports do, so every branch gets the same layout.
+- A line that continues a statement moves with the line it continues, even where another chain changed that
+  line's indent.
 
 ## Choosing a role
 

@@ -164,6 +164,10 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             if (runs[r][i])
                 owner[i] = r;
     }
+    // For a continuation or list line: the line above it in its owning run,
+    // and that line's column there.
+    std::vector<size_t> above(tokens.size(), npos);
+    std::vector<int> above_column(tokens.size(), -1);
     for (size_t r = 0; r < runs.size(); ++r) {
         const std::vector<bool>& present = runs[r];
         TokenStream run;
@@ -177,12 +181,27 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
                 run.back().lex.branch_resolved = true;
         }
         run_layout_passes(run, opts);
+        RenderTrace trace;
+        render_tokens(run, &trace);
         auto remap = [&](size_t k) { return k < full.size() ? full[k] : npos; };
         for (size_t k = 0; k < run.size(); ++k) {
             const size_t i = full[k];
             if (owner[i] != r)
                 continue;
             MutableData m = run[k].mutable_;
+            // A continuation or list line: remember the line above it in
+            // this run (directives aside) and where that line started.
+            const bool starts = k > 0 && trace.line[k] >= 0 && trace.line[k] != trace.line[k - 1];
+            if (starts && (m.wrap.continuation || m.wrap.line_indent >= 0)) {
+                for (size_t j = k; j-- > 0;) {
+                    const bool line_start = j == 0 || (trace.line[j] >= 0 && trace.line[j] != trace.line[j - 1]);
+                    if (!line_start || is_conditional_preprocessor_directive(run[j]) || is_passthrough(run[j]))
+                        continue;
+                    above[i] = full[j];
+                    above_column[i] = trace.column[j];
+                    break;
+                }
+            }
             m.wrap.list_open = remap(m.wrap.list_open);
             m.wrap.indent_anchor = remap(m.wrap.indent_anchor);
             m.indent.anchor_token = remap(m.indent.anchor_token);
@@ -190,6 +209,33 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
+    }
+    // A continuation or list line is indented from the line it continues,
+    // as its run placed that line.  That line can stand elsewhere in the
+    // merged lines: owned by another run, or moved there (run 1 pairs a
+    // chain's `else with an unrelated chain's empty branch, so `y = f(a,` is
+    // not under `ifdef A's `if (x)` in run 1 but is in run 0).  Such a line
+    // moves with the line above it.  A line that starts a statement does not.
+    // The line above comes first, so a few rounds settle nested ones.
+    std::vector<int> base(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i)
+        base[i] = tokens[i].mutable_.indent.base_indent;
+    for (int round = 0; round < 8; ++round) {
+        RenderTrace merged;
+        render_tokens(tokens, &merged);
+        bool moved = false;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const size_t a = above[i];
+            if (a >= tokens.size() || merged.column[a] < 0)
+                continue;
+            const int indent = std::max(0, base[i] + merged.column[a] - above_column[i]);
+            if (indent != tokens[i].mutable_.indent.base_indent) {
+                tokens[i].mutable_.indent.base_indent = indent;
+                moved = true;
+            }
+        }
+        if (!moved)
+            break;
     }
     SyntaxPass syntax;
     syntax.run(tokens);

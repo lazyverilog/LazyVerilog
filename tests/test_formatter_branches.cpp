@@ -200,3 +200,38 @@ TEST_CASE("branch runs: a comment after `else stays on its line", "[formatter][b
     CHECK(out == "module m;\n`ifdef A // 64bit\n  assign a = 1;\n`else // 32bit\n  assign a = 2;\n`endif // A\n"
                  "endmodule\n");
 }
+
+TEST_CASE("branch runs: a continuation line moves with the line it continues", "[formatter][branch-runs]") {
+    // Run 1 pairs `else of B with the empty branch of A, so there `y = a +`
+    // is not under `if (x)` and stands two columns left of where run 0, which
+    // owns it, puts it.  `c +` continues it and moves with it.
+    const std::string out = format_twice("module m;\n  always_comb begin\n`ifdef A\n    if (x)\n`endif\n"
+                                         "    y = a +\n`ifdef B\n     b +\n`else\n     c +\n`endif\n     d;\n"
+                                         "  end\nendmodule\n");
+    CHECK(out.find("      y = a +\n`ifdef B\n        b +\n`else\n        c +\n`endif\n        d;\n") !=
+          std::string::npos);
+}
+
+TEST_CASE("branch runs: a call a chain splits breaks in every run", "[formatter][branch-runs]") {
+    // The short branch fits on the line and the long one does not; each run
+    // decides alone, so a directive among the arguments breaks the call, as
+    // one among a function's formals does.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string out = format_twice("module m;\n  assign y = fn(aa, bb,\n`ifdef Z\n     d, e,\n`else\n"
+                                         "     dddddddddddddddddddddddddddddddddd, eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,\n"
+                                         "`endif\n     ff);\nendmodule\n",
+                                         opts);
+    CHECK(out == "module m;\n  assign y = fn(\n               aa,\n               bb,\n`ifdef Z\n               d,\n"
+                 "               e,\n`else\n               dddddddddddddddddddddddddddddddddd,\n"
+                 "               eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,\n`endif\n               ff\n"
+                 "             );\nendmodule\n");
+}
+
+TEST_CASE("branch runs: a statement after a chain keeps its own indent", "[formatter][branch-runs]") {
+    // `y = 1;` is under `if (x)` in run 0 only; `q = 1;` starts a statement of
+    // its own and does not move with it.
+    const std::string out = format_twice("module m;\n  always_comb begin\n`ifdef A\n    if (x)\n`endif\n"
+                                         "    y = 1;\n`ifdef B\n    p = 1;\n`else\n    q = 1;\n`endif\n  end\nendmodule\n");
+    CHECK(out.find("`ifdef B\n    p = 1;\n`else\n    q = 1;\n`endif\n") != std::string::npos);
+}

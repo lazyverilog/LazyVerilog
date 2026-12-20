@@ -4863,6 +4863,14 @@ public:
                                    c.lex.comment_kind == CommentLexemeKind::Line;
                     }
                 }
+                // `fn(a,` / `` `ifdef Z `` / `d,` / `` `else `` / `long,` --
+                // a directive among the arguments ends its lines as a comment
+                // does, so the call breaks at every argument, as a function's
+                // formals do.  Each branch is laid out in a run of its own,
+                // and a call left to "fits" packed in one run and broke in
+                // another.
+                for (size_t k = open + 1; k < close && !do_break; ++k)
+                    do_break = is_conditional_preprocessor_directive(tokens[k]);
                 if (do_break && opts_.function_call.break_policy != "never") {
                     // `foo( // why` -- nothing to hang from: see the parameter
                     // list above.
