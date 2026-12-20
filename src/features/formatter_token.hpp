@@ -153,6 +153,10 @@ struct LexemeFacts {
     slang::SourceRange range;
 
     bool is_directive{false};
+    // A conditional directive in one branch run's copy of the stream
+    // (formatter_branches.hpp): the run holds one branch of its chain, so
+    // there is no branch state to save or restore at it.
+    bool branch_resolved{false};
     bool is_whitespace_sensitive{false};
 
     // An escaped identifier (`\\data[0] `) is terminated by whitespace, not by

@@ -5288,8 +5288,9 @@ private:
                     t.mutable_.wrap.continuation = true;
             }
             // Each branch of `` `ifdef `` continues from what preceded the
-            // `` `ifdef ``, not from the end of the branch before it.
-            if (t.lex.is_directive) {
+            // `` `ifdef ``, not from the end of the branch before it.  In a
+            // branch run the chain has one branch: nothing to restore.
+            if (t.lex.is_directive && !t.lex.branch_resolved) {
                 using SK = slang::syntax::SyntaxKind;
                 switch (t.lex.directive_kind) {
                 case SK::IfDefDirective:
@@ -5815,7 +5816,7 @@ public:
                 continue;
             }
 
-            if (is_conditional_preprocessor_directive(t)) {
+            if (is_conditional_preprocessor_directive(t) && !t.lex.branch_resolved) {
                 using SK = slang::syntax::SyntaxKind;
                 switch (t.lex.directive_kind) {
                 case SK::IfDefDirective:

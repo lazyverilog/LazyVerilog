@@ -104,3 +104,21 @@ TEST_CASE("branch runs: a format-off region inside a chain takes one run", "[for
                                      "assign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"))
               .empty());
 }
+
+TEST_CASE("branch runs: a resolved directive restores no state", "[formatter][branch-runs]") {
+    // Run 0 of `always_ff @(posedge clk or` / `ifdef A posedge rst)` /
+    // `else negedge rst_n)` / `endif begin`: the `else branch is gone, and
+    // `begin` follows the `)` that closed the event list.
+    FormatOptions opts;
+    auto t = svfmt::TokenCollector("module m;\nalways_ff @(posedge clk or\n`ifdef A\nposedge rst)\n`else\n`endif\n"
+                                   "begin\nq <= d;\nend\nendmodule\n",
+                                   opts)
+                 .collect();
+    for (auto& tok : t)
+        if (svfmt::is_conditional_preprocessor_directive(tok))
+            tok.lex.branch_resolved = true;
+    svfmt::run_format_passes(t, opts);
+    const std::string out = svfmt::render_tokens(t);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("`endif\n  begin\n    q <= d;\n  end\n") != std::string::npos);
+}
