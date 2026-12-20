@@ -106,6 +106,11 @@ and nothing else:
 | `function_call.*`, `function_declaration.*`, `module.*` | breaks, indent, space |
 | `statement.begin_newline`, `statement.wrap_end_else_clauses` | all four |
 
+`blank_lines_between_items = 0` has one exception: a blank line inside a
+construct (between a module header's `)` and `(`) breaks the line only while
+it is kept. Removed, the construct joins again, because a break left in its
+place would be joined by the next format.
+
 Spacing and alignment options own indent only through hanging continuation
 lines, which sit under a column of the line above (`compute(alpha,` /
 `        beta)`). Alignment options do not own breaks: WrapPass runs before

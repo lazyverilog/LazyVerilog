@@ -931,9 +931,11 @@ inline bool closes_strength(const TokenStream& tokens, size_t close) {
 }
 
 // The invocation's last token: the `)` closing its arguments, or the macro.
+// The `(` of an attribute after a bare macro opens no arguments.
 inline size_t macro_invocation_end(const TokenStream& tokens, size_t macro) {
     size_t open = next_code(tokens, macro + 1, tokens.size());
     if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
+        tokens[open].lex.in_attribute_instance == tokens[macro].lex.in_attribute_instance &&
         tokens[open].immutable.syntax.matching_token != npos)
         return tokens[open].immutable.syntax.matching_token;
     return macro;
@@ -964,9 +966,8 @@ inline size_t macro_statement_end(const TokenStream& tokens, size_t macro, bool 
     const bool has_args = end != macro;
     // `` `M(x) (* keep *) logic k; `` -- an attribute belongs to the item after
     // it, so that item decides; its `(` does not carry on the operand.  Not
-    // when `end` is itself in an attribute: that is a macro inside one, or a
-    // bare macro whose "arguments" are the attribute after it.  Nor in a case
-    // body: a label takes no attribute, so the item's statement goes on.
+    // for a macro inside an attribute.  Nor in a case body: a label takes no
+    // attribute, so the item's statement goes on.
     size_t next = next_code(tokens, end + 1, tokens.size());
     if (!in_case_body && !tokens[end].lex.in_attribute_instance)
         while (next != npos && tokens[next].lex.in_attribute_instance)
@@ -978,6 +979,12 @@ inline size_t macro_statement_end(const TokenStream& tokens, size_t macro, bool 
     if (continues_operand(k))
         return npos;
     if (in_case_item)
+        return end;
+    // What the macro expands to is unknown, so where the user ended its line
+    // decides: `` `uvm_component_new `` on a line of its own is an item, and
+    // `` `T_DATA d0; `` is a declaration.  [format.macros] overrides this
+    // (MacroPass::mark_statement_ends()).
+    if (tokens[end].lex.ends_source_line)
         return end;
     if (k == TK::MacroUsage) {
         // `` `T_DATA `CAT(d, 2); `` declares a name spelled by a macro; the

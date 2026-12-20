@@ -225,7 +225,7 @@ TEST_CASE("formatter regression: a macro configured as an expression never ends 
 TEST_CASE("formatter regression: a multi-line define keeps its configured role", "[formatter][regression]") {
     // A macro whose `define spans lines is whitespace sensitive; that used to
     // skip role classification, so `declaration_like` had no effect.
-    // A bare macro before `logic` is a prefix unless configured otherwise, and
+    // A bare macro on `logic`'s line is a prefix unless configured otherwise, and
     // only a role can say a macro opens a block -- so both lines below are
     // decided by [format.macros] alone.
     FormatOptions opts;

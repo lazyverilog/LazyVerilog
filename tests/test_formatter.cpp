@@ -4041,8 +4041,8 @@ TEST_CASE("formatter: an attribute after a macro leaves the other macro rules al
 }
 
 TEST_CASE("formatter: removing a blank line keeps the line break it stood for", "[formatter][options]") {
-    // A bare macro is not known to end a statement, so only the user's blank
-    // line keeps it apart from what follows.
+    // A bare macro ends its item where it ends its source line; the blank
+    // line going away does not change that.
     const std::string input = "class c;\n"
                               "  `uvm_component_new\n"
                               "\n"
@@ -4056,6 +4056,54 @@ TEST_CASE("formatter: removing a blank line keeps the line break it stood for", 
                                         "endclass\n");
     opts.blank_lines_between_items = 1;
     CHECK(format_source(input, opts) == input);
+}
+
+TEST_CASE("formatter: an unknown macro that ends its source line keeps its line", "[formatter][macro]") {
+    for (const int blank : {0, 1, 2}) {
+        for (const int limit : {0, 60}) {
+            FormatOptions opts;
+            opts.blank_lines_between_items = blank;
+            opts.column_limit = limit;
+            for (const std::string body : {
+                     "`M\n  int a = 0;",
+                     "`M\n  rand my_t a;",
+                     "`M\n  my_t a;",
+                     "`M(x)\n  my_t a;",
+                     "`M // note\n  int a;",
+                     "`M\n  (* keep *) int a;",
+                     "`A\n  `B\n  int a;",
+                     "`A\n  `B(x)\n  my_t a;",
+                     // Written on one line it is a type or a prefix.
+                     "`M int a = 0;",
+                     "`T a;",
+                     "`T(8) a;",
+                     "`M (* keep *) int a;",
+                 }) {
+                const std::string input = "class c;\n  " + body + "\nendclass\n";
+                CAPTURE(blank, limit, input);
+                CHECK(format_source(input, opts) == input);
+            }
+        }
+    }
+}
+
+TEST_CASE("formatter: an unknown macro's line break gives way to what continues it", "[formatter][macro]") {
+    const FormatOptions opts;
+    // A token that can only carry on the operand.
+    CHECK(format_source("module m;\n  initial begin\n    `REG\n      = 2;\n  end\nendmodule\n", opts) ==
+          "module m;\n  initial begin\n    `REG = 2;\n  end\nendmodule\n");
+    // Not where a statement starts.
+    CHECK(format_source("module m;\n  assign a = `W\n    + 1;\nendmodule\n", opts) ==
+          "module m;\n  assign a = `W + 1;\nendmodule\n");
+}
+
+TEST_CASE("formatter: a [format.macros] role overrides an unknown macro's line break", "[formatter][macro]") {
+    FormatOptions opts;
+    opts.macros.object_like_expr.push_back("T");
+    opts.macros.function_like_expr.push_back("TF");
+    opts.macros.statement_like.push_back("S");
+    CHECK(format_source("class c;\n  `T\n  a;\n  `TF(8)\n  b;\n  `S int d;\nendclass\n", opts) ==
+          "class c;\n  `T a;\n  `TF(8) b;\n  `S\n  int d;\nendclass\n");
 }
 
 TEST_CASE("formatter: assignment operator spacing supports every mode", "[formatter][options]") {

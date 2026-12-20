@@ -159,6 +159,7 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.topology.starts_port_list: " << bool01(imm.topology.starts_port_list) << "\n";
 
         // CommentFacts: early-frozen comment role.
+        out << "  lex.ends_source_line: " << bool01(lex.ends_source_line) << "\n";
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";
         out << "  immutable.comment.ends_line: " << bool01(imm.comment.ends_line) << "\n";
 
