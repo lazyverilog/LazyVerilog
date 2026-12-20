@@ -5289,8 +5289,9 @@ private:
             }
             // Each branch of `` `ifdef `` continues from what preceded the
             // `` `ifdef ``, not from the end of the branch before it.  In a
-            // branch run the chain has one branch: nothing to restore.
-            if (t.lex.is_directive && !t.lex.branch_resolved) {
+            // branch run the chain has one branch, so `` `else `` has
+            // nothing to restore; `` `endif `` still does (below).
+            if (t.lex.is_directive) {
                 using SK = slang::syntax::SyntaxKind;
                 switch (t.lex.directive_kind) {
                 case SK::IfDefDirective:
@@ -5299,7 +5300,7 @@ private:
                     break;
                 case SK::ElsIfDirective:
                 case SK::ElseDirective:
-                    if (!branches.empty()) {
+                    if (!branches.empty() && !t.lex.branch_resolved) {
                         prev = branches.back().prev;
                         opens = branches.back().opens;
                         questions = branches.back().questions;

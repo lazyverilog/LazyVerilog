@@ -2,6 +2,7 @@
 // (src/features/formatter_branches.hpp).
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_message.hpp>
 
 #include "config.hpp"
 #include "features/formatter.hpp"
@@ -121,4 +122,72 @@ TEST_CASE("branch runs: a resolved directive restores no state", "[formatter][br
     const std::string out = svfmt::render_tokens(t);
     INFO("formatted:\n" << out);
     CHECK(out.find("`endif\n  begin\n    q <= d;\n  end\n") != std::string::npos);
+}
+
+namespace {
+
+std::string format_twice(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
+    const std::string once = format_source(src, opts);
+    INFO("formatted:\n" << once);
+    CHECK(format_source(once, opts) == once);
+    return once;
+}
+
+// The single-run layout, as every file got it before branch runs.
+std::string one_run(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
+    auto t = svfmt::TokenCollector(src, opts).collect();
+    svfmt::run_format_passes(t, opts);
+    return svfmt::render_tokens(t);
+}
+
+} // namespace
+
+TEST_CASE("branch runs: a block header in each branch shares one body", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\n`ifdef A\nalways_ff @(posedge clk) begin\n`else\n"
+                                         "always_ff @(negedge clk) begin\n`endif\nq <= d;\nend\nendmodule\n");
+    CHECK(out == "module m;\n`ifdef A\n  always_ff @(posedge clk) begin\n`else\n"
+                 "  always_ff @(negedge clk) begin\n`endif\n    q <= d;\n  end\nendmodule\n");
+}
+
+TEST_CASE("branch runs: a block comment in a later branch moves with its first line", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\n`ifdef A\nassign a = 1;\n`else\n      /* first\n"
+                                         "         second */\nassign a = 2;\n`endif\nendmodule\n");
+    CHECK(out.find("`else\n  /* first\n     second */\n  assign a = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: an include guard formats as one run did", "[formatter][branch-runs]") {
+    const std::string src = "`ifndef X_SVH\n`define X_SVH\nmodule m;\nassign a = b;\nendmodule\n`endif\n";
+    CHECK(format_twice(src) == one_run(src));
+}
+
+TEST_CASE("branch runs: git conflict markers format as branches", "[formatter][branch-runs]") {
+    const std::string out =
+        format_twice("module m;\n<<<<<<< HEAD\nassign a = 1;\n=======\nassign a = 2;\n>>>>>>> x\nendmodule\n");
+    CHECK(out.find("\n  assign a = 1;\n") != std::string::npos);
+    CHECK(out.find("\n  assign a = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a format-off region inside a chain formats as one run did", "[formatter][branch-runs]") {
+    const std::string src = "module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n`else\n"
+                            "assign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n";
+    CHECK(format_twice(src) == one_run(src));
+}
+
+TEST_CASE("branch runs: every branch of an `elsif chain with a nested chain is laid out", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\ninitial begin\n`ifdef A\nx = 1;\n`elsif B\n`ifdef C\ny = 1;\n"
+                                         "`endif\n`else\nz = 1;\n`endif\nend\nendmodule\n");
+    CHECK(out.find("\n    x = 1;\n") != std::string::npos);
+    CHECK(out.find("\n    y = 1;\n") != std::string::npos);
+    CHECK(out.find("\n    z = 1;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a call list split by a chain is stable", "[formatter][branch-runs]") {
+    // Run 0 owns `(`, `a` and `b`; run 1 owns `long_d`.  The mixed layout is
+    // accepted; it must be stable and keep the tokens.
+    FormatOptions opts;
+    opts.function_call.layout = "hanging";
+    opts.column_limit = 40;
+    format_twice("module m;\ninitial f(a, b,\n`ifdef X\nc\n`else\nlong_argument_name_d_number_one\n`endif\n);\n"
+                 "endmodule\n",
+                 opts);
 }

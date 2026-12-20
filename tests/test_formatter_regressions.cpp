@@ -452,7 +452,7 @@ TEST_CASE("formatter regression: what follows `endif after a branch that closed 
                                             "  end\n"
                                             "endmodule\n");
     INFO("formatted:\n" << event);
-    CHECK(event.find("`endif\n    begin\n      q <= d;\n") != std::string::npos);
+    CHECK(event.find("`endif\n  begin\n    q <= d;\n  end\n") != std::string::npos);
     // `logic [7:0]` / `` `ifdef A `` / `a_q,` / `` `endif `` / `b_q;` -- the
     // `,` the branch ended on still continues the declaration.
     FormatOptions vopts;
@@ -502,6 +502,54 @@ TEST_CASE("formatter regression: a list holding only directives closes at its op
                                           "endmodule\n");
     INFO("formatted:\n" << cmt);
     CHECK(cmt.find("  assign y = a + // c\n    f( // e\n    );\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: an event list split by `ifdef keeps its branches and its block in step",
+          "[formatter][regression]") {
+    // Both branches continue from the `or` before the `` `ifdef ``, and the
+    // `begin` after the `)` starts the block the `end` closes.
+    const std::string out = format_stable("module m;\n"
+                                          "always_ff @(posedge clk or\n"
+                                          "`ifdef ASYNC_HIGH\n"
+                                          "posedge rst)\n"
+                                          "`else\n"
+                                          "negedge rst_n)\n"
+                                          "`endif\n"
+                                          "begin\n"
+                                          "q <= d;\n"
+                                          "end\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out == "module m;\n"
+                 "  always_ff @(posedge clk or\n"
+                 "`ifdef ASYNC_HIGH\n"
+                 "    posedge rst)\n"
+                 "`else\n"
+                 "    negedge rst_n)\n"
+                 "`endif\n"
+                 "  begin\n"
+                 "    q <= d;\n"
+                 "  end\n"
+                 "endmodule\n");
+    const std::string comma = format_stable("module m;\n"
+                                            "always @(posedge clk,\n"
+                                            "`ifdef A\n"
+                                            "posedge rst)\n"
+                                            "`else\n"
+                                            "negedge rst_n)\n"
+                                            "`endif\n"
+                                            "q2 <= d;\n"
+                                            "endmodule\n");
+    INFO("formatted:\n" << comma);
+    CHECK(comma == "module m;\n"
+                   "  always @(posedge clk,\n"
+                   "`ifdef A\n"
+                   "    posedge rst)\n"
+                   "`else\n"
+                   "    negedge rst_n)\n"
+                   "`endif\n"
+                   "    q2 <= d;\n"
+                   "endmodule\n");
 }
 
 TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
