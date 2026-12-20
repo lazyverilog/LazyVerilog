@@ -494,6 +494,14 @@ TEST_CASE("formatter regression: a list holding only directives closes at its op
     CHECK(out.find("function automatic int f(\n`ifdef WIDE\n`endif\n);\n") != std::string::npos);
     CHECK(out.find("  sub u(\n`ifdef X\n`endif\n  );\n") != std::string::npos);
     CHECK(out.find("  sub #(\n`ifdef X\n`endif\n  ) v();\n") != std::string::npos);
+    // Only a comment inside: the `)` still continues the expression.
+    const std::string cmt = format_stable("module top;\n"
+                                          "assign y = a + // c\n"
+                                          "f( // e\n"
+                                          ");\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << cmt);
+    CHECK(cmt.find("  assign y = a + // c\n    f( // e\n    );\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",

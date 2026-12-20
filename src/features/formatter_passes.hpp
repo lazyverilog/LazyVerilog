@@ -5180,15 +5180,20 @@ private:
                     (kind_is(t, TK::OrKeyword) &&
                      (t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.in_property_expr));
                 // `f(` / `` `ifdef W `` / `` `endif `` / `)` -- a delimiter
-                // with nothing but directives and comments inside closes
-                // where its opener's line starts, as a broken list's does.
-                // (`prev` is also the opener after `` `endif `` restores it,
-                // with the branches' code in between.)
+                // with no code but a directive inside closes where its
+                // opener's line starts (WrapPass sets that indent).  One with
+                // only a comment (`f( // c` / `)`) still continues.  (`prev`
+                // is also the opener after `` `endif `` restores it, with the
+                // branches' code in between.)
                 bool empty_close = (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) ||
                                     kind_is(t, TK::CloseBrace)) &&
                                    t.immutable.syntax.matching_token == prev;
-                for (size_t k = prev + 1; empty_close && k < i; ++k)
+                bool holds_directive = false;
+                for (size_t k = prev + 1; empty_close && k < i; ++k) {
                     empty_close = !is_code_token(tokens[k]);
+                    holds_directive = holds_directive || tokens[k].lex.is_directive;
+                }
+                empty_close = empty_close && holds_directive;
                 if (continues && !list_boundary && !block_open && !case_header_end && !event_star &&
                     !empty_close && !p.lex.in_attribute_instance)
                     t.mutable_.wrap.continuation = true;
