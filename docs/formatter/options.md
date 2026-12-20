@@ -394,7 +394,8 @@ endcase
 ```
 
 Nor is the colon after a key of an assignment pattern, which is always written
-`key: value`. A conditional's colon keeps its blanks.
+`key: value`. A conditional's colon keeps its blanks, and an escaped key keeps
+the blank that ends its name (`\key : value`).
 
 ```systemverilog
 cfg = '{mode: A, size: wide ? 8 : 4, default: 0};

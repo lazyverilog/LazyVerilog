@@ -3455,7 +3455,21 @@ private:
     static void mark_pattern_key_colons(TokenStream& tokens) {
         struct Open { bool pattern; int questions; };
         std::vector<Open> opens;
+        // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
+        // the first did, and the code after `endif continues from the last.
+        std::vector<std::vector<Open>> branches;
         for (Tok& t : tokens) {
+            if (is_conditional_preprocessor_directive(t)) {
+                using SK = slang::syntax::SyntaxKind;
+                const SK directive = t.lex.directive_kind;
+                if (directive == SK::IfDefDirective || directive == SK::IfNDefDirective)
+                    branches.push_back(opens);
+                else if (!branches.empty() && (directive == SK::ElsIfDirective || directive == SK::ElseDirective))
+                    opens = branches.back();
+                else if (!branches.empty() && directive == SK::EndIfDirective)
+                    branches.pop_back();
+                continue;
+            }
             if (!is_code_token(t))
                 continue;
             switch (t.lex.kind) {
@@ -7870,8 +7884,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
 
     // Range/part-select
     // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range.
-    const bool t_range_colon = kind_is(t, TK::Colon) && (in_dim || t.immutable.topology.is_min_typ_max_colon);
-    const bool L_range_colon = kind_is(L, TK::Colon) && (in_dim || L.immutable.topology.is_min_typ_max_colon);
+    // A pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
+    auto range_colon = [&](const Tok& tok) {
+        return kind_is(tok, TK::Colon) && !tok.immutable.topology.is_pattern_key_colon &&
+               (in_dim || tok.immutable.topology.is_min_typ_max_colon);
+    };
+    const bool t_range_colon = range_colon(t);
+    const bool L_range_colon = range_colon(L);
     if (t_range_colon) spaces = wants_before(opts.spacing.range_colon_spacing) ? 1 : 0;
     if (L_range_colon) spaces = wants_after(opts.spacing.range_colon_spacing) ? 1 : 0;
     if (kind_is(t, TK::PlusColon) || kind_is(t, TK::MinusColon)) spaces = wants_before(opts.spacing.indexed_part_select_spacing) ? 1 : 0;

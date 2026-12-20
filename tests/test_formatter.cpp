@@ -3769,6 +3769,7 @@ TEST_CASE("formatter: a pattern key keeps its colon, a conditional's is spaced",
                                  "  localparam p_t D = pkt_t'{a: b[7:0], c: f(x ? y : z)};\n"
                                  "  localparam p_t E = '{a ? 1 : 2, b};\n"
                                  "  localparam p_t F = '{K: '{2{c ? 1 : 0}}, L: {a, b ? c : d}};\n"
+                                 "  localparam p_t G = m[p_t'{x: 1, y: 2}];\n"
                                  "endmodule\n";
     CHECK(format_source(expected) == expected);
     std::string spaced = expected;
@@ -3776,10 +3777,22 @@ TEST_CASE("formatter: a pattern key keeps its colon, a conditional's is spaced",
         if (spaced[at - 1] != ' ') spaced.insert(at, " ");
     CHECK(format_source(spaced) == expected);
 
-    // An unclosed pattern does not reach the statements after it.
-    const std::string open = format_source("module m;\ninitial x = '{a;\nassign y = c ? d : e;\nendmodule\n");
+    // Each `ifdef branch answers the same `?`, or closes the same `(`.
+    const std::string branches = format_source("module m;\n"
+                                               "initial p = '{a: c ?\n`ifdef X\n1 :\n`else\n2 :\n`endif\n3, b : 4};\n"
+                                               "initial q = '{a:\n`ifdef X\nf(x,\n`else\ng(y,\n`endif\nz), b : 2};\n"
+                                               "endmodule\n");
+    INFO("branches:\n" << branches);
+    CHECK(branches.find("1 :") != std::string::npos);
+    CHECK(branches.find("2 :") != std::string::npos);
+    CHECK(branches.find("b: 4") != std::string::npos);
+    CHECK(branches.find("b: 2") != std::string::npos);
+    CHECK(format_source(branches) == branches);
+
+    // An unclosed pattern does not reach the statements after its `;`.
+    const std::string open = format_source("module m;\ninitial x = '{a;\nbind top : u1 chk c();\nendmodule\n");
     INFO("unclosed:\n" << open);
-    CHECK(open.find("c ? d : e;") != std::string::npos);
+    CHECK(open.find("top : u1") != std::string::npos);
 }
 
 TEST_CASE("formatter: macro that starts an expression statement stays on its line",
