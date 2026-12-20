@@ -3214,13 +3214,22 @@ public:
             }
         }
         // A constraint or coverpoint body with no item in it -- `constraint c {}`,
-        // or one holding only a comment -- has no `;` to say so, and is a block
-        // all the same: its `}` closes a scope and a label may follow it.
+        // or one holding only comments or macros -- has no `;` to say so, and is
+        // a block all the same: its `}` closes a scope and a label may follow
+        // it.  `` coverpoint {`A} `` is an expression.
+        auto holds_only_macros = [&](size_t open, size_t close) {
+            size_t k = next_code(tokens, open + 1, tokens.size());
+            while (k != npos && k < close && kind_is(tokens[k], TK::MacroUsage))
+                k = next_code(tokens, macro_invocation_end(tokens, k) + 1, tokens.size());
+            return k == close;
+        };
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
             if (!kind_is(t, TK::OpenBrace) || t.immutable.topology.opens_brace_block ||
                 t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.matching_token == npos ||
-                next_code(tokens, i + 1, tokens.size()) != t.immutable.syntax.matching_token)
+                !holds_only_macros(i, t.immutable.syntax.matching_token))
+                continue;
+            if (const size_t p = prev_code(tokens, i); p != npos && kind_is(tokens[p], TK::CoverPointKeyword))
                 continue;
             for (size_t n = i; n > 0; --n) {
                 const auto& h = tokens[n - 1];

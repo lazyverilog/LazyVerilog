@@ -4097,6 +4097,9 @@ TEST_CASE("formatter: an unknown macro ends its item before any statement on the
                  "module m;\n  initial begin\n    `WAIT\n    ++i;\n  end\nendmodule\n",
                  // The first item of a brace body, like the ones after it.
                  "class c;\n  constraint k {\n    `A\n    x > 1;\n    `A\n    y > 1;\n  }\nendclass\n",
+                 // After a brace body that holds only a macro.
+                 "class c;\n  `CG(a)\n  cp: coverpoint x {\n    `DV\n  }\n  `CG_END\n  `CG(d)\n  `CG_END\nendclass\n",
+                 "class c;\n  constraint k {\n    `A(x)\n  }\n  `M\n  int a;\nendclass\n",
                  // The macro above is not the instance's module.
                  "module m;\n  if (P)\n    `MOD\n  u_x(\n    .a(b)\n  );\nendmodule\n",
              }) {
