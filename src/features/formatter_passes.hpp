@@ -7959,6 +7959,9 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         // is separated from what comes after it.
         else if (is_covergroup_event_at(tokens, i) || is_named_clocking_event_at(tokens, i))
             spaces = 1;
+        // `A: @(e) x = 1;`, `lbl: @(e);` -- nor is a label a keyword.
+        else if (L.immutable.topology.is_case_item_colon || L.immutable.topology.is_item_label_colon)
+            spaces = 1;
     }
     if (kind_is(L, TK::At)) {
         const bool covergroup_event = is_covergroup_event_at(tokens, i - 1);
