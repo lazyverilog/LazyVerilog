@@ -431,7 +431,8 @@ The space *before* `@` follows this option only after a keyword.  An intra-assig
 takes the assignment operator's spacing (`q <= @(posedge clk) d;`), and an `@` after a control's
 `)` or a delay (`wait (a) @(e)`, `#5 @(e)`) is always separated from it.  So is an `@` after the
 name a clocking block or covergroup declares (`clocking cb @(posedge clk);`,
-`covergroup cg @(posedge clk);`).
+`covergroup cg @(posedge clk);`), and one after a case item's or a
+statement's label (`A: @(posedge clk) y = 1;`).
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
 

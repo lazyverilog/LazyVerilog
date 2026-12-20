@@ -8805,6 +8805,40 @@ TEST_CASE("formatter regression: a call in a block opened on a broken call's `)`
     }
 }
 
+TEST_CASE("formatter regression: a label keeps its space before an event control",
+          "[formatter][regression]") {
+    // procedural_event_control_at_spacing is about the keyword before the
+    // `@` (`always@(e)`).  It also closed the `@` up against a label, which
+    // is always written `label: statement`; statement.align, counting on
+    // that space, then put every `=` one column right.
+    const std::string src = "module t;\n"
+                            "  always_comb\n"
+                            "    case (s)\n"
+                            "      A: @(posedge clk) y = 1;\n"
+                            "      BB: y = 3;\n"
+                            "      `M: @(e);\n"
+                            "      default: @(e);\n"
+                            "    endcase\n"
+                            "  initial begin\n"
+                            "    lbl: @(posedge clk) y = 1;\n"
+                            "  end\n"
+                            "endmodule\n";
+    for (const char* spacing : {"none", "before", "after", "both"}) {
+        FormatOptions opts;
+        opts.statement.align = true;
+        opts.spacing.procedural_event_control_at_spacing = spacing;
+        const bool after = std::string(spacing) == "after" || std::string(spacing) == "both";
+        const std::string at = after ? "@ " : "@";
+        const std::string out = format_stable(src, opts);
+        INFO(spacing << " formatted:\n" << out);
+        CHECK(out.find("      A: " + at + "(posedge clk) y = 1;\n"
+                       "      BB: y " + std::string(after ? 15 : 14, ' ') + "= 3;\n") != std::string::npos);
+        CHECK(out.find("      `M: " + at + "(e);\n") != std::string::npos);
+        CHECK(out.find("      default: " + at + "(e);\n") != std::string::npos);
+        CHECK(out.find("    lbl: " + at + "(posedge clk) y = 1;\n") != std::string::npos);
+    }
+}
+
 // tools/mutate_formatter.py: decisions no other test pinned.
 
 TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",
