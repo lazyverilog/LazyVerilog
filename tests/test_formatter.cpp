@@ -4087,6 +4087,40 @@ TEST_CASE("formatter: an unknown macro that ends its source line keeps its line"
     }
 }
 
+TEST_CASE("formatter: an unknown macro ends its item before any statement on the next line", "[formatter][macro]") {
+    for (const int blank : {0, 1}) {
+        FormatOptions opts;
+        opts.blank_lines_between_items = blank;
+        for (const std::string input : {
+                 "module m;\n  initial begin\n    `CHECK(a)\n    @(posedge clk);\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    `CHECK(a)\n    #10 a = 1;\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    `WAIT\n    ++i;\n  end\nendmodule\n",
+                 // The first item of a brace body, like the ones after it.
+                 "class c;\n  constraint k {\n    `A\n    x > 1;\n    `A\n    y > 1;\n  }\nendclass\n",
+                 // The macro above is not the instance's module.
+                 "module m;\n  if (P)\n    `MOD\n  u_x(\n    .a(b)\n  );\nendmodule\n",
+             }) {
+            CAPTURE(blank, input);
+            CHECK(format_source(input, opts) == input);
+        }
+    }
+}
+
+TEST_CASE("formatter: an unknown macro in an expression does not end an item", "[formatter][macro]") {
+    const FormatOptions opts;
+    auto joined = [&](const std::string& in, const std::string& line) {
+        const std::string out = format_source(in, opts);
+        CAPTURE(in, out);
+        CHECK(out.find(line) != std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    };
+    joined("module m;\nproperty p;\n@(posedge clk) `REQ(a)\n|-> b;\nendproperty\nendmodule\n", "`REQ(a) |-> b;");
+    joined("module m;\nsequence s;\n@(posedge clk) `REQ(a)\n##1 b;\nendsequence\nendmodule\n", "`REQ(a) ##1 b;");
+    joined("module m;\nassert property (@(posedge clk) `REQ(a)\n|-> b);\nendmodule\n", "`REQ(a) |-> b);");
+    joined("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A -> y == 1;");
+    joined("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD #(");
+}
+
 TEST_CASE("formatter: an unknown macro's line break gives way to what continues it", "[formatter][macro]") {
     const FormatOptions opts;
     // A token that can only carry on the operand.
@@ -4104,6 +4138,9 @@ TEST_CASE("formatter: a [format.macros] role overrides an unknown macro's line b
     opts.macros.statement_like.push_back("S");
     CHECK(format_source("class c;\n  `T\n  a;\n  `TF(8)\n  b;\n  `S int d;\nendclass\n", opts) ==
           "class c;\n  `T a;\n  `TF(8) b;\n  `S\n  int d;\nendclass\n");
+    // An attribute after it is no argument list.
+    CHECK(format_source("class c;\n  `S (* keep *) int d;\nendclass\n", opts) ==
+          "class c;\n  `S\n  (* keep *) int d;\nendclass\n");
 }
 
 TEST_CASE("formatter: assignment operator spacing supports every mode", "[formatter][options]") {

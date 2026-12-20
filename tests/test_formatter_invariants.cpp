@@ -1165,14 +1165,31 @@ namespace {
 // module header's `)` and `(`, and between two port connections.  The blank
 // line kept there breaks the line; removed, the construct joins again.  It
 // has to: the output holds no trace of the blank line, so a break kept in its
-// place would be joined by the next format.
-bool blank_line_inside_construct(const CorpusFile& f) {
-    if (!f.external)
-        return false;
-    for (const std::string_view name : {"uvmt_cva6_dut_wrap.sv", "other_bindings.sv"})
-        if (f.name.size() >= name.size() && f.name.compare(f.name.size() - name.size(), name.size(), name) == 0)
-            return true;
-    return false;
+// place would be joined by the next format.  So these two are checked without
+// those blank lines, and with every other one.
+std::string without_blank_lines_in_constructs(const CorpusFile& f) {
+    auto named = [&](std::string_view name) {
+        return f.external && f.name.size() >= name.size() &&
+               f.name.compare(f.name.size() - name.size(), name.size(), name) == 0;
+    };
+    if (!named("uvmt_cva6_dut_wrap.sv") && !named("other_bindings.sv"))
+        return f.text;
+    const std::vector<std::string> lines = split_lines(f.text);
+    std::string out;
+    char last = 0; // the last character of the last line with text
+    for (size_t k = 0; k < lines.size(); ++k) {
+        if (const size_t end = lines[k].find_last_not_of(" \t\r"); end != std::string::npos) {
+            last = lines[k][end];
+        } else {
+            size_t n = k;
+            while (n < lines.size() && lines[n].find_first_not_of(" \t\r") == std::string::npos) ++n;
+            const char next = n < lines.size() ? lines[n][lines[n].find_first_not_of(" \t\r")] : 0;
+            if (last == ',' || (last == ')' && next == '('))
+                continue;
+        }
+        out += lines[k] + "\n";
+    }
+    return out;
 }
 
 } // namespace
@@ -1184,7 +1201,10 @@ TEST_CASE("every option changes only the aspects it owns", "[formatter][contract
     // slowest test here, and the generated blocks add no new shapes.
     std::vector<CorpusFile> files;
     for (const CorpusFile& f : corpus())
-        if (f.name.rfind("hpc_", 0) != 0 && f.text.size() < 64 * 1024) files.push_back(f);
+        if (f.name.rfind("hpc_", 0) != 0 && f.text.size() < 64 * 1024) {
+            files.push_back(f);
+            files.back().text = without_blank_lines_in_constructs(f);
+        }
     for (const RunConfig& base : configs(6)) {
         std::vector<std::string> reference;
         for (const CorpusFile& f : files) reference.push_back(format_source(f.text, base.opts));
@@ -1194,9 +1214,7 @@ TEST_CASE("every option changes only the aspects it owns", "[formatter][contract
                 v.apply(opts);
                 for (size_t n = 0; n < files.size(); ++n) {
                     int where = -1;
-                    unsigned changed = changed_aspects(reference[n], format_source(files[n].text, opts), where);
-                    if (k.name == "blank_lines_between_items" && blank_line_inside_construct(files[n]))
-                        changed &= ~Breaks;
+                    const unsigned changed = changed_aspects(reference[n], format_source(files[n].text, opts), where);
                     if (changed & ~k.aspects)
                         rep.add("contract", files[n], base, where,
                                 k.name + "=" + v.label + " changed " + aspect_names(changed & ~k.aspects) +

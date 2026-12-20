@@ -107,9 +107,11 @@ and nothing else:
 | `statement.begin_newline`, `statement.wrap_end_else_clauses` | all four |
 
 `blank_lines_between_items = 0` has one exception: a blank line inside a
-construct (between a module header's `)` and `(`) breaks the line only while
-it is kept. Removed, the construct joins again, because a break left in its
-place would be joined by the next format.
+construct (between a module header's `)` and `(`, between two port
+connections of a `bind`) breaks the line only while it is kept. Removed, the
+construct joins again, because a break left in its place would be joined by
+the next format. The contract test drops those blank lines from the two
+external files that have them.
 
 Spacing and alignment options own indent only through hanging continuation
 lines, which sit under a column of the line above (`compute(alpha,` /

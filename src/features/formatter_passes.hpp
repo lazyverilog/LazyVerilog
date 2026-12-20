@@ -312,6 +312,9 @@ inline bool in_prefix_position(const TokenStream& tokens, size_t idx);
 inline bool ends_operand(const TokenStream& tokens, size_t idx) {
     const Tok& t = tokens[idx];
     const TK k = t.lex.kind;
+    // `` `WAIT `` / `++i;` -- a macro that is a whole statement.
+    if (t.mutable_.macro.ends_statement)
+        return false;
     if (k == TK::DoublePlus || k == TK::DoubleMinus)
         return !in_prefix_position(tokens, idx);
     return is_identifier_like(t) || t.lex.continues_vector_literal ||
@@ -950,6 +953,32 @@ inline size_t next_code_past_dimensions(const TokenStream& tokens, size_t idx) {
     return n;
 }
 
+// Can tokens[k], an operand-continuing token on the line after a macro, begin
+// a statement of its own there: `@(posedge clk);`, `#10 a = 1;`, `++i;`?
+// `#(` may be a parameter list (`` `MOD `` / `#(.W(8)) u (...)`), so it is not.
+inline bool starts_statement_after_line(const TokenStream& tokens, size_t k) {
+    const TK kind = tokens[k].lex.kind;
+    if (kind == TK::At)
+        return true;
+    const size_t after = next_code(tokens, k + 1, tokens.size());
+    if (after == npos)
+        return false;
+    if (kind == TK::Hash)
+        return !kind_is(tokens[after], TK::OpenParenthesis);
+    return (kind == TK::DoublePlus || kind == TK::DoubleMinus) &&
+           (kind_is(tokens[after], TK::Identifier) || kind_is(tokens[after], TK::MacroUsage));
+}
+
+// A token that carries on an item although continues_operand() does not list
+// it: `x dist {...}`, `obj.randomize() with {...}`, `` `T '{...} ``, and a
+// constraint's implication (elsewhere `->` triggers an event).
+inline bool carries_on_item(const Tok& t) {
+    const TK k = t.lex.kind;
+    return k == TK::DistKeyword || k == TK::WithKeyword || k == TK::MatchesKeyword ||
+           k == TK::IffKeyword || k == TK::ApostropheOpenBrace ||
+           (k == TK::MinusArrow && t.immutable.syntax.brace_depth > 0);
+}
+
 // Given a macro that sits where a statement or item can start, decide whether
 // its invocation is the whole statement: the token after it must begin a new
 // one.  Returns the invocation's last token, or npos when it is not.
@@ -976,15 +1005,17 @@ inline size_t macro_statement_end(const TokenStream& tokens, size_t macro, bool 
         return end;
     const Tok& n = tokens[next];
     const TK k = n.lex.kind;
-    if (continues_operand(k))
-        return npos;
-    if (in_case_item)
-        return end;
     // What the macro expands to is unknown, so where the user ended its line
     // decides: `` `uvm_component_new `` on a line of its own is an item, and
     // `` `T_DATA d0; `` is a declaration.  [format.macros] overrides this
-    // (MacroPass::mark_statement_ends()).
-    if (tokens[end].lex.ends_source_line)
+    // (MacroPass::mark_statement_ends()).  A property is one expression and
+    // holds no items.
+    const bool ends_line = tokens[end].lex.ends_source_line && !tokens[end].immutable.syntax.in_property_expr;
+    if (continues_operand(k))
+        return ends_line && !in_case_body && starts_statement_after_line(tokens, next) ? end : npos;
+    if (in_case_item)
+        return end;
+    if (ends_line && !carries_on_item(n))
         return end;
     if (k == TK::MacroUsage) {
         // `` `T_DATA `CAT(d, 2); `` declares a name spelled by a macro; the
@@ -1696,7 +1727,9 @@ inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOption
                 if (hash != npos && kind_is(tokens[hash], TK::Hash))
                     mod = prev_code(tokens, hash);
             }
-            if (mod != npos && is_identifier_like(tokens[mod])) {
+            // A macro that is an item of its own is not this instance's
+            // module, though it stands where one would.
+            if (mod != npos && is_identifier_like(tokens[mod]) && !tokens[mod].mutable_.macro.ends_statement) {
                 r.anchor = line_start(mod);
                 base = block_indent(r.anchor);
             }
@@ -3561,7 +3594,12 @@ private:
             if (!is_code_token(t))
                 continue;
 
-            if (kind_is(t, TK::MacroUsage) && at_statement_start(tokens, i)) {
+            // The first item of a `{ }` statement body (constraint,
+            // coverpoint, struct) starts after its `{`.
+            const size_t before = kind_is(t, TK::MacroUsage) ? prev_code(tokens, i) : npos;
+            const bool first_in_braces = before != npos && kind_is(tokens[before], TK::OpenBrace) &&
+                                         tokens[before].immutable.topology.opens_brace_block;
+            if (kind_is(t, TK::MacroUsage) && (first_in_braces || at_statement_start(tokens, i))) {
                 const bool in_case_body = !cases.empty() && at_body_depth(t, cases.back());
                 const bool in_case_item = in_case_body && !cases.back().seeking;
                 const size_t end = macro_statement_end(tokens, i, in_case_item, in_case_body);
@@ -4003,14 +4041,7 @@ public:
             // If the macro is followed by '(args)', break after the matching ')'; otherwise
             // break after the macro token itself.
             if (kind_is(t, TK::MacroUsage) && t.mutable_.macro.force_line_break) {
-                size_t break_at = i;
-                for (size_t j = i + 1; j < tokens.size(); ++j) {
-                    if (tokens[j].lex.comment_kind != CommentLexemeKind::None) continue;
-                    if (kind_is(tokens[j], TK::OpenParenthesis) &&
-                        tokens[j].immutable.syntax.matching_token != npos)
-                        break_at = tokens[j].immutable.syntax.matching_token;
-                    break;
-                }
+                const size_t break_at = macro_invocation_end(tokens, i);
                 if (!next_is_source_semicolon(break_at))
                     tokens[break_at].mutable_.wrap.must_break_after = true;
             }
