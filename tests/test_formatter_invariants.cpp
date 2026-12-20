@@ -322,9 +322,14 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 //   WRITE_B                                 <- the enum's names end here
 //
 // The lines of one list are one block, also across lines with no column of
-// their own (`.clk_i,` between `.d (d),` lines), up to a line that gave way
-// at column_limit: the aligners split the list there.  So are a statement and
-// its later lines, whether an expression or a comment goes on there.
+// their own (`.clk_i,` between `.d (d),` lines), up to a line of it still past
+// column_limit: that line gave way, and the aligners split the list there.
+// So are a statement and its later lines, whether an expression or a comment
+// goes on there.
+//
+// Not seen: a split at a line that gave way and fits without its columns, or
+// at a nested struct.  The groups beside it count as one block, so a column
+// loose in one may be hidden by the other.
 void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     const int line_count = static_cast<int>(r.lines.size());
     // Per line: the tokens printed on it in order (code, and a block comment
@@ -394,7 +399,7 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
     std::vector<Run> done;
     auto adjacent = [&](int last, int line, size_t list) {
         for (int k = last + 1; k < line; ++k)
-            if (gave_way[k] || (list == svfmt::npos && !belongs_to(last, k))) return false;
+            if ((gave_way[k] && list_of(k) == list) || (list == svfmt::npos && !belongs_to(last, k))) return false;
         return true;
     };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -483,7 +488,7 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
                 if (!code_line[k] || continues[k])
                     continue;
                 const size_t other = list_of(k);
-                if (gave_way[k])
+                if (gave_way[k] && other == list)
                     break;
                 // A list ends at its bracket; a list inside it does not end it.
                 if (list != svfmt::npos && other != list) {
@@ -941,6 +946,7 @@ TEST_CASE("tightness: a line outside the block does not fill its column", "[form
     Rendered r = render(source, c.opts);
     REQUIRE(r.lines[2] == "    .aa (x),");
     REQUIRE(r.lines[5] == "  assign f = x;");
+    REQUIRE(tightness_of(source) == "");
     loosen(r, 2, 3, 8, 3);
     REQUIRE(r.lines[2].find('(') == r.lines[5].find('='));
     Report rep;
@@ -969,6 +975,17 @@ TEST_CASE("tightness: a group past a line that gave way does not fill a column",
     Report rep;
     check_tightness(r, {"snippet", source}, c, rep);
     CHECK_FALSE(rep.items.empty());
+}
+
+TEST_CASE("tightness: a line past the limit in a nested list splits no block", "[formatter][invariants]") {
+    RunConfig c = tight_config();
+    c.opts.column_limit = 40;
+    CHECK(tightness_of("module m;\n"
+                       "sub u (\n.aa (x),\n.bb (y),\n"
+                       ".cc ({\na_name_that_runs_past_the_limit_of_the_line, // hi\nb}),\n"
+                       ".longest_name (z)\n);\n"
+                       "endmodule\n",
+                       c) == "");
 }
 
 TEST_CASE("tightness: a column past every member is still loose", "[formatter][invariants]") {
