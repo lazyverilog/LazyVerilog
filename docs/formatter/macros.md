@@ -59,8 +59,9 @@ endclass
 ```
 
 A token that can only continue an expression still joins: `` `REG `` followed by `= 2;` on the next
-line is one assignment. So does everything inside a property or sequence, which is one expression,
-and a macro right after a statement label or an attribute. A role always wins: an `object_like_expr` or `function_like_expr` macro
+line is one assignment, and `#(` on the next line is read as a parameter list. So does everything
+inside a property or sequence, which is one expression, and a macro right after a statement label
+or an attribute. A role always wins: an `object_like_expr` or `function_like_expr` macro
 joins what follows even if you broke the line after it, and a `statement_like` or
 `declaration_like` macro ends its line even if you did not.
 

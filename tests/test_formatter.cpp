@@ -4119,6 +4119,9 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
     joined("module m;\nassert property (@(posedge clk) `REQ(a)\n|-> b);\nendmodule\n", "`REQ(a) |-> b);");
     joined("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A -> y == 1;");
     joined("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD #(");
+    // On one line, first in a brace body.
+    joined("class c;\nconstraint k { `C(x) a < 3; }\nendclass\n", "`C(x) a < 3;");
+    joined("module m;\ntypedef struct packed { `F(8) logic d; } s;\nendmodule\n", "`F(8) logic d;");
 }
 
 TEST_CASE("formatter: an unknown macro's line break gives way to what continues it", "[formatter][macro]") {

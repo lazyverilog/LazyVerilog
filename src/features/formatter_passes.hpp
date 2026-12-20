@@ -3595,10 +3595,12 @@ private:
                 continue;
 
             // The first item of a `{ }` statement body (constraint,
-            // coverpoint, struct) starts after its `{`.
+            // coverpoint, struct) starts after its `{`.  Asked only for a
+            // macro that ends its source line: `` { `C(x) a < 3; } `` stays.
             const size_t before = kind_is(t, TK::MacroUsage) ? prev_code(tokens, i) : npos;
             const bool first_in_braces = before != npos && kind_is(tokens[before], TK::OpenBrace) &&
-                                         tokens[before].immutable.topology.opens_brace_block;
+                                         tokens[before].immutable.topology.opens_brace_block &&
+                                         tokens[macro_invocation_end(tokens, i)].lex.ends_source_line;
             if (kind_is(t, TK::MacroUsage) && (first_in_braces || at_statement_start(tokens, i))) {
                 const bool in_case_body = !cases.empty() && at_body_depth(t, cases.back());
                 const bool in_case_item = in_case_body && !cases.back().seeking;
