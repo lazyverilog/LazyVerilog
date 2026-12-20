@@ -3472,6 +3472,10 @@ private:
         std::vector<std::vector<Open>> branches;
         for (Tok& t : tokens) {
             if (is_conditional_preprocessor_directive(t)) {
+                // In a branch run the other branches are gone: what follows
+                // a resolved directive continues the code before it.
+                if (t.lex.branch_resolved)
+                    continue;
                 using SK = slang::syntax::SyntaxKind;
                 const SK directive = t.lex.directive_kind;
                 if (directive == SK::IfDefDirective || directive == SK::IfNDefDirective)
