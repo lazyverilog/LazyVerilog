@@ -301,8 +301,8 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
     }
 }
 
-// With no minimum widths, an aligned column on consecutive lines must touch
-// at least one of its members: padding every member is wasted width.
+// With no minimum widths, an aligned column must touch at least one member of
+// its block: padding every member is wasted width.
 //
 // The port and declaration aligners lay a line out in sections (type, packed
 // dimension, name, ...), each as wide as its widest member in the group.  A
@@ -312,22 +312,82 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 //   input  logic    [7:0] a_i,    <- so `[` starts after it on every line
 //
 // That column is not loose: the line that fills the section before it is
-// in the same aligned block, just without a member of its own.
+// in the same aligned block, just without a member of its own.  Nor need
+// that line have any column past it, when the section is its last:
+//
+//   input logic [7:0]  cfg_i          [16],
+//   input logic [31:0] longest_name_i,      <- the name section ends here
+//
+//   IDLE   ,
+//   WRITE_B                                 <- the enum's names end here
+//
+// The lines of one list are one block, also across lines with no column of
+// their own (`.clk_i,` between `.d (d),` lines).  So are a statement and its
+// later lines, whether an expression or a comment goes on there.
 void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
-    // target column -> (last line seen, run start line, smallest slack in run,
-    // the blanks a member keeps before the column)
-    struct Run { int target, last, start, slack, gap; };
-    std::map<int, Run> runs;
-    std::vector<Run> done;
+    const int line_count = static_cast<int>(r.lines.size());
+    // Per line: the tokens printed on it in order (code, and a block comment
+    // between code: `logic /* x */` fills its section too), the columns they
+    // were aligned to, and the widest of those.
+    std::vector<std::vector<size_t>> line_tokens(r.lines.size());
+    std::vector<std::vector<int>> columns(r.lines.size());
+    std::vector<int> widest_target(r.lines.size(), -1);
     // A line holding only a comment does not end a run: `// .rst(rst),`
     // between two connections leaves them one column.
     std::vector<bool> code_line(r.lines.size(), false);
-    for (size_t i = 0; i < r.tokens.size(); ++i)
-        if (r.trace.line[i] >= 0 && svfmt::is_code_token(r.tokens[i]))
-            code_line[r.trace.line[i]] = true;
-    auto adjacent = [&](int last, int line) {
+    // The line goes on with a statement begun above it.
+    std::vector<bool> continues(r.lines.size(), false);
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        const int line = r.trace.line[i];
+        if (line < 0)
+            continue;
+        if (svfmt::is_code_token(r.tokens[i]))
+            code_line[line] = true;
+        if (!visible(r, i))
+            continue;
+        // `x /* a` / `b */;` -- the comment's later lines, the `;` included.
+        const std::string& text = r.tokens[i].lex.text;
+        const int breaks = static_cast<int>(std::count(text.begin(), text.end(), '\n'));
+        for (int k = line + 1; k <= line + breaks && k < line_count; ++k)
+            continues[k] = !line_tokens[line].empty();
+        if (!svfmt::prints_inline(r.tokens[i]))
+            continue;
+        if (line_tokens[line].empty() && r.tokens[i].mutable_.wrap.continuation)
+            continues[line] = true;
+        line_tokens[line].push_back(i);
+        const auto& a = r.tokens[i].mutable_.align;
+        if (a.enabled && a.target_column >= 0 && !at_line_start(r, i)) {
+            columns[line].push_back(a.target_column);
+            widest_target[line] = std::max(widest_target[line], a.target_column);
+        }
+    }
+    // The bracket a line's first token stands in, or npos.
+    auto list_of = [&](int line) {
+        return line_tokens[line].empty() ? svfmt::npos
+                                         : r.tokens[line_tokens[line].front()].immutable.syntax.enclosing_open;
+    };
+    // Whether `line` only goes on with what a line from `from` on began: a
+    // later line of its expression, or of a list broken inside it.
+    auto belongs_to = [&](int from, int line) {
+        const size_t list = list_of(line);
+        return !code_line[line] || continues[line] ||
+               (list != svfmt::npos && !line_tokens[from].empty() && list >= line_tokens[from].front());
+    };
+
+    // A column: where it stands, the lines holding it, the smallest slack on
+    // them, and the blanks a member keeps before it.
+    struct Run { int target, last, start, slack, gap; };
+    // Per line, the columns a member on it touches: a run split by lines
+    // without the column (`logic a;` between two `logic [1:0] b;`) is still
+    // filled by a member past the split.
+    std::vector<std::vector<int>> touched(r.lines.size());
+    std::map<std::pair<size_t, int>, Run> runs;
+    std::vector<Run> done;
+    auto adjacent = [&](int last, int line, size_t list) {
+        if (list != svfmt::npos)
+            return true;
         for (int k = last + 1; k < line; ++k)
-            if (code_line[k]) return false;
+            if (!belongs_to(last, k)) return false;
         return true;
     };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -342,33 +402,23 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         const int keep = std::max(d.spaces_before, 1);
         const int slack = std::max(0, gap_before(r, i) - keep);
         const int line = r.trace.line[i];
-        auto it = runs.find(a.target_column);
-        if (it != runs.end() && adjacent(it->second.last, line)) {
+        if (slack == 0)
+            touched[line].push_back(a.target_column);
+        const std::pair<size_t, int> key{list_of(line), a.target_column};
+        auto it = runs.find(key);
+        if (it != runs.end() && adjacent(it->second.last, line, key.first)) {
             it->second.last = line;
             it->second.slack = std::min(it->second.slack, slack);
             it->second.gap = std::min(it->second.gap, keep);
         } else {
             if (it != runs.end()) done.push_back(it->second);
-            runs[a.target_column] = {a.target_column, line, line, slack, keep};
+            runs[key] = {a.target_column, line, line, slack, keep};
         }
     }
-    for (const auto& [target, run] : runs) done.push_back(run);
-    // Per line, its visible code tokens in order, and the widest column a
-    // token on it was aligned to: a neighbour aligned past a column is in
-    // the same block.
-    std::vector<std::vector<size_t>> line_tokens(r.lines.size());
-    std::vector<int> widest_target(r.lines.size(), -1);
-    for (size_t i = 0; i < r.tokens.size(); ++i) {
-        if (!visible(r, i) || !svfmt::is_code_token(r.tokens[i]))
-            continue;
-        const int line = r.trace.line[i];
-        line_tokens[line].push_back(i);
-        const auto& a = r.tokens[i].mutable_.align;
-        if (a.enabled && a.target_column >= 0 && !at_line_start(r, i))
-            widest_target[line] = std::max(widest_target[line], a.target_column);
-    }
+    for (const auto& [key, run] : runs) done.push_back(run);
     // Does `line` end a section exactly where the column's members keep
-    // their blanks, and jump from there to a column aligned past it?  Text
+    // their blanks, or at the column itself (a `=` that hugs what precedes
+    // it), and jump from there to a column aligned past it?  Text
     // that merely runs across the column (a comment, another aligner's
     // declaration) does not end a section there.
     auto ends_section_at = [&](int line, int target, int gap) {
@@ -377,25 +427,58 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
             const size_t i = toks[n], j = toks[n + 1];
             const int end = r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text);
             const auto& next = r.tokens[j].mutable_.align;
-            if (end == target - gap && next.enabled && next.target_column > target &&
+            if ((end == target - gap || end == target) && next.enabled && next.target_column > target &&
                 r.trace.column[j] == next.target_column)
                 return true;
         }
         return false;
     };
+    // Does `line` hold the section before the run's column?  That is the
+    // last column before it on the run's first line, or, in a list, where
+    // the items start.
+    auto shares_section = [&](int line, const Run& run) {
+        int section = -1;
+        for (int col : columns[run.start])
+            if (col < run.target)
+                section = std::max(section, col);
+        if (section >= 0)
+            return std::find(columns[line].begin(), columns[line].end(), section) != columns[line].end();
+        const size_t list = list_of(run.start);
+        return list != svfmt::npos && list_of(line) == list;
+    };
+    // Is that section the last on `line`, ending exactly at the column?
+    // With nothing of its own after it, it keeps no blank before the column.
+    auto last_section_ends_at = [&](int line, const Run& run) {
+        if (widest_target[line] >= run.target || !shares_section(line, run))
+            return false;
+        const auto& toks = line_tokens[line];
+        for (size_t n = 0; n < toks.size(); ++n) {
+            const size_t i = toks[n];
+            if (r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text) != run.target)
+                continue;
+            const auto next = n + 1 < toks.size() ? r.tokens[toks[n + 1]].lex.kind : svfmt::TK::Semicolon;
+            return next == svfmt::TK::Comma || next == svfmt::TK::Semicolon;
+        }
+        return false;
+    };
     auto section_filled = [&](const Run& run) {
+        auto fills = [&](int k) {
+            return code_line[k] &&
+                   (std::find(touched[k].begin(), touched[k].end(), run.target) != touched[k].end() ||
+                    ends_section_at(k, run.target, run.gap) || last_section_ends_at(k, run));
+        };
         for (int k = run.start; k <= run.last; ++k)
-            if (code_line[k] && ends_section_at(k, run.target, run.gap))
+            if (fills(k))
                 return true;
+        const size_t list = list_of(run.start);
         for (int step : {-1, 1}) {
-            for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < static_cast<int>(r.lines.size());
-                 k += step) {
-                if (!code_line[k])
-                    continue;  // a comment line inside the block
-                if (widest_target[k] <= run.target)
-                    break;
-                if (ends_section_at(k, run.target, run.gap))
+            for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < line_count; k += step) {
+                if (fills(k))
                     return true;
+                const bool in_block = !code_line[k] || continues[k] || widest_target[k] > run.target ||
+                                      shares_section(k, run) || (list != svfmt::npos && list_of(k) == list);
+                if (!in_block)
+                    break;
             }
         }
         return false;
@@ -734,6 +817,151 @@ std::vector<MatrixConfig> matrix_configs() {
     return out;
 }
 
+namespace {
+
+// Every aligner on and fixed, every minimum width off.
+void tighten(FormatOptions& o) {
+    o.statement.align = o.port_declaration.align = o.var_declaration.align = o.instance.align =
+        o.enum_declaration.align = o.modport.align = true;
+    o.statement.align_adaptive = o.port_declaration.align_adaptive = o.var_declaration.align_adaptive =
+        o.instance.align_adaptive = o.enum_declaration.align_adaptive = o.modport.align_adaptive = false;
+    o.statement.lhs_min_width = 0;
+    o.port_declaration.section1_min_width = o.port_declaration.section2_min_width =
+        o.port_declaration.section3_min_width = o.port_declaration.section4_min_width =
+            o.port_declaration.section5_min_width = 0;
+    o.var_declaration.section1_min_width = o.var_declaration.section2_min_width =
+        o.var_declaration.section3_min_width = o.var_declaration.section4_min_width = 0;
+    o.instance.instance_port_name_width = o.instance.instance_port_between_paren_width = 0;
+    o.instance.instance_parameter_name_width = o.instance.instance_parameter_between_paren_width = 0;
+    o.enum_declaration.enum_name_min_width = o.enum_declaration.enum_value_min_width = 0;
+    o.modport.direction_min_width = o.modport.signal_min_width = 0;
+    // tab_align moves every column to a tab stop: padding by design.
+    o.tab_align = false;
+}
+
+RunConfig tight_config() {
+    RunConfig c{FormatOptions{}, "tight"};
+    tighten(c.opts);
+    return c;
+}
+
+std::string tightness_of(const std::string& source, const RunConfig& c = tight_config()) {
+    const Rendered r = render(source, c.opts);
+    Report rep;
+    check_tightness(r, {"snippet", source}, c, rep);
+    return rep.text() + (rep.items.empty() ? "" : r.text);
+}
+
+} // namespace
+
+TEST_CASE("tightness: a section column may start at a name on a line without that section",
+          "[formatter][invariants]") {
+    // The widest name has no unpacked dimension, so every `[16]` is padded.
+    CHECK(tightness_of("module m (\n"
+                       "input logic [31:0] csr_mcounteren_we_i,\n"
+                       "input logic [7:0] csr_pmpcfg_n_i [16],\n"
+                       "input logic [7:0] csr_pmpcfg_q_i [16],\n"
+                       "input logic [31:0] csr_mhpmcounter_long_name_i,\n"
+                       "input logic a\n"
+                       ");\nendmodule\n") == "");
+    // The same with the widest name last, where no `,` follows it.
+    CHECK(tightness_of("module m (\n"
+                       "input logic [7:0] csr_pmpcfg_n_i [16],\n"
+                       "input logic [7:0] csr_pmpcfg_q_i [16],\n"
+                       "input logic [31:0] csr_mhpmcounter_long_name_i\n"
+                       ");\nendmodule\n") == "");
+}
+
+TEST_CASE("tightness: a column is filled by any line of its block", "[formatter][invariants]") {
+    // The last enum name has no `,` to align.
+    CHECK(tightness_of("module m;\n"
+                       "typedef enum logic [1:0] {\nIDLE,\nREAD,\nWRITE_B\n} s_t;\n"
+                       "endmodule\n") == "");
+    // Implicit connections stand between the two named ones and the widest.
+    CHECK(tightness_of("module m;\n"
+                       "sub u (\n.op_i (op),\n.tag_i (tag),\n.clk_i,\n.rst_ni,\n"
+                       ".longest_port_i (longest_signal)\n);\n"
+                       "endmodule\n") == "");
+    // A comment spanning lines, its `;` on the last of them.
+    CHECK(tightness_of("module m;\n"
+                       "assign aa = b;\nassign cc = d /* e\n   f */;\nassign longest = g;\n"
+                       "endmodule\n") == "");
+    // A line without the column splits its members.
+    CHECK(tightness_of("module m;\n"
+                       "logic [1:0] a;\nlogic [1:0] b;\nlogic c;\nlogic signed [1:0] d;\n"
+                       "endmodule\n") == "");
+    // `=` keeps no blank before it, so the widest name ends at its column.
+    RunConfig hug = tight_config();
+    hug.opts.spacing.assignment_operator_spacing = "after";
+    CHECK(tightness_of("module m;\n"
+                       "integer stim_fd, expresp_fd;\nlogic a = 0;\nlogic bb = 0;\n"
+                       "endmodule\n",
+                       hug) == "");
+    // A block comment fills the type section.
+    CHECK(tightness_of("module m;\n"
+                       "logic [1:0] a;\nlogic [1:0] b;\nlogic /* popped */ c;\n"
+                       "endmodule\n") == "");
+}
+
+TEST_CASE("tightness: a column past every member is still loose", "[formatter][invariants]") {
+    const std::string source = "module m (\n"
+                               "input logic [7:0] aa [16],\n"
+                               "input logic [7:0] bbbb [16],\n"
+                               "input logic [7:0] cccccccc,\n"
+                               "input logic d\n"
+                               ");\nendmodule\n";
+    const RunConfig c = tight_config();
+    Rendered r = render(source, c.opts);
+    // Move the unpacked dimension's column, and all that stands after it,
+    // three to the right.
+    int dimension = -1;
+    for (size_t i = 0; i < r.tokens.size(); ++i)
+        if (r.tokens[i].lex.text == "bbbb")
+            dimension = r.tokens[i + 1].mutable_.align.target_column;
+    REQUIRE(dimension > 0);
+    for (auto& t : r.tokens)
+        if (t.mutable_.align.enabled && t.mutable_.align.target_column >= dimension)
+            t.mutable_.align.target_column += 3;
+    r.text = svfmt::render_tokens(r.tokens, &r.trace);
+    r.lines = split_lines(r.text);
+    Report rep;
+    check_tightness(r, {"snippet", source}, c, rep);
+    INFO(r.text);
+    CHECK_FALSE(rep.items.empty());
+}
+
+TEST_CASE("formatter: a comment on the line after a multi-line `define is an own-line comment",
+          "[formatter][invariants]") {
+    for (const std::string eol : {"\n", "\r\n"}) {
+        std::string source;
+        for (const char* line : {"`define A(x) \\", "  x", "// note", "`define B 1"})
+            source += line + eol;
+        const Rendered r = render(source, FormatOptions{});
+        for (const auto& t : r.tokens)
+            if (t.lex.comment_kind != svfmt::CommentLexemeKind::None)
+                CHECK(t.immutable.comment.role == svfmt::CommentRole::OwnLine);
+    }
+    RunConfig c{FormatOptions{}, "blank_lines_between_items 0"};
+    c.opts.blank_lines_between_items = 0;
+    Report rep;
+    check_invariants({"snippet", "`define A(x) \\\n  x\n\n// note\n`define B 1\n"}, c, rep);
+    INFO(rep.text());
+    CHECK(rep.items.empty());
+}
+
+TEST_CASE("formatter: a format-off marker after a multi-line `define keeps its column", "[formatter][invariants]") {
+    // The region keeps its text, so the marker stays in line with it.
+    const std::string source = "module m;\n"
+                               "`define A(x) \\\n"
+                               "  x\n"
+                               "      // verilog_format: off\n"
+                               "      assign   a  =  b;\n"
+                               "      // verilog_format: on\n"
+                               "  assign c = d;\n"
+                               "endmodule\n";
+    CHECK(format_source(source, FormatOptions{}) == source);
+}
+
 TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]") {
     REQUIRE(corpus().size() >= 18);
     Report rep;
@@ -777,22 +1005,7 @@ TEST_CASE("aligned columns are no wider than needed", "[formatter][invariants]")
         all.push_back(random_config(s));
     for (RunConfig& tight : all) {
         auto& o = tight.opts;
-        o.statement.align = o.port_declaration.align = o.var_declaration.align = o.instance.align =
-            o.enum_declaration.align = o.modport.align = true;
-        o.statement.align_adaptive = o.port_declaration.align_adaptive = o.var_declaration.align_adaptive =
-            o.instance.align_adaptive = o.enum_declaration.align_adaptive = o.modport.align_adaptive = false;
-        o.statement.lhs_min_width = 0;
-        o.port_declaration.section1_min_width = o.port_declaration.section2_min_width =
-            o.port_declaration.section3_min_width = o.port_declaration.section4_min_width =
-                o.port_declaration.section5_min_width = 0;
-        o.var_declaration.section1_min_width = o.var_declaration.section2_min_width =
-            o.var_declaration.section3_min_width = o.var_declaration.section4_min_width = 0;
-        o.instance.instance_port_name_width = o.instance.instance_port_between_paren_width = 0;
-        o.instance.instance_parameter_name_width = o.instance.instance_parameter_between_paren_width = 0;
-        o.enum_declaration.enum_name_min_width = o.enum_declaration.enum_value_min_width = 0;
-        o.modport.direction_min_width = o.modport.signal_min_width = 0;
-        // tab_align moves every column to a tab stop: padding by design.
-        o.tab_align = false;
+        tighten(o);
         if (tight.label != "tight")
             tight.label = "tight " + tight.label;
         for (const CorpusFile& f : corpus())
