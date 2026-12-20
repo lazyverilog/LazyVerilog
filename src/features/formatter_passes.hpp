@@ -1614,6 +1614,14 @@ struct ListIndent {
     size_t anchor{npos};
 };
 
+// A statement block (`constraint c { ... }`, a coverpoint's bins) is
+// `;`-separated, not a list: it opens an indent scope, and its lines take
+// that scope's indent, not list_indent_rule()'s.
+inline bool is_statement_block_list(const TokenStream& tokens, size_t open) {
+    return tokens[open].mutable_.wrap.list_kind == WrapListKind::BraceBlock &&
+           tokens[open].immutable.topology.opens_brace_block;
+}
+
 template <class LineStart, class Column, class LineIndent, class BlockIndent>
 inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOptions& opts, size_t open,
                                    LineStart line_start, Column column, LineIndent line_indent,
@@ -1869,7 +1877,7 @@ private:
     int compute_indent(size_t line_start) {
         const Tok& s = tokens_[line_start];
         const size_t list = s.mutable_.wrap.list_open;
-        if (list != npos && list < line_start) {
+        if (list != npos && list < line_start && !is_statement_block_list(tokens_, list)) {
             const ListIndent r = list_indent_rule(
                 tokens_, opts_, list, [&](size_t i) { return this->line_start(i); },
                 [&](size_t i) { return column(i); }, [&](size_t i) { return line_indent(i); },
@@ -4934,12 +4942,9 @@ private:
             const WrapListKind kind = tokens[open].mutable_.wrap.list_kind;
             if (kind == WrapListKind::None || tokens[open].mutable_.wrap.list_open != open)
                 continue;
-            // A statement block (`constraint c { ... }`) is `;`-separated,
-            // not a list: it opens an indent scope, and its statements and
-            // their controlled bodies take their scope's indent.  Forcing
-            // each top-level "item" to one indent flattened `if (c) len < 4;`
-            // and `foreach (q[i]) q[i] > 0;`.
-            if (kind == WrapListKind::BraceBlock && tokens[open].immutable.topology.opens_brace_block)
+            // Forcing each top-level "item" of a statement block to one
+            // indent flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
+            if (is_statement_block_list(tokens, open))
                 continue;
             const size_t close = tokens[open].immutable.syntax.matching_token;
             if (close == npos || close >= tokens.size())

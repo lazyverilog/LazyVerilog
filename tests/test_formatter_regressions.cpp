@@ -8731,6 +8731,45 @@ TEST_CASE("formatter regression: a declaration its attribute pushes off the colu
                      "  logic        c           = 0   ;\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: a call in a block opened on a broken call's `)` line is measured at its own indent",
+          "[formatter][regression]") {
+    // `1) {` -- the `{` is on a line the broken list indents, but its
+    // statements take the scope's indent.  Measured one level in from that
+    // line, a line that fit was broken.
+    FormatOptions opts;
+    opts.column_limit = 70;
+    const std::string out =
+        format_stable("covergroup cg;\n"
+                      "  cp_rs1: coverpoint get_value(instr.rvfi.rs1_rdata, $bits(instr.rvfi.rs1_rdata), 1) {\n"
+                      "    ignore_bins POS_OFF = {POSITIVE} `WITH (!rs1_is_signed);\n"
+                      "  }\n"
+                      "endgroup\n",
+                      opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("\n    ignore_bins POS_OFF = {POSITIVE} `WITH(!rs1_is_signed);\n") != std::string::npos);
+
+    // The `bins` line is 34 columns whole: it stays whole under a limit of
+    // 40 and breaks under 28, where it was once left past the limit.
+    const std::string bins = "covergroup cg;\n"
+                             "  cp: coverpoint get_it(aaaaaaaaaa, bbbbbbbbbbbb) {\n"
+                             "    bins a = zz(aaaaaaa, bbbbbbb);\n"
+                             "  }\n"
+                             "endgroup\n";
+    const std::string whole = "\n    bins a = zz(aaaaaaa, bbbbbbb);\n";
+    for (const char* layout : {"block", "hanging"}) {
+        opts.function_call.layout = layout;
+        opts.column_limit = 40;
+        const std::string fits = format_stable(bins, opts);
+        INFO(layout << ", limit 40:\n" << fits);
+        CHECK(fits.find(whole) != std::string::npos);
+
+        opts.column_limit = 28;
+        const std::string breaks = format_stable(bins, opts);
+        INFO(layout << ", limit 28:\n" << breaks);
+        CHECK(breaks.find(whole) == std::string::npos);
+    }
+}
+
 // tools/mutate_formatter.py: decisions no other test pinned.
 
 TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",
