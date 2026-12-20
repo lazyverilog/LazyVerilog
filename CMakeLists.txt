@@ -716,6 +716,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_formatter.cpp
     tests/test_formatter_regressions.cpp
     tests/test_formatter_invariants.cpp
+    tests/test_formatter_branches.cpp
     tests/test_formatter_cst_oracle.cpp
     tests/test_formatter_align_oracle.cpp
     tests/test_formatter_syntax_coverage.cpp
