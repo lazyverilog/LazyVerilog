@@ -3016,24 +3016,35 @@ public:
                 size_t prev_i = prev_code(tokens, i);
                 const Tok* prev = prev_i == npos ? nullptr : &tokens[prev_i];
                 t.immutable.topology.starts_parameter_list = prev && kind_is(*prev, TK::Hash);
+                // An attribute's own `(` opens no argument list, and one
+                // before a list is no part of the callee: `(* a *) (* b *)`
+                // is two attributes, `f (* a *) (b)` calls f.
+                const bool opens_attribute = t.lex.in_attribute_instance && i + 1 < tokens.size() &&
+                                             tokens[i + 1].lex.in_attribute_instance &&
+                                             kind_is(tokens[i + 1], TK::Star);
+                size_t callee_i = prev_i;
+                while (!t.lex.in_attribute_instance && callee_i != npos &&
+                       tokens[callee_i].lex.in_attribute_instance)
+                    callee_i = prev_code(tokens, callee_i);
+                const Tok* callee = opens_attribute || callee_i == npos ? nullptr : &tokens[callee_i];
                 // `f(a)(b)` chains a call onto a call.  The `)` of an event
                 // control, a `disable iff`, a cycle delay or a control header
                 // ends no callee: `@(posedge clk) (req, v = d) |-> gnt` and
                 // `disable iff (rst) (a && b) |-> c` open a parenthesised
                 // expression, which is not a list to break per argument.
-                bool after_callee_paren = prev && kind_is(*prev, TK::CloseParenthesis);
+                bool after_callee_paren = callee && kind_is(*callee, TK::CloseParenthesis);
                 if (after_callee_paren) {
-                    const size_t prev_open = prev->immutable.syntax.matching_token;
+                    const size_t prev_open = callee->immutable.syntax.matching_token;
                     const size_t before = prev_open == npos ? npos : prev_code(tokens, prev_open);
                     if (before != npos &&
                         (kind_is(tokens[before], TK::IffKeyword) || kind_is(tokens[before], TK::DoubleHash) ||
-                         (closes_control_header(tokens, prev_i) && !kind_is(tokens[before], TK::Hash))))
+                         (closes_control_header(tokens, callee_i) && !kind_is(tokens[before], TK::Hash))))
                         after_callee_paren = false;
                 }
                 // `super.new(name)`, `c = new(a, b)` -- a constructor call.
-                t.immutable.topology.starts_argument_list = prev &&
-                    (kind_is(*prev, TK::Identifier) || kind_is(*prev, TK::SystemIdentifier) ||
-                     kind_is(*prev, TK::MacroUsage) || kind_is(*prev, TK::NewKeyword) || after_callee_paren);
+                t.immutable.topology.starts_argument_list = callee &&
+                    (kind_is(*callee, TK::Identifier) || kind_is(*callee, TK::SystemIdentifier) ||
+                     kind_is(*callee, TK::MacroUsage) || kind_is(*callee, TK::NewKeyword) || after_callee_paren);
                 t.immutable.topology.starts_port_list =
                     pd == 0 &&
                     find_header_keyword_before(tokens, i) != npos &&
@@ -4489,6 +4500,10 @@ public:
                 !kind_is(tokens[open], TK::ApostropheOpenBrace))
                 return;
             if (tokens[open].mutable_.macro.suppress_wrapping)
+                return;
+            // freeze_attribute_instances() keeps an attribute whole; a break
+            // decided here until then would mis-measure the rest of the line.
+            if (tokens[open].lex.in_attribute_instance)
                 return;
             const size_t close = tokens[open].immutable.syntax.matching_token;
             if (close == npos || close >= tokens.size())
