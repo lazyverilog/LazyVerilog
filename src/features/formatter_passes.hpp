@@ -4501,6 +4501,10 @@ public:
                 return;
             if (tokens[open].mutable_.macro.suppress_wrapping)
                 return;
+            // freeze_attribute_instances() keeps an attribute whole; a break
+            // decided here until then would mis-measure the rest of the line.
+            if (tokens[open].lex.in_attribute_instance)
+                return;
             const size_t close = tokens[open].immutable.syntax.matching_token;
             if (close == npos || close >= tokens.size())
                 return;

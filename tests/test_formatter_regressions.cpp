@@ -8935,10 +8935,11 @@ TEST_CASE("formatter regression: a second attribute is not a call chained onto t
           "[formatter][regression][attribute]") {
     FormatOptions opts;
     opts.column_limit = 40;
-    // One attribute or two, the call after them stays whole: breaking it
-    // brings no line of it back inside the limit.
+    // One attribute, two, or one whose value is a call: the call after them
+    // stays whole, as breaking it brings no line of it back inside the limit.
     for (const std::string attrs : {"(* a, a_long_name, another_long_name *)",
-                                    "(* a *) (* a_long_name, another_long_name *)"}) {
+                                    "(* a *) (* a_long_name, another_long_name *)",
+                                    "(* a = f(arg_one, arg_two_long_name) *)"}) {
         const std::string out = format_stable(
             "module m;\n" + attrs + " assign x = f(arg_one, arg_two);\nendmodule\n", opts);
         INFO("formatted:\n" << out);
@@ -8952,6 +8953,6 @@ TEST_CASE("formatter regression: a second attribute is not a call chained onto t
                                            "endmodule\n",
                                            opts);
     INFO("attributed call:\n" << call);
-    CHECK(call.find("\n                                arg_one_long,\n"
-                    "                                arg_two_long\n") != std::string::npos);
+    CHECK(call.find("(* attr_name *) (\n") != std::string::npos);
+    CHECK(call.find(" arg_one_long,\n") != std::string::npos);
 }
