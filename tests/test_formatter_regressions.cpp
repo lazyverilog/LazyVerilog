@@ -469,6 +469,33 @@ TEST_CASE("formatter regression: what follows `endif after a branch that closed 
     CHECK(decl.find("`endif\n    b_q;\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: a list holding only directives closes at its opener's indent",
+          "[formatter][regression]") {
+    // `f(` / `` `ifdef WIDE `` / `` `endif `` / `);` -- no item to indent, so
+    // the `)` is no continuation of the `(`: it closes where the line that
+    // opened the list starts.
+    const std::string out = format_stable("function automatic int f(\n"
+                                          "`ifdef WIDE\n"
+                                          "`endif\n"
+                                          ");\n"
+                                          "  return 1;\n"
+                                          "endfunction\n"
+                                          "module t;\n"
+                                          "  sub u (\n"
+                                          "`ifdef X\n"
+                                          "`endif\n"
+                                          "  );\n"
+                                          "  sub #(\n"
+                                          "`ifdef X\n"
+                                          "`endif\n"
+                                          "  ) v ();\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("function automatic int f(\n`ifdef WIDE\n`endif\n);\n") != std::string::npos);
+    CHECK(out.find("  sub u(\n`ifdef X\n`endif\n  );\n") != std::string::npos);
+    CHECK(out.find("  sub #(\n`ifdef X\n`endif\n  ) v();\n") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
           "[formatter][regression]") {
     // Its sections are not on one row: padding its last line to the name
