@@ -4122,6 +4122,10 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
     joined("module m;\nassert property (@(posedge clk) `REQ(a)\n|-> b);\nendmodule\n", "`REQ(a) |-> b);");
     joined("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A -> y == 1;");
     joined("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD #(");
+    // A coverpoint's expression, not its body.
+    joined("covergroup g;\na: coverpoint {`A} { bins x = {1}; }\nendgroup\n", "coverpoint {`A} {");
+    joined("covergroup g;\na: coverpoint b + {`A} { bins x = {1}; }\nendgroup\n", "coverpoint b + {`A} {");
+    joined("covergroup g;\na: coverpoint b inside {`S} { bins x = {1}; }\nendgroup\n", "inside {`S} {");
     // On one line, first in a brace body.
     joined("class c;\nconstraint k { `C(x) a < 3; }\nendclass\n", "`C(x) a < 3;");
     joined("module m;\ntypedef struct packed { `F(8) logic d; } s;\nendmodule\n", "`F(8) logic d;");

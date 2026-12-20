@@ -979,6 +979,17 @@ inline bool carries_on_item(const Tok& t) {
            (k == TK::MinusArrow && t.immutable.syntax.brace_depth > 0);
 }
 
+// `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and that
+// expression may open with a concatenation.  A bins body follows the
+// expression, so its `{` comes after an operand; one that follows the keyword
+// or an operator is still part of the expression.
+inline bool follows_coverpoint_expression(const TokenStream& tokens, size_t keyword, size_t brace) {
+    const size_t before = prev_code(tokens, brace);
+    return before != npos && before != keyword && !kind_is(tokens[before], TK::Comma) &&
+           !kind_is(tokens[before], TK::OpenParenthesis) && !kind_is(tokens[before], TK::Question) &&
+           !kind_is(tokens[before], TK::Colon) && !is_binary_op(tokens[before].lex.kind);
+}
+
 // Given a macro that sits where a statement or item can start, decide whether
 // its invocation is the whole statement: the token after it must begin a new
 // one.  Returns the invocation's last token, or npos when it is not.
@@ -3216,7 +3227,7 @@ public:
         // A constraint or coverpoint body with no item in it -- `constraint c {}`,
         // or one holding only comments or macros -- has no `;` to say so, and is
         // a block all the same: its `}` closes a scope and a label may follow
-        // it.  `` coverpoint {`A} `` is an expression.
+        // it.
         auto holds_only_macros = [&](size_t open, size_t close) {
             size_t k = next_code(tokens, open + 1, tokens.size());
             while (k != npos && k < close && kind_is(tokens[k], TK::MacroUsage))
@@ -3229,8 +3240,6 @@ public:
                 t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.matching_token == npos ||
                 !holds_only_macros(i, t.immutable.syntax.matching_token))
                 continue;
-            if (const size_t p = prev_code(tokens, i); p != npos && kind_is(tokens[p], TK::CoverPointKeyword))
-                continue;
             for (size_t n = i; n > 0; --n) {
                 const auto& h = tokens[n - 1];
                 if (!is_code_token(h))
@@ -3238,7 +3247,8 @@ public:
                 if (kind_is(h, TK::Semicolon) || kind_is(h, TK::OpenBrace) || kind_is(h, TK::CloseBrace))
                     break;
                 if (kind_is(h, TK::CoverPointKeyword) || kind_is(h, TK::ConstraintKeyword)) {
-                    t.immutable.topology.opens_brace_block = true;
+                    t.immutable.topology.opens_brace_block =
+                        kind_is(h, TK::ConstraintKeyword) || follows_coverpoint_expression(tokens, n - 1, i);
                     break;
                 }
             }
@@ -3772,17 +3782,8 @@ inline bool is_multiline_brace_construct(const TokenStream& tokens, size_t brace
         if (!is_code_token(tokens[i])) continue;
         if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
             break;
-        // `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and
-        // that expression may open with a concatenation.  A bins body follows
-        // the expression, so its `{` comes after an operand; one that follows
-        // the keyword or an operator is still part of the expression.
-        if (kind_is(tokens[i], TK::CoverPointKeyword)) {
-            const size_t before = prev_code(tokens, brace);
-            return before != npos && before != i && !kind_is(tokens[before], TK::Comma) &&
-                   !kind_is(tokens[before], TK::OpenParenthesis) &&
-                   !kind_is(tokens[before], TK::Question) && !kind_is(tokens[before], TK::Colon) &&
-                   !is_binary_op(tokens[before].lex.kind);
-        }
+        if (kind_is(tokens[i], TK::CoverPointKeyword))
+            return follows_coverpoint_expression(tokens, i, brace);
         if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
             return true;
     }
