@@ -8921,6 +8921,52 @@ TEST_CASE("formatter regression: a label keeps its space before an event control
     }
 }
 
+TEST_CASE("formatter regression: a function in a cross body leaves the body a block",
+          "[formatter][regression]") {
+    // `endfunction` drops braces that broken code left open.  A cross body
+    // holds function declarations, so its own `{` is open there by right:
+    // dropped, the body lost its line breaks, its indent and its `}`.
+    const std::string out = format_stable("module t;\n"
+                                          "covergroup cg;\n"
+                                          "cx: cross a, b {ignore_bins c = zz(d);\n"
+                                          "function void q();\n"
+                                          "endfunction\n"
+                                          "bins one = q();\n"
+                                          "}\n"
+                                          "cy: cross a, b;\n"
+                                          "endgroup\n"
+                                          "endmodule\n",
+                                          FormatOptions{});
+    INFO("formatted:\n" << out);
+    CHECK(out == "module t;\n"
+                 "  covergroup cg;\n"
+                 "    cx: cross a, b {\n"
+                 "      ignore_bins c = zz(d);\n"
+                 "      function void q();\n"
+                 "      endfunction\n"
+                 "      bins one = q();\n"
+                 "    }\n"
+                 "    cy: cross a, b;\n"
+                 "  endgroup\n"
+                 "endmodule\n");
+
+    // A brace the function itself left open is still dropped there.
+    const std::string broken = format_source("module t;\n"
+                                             "covergroup cg;\n"
+                                             "cx: cross a, b {\n"
+                                             "function void q();\n"
+                                             "r = {a, b;\n"
+                                             "endfunction\n"
+                                             "bins one = q();\n"
+                                             "}\n"
+                                             "endgroup\n"
+                                             "endmodule\n",
+                                             FormatOptions{});
+    INFO("formatted:\n" << broken);
+    CHECK(broken.find("\n      endfunction\n      bins one = q();\n    }\n  endgroup\nendmodule\n") !=
+          std::string::npos);
+}
+
 // tools/mutate_formatter.py: decisions no other test pinned.
 
 TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",

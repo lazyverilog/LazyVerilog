@@ -2919,6 +2919,9 @@ public:
         bool in_covergroup = false;
         bool in_modport = false;
         bool in_clocking_block = false;
+        // Braces open at a covergroup's `function`: a cross body holds
+        // function declarations, so its `{` is still open at `endfunction`.
+        size_t covergroup_function_braces = 0;
         // Read by opens_indent_scope_at() in the walk below.
         for (size_t i = 0; i < tokens.size(); ++i) {
             tokens[i].immutable.topology.is_prototype = is_prototype_at(tokens, i);
@@ -2964,15 +2967,19 @@ public:
                 if (in_macro_arguments() || (kind_is(t, TK::AlwaysKeyword) && in_property()))
                     return;
                 // Braces may hold statements (`constraint`, `randsequence`
-                // code blocks), so only a unit-level keyword drops them.
+                // code blocks), so only a unit-level keyword drops them --
+                // an `endfunction` in a cross body, those the function opened.
                 if (unit_level) {
+                    const size_t kept = in_covergroup && kind_is(t, TK::EndFunctionKeyword)
+                                            ? std::min(covergroup_function_braces, braces.size())
+                                            : 0;
                     // `assign c = {a, b;` -- its `;` made the brace a
                     // block; an unclosed one indents nothing.
-                    for (size_t j : braces)
-                        tokens[j].immutable.topology.opens_brace_block = false;
-                    braces.clear();
-                    brace_ctx.clear();
-                    brd = 0;
+                    for (size_t j = kept; j < braces.size(); ++j)
+                        tokens[braces[j]].immutable.topology.opens_brace_block = false;
+                    braces.resize(kept);
+                    brace_ctx.resize(kept);
+                    brd = static_cast<int>(kept);
                     production_brace_depths.clear();
                 }
                 drop_groups();
@@ -3092,6 +3099,7 @@ public:
                     t.immutable.comment.source_column = t.immutable.input_trivia.original_column;
             }
             if (kind_is(t, TK::CoverGroupKeyword)) in_covergroup = true;
+            if (kind_is(t, TK::FunctionKeyword)) covergroup_function_braces = braces.size();
             if (kind_is(t, TK::ModPortKeyword)) in_modport = true;
             if (kind_is(t, TK::ClockingKeyword) && t.immutable.topology.opens_indent_scope)
                 in_clocking_block = true;
