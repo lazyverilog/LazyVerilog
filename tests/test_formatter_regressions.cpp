@@ -8930,3 +8930,28 @@ TEST_CASE("formatter regression: statement.align counts the blank a comment or a
     INFO("formatted:\n" << none);
     CHECK(none.find("\n    a /* op */ =1;\n    c          =3;\n") != std::string::npos);
 }
+
+TEST_CASE("formatter regression: a second attribute is not a call chained onto the first",
+          "[formatter][regression][attribute]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    // One attribute or two, the call after them stays whole: breaking it
+    // brings no line of it back inside the limit.
+    for (const std::string attrs : {"(* a, a_long_name, another_long_name *)",
+                                    "(* a *) (* a_long_name, another_long_name *)"}) {
+        const std::string out = format_stable(
+            "module m;\n" + attrs + " assign x = f(arg_one, arg_two);\nendmodule\n", opts);
+        INFO("formatted:\n" << out);
+        CHECK(out == "module m;\n  " + attrs + " assign x = f(arg_one, arg_two);\nendmodule\n");
+    }
+
+    // An attribute between a function's name and its arguments leaves the
+    // arguments a list, which still breaks past the limit.
+    const std::string call = format_stable("module m;\n"
+                                           "assign x = ff (* attr_name *) (arg_one_long, arg_two_long);\n"
+                                           "endmodule\n",
+                                           opts);
+    INFO("attributed call:\n" << call);
+    CHECK(call.find("\n                                arg_one_long,\n"
+                    "                                arg_two_long\n") != std::string::npos);
+}
