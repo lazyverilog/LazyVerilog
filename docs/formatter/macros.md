@@ -66,8 +66,9 @@ endclass
 
 ## Always true
 
-- `` `ifdef ``, `` `else ``, `` `endif ``, and single-line `` `define `` stay on their own lines, with no exception:
-  a conditional inside a dimension breaks the dimension too.
+- `` `ifdef ``, `` `else ``, `` `endif ``, and single-line `` `define `` stay on their own lines: a conditional
+  inside a dimension breaks the dimension too. The one exception is an attribute instance
+  (`` (* keep = x[`ifdef A 1 `else 2 `endif] *) ``), which is always kept on one line.
 - Conditional directives (`` `ifdef ``, `` `ifndef ``, `` `elsif ``, `` `else ``, `` `endif ``) start at column 0;
   `` `include `` and `` `define `` take the block's indent.
 

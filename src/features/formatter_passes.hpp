@@ -4899,11 +4899,13 @@ private:
                 if (is_conditional_preprocessor_directive(tokens[k]))
                     continue;
                 // In a body, a line also starts after a `;` or `{` that ends
-                // the one before.
+                // the one before; anywhere, after a directive's line
+                // (`.a(x[` / `` `ifdef A `` / `3`).
                 const bool starts_line = tokens[k].mutable_.wrap.must_break_before ||
                                          (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
                                           tokens[k].immutable.comment.role == CommentRole::OwnLine) ||
-                                         (!bodies.empty() && tokens[k - 1].mutable_.wrap.must_break_after);
+                                         (tokens[k - 1].mutable_.wrap.must_break_after &&
+                                          (!bodies.empty() || tokens[k - 1].lex.is_directive));
                 if (!bodies.empty() && k == bodies.back().close) {
                     if (starts_line) {
                         cur = bodies.back().line;
@@ -5180,8 +5182,19 @@ private:
                     }
                     break;
                 case SK::EndIfDirective:
-                    if (!branches.empty())
+                    // What follows `` `endif `` continues from what preceded
+                    // the `` `ifdef `` too: `` [`ifdef W 63 `else 31 `endif ``
+                    // / `:0]` is still inside the dimension.  Unless the
+                    // branch ended its statement (`x = `ifdef A 1; `else 2;
+                    // `endif` / `y = 3;`).  The delimiters stay as the last
+                    // branch left them.
+                    if (!branches.empty()) {
+                        if (prev == npos || !kind_is(tokens[prev], TK::Semicolon)) {
+                            prev = branches.back().prev;
+                            prev_is_conditional_colon = branches.back().conditional_colon;
+                        }
                         branches.pop_back();
+                    }
                     break;
                 default:
                     break;
@@ -6719,6 +6732,17 @@ public:
                     for (size_t k = item.first; k <= item.last && !has_body; ++k)
                         has_body = is_struct_or_union_body_brace(tokens, k);
                     if (has_body)
+                        continue;
+                    // A port that spans lines (`input logic [` / `` `ifdef W ``
+                    // / ... / `:0] a,`) is left as written too, as the var
+                    // aligner leaves a broken declaration: its sections are
+                    // not on one row, and padding its last line to the name
+                    // column measures text that is not on that line.
+                    bool spans_lines = false;
+                    for (size_t k = item.first + 1; k <= row_last && !spans_lines; ++k)
+                        spans_lines = tokens[k].mutable_.wrap.must_break_before ||
+                                      tokens[k - 1].mutable_.wrap.must_break_after;
+                    if (spans_lines)
                         continue;
                     // An interface port (`intf.mp bus`, `interface.slave b`) or
                     // a typed port with no direction: its type takes section1.
