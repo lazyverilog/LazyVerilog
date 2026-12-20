@@ -4040,6 +4040,24 @@ TEST_CASE("formatter: an attribute after a macro leaves the other macro rules al
     }
 }
 
+TEST_CASE("formatter: removing a blank line keeps the line break it stood for", "[formatter][options]") {
+    // A bare macro is not known to end a statement, so only the user's blank
+    // line keeps it apart from what follows.
+    const std::string input = "class c;\n"
+                              "  `uvm_component_new\n"
+                              "\n"
+                              "  int a = 0;\n"
+                              "endclass\n";
+    FormatOptions opts;
+    opts.blank_lines_between_items = 0;
+    CHECK(format_source(input, opts) == "class c;\n"
+                                        "  `uvm_component_new\n"
+                                        "  int a = 0;\n"
+                                        "endclass\n");
+    opts.blank_lines_between_items = 1;
+    CHECK(format_source(input, opts) == input);
+}
+
 TEST_CASE("formatter: assignment operator spacing supports every mode", "[formatter][options]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
