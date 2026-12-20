@@ -6050,6 +6050,13 @@ public:
             // Compute LHS width
             if (ln.assign_idx != npos) {
                 ln.lhs_width = rendered_width(tokens, scan_start, ln.assign_idx);
+                // A comment or an escaped name keeps a blank before the
+                // operator whatever assignment_operator_spacing says; the
+                // blank is part of the field, as in escaped_name_gap().  Not
+                // after a comment spanning lines, which the field leaves out.
+                if (ln.assign_idx > scan_start && prints_inline(tokens[ln.assign_idx - 1]))
+                    ln.lhs_width += tokens[ln.assign_idx].mutable_.space.spaces_before -
+                                    (wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0);
                 // Count identifiers at bracket depth 0 only: arr[b] has one
                 // top-level identifier (arr), so it should not be treated like
                 // a two-identifier user-defined-type declaration (packet_t v).
