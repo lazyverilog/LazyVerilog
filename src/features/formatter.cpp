@@ -1,6 +1,6 @@
 #include "formatter.hpp"
 #include "formatter_lexer.hpp"
-#include "formatter_renderer.hpp"
+#include "formatter_branches.hpp"
 #include "formatter_log.hpp"
 
 namespace svfmt {
@@ -125,7 +125,7 @@ std::string format_source(const std::string& source, const FormatOptions& opts) 
     svfmt::write_log(opts, "00_input.sv", source);
     svfmt::write_log(opts, "01_token_stream_collected.log", tokens);
 
-    svfmt::run_format_passes(tokens, opts);
+    svfmt::format_tokens(tokens, opts);
 
     svfmt::write_log(opts, "98_token_stream_final.log", tokens);
     std::string out = svfmt::render_tokens(tokens);

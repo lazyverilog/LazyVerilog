@@ -18,7 +18,7 @@
 #include "config.hpp"
 #include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
-#include "features/formatter_renderer.hpp"
+#include "features/formatter_branches.hpp"
 #include "formatter_corpus.hpp"
 
 #include <algorithm>
@@ -252,7 +252,7 @@ struct Rendered {
 Rendered render(const std::string& source, const FormatOptions& opts) {
     Rendered r;
     r.tokens = svfmt::TokenCollector(source, opts).collect();
-    svfmt::run_format_passes(r.tokens, opts);
+    svfmt::format_tokens(r.tokens, opts);
     r.text = svfmt::render_tokens(r.tokens, &r.trace);
     r.lines = split_lines(r.text);
     return r;

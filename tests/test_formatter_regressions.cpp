@@ -4,7 +4,7 @@
 // slang rejects also parse the output.
 #include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
-#include "features/formatter_renderer.hpp"
+#include "features/formatter_branches.hpp"
 #include "config.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <slang/diagnostics/DiagnosticEngine.h>
@@ -656,7 +656,7 @@ TEST_CASE("formatter regression: a comparing <= is no statement alignment column
     svfmt::TokenStream tokens =
         svfmt::TokenCollector("class c;\nconstraint k {\nif (op == 2) {\nsize <= 8;\n}\n}\nendclass\n", opts)
             .collect();
-    svfmt::run_format_passes(tokens, opts);
+    svfmt::format_tokens(tokens, opts);
     for (const auto& t : tokens)
         if (t.lex.kind == slang::parsing::TokenKind::LessThanEquals)
             CHECK(t.mutable_.align.target_column < 0);
@@ -7069,7 +7069,7 @@ TEST_CASE("formatter regression: an adaptive var_declaration delimiter column is
           "module m;\n  logic     a;\n  logic     valid, ready;\n  int       q [$];\n  string    s = \"abc\";\nendmodule\n");
 
     svfmt::TokenStream tokens = svfmt::TokenCollector(src, o).collect();
-    svfmt::run_format_passes(tokens, o);
+    svfmt::format_tokens(tokens, o);
     svfmt::RenderTrace trace;
     svfmt::render_tokens(tokens, &trace);
     for (size_t i = 0; i < tokens.size(); ++i) {

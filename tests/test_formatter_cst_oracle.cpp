@@ -9,7 +9,7 @@
 
 #include "config.hpp"
 #include "features/formatter_lexer.hpp"
-#include "features/formatter_renderer.hpp"
+#include "features/formatter_branches.hpp"
 #include "formatter_corpus.hpp"
 #include "formatter_corpus_tree.hpp"
 
@@ -178,7 +178,7 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
 
         FormatOptions opts;
         svfmt::TokenStream tokens = svfmt::TokenCollector(f.text, opts).collect();
-        svfmt::run_format_passes(tokens, opts);
+        svfmt::format_tokens(tokens, opts);
         for (const svfmt::Tok& t : tokens) {
             if (!svfmt::is_code_token(t) || !t.lex.range.start().valid())
                 continue;
@@ -275,7 +275,7 @@ TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[format
     int mismatches = 0, body_mismatches = 0, files = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
         svfmt::TokenStream tokens = svfmt::TokenCollector(f.text, opts).collect();
-        svfmt::run_format_passes(tokens, opts);
+        svfmt::format_tokens(tokens, opts);
         ++files;
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (tokens[i].immutable.syntax.enclosing_open != walk(tokens, i)) {
