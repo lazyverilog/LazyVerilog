@@ -954,10 +954,22 @@ inline size_t next_code_past_dimensions(const TokenStream& tokens, size_t idx) {
 // `in_case_item` is true when the macro is the statement of a case item.  Its
 // successor there can be the next item's label -- any expression -- so only a
 // token that continues the operand keeps them together.
-inline size_t macro_statement_end(const TokenStream& tokens, size_t macro, bool in_case_item) {
+//
+// `in_case_body` is true when the macro is directly in a case body, also where
+// the next item could start (after an `else`).
+inline size_t macro_statement_end(const TokenStream& tokens, size_t macro, bool in_case_item,
+                                  bool in_case_body) {
     const size_t end = macro_invocation_end(tokens, macro);
     const bool has_args = end != macro;
-    const size_t next = next_code(tokens, end + 1, tokens.size());
+    // `` `M(x) (* keep *) logic k; `` -- an attribute belongs to the item after
+    // it, so that item decides; its `(` does not carry on the operand.  Not
+    // when `end` is itself in an attribute: that is a macro inside one, or a
+    // bare macro whose "arguments" are the attribute after it.  Nor in a case
+    // body: a label takes no attribute, so the item's statement goes on.
+    size_t next = next_code(tokens, end + 1, tokens.size());
+    if (!in_case_body && !tokens[end].lex.in_attribute_instance)
+        while (next != npos && tokens[next].lex.in_attribute_instance)
+            next = next_code(tokens, next + 1, tokens.size());
     if (next == npos)
         return end;
     const Tok& n = tokens[next];
@@ -3455,9 +3467,9 @@ private:
                 continue;
 
             if (kind_is(t, TK::MacroUsage) && at_statement_start(tokens, i)) {
-                const bool in_case_item = !cases.empty() && !cases.back().seeking &&
-                                          at_body_depth(t, cases.back());
-                const size_t end = macro_statement_end(tokens, i, in_case_item);
+                const bool in_case_body = !cases.empty() && at_body_depth(t, cases.back());
+                const bool in_case_item = in_case_body && !cases.back().seeking;
+                const size_t end = macro_statement_end(tokens, i, in_case_item, in_case_body);
                 if (end != npos) {
                     tokens[end].immutable.topology.may_end_macro_statement = true;
                     if (in_case_item)
@@ -3824,7 +3836,7 @@ private:
                 const size_t before = prev_code(tokens, i);
                 if (before != npos && tokens[before].mutable_.macro.ends_statement &&
                     !tokens[before].immutable.topology.may_end_macro_statement)
-                    ends = macro_statement_end(tokens, i, false) != npos;
+                    ends = macro_statement_end(tokens, i, false, false) != npos;
             }
             // A block-begin macro opens a body that runs to its block-end
             // macro (see simple_statement_end_from), exactly like `begin`.

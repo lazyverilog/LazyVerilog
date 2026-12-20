@@ -3959,6 +3959,47 @@ TEST_CASE("formatter: blank line preservation limit is configurable", "[formatte
                                  "endmodule\n");
 }
 
+TEST_CASE("formatter: a macro item ends before an attributed item", "[formatter][macro]") {
+    // The `(` of `(* keep *)` starts the next item; it does not carry on the
+    // macro's operand.
+    const FormatOptions opts;
+    for (const std::string item : {"logic k;", "assign a = b;", "wire [3:0] w;"}) {
+        for (const std::string macro : {"`M(x)", "`M(x[1])"}) {
+            const std::string input = "module m;\n  " + macro + "\n  (* keep *) " + item + "\nendmodule\n";
+            CAPTURE(input);
+            CHECK(format_source(input, opts) == input);
+        }
+    }
+}
+
+TEST_CASE("formatter: an attribute after a macro leaves the other macro rules alone", "[formatter][macro]") {
+    const FormatOptions opts;
+    for (const std::string line : {
+             // Two attributes, with and without a comment between them.
+             "`M(x)\n  (* a *) (* b *) logic k;",
+             "`M(x)\n  (* a *) /* c */ (* b *) logic k;",
+             // The macro is the declaration's type.
+             "`T(8) (* keep *) sig;",
+             // A bare macro of unknown role is joined to what follows, and an
+             // attribute is not its argument list.
+             "`M (* a *) /* c */ (* b *) logic k;",
+             "`T (* a *) /* c */ (* b *) my_t d0;",
+             // The attribute carries on the macro's operand.
+             "initial\n    `LV(x) (* a *)++;",
+             "assign y = `F(x) (* a *) (z);",
+             // A case label takes no attribute, so the macro is a prefix of the
+             // item's one statement.
+             "always_comb\n    case (s)\n      0: `M(x) (* a *) b = 1;\n    endcase",
+             "always_comb\n    case (s)\n      0: `M(x) (* a *) (* c *) b = 1;\n    endcase",
+             "always_comb\n    case (s)\n      0: if (q)\n          b = 0;\n        else\n"
+             "          `M(x) (* a *) b = 1;\n      default: b = 0;\n    endcase",
+         }) {
+        const std::string input = "module m;\n  " + line + "\nendmodule\n";
+        CAPTURE(input);
+        CHECK(format_source(input, opts) == input);
+    }
+}
+
 TEST_CASE("formatter: assignment operator spacing supports every mode", "[formatter][options]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
