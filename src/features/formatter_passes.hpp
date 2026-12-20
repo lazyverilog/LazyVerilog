@@ -3879,12 +3879,8 @@ public:
                 t.mutable_.wrap.must_break_after = true;
             }
             // PP directives (ifdef/endif/else/define/…) are always on their own
-            // line -- except a conditional inside a dimension, which selects a
-            // bound (`` [`ifdef W 63 `else 31 `endif :0] ``) and reads best
-            // where it stands.  It is a complete lexeme, so staying inline is
-            // as safe as any other token.
-            if (t.lex.is_directive &&
-                !(is_conditional_preprocessor_directive(t) && t.immutable.syntax.bracket_depth > 0)) {
+            // line, inside a dimension too.
+            if (t.lex.is_directive) {
                 t.mutable_.wrap.must_break_before = true;
                 t.mutable_.wrap.must_break_after = true;
             }
@@ -4903,11 +4899,13 @@ private:
                 if (is_conditional_preprocessor_directive(tokens[k]))
                     continue;
                 // In a body, a line also starts after a `;` or `{` that ends
-                // the one before.
+                // the one before; anywhere, after a directive's line
+                // (`.a(x[` / `` `ifdef A `` / `3`).
                 const bool starts_line = tokens[k].mutable_.wrap.must_break_before ||
                                          (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
                                           tokens[k].immutable.comment.role == CommentRole::OwnLine) ||
-                                         (!bodies.empty() && tokens[k - 1].mutable_.wrap.must_break_after);
+                                         (tokens[k - 1].mutable_.wrap.must_break_after &&
+                                          (!bodies.empty() || tokens[k - 1].lex.is_directive));
                 if (!bodies.empty() && k == bodies.back().close) {
                     if (starts_line) {
                         cur = bodies.back().line;
@@ -5184,8 +5182,22 @@ private:
                     }
                     break;
                 case SK::EndIfDirective:
-                    if (!branches.empty())
+                    // Inside a delimiter the `` `ifdef `` opened in and the
+                    // branches left open, what follows `` `endif `` continues
+                    // from what preceded the `` `ifdef ``:
+                    // `` [`ifdef W 63 `else 31 `endif `` / `:0]`.  Elsewhere
+                    // it follows the last branch: one that closed the
+                    // bracket (`if (a ||` / `` `ifdef A `` / `b) begin`) or
+                    // ended its statement or declarator has moved on.  The
+                    // delimiters stay as the last branch left them.
+                    if (!branches.empty()) {
+                        const auto& at = branches.back().opens;
+                        if (!at.empty() && !opens.empty() && opens.back() == at.back()) {
+                            prev = branches.back().prev;
+                            prev_is_conditional_colon = branches.back().conditional_colon;
+                        }
                         branches.pop_back();
+                    }
                     break;
                 default:
                     break;
@@ -6723,6 +6735,17 @@ public:
                     for (size_t k = item.first; k <= item.last && !has_body; ++k)
                         has_body = is_struct_or_union_body_brace(tokens, k);
                     if (has_body)
+                        continue;
+                    // A port that spans lines (`input logic [` / `` `ifdef W ``
+                    // / ... / `:0] a,`) is left as written too, as the var
+                    // aligner leaves a broken declaration: its sections are
+                    // not on one row, and padding its last line to the name
+                    // column measures text that is not on that line.
+                    bool spans_lines = false;
+                    for (size_t k = item.first + 1; k <= row_last && !spans_lines; ++k)
+                        spans_lines = tokens[k].mutable_.wrap.must_break_before ||
+                                      tokens[k - 1].mutable_.wrap.must_break_after;
+                    if (spans_lines)
                         continue;
                     // An interface port (`intf.mp bus`, `interface.slave b`) or
                     // a typed port with no direction: its type takes section1.

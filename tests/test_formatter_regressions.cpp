@@ -381,12 +381,140 @@ TEST_CASE("formatter regression: a conditional directive inside a dimension ends
     const std::string out = format_stable(input);
     INFO("formatted:\n" << out);
     CHECK(parses_cleanly(out));
-    CHECK(out.find("  reg [`ifdef WIDE 63 `else 31 `endif :0] r;\n"
+    // A conditional directive has a line of its own at column 0, inside a
+    // dimension too.
+    CHECK(out.find("  reg [\n`ifdef WIDE\n") != std::string::npos);
+    CHECK(out.find("\n`else\n") != std::string::npos);
+    CHECK(out.find("\n`endif\n") != std::string::npos);
+    CHECK(out.find(":0] r;\n"
                    "  always @* begin\n"
                    "    case (r)\n"
                    "      2'd1: q = r + 1;\n") != std::string::npos);
     CHECK(out.find("\n`ifdef HAS_RESET\n") != std::string::npos);
     CHECK(out.find("\n`endif // HAS_RESET\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: what follows `endif continues the expression the `ifdef interrupted",
+          "[formatter][regression]") {
+    // `] = 0;` after a dimension's `` `endif `` is the rest of the
+    // declaration, not a statement the statement aligner may pad.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string decl = format_stable("module m;\n"
+                                           "  logic [1:0] e [`ifdef A 2 `else 3 `endif] = 0;\n"
+                                           "  assign q = 1;\n"
+                                           "endmodule\n",
+                                           opts);
+    INFO("formatted:\n" << decl);
+    CHECK(decl.find("`endif\n    ] = 0;\n  assign q = 1;\n") != std::string::npos);
+    const std::string lhs = format_stable("module m;\n"
+                                          "  always_comb begin\n"
+                                          "    q[`ifdef A 3 `else 4 `endif] = 1;\n"
+                                          "    rrrr = 2;\n"
+                                          "  end\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << lhs);
+    CHECK(lhs.find("`endif\n      ] = 1;\n    rrrr = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: what follows `endif after a branch that closed its bracket starts fresh",
+          "[formatter][regression]") {
+    // `if (a ||` / `` `ifdef A `` / `b) begin` -- the branch closed the
+    // header, so the block's first statement is no continuation of `||`.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string block = format_stable("module m;\n"
+                                            "  always_comb begin\n"
+                                            "    if (a ||\n"
+                                            "`ifdef A\n"
+                                            "        b) begin\n"
+                                            "`else\n"
+                                            "        c) begin\n"
+                                            "`endif\n"
+                                            "      x = 1;\n"
+                                            "      yy = 2;\n"
+                                            "    end\n"
+                                            "  end\n"
+                                            "endmodule\n",
+                                            opts);
+    INFO("formatted:\n" << block);
+    CHECK(block.find("`endif\n      x  = 1;\n      yy = 2;\n") != std::string::npos);
+    const std::string event = format_stable("module m;\n"
+                                            "  always_ff @(posedge clk or\n"
+                                            "`ifdef ASYNC_HIGH\n"
+                                            "              posedge rst)\n"
+                                            "`else\n"
+                                            "              negedge rst_n)\n"
+                                            "`endif\n"
+                                            "  begin\n"
+                                            "    q <= d;\n"
+                                            "  end\n"
+                                            "endmodule\n");
+    INFO("formatted:\n" << event);
+    CHECK(event.find("`endif\n    begin\n      q <= d;\n") != std::string::npos);
+    // `logic [7:0]` / `` `ifdef A `` / `a_q,` / `` `endif `` / `b_q;` -- the
+    // `,` the branch ended on still continues the declaration.
+    FormatOptions vopts;
+    vopts.var_declaration.align = true;
+    const std::string decl = format_stable("module m;\n"
+                                           "  logic [7:0]\n"
+                                           "`ifdef A\n"
+                                           "    a_q,\n"
+                                           "`endif\n"
+                                           "    b_q;\n"
+                                           "endmodule\n",
+                                           vopts);
+    INFO("formatted:\n" << decl);
+    CHECK(decl.find("`endif\n    b_q;\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
+          "[formatter][regression]") {
+    // Its sections are not on one row: padding its last line to the name
+    // column measured the directives too, and ran past column_limit.
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    const std::string out = format_stable("module m (\n"
+                                          "  input logic [f(`ifdef A 1 `else 2 `endif, 3):0] a,\n"
+                                          "  input logic [7:0] d,\n"
+                                          "  output logic bb\n"
+                                          ");\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("`endif\n    , 3):0] a,\n") != std::string::npos);
+    // The other ports still align among themselves.
+    CHECK(out.find("  input       logic       [7:0]       d                       ,\n"
+                   "  output      logic                   bb\n") != std::string::npos);
+
+    opts.column_limit = 40;
+    const std::string limited = format_stable("module m (\n"
+                                              "  input logic [`ifdef W 63 `else 31 `endif :0] a,\n"
+                                              "  output logic b\n"
+                                              ");\n"
+                                              "endmodule\n",
+                                              opts);
+    INFO("formatted:\n" << limited);
+    CHECK(limited.find("`endif\n    :0] a,\n") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: the lines of a directive inside a list item take the item's indent",
+          "[formatter][regression]") {
+    // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]),` stay
+    // inside `.a`, as they do when a comment breaks the bracket.
+    const std::string bracket = format_stable("module m;\n"
+                                              "  sub u (.a(x[`ifdef A 3 `else 4 `endif]), .b(y));\n"
+                                              "endmodule\n");
+    INFO("formatted:\n" << bracket);
+    CHECK(bracket.find("    .a(x[\n`ifdef A\n      3\n`else\n      4\n`endif\n      ]),\n    .b(y)\n") !=
+          std::string::npos);
+    const std::string paren = format_stable("module m;\n"
+                                            "  sub u (.a(`ifdef A x `else y `endif), .b(y));\n"
+                                            "endmodule\n");
+    INFO("formatted:\n" << paren);
+    CHECK(paren.find("    .a(\n`ifdef A\n      x\n`else\n      y\n`endif\n      ),\n    .b(y)\n") !=
+          std::string::npos);
 }
 
 TEST_CASE("formatter regression: a case label starting with a brace is a label, not a block name", "[formatter][regression]") {

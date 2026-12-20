@@ -66,7 +66,29 @@ endclass
 
 ## Always true
 
-- `` `ifdef ``, `` `else ``, `` `endif ``, and single-line `` `define `` stay on their own lines.
+- `` `ifdef ``, `` `else ``, `` `endif ``, and single-line `` `define `` stay on their own lines: a conditional
+  inside a dimension breaks the dimension too. The one exception is an attribute instance
+  (`` (* keep = x[`ifdef A 1 `else 2 `endif] *) ``), which is always kept on one line.
+- Conditional directives (`` `ifdef ``, `` `ifndef ``, `` `elsif ``, `` `else ``, `` `endif ``) start at column 0;
+  `` `include `` and `` `define `` take the block's indent.
+
+```systemverilog
+// input
+module m;
+  logic [`ifdef WIDE 63 `else 31 `endif :0] data;
+endmodule
+
+// output
+module m;
+  logic [
+`ifdef WIDE
+    63
+`else
+    31
+`endif
+  :0] data;
+endmodule
+```
 - Multiline `` `define `` bodies are left verbatim.
 - Text between `// verilog_format: off` and `// verilog_format: on` is left verbatim.
 
