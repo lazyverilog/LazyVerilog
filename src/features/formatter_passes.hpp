@@ -5182,14 +5182,17 @@ private:
                     }
                     break;
                 case SK::EndIfDirective:
-                    // What follows `` `endif `` continues from what preceded
-                    // the `` `ifdef `` too: `` [`ifdef W 63 `else 31 `endif ``
-                    // / `:0]` is still inside the dimension.  Unless the
-                    // branch ended its statement (`x = `ifdef A 1; `else 2;
-                    // `endif` / `y = 3;`).  The delimiters stay as the last
-                    // branch left them.
+                    // Inside a delimiter the `` `ifdef `` opened in and the
+                    // branches left open, what follows `` `endif `` continues
+                    // from what preceded the `` `ifdef ``:
+                    // `` [`ifdef W 63 `else 31 `endif `` / `:0]`.  Elsewhere
+                    // it follows the last branch: one that closed the
+                    // bracket (`if (a ||` / `` `ifdef A `` / `b) begin`) or
+                    // ended its statement or declarator has moved on.  The
+                    // delimiters stay as the last branch left them.
                     if (!branches.empty()) {
-                        if (prev == npos || !kind_is(tokens[prev], TK::Semicolon)) {
+                        const auto& at = branches.back().opens;
+                        if (!at.empty() && !opens.empty() && opens.back() == at.back()) {
                             prev = branches.back().prev;
                             prev_is_conditional_colon = branches.back().conditional_colon;
                         }

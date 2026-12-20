@@ -418,6 +418,57 @@ TEST_CASE("formatter regression: what follows `endif continues the expression th
     CHECK(lhs.find("`endif\n      ] = 1;\n    rrrr = 2;\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: what follows `endif after a branch that closed its bracket starts fresh",
+          "[formatter][regression]") {
+    // `if (a ||` / `` `ifdef A `` / `b) begin` -- the branch closed the
+    // header, so the block's first statement is no continuation of `||`.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string block = format_stable("module m;\n"
+                                            "  always_comb begin\n"
+                                            "    if (a ||\n"
+                                            "`ifdef A\n"
+                                            "        b) begin\n"
+                                            "`else\n"
+                                            "        c) begin\n"
+                                            "`endif\n"
+                                            "      x = 1;\n"
+                                            "      yy = 2;\n"
+                                            "    end\n"
+                                            "  end\n"
+                                            "endmodule\n",
+                                            opts);
+    INFO("formatted:\n" << block);
+    CHECK(block.find("`endif\n      x  = 1;\n      yy = 2;\n") != std::string::npos);
+    const std::string event = format_stable("module m;\n"
+                                            "  always_ff @(posedge clk or\n"
+                                            "`ifdef ASYNC_HIGH\n"
+                                            "              posedge rst)\n"
+                                            "`else\n"
+                                            "              negedge rst_n)\n"
+                                            "`endif\n"
+                                            "  begin\n"
+                                            "    q <= d;\n"
+                                            "  end\n"
+                                            "endmodule\n");
+    INFO("formatted:\n" << event);
+    CHECK(event.find("`endif\n    begin\n      q <= d;\n") != std::string::npos);
+    // `logic [7:0]` / `` `ifdef A `` / `a_q,` / `` `endif `` / `b_q;` -- the
+    // `,` the branch ended on still continues the declaration.
+    FormatOptions vopts;
+    vopts.var_declaration.align = true;
+    const std::string decl = format_stable("module m;\n"
+                                           "  logic [7:0]\n"
+                                           "`ifdef A\n"
+                                           "    a_q,\n"
+                                           "`endif\n"
+                                           "    b_q;\n"
+                                           "endmodule\n",
+                                           vopts);
+    INFO("formatted:\n" << decl);
+    CHECK(decl.find("`endif\n    b_q;\n") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
           "[formatter][regression]") {
     // Its sections are not on one row: padding its last line to the name
