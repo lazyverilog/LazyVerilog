@@ -413,8 +413,9 @@ private:
     }
 
     // Whether the next token starts a source line.  A frozen multi-line
-    // `` `define `` holds the newline that ends it, so the line break before
-    // what follows is in that token's text and not in `pending_newlines_`.
+    // `` `define `` and a disabled region's body may hold the newline that
+    // ends them, so the line break before what follows is in that token's
+    // text and not in `pending_newlines_`.
     bool at_source_line_start() const {
         return pending_newlines_ > 0 || tokens_.empty() ||
                (!tokens_.back().lex.text.empty() && tokens_.back().lex.text.back() == '\n');

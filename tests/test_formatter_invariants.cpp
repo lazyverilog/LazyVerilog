@@ -315,15 +315,16 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 // in the same aligned block, just without a member of its own.  Nor need
 // that line have any column past it, when the section is its last:
 //
-//   input logic [7:0]  cfg_i          [16],
-//   input logic [31:0] longest_name_i,      <- the name section ends here
+//   input logic [7:0]  cfg_i         [16],
+//   input logic [31:0] longest_name_i,     <- the name section ends here
 //
 //   IDLE   ,
 //   WRITE_B                                 <- the enum's names end here
 //
 // The lines of one list are one block, also across lines with no column of
-// their own (`.clk_i,` between `.d (d),` lines).  So are a statement and its
-// later lines, whether an expression or a comment goes on there.
+// their own (`.clk_i,` between `.d (d),` lines), up to a line that gave way
+// at column_limit: the aligners split the list there.  So are a statement and
+// its later lines, whether an expression or a comment goes on there.
 void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     const int line_count = static_cast<int>(r.lines.size());
     // Per line: the tokens printed on it in order (code, and a block comment
@@ -366,6 +367,14 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         return line_tokens[line].empty() ? svfmt::npos
                                          : r.tokens[line_tokens[line].front()].immutable.syntax.enclosing_open;
     };
+    // A line past the limit with no column gave way, and its group split
+    // there.  A trailing `//` comment does not count.
+    std::vector<bool> gave_way(r.lines.size(), false);
+    for (int line = 0; line < line_count; ++line)
+        if (!line_tokens[line].empty() && columns[line].empty()) {
+            const size_t last = line_tokens[line].back();
+            gave_way[line] = r.trace.column[last] + svfmt::token_width(r.tokens[last]) > c.opts.line_limit();
+        }
     // Whether `line` only goes on with what a line from `from` on began: a
     // later line of its expression, or of a list broken inside it.
     auto belongs_to = [&](int from, int line) {
@@ -384,10 +393,8 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
     std::map<std::pair<size_t, int>, Run> runs;
     std::vector<Run> done;
     auto adjacent = [&](int last, int line, size_t list) {
-        if (list != svfmt::npos)
-            return true;
         for (int k = last + 1; k < line; ++k)
-            if (!belongs_to(last, k)) return false;
+            if (gave_way[k] || (list == svfmt::npos && !belongs_to(last, k))) return false;
         return true;
     };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -473,11 +480,20 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         const size_t list = list_of(run.start);
         for (int step : {-1, 1}) {
             for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < line_count; k += step) {
+                if (!code_line[k] || continues[k])
+                    continue;
+                const size_t other = list_of(k);
+                if (gave_way[k])
+                    break;
+                // A list ends at its bracket; a list inside it does not end it.
+                if (list != svfmt::npos && other != list) {
+                    if (other == svfmt::npos || other < list || other > r.tokens[list].immutable.syntax.matching_token)
+                        break;
+                    continue;
+                }
                 if (fills(k))
                     return true;
-                const bool in_block = !code_line[k] || continues[k] || widest_target[k] > run.target ||
-                                      shares_section(k, run) || (list != svfmt::npos && list_of(k) == list);
-                if (!in_block)
+                if (list == svfmt::npos && widest_target[k] <= run.target && !shares_section(k, run))
                     break;
             }
         }
@@ -903,6 +919,58 @@ TEST_CASE("tightness: a column is filled by any line of its block", "[formatter]
                        "endmodule\n") == "");
 }
 
+// Moves the columns on lines [first, last] standing at `from` or later by
+// `by`, as a bug that measured their group too wide would.
+void loosen(Rendered& r, int first, int last, int from, int by) {
+    for (size_t i = 0; i < r.tokens.size(); ++i) {
+        auto& a = r.tokens[i].mutable_.align;
+        if (a.enabled && a.target_column >= from && r.trace.line[i] >= first && r.trace.line[i] <= last)
+            a.target_column += by;
+    }
+    r.text = svfmt::render_tokens(r.tokens, &r.trace);
+    r.lines = split_lines(r.text);
+}
+
+TEST_CASE("tightness: a line outside the block does not fill its column", "[formatter][invariants]") {
+    // The `=` after the instance touches the column its `(` were moved to.
+    const std::string source = "module m;\n"
+                               "sub u (\n.aa (x),\n.bb (y)\n);\n"
+                               "assign f = x;\nassign g = y;\n"
+                               "endmodule\n";
+    const RunConfig c = tight_config();
+    Rendered r = render(source, c.opts);
+    REQUIRE(r.lines[2] == "    .aa (x),");
+    REQUIRE(r.lines[5] == "  assign f = x;");
+    loosen(r, 2, 3, 8, 3);
+    REQUIRE(r.lines[2].find('(') == r.lines[5].find('='));
+    Report rep;
+    check_tightness(r, {"snippet", source}, c, rep);
+    INFO(r.text);
+    CHECK_FALSE(rep.items.empty());
+}
+
+TEST_CASE("tightness: a group past a line that gave way does not fill a column", "[formatter][invariants]") {
+    const std::string source = "module m (\n"
+                               "input logic aa [2],\ninput logic b [2],\n"
+                               "input logic a_name_that_runs_past_the_limit_of_the_line,\n"
+                               "input logic cccc [2],\ninput logic d [2]\n"
+                               ");\nendmodule\n";
+    RunConfig c = tight_config();
+    c.opts.column_limit = 40;
+    Rendered r = render(source, c.opts);
+    INFO(r.text);
+    const int own = static_cast<int>(r.lines[1].find('[')), next = static_cast<int>(r.lines[4].find('['));
+    REQUIRE(next > own);
+    Report tight;
+    check_tightness(r, {"snippet", source}, c, tight);
+    CHECK(tight.items.empty());
+    loosen(r, 1, 2, own, next - own);
+    REQUIRE(r.lines[1].find('[') == r.lines[4].find('['));
+    Report rep;
+    check_tightness(r, {"snippet", source}, c, rep);
+    CHECK_FALSE(rep.items.empty());
+}
+
 TEST_CASE("tightness: a column past every member is still loose", "[formatter][invariants]") {
     const std::string source = "module m (\n"
                                "input logic [7:0] aa [16],\n"
@@ -937,9 +1005,13 @@ TEST_CASE("formatter: a comment on the line after a multi-line `define is an own
         for (const char* line : {"`define A(x) \\", "  x", "// note", "`define B 1"})
             source += line + eol;
         const Rendered r = render(source, FormatOptions{});
+        int comments = 0;
         for (const auto& t : r.tokens)
-            if (t.lex.comment_kind != svfmt::CommentLexemeKind::None)
+            if (t.lex.comment_kind != svfmt::CommentLexemeKind::None) {
+                ++comments;
                 CHECK(t.immutable.comment.role == svfmt::CommentRole::OwnLine);
+            }
+        CHECK(comments == 1);
     }
     RunConfig c{FormatOptions{}, "blank_lines_between_items 0"};
     c.opts.blank_lines_between_items = 0;
