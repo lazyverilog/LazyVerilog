@@ -393,6 +393,13 @@ case (op)
 endcase
 ```
 
+Nor is the colon after a key of an assignment pattern, which is always written
+`key: value`. A conditional's colon keeps its blanks.
+
+```systemverilog
+cfg = '{mode: A, size: wide ? 8 : 4, default: 0};
+```
+
 ---
 
 ### `indexed_part_select_spacing`

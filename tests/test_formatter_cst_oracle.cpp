@@ -138,6 +138,11 @@ const std::vector<Fact>& facts() {
          [](const Owner& o) { return o.kind == TokenKind::OpenBrace && o.owner == SyntaxKind::EnumType; }},
         {"is_block_name_colon", [](const svfmt::Tok& t) { return t.immutable.topology.is_block_name_colon; },
          [](const Owner& o) { return o.kind == TokenKind::Colon && o.owner == SyntaxKind::NamedBlockClause; }},
+        {"is_pattern_key_colon", [](const svfmt::Tok& t) { return t.immutable.topology.is_pattern_key_colon; },
+         [](const Owner& o) {
+             return o.kind == TokenKind::Colon && (o.owner == SyntaxKind::AssignmentPatternItem ||
+                                                   o.owner == SyntaxKind::NamedStructurePatternMember);
+         }},
         {"starts_argument_list", [](const svfmt::Tok& t) { return t.immutable.topology.starts_argument_list; },
          [](const Owner& o) { return o.kind == TokenKind::OpenParenthesis && o.owner == SyntaxKind::ArgumentList; },
          true},

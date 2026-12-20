@@ -874,7 +874,7 @@ TEST_CASE("formatter regression: a replication count may be any expression", "[f
     CHECK(out.find("assign d = {N + 1{x}};") != std::string::npos);
     CHECK(out.find("assign e = {{W - $clog2(W){1'b0}}, z};") != std::string::npos);
     CHECK(out.find("assign f = {p::N[1]{x}};") != std::string::npos);
-    CHECK(out.find("assign g = '{a : {x}, default : {y}};") != std::string::npos);
+    CHECK(out.find("assign g = '{a: {x}, default: {y}};") != std::string::npos);
     CHECK(out.find("assign h = {{CFG.W}{1'b0}};") != std::string::npos);
     CHECK(out.find("assign i = {<<8{x}};") != std::string::npos);
     // A multiplier ends in an operand: a brace after an operator is an operand.
@@ -1450,7 +1450,7 @@ endmodule
       mem[i] = '0;
     if (sel)
       mem[0] = a[7:0];
-    p = '{hi : a[31:16], lo : a[15:0]};
+    p = '{hi: a[31:16], lo: a[15:0]};
   end
 endmodule
 )SV";
@@ -1970,7 +1970,7 @@ initial x = c ? '{1} : '{2};
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-    parameter pkt_t DEF = '{tag : 4'h1, data : '{raw : 8'h0}};
+    parameter pkt_t DEF = '{tag: 4'h1, data: '{raw: 8'h0}};
     initial
         x = c ? '{1} : '{2};
 endmodule
@@ -3104,7 +3104,7 @@ endmodule
 )();
   localparam logic [7:0] LUT [4] = '{1, 2, 3, 4};
   parameter int A [2] = '{0, 1};
-  localparam int B [2][3] = '{default : 0};
+  localparam int B [2][3] = '{default: 0};
   localparam int W = C[1] + $size(A[0]);
   parameter int X = 1, Y [2] = '{0, 1};
   logic t [2];
@@ -6288,7 +6288,7 @@ module m;
     };
     w = {a, b}; // after
     v = '{a, /* in */ b};
-    p = '{mode : A, sub : '{en : 1, w : 4}, default : 0};
+    p = '{mode: A, sub: '{en: 1, w: 4}, default: 0};
   end
 endmodule
 )SV";

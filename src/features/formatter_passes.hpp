@@ -3271,6 +3271,7 @@ public:
         }
 
         mark_min_typ_max_colons(tokens);
+        mark_pattern_key_colons(tokens);
         mark_case_items_and_macro_statements(tokens);
 
         // The `while` after a `do`'s body.  Needs the macro-statement ends
@@ -3445,6 +3446,47 @@ private:
             else if (kind_is(t, TK::Colon)) {
                 if (o.questions > 0) --o.questions;
                 else t.immutable.topology.is_min_typ_max_colon = o.mintypmax;
+            }
+        }
+    }
+
+    // The `:` after a key directly inside `'{...}`, and not the one that
+    // answers a `?` there.
+    static void mark_pattern_key_colons(TokenStream& tokens) {
+        struct Open { bool pattern; int questions; };
+        std::vector<Open> opens;
+        for (Tok& t : tokens) {
+            if (!is_code_token(t))
+                continue;
+            switch (t.lex.kind) {
+            case TK::ApostropheOpenBrace:
+            case TK::OpenBrace:
+            case TK::OpenParenthesis:
+            case TK::OpenBracket:
+                opens.push_back({kind_is(t, TK::ApostropheOpenBrace), 0});
+                break;
+            case TK::CloseBrace:
+            case TK::CloseParenthesis:
+            case TK::CloseBracket:
+                if (!opens.empty()) opens.pop_back();
+                break;
+            case TK::Semicolon:
+                // No pattern holds a `;`: this one was never closed.
+                while (!opens.empty() && opens.back().pattern) opens.pop_back();
+                break;
+            case TK::Comma:
+                if (!opens.empty()) opens.back().questions = 0;
+                break;
+            case TK::Question:
+                if (!opens.empty() && !t.lex.continues_vector_literal) ++opens.back().questions;
+                break;
+            case TK::Colon:
+                if (opens.empty()) break;
+                if (opens.back().questions > 0) --opens.back().questions;
+                else t.immutable.topology.is_pattern_key_colon = opens.back().pattern;
+                break;
+            default:
+                break;
             }
         }
     }
@@ -7749,7 +7791,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // Apostrophe-open-brace assignment patterns / casts.  Only a
     // cast's type (`pkt_t'{...}`) and an opening delimiter bind to the
     // pattern; after a comma, a pattern key's `:` or a `?` it is an
-    // operand like any other (`data : '{raw : 0}`, `c ? '{1} : '{2}`).
+    // operand like any other (`data: '{raw: 0}`, `c ? '{1} : '{2}`).
     // A padded `(` or `[` keeps its pad before a pattern as before
     // any other first token: `fn( '{1, 2}, x )`.
     if (kind_is(t, TK::ApostropheOpenBrace) &&
@@ -7952,6 +7994,10 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // `a_x: assert property ...`, `cp: coverpoint x;`, `g: if (P)`
     // -- a label names the statement or item that follows it.
     if (kind_is(t, TK::Colon) && t.immutable.topology.is_item_label_colon)
+        spaces = 0;
+    // `'{default: 0}`, `'{hi: a, lo: b}` -- a pattern's key names the value
+    // that follows it.
+    if (kind_is(t, TK::Colon) && t.immutable.topology.is_pattern_key_colon)
         spaces = 0;
     // `instance top.a use lib.cell:cfg;` -- in a config's `use` clause
     // the colon joins a cell to the configuration that binds it.  It is
