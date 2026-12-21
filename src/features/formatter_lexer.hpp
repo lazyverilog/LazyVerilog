@@ -915,6 +915,29 @@ private:
 
     // See LexemeFacts::disabled_region_scope_keywords.  Lexed, so a `begin`
     // in a comment or a string is no keyword.
+    // Does `body` hold a conditional directive of a chain outside it?
+    static bool hides_conditional_directive(std::string_view body) {
+        using SK = slang::syntax::SyntaxKind;
+        SourceTextLexer lexer(body);
+        size_t open = 0;
+        for (auto token = lexer.lex(); token.kind != slang::parsing::TokenKind::EndOfFile; token = lexer.lex()) {
+            if (token.kind != slang::parsing::TokenKind::Directive)
+                continue;
+            const SK dk = token.directiveKind();
+            if (dk == SK::IfDefDirective || dk == SK::IfNDefDirective)
+                ++open;
+            else if (dk == SK::ElsIfDirective || dk == SK::ElseDirective) {
+                if (open == 0)
+                    return true;
+            } else if (dk == SK::EndIfDirective) {
+                if (open == 0)
+                    return true;
+                --open;
+            }
+        }
+        return open != 0;
+    }
+
     static std::vector<slang::parsing::TokenKind> unmatched_block_keywords(std::string_view body) {
         using TKind = slang::parsing::TokenKind;
         // The body's code tokens; a directive line, a macro body included,
@@ -1100,6 +1123,7 @@ private:
                       false, true, CommentLexemeKind::None,
                       false, false, true);
             tokens_.back().lex.disabled_region_scope_keywords = unmatched_block_keywords(raw_body);
+            tokens_.back().lex.disabled_region_hides_directive = hides_conditional_directive(raw_body);
             consume_text(raw_body, false);
         }
         passthrough_end_ = std::max(passthrough_end_, body_end);

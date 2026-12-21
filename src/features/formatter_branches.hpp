@@ -32,8 +32,14 @@ inline bool closes_chain(const Tok& t) {
 // The runs a file needs: one presence mask per branch selection (mask[i]:
 // token i is in the run), in run order, duplicates dropped.  Every selection
 // gets its run, however many there are.  Empty when the file takes one run:
-// no conditional directive, improper nesting, or a format-off region inside
-// a chain (it can swallow a directive).
+// no conditional directive, improper nesting, or a format-off region that
+// hides a directive of a chain outside it.
+//
+// A format-off region is one token of the branch it sits in, laid out by
+// none of the passes, so the rest of its branch and of the file keeps its
+// runs.  A directive inside it is text of that token: one that belongs to a
+// chain outside the region (a hidden `else) leaves the runs with chains the
+// file does not compile, so then the file is laid out once.
 //
 // A chain is one `ifdef/`ifndef ... `endif; its branches are numbered from 0
 // at each `elsif/`else, and a chain without `else has one more, empty,
@@ -68,6 +74,8 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
                 return {};
             ++stack.back().branch;
             stack.back().has_else = t.lex.directive_kind == slang::syntax::SyntaxKind::ElseDirective;
+        } else if (t.lex.disabled_region_hides_directive) {
+            return {};
         } else if (closes_chain(t)) {
             if (stack.empty())
                 return {};
@@ -79,8 +87,6 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
             branches_of[opener.back()] = branches;
             stack.pop_back();
             opener.pop_back();
-        } else if (!stack.empty() && t.lex.is_format_off_marker) {
-            return {};
         }
     }
     if (!any || !stack.empty())
