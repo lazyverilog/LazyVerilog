@@ -8967,6 +8967,198 @@ TEST_CASE("formatter regression: a function in a cross body leaves the body a bl
           std::string::npos);
 }
 
+TEST_CASE("formatter regression: a call on a continued line is measured at that line's indent",
+          "[formatter][regression]") {
+    // The line after the comment continues the expression, a level in from
+    // its statement.  Measured at the statement's indent, the call looked
+    // one level shorter than it printed and ran past the limit.
+    FormatOptions opts;
+    opts.indent_size = 2;
+    const std::string src = "class c;\n"
+                            "constraint k {\n"
+                            "a ==\n"
+                            "// why\n"
+                            "zz(aaaaaaa, bbbbbbb);\n"
+                            "}\n"
+                            "function void g();\n"
+                            "x = a + // why\n"
+                            "zz(aaaaaaa, bbbbbbb);\n"
+                            "endfunction\n"
+                            "endclass\n";
+    // 6 columns of indent and 21 of text.
+    const std::string whole = "\n      zz(aaaaaaa, bbbbbbb);\n";
+    opts.column_limit = 27;
+    const std::string fits = format_stable(src, opts);
+    INFO("formatted:\n" << fits);
+    CHECK(fits.find(whole) != std::string::npos);
+    CHECK(fits.find(whole) != fits.rfind(whole));
+
+    opts.column_limit = 26;
+    const std::string over = format_stable(src, opts);
+    INFO("formatted:\n" << over);
+    CHECK(over.find(whole) == std::string::npos);
+    std::istringstream in(over);
+    for (std::string line; std::getline(in, line);)
+        CHECK(line.size() <= 26);
+
+    // A list that breaks after the line was marked owns its layout: the
+    // declarator after its `)` and the items of a `{` that starts the line
+    // are no continuation, and a call there still breaks only past the limit.
+    const std::string call = "zz(aaaaaaa, bbbbbbb)";
+    auto keeps_call = [&](const std::string& text, int limit) {
+        opts.column_limit = limit;
+        const std::string out = format_stable(text, opts);
+        INFO("limit " << limit << " formatted:\n" << out);
+        return out.find(call) != std::string::npos;
+    };
+    const std::string declarator = "module t;\n"
+                                   "logic a = ff(aaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc), // c\n"
+                                   "b = zz(aaaaaaa, bbbbbbb);\n"
+                                   "endmodule\n";
+    CHECK(keeps_call(declarator, 27));
+    CHECK_FALSE(keeps_call(declarator, 26));
+    const std::string concatenation = "module t;\n"
+                                      "assign x = // c\n"
+                                      "{zz(aaaaaaa, bbbbbbb), // d\n"
+                                      "b};\n"
+                                      "endmodule\n";
+    CHECK(keeps_call(concatenation, 25));
+    CHECK_FALSE(keeps_call(concatenation, 24));
+
+    // An `else branch comes after what precedes the `ifdef, here the list
+    // that broke, not after the branch above it.
+    const std::string branches = "module t;\n"
+                                 "logic a = ff(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc),\n"
+                                 "`ifdef A\n"
+                                 "b = gg(1, 2),\n"
+                                 "`else\n"
+                                 "b = zz(aaaaaaa, bbbbbbb),\n"
+                                 "`endif\n"
+                                 "c = 1;\n"
+                                 "endmodule\n";
+    CHECK(keeps_call(branches, 27));
+    CHECK_FALSE(keeps_call(branches, 26));
+}
+
+TEST_CASE("formatter regression: a call in a struct body in a broken list is measured where it prints",
+          "[formatter][regression]") {
+    // The body's lines move with the formal that holds it.  Measured at
+    // their scope's indent, the members' calls ran past the limit.
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.function_declaration.layout = "hanging";
+    opts.function_call.layout = "hanging";
+    const std::string src = "module t;\n"
+                            "function void f(int q, input struct {\n"
+                            "int a = zz(aaaaaaa, bbbbbbb);\n"
+                            "int b = zz(aaaaaaa, bbbbbbb);\n"
+                            "} x);\n"
+                            "endfunction\n"
+                            "endmodule\n";
+    // 20 columns of indent and 29 of text.
+    const std::string whole = "\n                    int a = zz(aaaaaaa, bbbbbbb);\n";
+    opts.column_limit = 49;
+    const std::string fits = format_stable(src, opts);
+    INFO("formatted:\n" << fits);
+    CHECK(fits.find(whole) != std::string::npos);
+
+    opts.column_limit = 48;
+    const std::string over = format_stable(src, opts);
+    INFO("formatted:\n" << over);
+    std::istringstream in(over);
+    for (std::string line; std::getline(in, line);)
+        CHECK(line.size() <= 48);
+
+    // The same wherever the body sits: in the first item, which shares the
+    // opener's line; inside another body, or after one; and for a line of an
+    // item that is in no body but continues the item's expression.
+    const std::string call = "zz(aaaaaaa, bbbbbbb)";
+    auto keeps_call = [&](const std::string& formals, int limit) {
+        opts.column_limit = limit;
+        const std::string out =
+            format_stable("module t;\nfunction void f(" + formals + ");\nendfunction\nendmodule\n", opts);
+        INFO("limit " << limit << " formatted:\n" << out);
+        return out.find(call) != std::string::npos;
+    };
+    const std::string member = "int a = " + call + ";\n";
+    const std::pair<std::string, int> cases[] = {
+        {"input struct {\n" + member + "} x, int q", 49},
+        {"int q, input struct {\nunion {\n" + member + "} y;\n} x", 51},
+        {"int q, input struct {\nunion {\nint z;\n} y;\n" + member + "} x", 49},
+        {"int q, input struct {\nint a = // c\n" + call + ";\n} x", 43},
+        {"int q, int a = 1 + // c\n" + call, 42},
+        // The line after an own-line comment stays at its scope's indent.
+        {"int q, int a = 1 +\n// own\n" + call, 28},
+    };
+    for (const auto& [formals, width] : cases) {
+        INFO(formals);
+        CHECK(keeps_call(formals, width));
+        CHECK_FALSE(keeps_call(formals, width - 1));
+    }
+}
+
+TEST_CASE("formatter regression: a call is measured at the indent its line prints at, across branches and verbatim lines",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    const std::string call = "zz(aaaaaaa, bbbbbbb)";
+    auto keeps_call = [&](const std::string& text, int limit) {
+        opts.column_limit = limit;
+        const std::string out = format_stable(text, opts);
+        INFO("limit " << limit << " formatted:\n" << out);
+        return out.find(call) != std::string::npos;
+    };
+    // `, // c` in an `else branch: the line after it continues the
+    // declaration, as the `ifdef branch's leading comma does.
+    const std::string leading_comma = "module t;\n"
+                                      "logic a = ff(1, 2)\n"
+                                      "`ifdef A\n"
+                                      ", b = gg(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc)\n"
+                                      "`else\n"
+                                      ", // c\n"
+                                      "c = " + call + "\n"
+                                      "`endif\n"
+                                      ";\n"
+                                      "endmodule\n";
+    CHECK(keeps_call(leading_comma, 28));
+    CHECK_FALSE(keeps_call(leading_comma, 27));
+    // An `else with no `ifdef has no branch to restore.
+    const std::string unmatched = "module t;\n"
+                                  "logic a = ff(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc),\n"
+                                  "`else\n"
+                                  "b = " + call + ";\n"
+                                  "endmodule\n";
+    CHECK(keeps_call(unmatched, 27));
+    CHECK_FALSE(keeps_call(unmatched, 26));
+    // The line after `// verilog_format: on` in a struct body of a broken
+    // formal list is a member like the others.
+    const std::string verbatim = "module t;\n"
+                                 "function void f(int q, input struct {\n"
+                                 "// verilog_format: off\n"
+                                 "int   c;\n"
+                                 "// verilog_format: on\n"
+                                 "int a = " + call + ";\n"
+                                 "} x);\n"
+                                 "endfunction\n"
+                                 "endmodule\n";
+    CHECK(keeps_call(verbatim, 35));
+    CHECK_FALSE(keeps_call(verbatim, 34));
+
+    // The `?` line a trailing comment starts continues the statement; the
+    // call on it was measured a level left of where it prints and stayed
+    // whole past the limit.
+    opts.column_limit = 40;
+    opts.spacing.binary_operator_spacing = "none";
+    const std::string conditional = format_stable("module t;\n"
+                                                  "assign x = (aa||bb) // why\n"
+                                                  " ? 2 - signed'(fpnew_pkg::bias(dst_fmt_q)) : aaaaaaaaaaa + "
+                                                  "bbbbbbbbbbb + ccccccccccc + ddddddddddd + eeee;\n"
+                                                  "endmodule\n",
+                                                  opts);
+    INFO("formatted:\n" << conditional);
+    CHECK(conditional.find("bias(dst_fmt_q)") == std::string::npos);
+}
+
 // tools/mutate_formatter.py: decisions no other test pinned.
 
 TEST_CASE("formatter regression: var_declaration.align leaves a non-ANSI port declaration to the port aligner",
