@@ -147,10 +147,19 @@ TEST_CASE("branch runs: a chain with fewer branches than its level does not repe
     CHECK(svfmt::branch_runs(collect(src)).size() == 3 * k + 1);
 }
 
-TEST_CASE("branch runs: a format-off region inside a chain takes one run", "[formatter][branch-runs]") {
-    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n`else\n"
-                                     "assign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"))
-              .empty());
+TEST_CASE("branch runs: a format-off region inside a branch keeps the chain's runs", "[formatter][branch-runs]") {
+    // The region is one token of its branch, like any other.
+    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\n// verilog_format: off\nassign  a  = 1;\n"
+                                     "// verilog_format: on\n`else\nassign a = 2;\n`endif\nendmodule\n"))
+              .size() == 2);
+}
+
+TEST_CASE("branch runs: a chain whose `else a format-off region holds is one branch", "[formatter][branch-runs]") {
+    // The `else is text of the region, so the chain shows one branch and an
+    // empty one: its tokens are laid out together, as one run did.
+    const auto runs = svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
+                                                 "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"));
+    CHECK(runs.size() == 2);
 }
 
 TEST_CASE("branch runs: a resolved directive restores no state", "[formatter][branch-runs]") {
@@ -316,4 +325,30 @@ TEST_CASE("branch runs: stepping only what a run reaches finds every selection",
         CAPTURE(src);
         CHECK(fast == all);
     }
+}
+
+TEST_CASE("branch runs: a format-off region leaves the rest of the file to its runs", "[formatter][branch-runs]") {
+    // The region in `ifdef X stays as written; the event list below is laid
+    // out per branch: both edges one level in, `begin` under `always_ff`.
+    const std::string out = format_twice("module m;\n`ifdef X\n// verilog_format: off\nassign   a=1;\n"
+                                         "// verilog_format: on\n`endif\nalways_ff @(posedge clk or\n"
+                                         "`ifdef ASYNC_HIGH\nposedge rst)\n`else\nnegedge rst_n)\n`endif\n"
+                                         "begin\nq <= d;\nend\nendmodule\n");
+    INFO(out);
+    CHECK(out.find("\nassign   a=1;\n") != std::string::npos);
+    CHECK(out.find("\n    posedge rst)\n") != std::string::npos);
+    CHECK(out.find("\n    negedge rst_n)\n") != std::string::npos);
+    CHECK(out.find("\n  begin\n    q <= d;\n  end\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: the formatted part of a branch with a format-off region is laid out", "[formatter][branch-runs]") {
+    // Only the region stays as written; the rest of its branch, and the
+    // other branch, are formatted.
+    const std::string out = format_twice("module m;\ninitial begin\n`ifdef H\n// verilog_format: off\n"
+                                         "x  =1;\n// verilog_format: on\nif (a)\nb=2;\n`else\nif (c)\nd=3;\n"
+                                         "`endif\nend\nendmodule\n");
+    INFO(out);
+    CHECK(out.find("\nx  =1;\n") != std::string::npos);
+    CHECK(out.find("\n    if (a)\n      b = 2;\n") != std::string::npos);
+    CHECK(out.find("\n    if (c)\n      d = 3;\n") != std::string::npos);
 }

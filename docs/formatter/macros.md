@@ -154,8 +154,11 @@ endmodule
 - Chains side by side share their selections: a file of many `` `ifdef ``/`` `else `` chains is laid out twice.
   Nested chains add selections: every selection is laid out, however many there are, so a branch is always
   formatted with the code it compiles with. Formatting time grows with the number of selections, so a file
-  with deep nesting and several multi-way chains at each level takes longer to format. A file whose chains do not nest properly, or with a
-  `verilog_format: off` region inside a chain, is laid out once, with every branch in place.
+  with deep nesting and several multi-way chains at each level takes longer to format. A file whose chains do not
+  nest properly is laid out once, with every branch in place.
+- A `verilog_format: off` region inside a branch stays as written, and the rest of the file, that branch
+  included, is laid out per selection. A region that holds a chain's `` `else `` or `` `elsif `` hides that
+  directive, so that one chain's branches are laid out together.
 - Alignment works on the finished lines as before: instance and ANSI port columns still run across a chain,
   and a directive line still ends a declaration's alignment group.
 - A function call with a conditional directive among its arguments breaks at every argument, as a function's

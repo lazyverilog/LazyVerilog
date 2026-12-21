@@ -32,8 +32,13 @@ inline bool closes_chain(const Tok& t) {
 // The runs a file needs: one presence mask per branch selection (mask[i]:
 // token i is in the run), in run order, duplicates dropped.  Every selection
 // gets its run, however many there are.  Empty when the file takes one run:
-// no conditional directive, improper nesting, or a format-off region inside
-// a chain (it can swallow a directive).
+// no conditional directive, or improper nesting.
+//
+// A format-off region is one token of the branch it sits in, laid out by
+// none of the passes.  A directive inside it is text of that token: a
+// chain whose `else or `elsif a region holds shows fewer branches, so its
+// tokens are laid out together in one run, as before branch runs; the rest
+// of the file keeps its runs.
 //
 // A chain is one `ifdef/`ifndef ... `endif; its branches are numbered from 0
 // at each `elsif/`else, and a chain without `else has one more, empty,
@@ -79,8 +84,6 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
             branches_of[opener.back()] = branches;
             stack.pop_back();
             opener.pop_back();
-        } else if (!stack.empty() && t.lex.is_format_off_marker) {
-            return {};
         }
     }
     if (!any || !stack.empty())
