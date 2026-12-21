@@ -181,3 +181,48 @@ TEST_CASE("line breaker: clang-format precedence penalties", "[formatter][line-b
     CHECK(penalty_at("y = ~a;", "~") == 60);
     CHECK(penalty_at("y = a - b;", "-") == 13);
 }
+
+TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-breaker]") {
+    // clang: Right.isMemberAccess() (4595) precedes Left.opensScope() (4675).
+    CHECK(penalty_at("x = f(a).b;", ".", true) == 150);
+    CHECK(penalty_at("x = f(.a(1));", "(", false) == 150);
+    CHECK(penalty_at("x = a.b;", ".", true) == 150);
+    // A `.` after `,` is a designated item, not a member access.
+    CHECK(penalty_at("f(a, .b(1));", ".", true) != 150);
+    // Open scope 19, `[` 500 / 200, `::` 500, `}` 1, `= {` 160.
+    CHECK(penalty_at("x = f(a);", "(") == 19);
+    CHECK(penalty_at("x = a[3];", "a", false) == 500);
+    CHECK(penalty_at("x = a[1][2];", "]", false) == 200);
+    CHECK(penalty_at("x = p::c;", "::") == 500);
+    CHECK(penalty_at("x = {a, b};", "}", true) == 1);
+    CHECK(penalty_at("x = {a, b};", "=") == 160);
+    CHECK(penalty_at("if (a) b;", "(") == 1000);
+    CHECK(penalty_at("class c; endclass", "class") == 5000);
+    CHECK(penalty_at("a // c\n+ b", "// c") == 1000);
+    // `<<`: break before the first `<<` after `)` is 1, later ones 2.
+    CHECK(penalty_at("x = f(a) << b << c;", "<<", true, 0) == 1);
+    CHECK(penalty_at("x = f(a) << b << c;", "<<", true, 1) == 2);
+    CHECK(penalty_at("x = a << b;", "<<", true) == 2);
+    // For-loop `=` 4, a plain `=` 2.
+    CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "=", false, 0) == 4);
+    CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "=", false, 1) == 2);
+    CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "<") == 10);
+    // Colons: case-item and range colons are not ternary; a nested ternary's are.
+    auto colon_is_ternary = [](const std::string& src, int nth) {
+        const auto toks = lex_tokens(src);
+        for (size_t i = 0; i < toks.size(); ++i)
+            if (toks[i].lex.text == ":" && nth-- == 0)
+                return svfmt::line_breaker_detail::is_ternary_colon(toks, i);
+        FAIL("no colon");
+        return false;
+    };
+    CHECK_FALSE(colon_is_ternary("case (s) 1: y = a;", 0));
+    CHECK_FALSE(colon_is_ternary("x = a[3:0];", 0));
+    CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 0));
+    CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 1));
+    CHECK(colon_is_ternary("x = a[b ? 1 : 2];", 0));
+    CHECK(penalty_at("for (i = 0; j = 1; i++) begin a = b; end", "=", false, 1) == 4);
+    CHECK(penalty_at("for (;;) begin a = b; end", "=") == 2);
+    // `<=` in parentheses compares.
+    CHECK(penalty_at("if (a <= b) c;", "<=") == 10);
+}

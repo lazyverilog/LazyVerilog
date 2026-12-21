@@ -180,6 +180,7 @@ inline bool is_nonblocking_assignment(const TokenStream& t, size_t i) {
 // The token is inside the `(...)` of a `for`.  TokenAnnotator.cpp:4638.
 inline bool in_for_header(const TokenStream& t, size_t i) {
     int depth = 0;
+    int semicolons = 0; // a `for (...)` header holds at most two `;`
     for (size_t j = i; j-- > 0;) {
         const TK k = t[j].lex.kind;
         if (is_close_scope(k)) {
@@ -192,6 +193,10 @@ inline bool in_for_header(const TokenStream& t, size_t i) {
             const size_t p = prev_code(t, j);
             if (k == TK::OpenParenthesis && p != npos && t[p].lex.kind == TK::ForKeyword)
                 return true;
+        } else if (depth == 0) {
+            // Bounded by the statement: stop at its start.
+            if (k == TK::BeginKeyword || k == TK::EndKeyword || (k == TK::Semicolon && ++semicolons > 2))
+                return false;
         }
     }
     return false;
@@ -199,15 +204,14 @@ inline bool in_for_header(const TokenStream& t, size_t i) {
 
 // FormatToken.h getPrecedence() with the Verilog lexing of FormatTokenLexer.cpp
 // (265-346); `i` is the token's index for the context-dependent `<=` and `:`.
-inline int precedence_at(const TokenStream& t, size_t i) {
-    switch (t[i].lex.kind) {
+inline int precedence_of(TK kind) {
+    switch (kind) {
     case TK::Comma:
         return kComma; // OperatorPrecedence.cpp: tok::comma
     case TK::Question:
         return kConditional; // OperatorPrecedence.cpp: tok::question
     case TK::LessThanEquals:
-        // Relational; an assignment at statement level (TokenAnnotator.cpp:2514).
-        return is_nonblocking_assignment(t, i) ? kAssignment : kRelational;
+        return kRelational; // precedence_at() makes it an assignment at statement level
     case TK::OrMinusArrow: case TK::OrEqualsArrow:
         // `|->`, `|=>`: FormatTokenLexer.cpp:316-330 ForcedPrecedence = prec::Comma.
         return kComma;
@@ -257,8 +261,15 @@ inline int precedence_at(const TokenStream& t, size_t i) {
         // `**` merges star+star and keeps tok::star, FormatTokenLexer.cpp:312-318.
         return kMultiplicative;
     default:
-        return is_assignment_kind(t[i].lex.kind) ? kAssignment : kUnknown;
+        return is_assignment_kind(kind) ? kAssignment : kUnknown;
     }
+}
+
+// With context: a `<=` at statement level assigns (TokenAnnotator.cpp:2514).
+inline int precedence_at(const TokenStream& t, size_t i) {
+    if (t[i].lex.kind == TK::LessThanEquals)
+        return is_nonblocking_assignment(t, i) ? kAssignment : kRelational;
+    return precedence_of(t[i].lex.kind);
 }
 
 inline bool is_condition_paren(const TokenStream& t, size_t open) {
@@ -286,17 +297,7 @@ inline int shift_operator_index(const TokenStream& t, size_t i) {
 // Relational: whether it assigns depends on its place in the statement,
 // which split_penalty() decides.
 inline int binary_precedence(TK kind) {
-    using namespace line_breaker_detail;
-    switch (kind) {
-    case TK::Comma: return kComma;
-    case TK::Question: return kConditional;
-    case TK::LessThanEquals: return kRelational;
-    default: break;
-    }
-    // Reuse the context-free table through a one-token stream.
-    TokenStream one(1);
-    one[0].lex.kind = kind;
-    return precedence_at(one, 0);
+    return line_breaker_detail::precedence_of(kind);
 }
 
 // Cost of a line break before `tokens[right]`: TokenAnnotator::splitPenalty.
@@ -324,9 +325,10 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
     if (is_comment_tok(L)) // 4587
         return 1000;
     if (rk == TK::Dot) { // 4595 Right.isMemberAccess(): PenaltyBreakBeforeMemberAccess (Format.cpp:2106)
-        // A `.` after `(` or `,` names a port or argument, not a member.
-        if (lk == TK::Identifier || lk == TK::CloseParenthesis || lk == TK::CloseBracket ||
-            lk == TK::ThisKeyword || lk == TK::SuperKeyword)
+        // Only a `.` after `,` or `{` is designated (TT_DesignatedInitializerPeriod,
+        // TokenAnnotator.cpp:2586-2591); after `(` it is a member access (checked
+        // before Left.opensScope(), 4675), so it costs 150 as in clang.
+        if (lk != TK::Comma && lk != TK::OpenBrace && lk != TK::ApostropheOpenBrace)
             return 150;
     }
     if (lk == TK::Equals && in_for_header(tokens, left)) // 4638: for-loop `=`
