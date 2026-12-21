@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -1766,13 +1767,57 @@ inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOption
 }
 
 
+struct ListItem {
+    size_t first{npos};
+    size_t last{npos};   // inclusive
+    size_t comma{npos};
+};
+
+// What mark_expression_continuations() walks the stream for, which no
+// break changes: per token, the code its line would continue from, its
+// enclosing delimiter, and whether it follows an open `?` or a
+// conditional's `:`.  See continuation_context().
+struct ContinuationContext {
+    std::vector<size_t> prev;
+    std::vector<size_t> enclosing;
+    std::vector<unsigned char> open_question;
+    std::vector<unsigned char> after_conditional_colon;
+    std::vector<signed char> statement_comma;  // the declarator scan, once per line; -1 not yet
+};
+inline ContinuationContext continuation_context(const TokenStream& tokens);
+inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, ContinuationContext& ctx,
+                           size_t i);
+
+// Where a list WrapPass broke puts a line: its indent (-1: no list does)
+// and the token the indent follows.
+struct LinePlacement {
+    int indent{-1};
+    size_t anchor{npos};
+};
+
+// The items of each list list_line_placement() has looked at, which no
+// break changes, and each list's ListIndent, which the breaks before it do.
+struct ListPlacementCache {
+    std::unordered_map<size_t, std::vector<ListItem>> items;
+    std::map<size_t, ListIndent> rules;
+    // List `open`'s rule and every later list's may change once `open` is
+    // decided.
+    void forget_rules_from(size_t open) { rules.erase(rules.lower_bound(open), rules.end()); }
+};
+template <class LineStart, class Column, class LineIndent, class BlockIndent>
+inline LinePlacement list_line_placement(const TokenStream& tokens, const FormatOptions& opts, size_t k,
+                                         ListPlacementCache& cache, LineStart line_start, Column column,
+                                         LineIndent line_indent, BlockIndent block_indent);
+
 // Where the breaks WrapPass has decided so far put each token: the line it
 // is on, that line's indent, and its column.  The indent is the block
-// indent IndentPass::run_blocks() set before WrapPass ran, or, on a line of
-// a broken list, list_indent_rule() -- the one WrapPass sets on the line
-// when it is done.  WrapPass runs before SpacingPass and AlignPass, so it
-// measures with this; a limit compared against the text alone let a line
-// run past it by exactly its own indent.
+// indent IndentPass::run_blocks() set before WrapPass ran, or, on a line a
+// broken list places, list_line_placement()'s; a level more on a line that
+// continues its expression (line_continues()).  These are the rules WrapPass
+// sets the lines' indents by when it is done, applied to the breaks so far.
+// WrapPass runs before SpacingPass and AlignPass, so it measures with this; a
+// limit compared against the text alone let a line run past it by exactly its
+// own indent.
 //
 // WrapPass decides lists in source order and only measures up to the list
 // it is deciding, so `cached`, every line start, line width, indent and gap
@@ -1783,8 +1828,11 @@ inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOption
 // statement of n calls cost O(n^3).
 class LineGeometry {
 public:
-    LineGeometry(const TokenStream& tokens, const FormatOptions& opts, bool cached = false)
-        : tokens_(tokens), opts_(opts), cached_(cached) {
+    // `continuation` is what continuation_context() found; without it a line
+    // continues if it is marked so.
+    LineGeometry(const TokenStream& tokens, const FormatOptions& opts, bool cached = false,
+                 ContinuationContext* continuation = nullptr)
+        : tokens_(tokens), opts_(opts), cached_(cached), continuation_(continuation) {
         if (!cached_)
             return;
         const size_t n = tokens.size();
@@ -1904,9 +1952,12 @@ public:
         valid_ = std::min(valid_, open + 1);
         for (size_t i = open; i <= close && i < gap_.size(); ++i)
             gap_[i] = kUnknown;
-        for (size_t i = open + 1; i <= indent_hi_; ++i)
+        // From `open` itself: a list that breaks owns the line it starts
+        // (`{a, // c` after `assign x = // d`).
+        for (size_t i = open; i <= indent_hi_; ++i)
             indent_[i] = kUnknown;
         indent_hi_ = std::min(indent_hi_, open);
+        placement_.forget_rules_from(open);
     }
 
 private:
@@ -1941,26 +1992,31 @@ private:
         return width_[i];
     }
 
+    // The indent WrapPass will give the line, by the rules it places lines
+    // with once every break is final (list_line_placement(),
+    // line_continues()), applied to the breaks decided so far.
     int compute_indent(size_t line_start) {
-        const Tok& s = tokens_[line_start];
-        const size_t list = s.mutable_.wrap.list_open;
-        if (list != npos && list < line_start && !is_statement_block_list(tokens_, list)) {
-            const ListIndent r = list_indent_rule(
-                tokens_, opts_, list, [&](size_t i) { return this->line_start(i); },
-                [&](size_t i) { return column(i); }, [&](size_t i) { return line_indent(i); },
-                [&](size_t i) { return line_indent(this->line_start(i)); });
-            return line_start == tokens_[list].immutable.syntax.matching_token ? r.close : r.item;
-        }
-        // IndentPass::run_blocks() has set the block indent.  A broken
-        // statement's later lines go a level further in, but WrapPass marks
-        // them (`continuation`) only once its lists are decided, so while
-        // it decides they measure at the block indent.
-        return s.mutable_.indent.base_indent + (s.mutable_.wrap.continuation ? opts_.indent_size : 0);
+        const int block = block_indent(line_start);
+        const bool continues = continuation_ ? line_continues(tokens_, opts_, *continuation_, line_start)
+                                             : tokens_[line_start].mutable_.wrap.continuation;
+        return block + (continues ? opts_.indent_size : 0);
+    }
+
+    // The indent of token `k` before continuation lines: the one a list
+    // gives it, else its scope's (IndentPass::run_blocks()).
+    int block_indent(size_t k) {
+        const LinePlacement p = list_line_placement(
+            tokens_, opts_, k, placement_, [&](size_t i) { return line_start(i); },
+            [&](size_t i) { return column(i); }, [&](size_t i) { return line_indent(i); },
+            [&](size_t i) { return block_indent(i); });
+        return p.indent >= 0 ? p.indent : tokens_[k].mutable_.indent.base_indent;
     }
 
     const TokenStream& tokens_;
     const FormatOptions& opts_;
     const bool cached_;
+    ContinuationContext* continuation_;
+    ListPlacementCache placement_;
     size_t valid_{0};         // start_/width_/seen_ hold for [0, valid_)
     std::vector<size_t> start_;
     std::vector<int> width_;
@@ -1976,12 +2032,6 @@ inline int one_line_list_width(const TokenStream& tokens, size_t open, size_t cl
                                const FormatOptions& opts) {
     return LineGeometry(tokens, opts).one_line_list_width(open, close, limit);
 }
-
-struct ListItem {
-    size_t first{npos};
-    size_t last{npos};   // inclusive
-    size_t comma{npos};
-};
 
 inline bool is_conditional_preprocessor_directive(const Tok& t);
 
@@ -2024,6 +2074,416 @@ inline std::vector<ListItem> top_level_list_items(const TokenStream& tokens, siz
         out.push_back({start, last, npos});
     return out;
 }
+
+// Where the lists WrapPass broke put token `k`, if any does: the one rule
+// WrapPass places lines by (assign_list_indents()) and LineGeometry
+// measures them by.  An inner list's placement overrides its enclosing
+// list's, so the innermost list that places `k` decides.  A list places
+//   - the first token of each item, at the item indent (list_indent_rule());
+//   - a line that starts inside an item: at the item indent, a level more
+//     for each struct or union body around it (its `}` one less) -- a line
+//     a break before it or an own-line comment starts; inside a body, or
+//     after a directive's line, also one the break after the token before
+//     it starts.  Conditional directives stay at column 0;
+//   - a comma that starts a line (`sub u (clk, a, , y);` has an empty item),
+//     and an own-line comment outside any body, at the item indent; so is a
+//     non-conditional directive in a parameter list;
+//   - its close, when it starts a line, at the close indent.
+// And a delimiter holding only directives (`f(` / `` `ifdef W `` / `` `endif ``
+// / `)`) closes where its opener's line starts.
+template <class LineStart, class Column, class LineIndent, class BlockIndent>
+inline LinePlacement list_line_placement(const TokenStream& tokens, const FormatOptions& opts, size_t k,
+                                         ListPlacementCache& cache, LineStart line_start, Column column,
+                                         LineIndent line_indent, BlockIndent block_indent) {
+    if (k == 0 || k >= tokens.size())
+        return {};
+    const Tok& t = tokens[k];
+    auto break_before = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_before; };
+    auto break_after = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_after; };
+    const bool own_line_comment =
+        t.lex.comment_kind != CommentLexemeKind::None && t.immutable.comment.role == CommentRole::OwnLine;
+
+    if (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) || kind_is(t, TK::CloseBrace)) {
+        const size_t open = t.immutable.syntax.matching_token;
+        if (open != npos && open + 1 < k && tokens[open].immutable.syntax.matching_token == k &&
+            (kind_is(tokens[open], TK::OpenParenthesis) || kind_is(tokens[open], TK::OpenBracket) ||
+             kind_is(tokens[open], TK::OpenBrace) || kind_is(tokens[open], TK::ApostropheOpenBrace)) &&
+            break_after(k - 1)) {
+            bool code = false, directive = false;
+            for (size_t j = open + 1; j < k && !code; ++j) {
+                code = is_code_token(tokens[j]);
+                directive = directive || tokens[j].lex.is_directive;
+            }
+            if (!code && directive)
+                return {line_indent(line_start(open)), open};
+        }
+    }
+
+    // The struct or union bodies between `k` and the list `o` the loop is
+    // at, counted on the way out, and whether `k` closes one of them.
+    int bodies = 0;
+    bool closes_body = false;
+    auto count_body = [&](size_t b) {
+        if (is_struct_or_union_body_brace(tokens, b)) {
+            ++bodies;
+            closes_body = closes_body || tokens[b].immutable.syntax.matching_token == k;
+        }
+    };
+    for (size_t o = innermost_open(tokens, k); o != npos; count_body(o), o = innermost_open(tokens, o)) {
+        const Tok& list = tokens[o];
+        const WrapListKind kind = list.mutable_.wrap.list_kind;
+        // Forcing each top-level "item" of a statement block to one indent
+        // flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
+        if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o || is_statement_block_list(tokens, o))
+            continue;
+        const size_t close = list.immutable.syntax.matching_token;
+        if (close == npos || close >= tokens.size() || k > close)
+            continue;
+        auto known = cache.items.find(o);
+        if (known == cache.items.end())
+            known = cache.items.emplace(o, top_level_list_items(tokens, o + 1, close)).first;
+        const std::vector<ListItem>& items = known->second;
+        if (items.empty())
+            continue;
+        auto rule = cache.rules.find(o);
+        if (rule == cache.rules.end())
+            rule = cache.rules
+                       .emplace(o, list_indent_rule(tokens, opts, o, line_start, column, line_indent, block_indent))
+                       .first;
+        const ListIndent r = rule->second;
+
+        int indent = -1;
+        const auto after = std::upper_bound(items.begin(), items.end(), k,
+                                            [](size_t i, const ListItem& item) { return i < item.first; });
+        if (after != items.begin() && k <= std::prev(after)->last) {
+            if (k == std::prev(after)->first) {
+                indent = r.item;
+            } else if (!is_conditional_preprocessor_directive(t) &&
+                       (break_before(k) || own_line_comment ||
+                        (break_after(k - 1) && (bodies > 0 || tokens[k - 1].lex.is_directive)))) {
+                indent = r.item + (closes_body ? bodies - 1 : bodies) * opts.indent_size;
+            }
+        }
+        if (k < close && kind_is(t, TK::Comma) && innermost_open(tokens, k) == o &&
+            (break_before(k) || break_after(k - 1)))
+            indent = r.item;
+        if (k < close && t.lex.comment_kind != CommentLexemeKind::None && (own_line_comment || break_before(k)) &&
+            bodies == 0)
+            indent = r.item;
+        if (k < close &&
+            (kind == WrapListKind::ModuleParametersBlock || kind == WrapListKind::ModuleParametersHanging ||
+             kind == WrapListKind::InstanceParametersBlock || kind == WrapListKind::InstanceParametersHanging) &&
+            t.lex.is_directive && !is_conditional_preprocessor_directive(t) && break_before(k))
+            indent = r.item;
+        if (k == close && break_before(k))
+            indent = r.close;
+        if (indent >= 0)
+            return {std::max(0, indent), r.anchor};
+    }
+    return {};
+}
+
+// A comment inside an expression ends a line in the middle of it:
+//
+//   assign d = a +
+//              // why
+//              b;
+//
+// The comment and the operand after it continue the expression, so they
+// are indented past the statement rather than landing at its column,
+// where they read as a new statement.  A line continues an expression
+// when the code before it cannot end one -- an operator, an opening
+// delimiter, a comma inside one -- or when the line itself starts with a
+// binary operator (`| b;`).  Only lines no list layout owns: an item of
+// a wrapped list, and the comments between items, take the list's
+// indent, and a statement block's contents their scope's.  From
+// TokenKinds only.
+//
+// continuation_context() walks the stream once for what no break decides --
+// the code a line would continue from, by the rule for `` `ifdef `` branches
+// below, its enclosing delimiter and the conditional around it -- and
+// line_continues() decides a line from that and the breaks so far.
+inline ContinuationContext continuation_context(const TokenStream& tokens) {
+    ContinuationContext ctx;
+    ctx.prev.assign(tokens.size(), npos);
+    ctx.enclosing.assign(tokens.size(), npos);
+    ctx.open_question.assign(tokens.size(), 0);
+    ctx.after_conditional_colon.assign(tokens.size(), 0);
+    ctx.statement_comma.assign(tokens.size(), -1);
+    std::vector<size_t> opens; // enclosing delimiters, innermost last
+    size_t prev = npos;        // last code token
+    // Unmatched conditional `?`s per nesting level (index 0 is outside
+    // every delimiter), so a `:` is known to be the conditional's second
+    // half rather than a label, a range or a pattern key.
+    std::vector<int> questions(1, 0);
+    bool prev_is_conditional_colon = false;
+    struct Branch { size_t prev; std::vector<size_t> opens; std::vector<int> questions; bool conditional_colon; };
+    std::vector<Branch> branches; // state at each open `ifdef, innermost last
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const Tok& t = tokens[i];
+        if (is_passthrough(t))
+            continue;
+        ctx.prev[i] = prev;
+        ctx.enclosing[i] = opens.empty() ? npos : opens.back();
+        ctx.open_question[i] = questions.back() > 0;
+        ctx.after_conditional_colon[i] = prev_is_conditional_colon;
+        // Each branch of `` `ifdef `` continues from what preceded the
+        // `` `ifdef ``, not from the end of the branch before it.  In a
+        // branch run the chain has one branch, so `` `else `` has
+        // nothing to restore; `` `endif `` still does (below).
+        if (t.lex.is_directive) {
+            using SK = slang::syntax::SyntaxKind;
+            switch (t.lex.directive_kind) {
+            case SK::IfDefDirective:
+            case SK::IfNDefDirective:
+                branches.push_back({prev, opens, questions, prev_is_conditional_colon});
+                break;
+            case SK::ElsIfDirective:
+            case SK::ElseDirective:
+                if (!branches.empty() && !t.lex.branch_resolved) {
+                    prev = branches.back().prev;
+                    opens = branches.back().opens;
+                    questions = branches.back().questions;
+                    prev_is_conditional_colon = branches.back().conditional_colon;
+                }
+                break;
+            case SK::EndIfDirective:
+                // Inside a delimiter the `` `ifdef `` opened in and the
+                // branches left open, what follows `` `endif `` continues
+                // from what preceded the `` `ifdef ``:
+                // `` [`ifdef W 63 `else 31 `endif `` / `:0]`.  Elsewhere
+                // it follows the last branch: one that closed the
+                // bracket (`if (a ||` / `` `ifdef A `` / `b) begin`) or
+                // ended its statement or declarator has moved on.  The
+                // delimiters stay as the last branch left them.
+                if (!branches.empty()) {
+                    const auto& at = branches.back().opens;
+                    if (!at.empty() && !opens.empty() && opens.back() == at.back()) {
+                        prev = branches.back().prev;
+                        prev_is_conditional_colon = branches.back().conditional_colon;
+                    }
+                    branches.pop_back();
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (!is_code_token(t))
+            continue;
+        const TK k = t.lex.kind;
+        prev_is_conditional_colon = false;
+        if (k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
+            k == TK::ApostropheOpenBrace) {
+            opens.push_back(i);
+            questions.push_back(0);
+        } else if ((k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace) &&
+                   !opens.empty()) {
+            opens.pop_back();
+            questions.pop_back();
+        } else if (k == TK::Question && !t.lex.continues_vector_literal) {
+            ++questions.back();
+        } else if (k == TK::Colon && questions.back() > 0) {
+            --questions.back();
+            prev_is_conditional_colon = true;
+        } else if (k == TK::Semicolon && opens.empty()) {
+            questions.back() = 0;
+        }
+        prev = i;
+    }
+    return ctx;
+}
+
+// Does the line `i` starts continue the code before it, by the rule above?
+inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& opts, ContinuationContext& ctx,
+                                size_t i) {
+    const Tok& t = tokens[i];
+    if (is_passthrough(t))
+        return false;
+    // A blank line BlankLinePass keeps starts a line too; WrapPass records
+    // its break only once the lists are decided.
+    const bool starts_line = i > 0 && (t.mutable_.wrap.must_break_before ||
+                                       tokens[i - 1].mutable_.wrap.must_break_after ||
+                                       (opts.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i)));
+    const size_t prev = ctx.prev[i];
+    if (!starts_line || prev == npos || t.lex.is_directive || t.mutable_.macro.suppress_wrapping ||
+        t.lex.in_attribute_instance || t.mutable_.wrap.list_kind != WrapListKind::None)
+        return false;
+    const Tok& p = tokens[prev];
+    const size_t enclosing = ctx.enclosing[i];
+    const bool in_list = enclosing != npos &&
+                         tokens[enclosing].mutable_.wrap.list_open == enclosing &&
+                         tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
+    const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
+    const bool block_open = (kind_is(p, TK::OpenBrace) &&
+                             (p.immutable.topology.opens_brace_block ||
+                              is_struct_or_union_body_brace(tokens, prev)));
+    const TK pk = p.lex.kind;
+    // `case (s) inside` / `matches`: the header's own break, set
+    // above, ends the header; the first case item is no operand.
+    const bool case_header_end = (pk == TK::InsideKeyword || pk == TK::MatchesKeyword) &&
+                                 p.mutable_.wrap.must_break_after;
+    // `always @*` -- the `*` is an event control, not a product.
+    const size_t before_prev = prev_code(tokens, prev);
+    const bool event_star = pk == TK::Star && before_prev != npos &&
+                            kind_is(tokens[before_prev], TK::At);
+    const bool open_delim = pk == TK::OpenParenthesis || pk == TK::OpenBracket ||
+                            pk == TK::OpenBrace || pk == TK::ApostropheOpenBrace;
+    // `@(posedge a or` -- the event list's `or` joins two events.
+    // A property's `a or b` joins two operands the same way.
+    const bool event_or = pk == TK::OrKeyword &&
+                          (p.immutable.syntax.paren_depth > 0 || p.immutable.syntax.in_property_expr);
+    // `: b;` -- a line led by the conditional's `:` is its second half.
+    const bool leads_conditional_colon = kind_is(t, TK::Colon) && ctx.open_question[i];
+    // `? ~d` -- and one led by its `?` is the first half.  A `?`
+    // is never a prefix, so the condition is on the line above.
+    const bool leads_conditional_question = kind_is(t, TK::Question) &&
+                                            !t.lex.continues_vector_literal;
+    // `` `ifdef INV ~ `endif `` / `clk;` -- an operator that is
+    // only ever a prefix still has its operand to come.
+    const bool prefix_only_op = pk == TK::Tilde || pk == TK::Exclamation ||
+                                pk == TK::TildeAnd || pk == TK::TildeOr;
+    // `logic a, // why` / `b;` -- a declarator or an assignment
+    // after a comma outside every delimiter is the rest of the
+    // statement.  Not after a list's `)` (`sub u1 (...),` /
+    // `u2 (...)`, a modport's `), dbg (`): those items own their
+    // layout.  And not a case item's next label (`S1, // c` /
+    // `S2: x = 1;`), which a `:` reached before anything that
+    // ends a declarator gives away.
+    bool statement_comma = pk == TK::Comma && enclosing == npos;
+    if (statement_comma && before_prev != npos &&
+        kind_is(tokens[before_prev], TK::CloseParenthesis)) {
+        const size_t list = tokens[before_prev].immutable.syntax.matching_token;
+        if (list != npos && tokens[list].mutable_.wrap.list_kind != WrapListKind::None)
+            statement_comma = false;
+    }
+    // The scan depends on no break, so each line does it once.
+    if (statement_comma) {
+        signed char& known = ctx.statement_comma[i];
+        if (known < 0) {
+            known = 1;
+            int depth = 0;
+            for (size_t k = i; k < tokens.size(); ++k) {
+                if (!is_code_token(tokens[k])) continue;
+                const TK kk = tokens[k].lex.kind;
+                if (kk == TK::OpenParenthesis || kk == TK::OpenBracket || kk == TK::OpenBrace ||
+                    kk == TK::ApostropheOpenBrace)
+                    ++depth;
+                else if (kk == TK::CloseParenthesis || kk == TK::CloseBracket || kk == TK::CloseBrace)
+                    --depth;
+                if (depth != 0) continue;
+                if (kk == TK::Colon) { known = 0; break; }
+                if (kk == TK::Semicolon || kk == TK::Question || is_assignment_op(kk))
+                    break;
+            }
+        }
+        statement_comma = known != 0;
+    }
+    // `for (int i = 0; // init` / `i < 4; // cond` / `i++)` --
+    // the `;` of a `for` header separates its clauses and ends no
+    // statement; the clause after it continues the header.
+    bool for_header_semicolon = false;
+    if (pk == TK::Semicolon && enclosing != npos && kind_is(tokens[enclosing], TK::OpenParenthesis)) {
+        const size_t owner = prev_code(tokens, enclosing);
+        for_header_semicolon = owner != npos && kind_is(tokens[owner], TK::ForKeyword);
+    }
+    // `logic [7:0] // width` / `a, b;`, `typedef logic [7:0] // w` /
+    // `byte_t;`, `assign x // lhs` / `= y;` -- a comment after a
+    // declaration's type, or after the name an assignment is still
+    // to follow, splits a statement that has not ended.  Only at
+    // statement level, only across a comment, and only between
+    // tokens that cannot end and start a statement: a block label
+    // (`begin : blk // c`) and a macro that ends one are not heads.
+    // Not an instance (`sub // s` / `u_sub (`), whose port list owns
+    // its layout, and not a function header's tail (`function int
+    // // ret` / `f();`), which the scope it opens already indents.
+    bool declaration_head = false;
+    const bool statement_level =
+        enclosing == npos ||
+        (kind_is(tokens[enclosing], TK::OpenBrace) &&
+         (tokens[enclosing].immutable.topology.opens_brace_block ||
+          is_struct_or_union_body_brace(tokens, enclosing)));
+    if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
+        bool comment_between = false;
+        for (size_t k = prev + 1; k < i && !comment_between; ++k)
+            comment_between = tokens[k].lex.comment_kind != CommentLexemeKind::None;
+        const bool label = before_prev != npos && kind_is(tokens[before_prev], TK::Colon);
+        const bool head =
+            is_var_decl_leading_keyword(pk) || is_net_type_keyword(pk) ||
+            pk == TK::VarKeyword || pk == TK::CloseBracket ||
+            (pk == TK::Identifier && !label && !p.mutable_.macro.ends_statement);
+        const TK tk = t.lex.kind;
+        bool tail = tk == TK::Equals || tk == TK::OpenBracket || is_type_keyword(tk);
+        if (tk == TK::Identifier) {
+            const size_t after = next_code(tokens, i + 1, tokens.size());
+            const TK ak = after == npos ? TK::Unknown : tokens[after].lex.kind;
+            tail = pk != TK::Identifier ||
+                   (ak != TK::OpenParenthesis && ak != TK::Hash);
+        }
+        // A function or task header opens the scope its own
+        // tail is indented by; a prototype (`extern`, `pure`,
+        // a DPI import) opens none.
+        bool scope_indents = false;
+        for (size_t k = prev, seen = 0; k != npos && seen < 12; k = prev_code(tokens, k), ++seen) {
+            const TK kk = tokens[k].lex.kind;
+            if (kk == TK::Semicolon || kk == TK::CloseParenthesis)
+                break;
+            if (kk == TK::FunctionKeyword || kk == TK::TaskKeyword)
+                scope_indents = true;
+            else if (kk == TK::ExternKeyword || kk == TK::PureKeyword ||
+                     kk == TK::ImportKeyword || kk == TK::ExportKeyword)
+                scope_indents = false;
+        }
+        declaration_head = comment_between && head && tail && !scope_indents;
+    }
+    const bool continues =
+        is_binary_op(pk) || is_assignment_op(pk) || pk == TK::Question || open_delim ||
+        prefix_only_op || statement_comma || for_header_semicolon || declaration_head ||
+        ctx.after_conditional_colon[i] || event_or || leads_conditional_colon ||
+        leads_conditional_question ||
+        (pk == TK::Comma && enclosing != npos) ||
+        (t.lex.comment_kind == CommentLexemeKind::None && is_binary_op(t.lex.kind) &&
+         !in_prefix_position(tokens, i)) ||
+        // `@(posedge clk` / `` `ifdef R `` / `or negedge rst_n` --
+        // a line led by the event list's `or` continues it, as
+        // one led by a binary operator does.
+        (kind_is(t, TK::OrKeyword) &&
+         (t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.in_property_expr));
+    // `f(` / `` `ifdef W `` / `` `endif `` / `)` -- a delimiter
+    // with no code but a directive inside closes where its
+    // opener's line starts (WrapPass sets that indent).  One with
+    // only a comment (`f( // c` / `)`) still continues.  (`prev`
+    // is also the opener after `` `endif `` restores it, with the
+    // branches' code in between.)
+    bool empty_close = (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) ||
+                        kind_is(t, TK::CloseBrace)) &&
+                       t.immutable.syntax.matching_token == prev;
+    bool holds_directive = false;
+    for (size_t k = prev + 1; empty_close && k < i; ++k) {
+        empty_close = !is_code_token(tokens[k]);
+        holds_directive = holds_directive || tokens[k].lex.is_directive;
+    }
+    empty_close = empty_close && holds_directive;
+    return continues && !list_boundary && !block_open && !case_header_end && !event_star &&
+        !empty_close && !p.lex.in_attribute_instance;
+}
+
+inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, ContinuationContext& ctx,
+                           size_t i) {
+    if (continues_from_prev(tokens, opts, ctx, i))
+        return true;
+    // `b - c` / `// why` / `+ d;` -- an own-line comment inside a
+    // continued expression belongs with the line it sits above.  A
+    // comment is no operand, so the rules above never mark it, and it
+    // was left at the statement's indent between two indented lines.
+    const Tok& t = tokens[i];
+    if (is_passthrough(t) || t.lex.comment_kind == CommentLexemeKind::None ||
+        t.immutable.comment.role != CommentRole::OwnLine)
+        return false;
+    const size_t nx = next_code(tokens, i + 1, tokens.size());
+    return nx != npos && continues_from_prev(tokens, opts, ctx, nx);
+}
+
 
 inline bool is_module_header_import_semicolon(const TokenStream& tokens, size_t semi) {
     if (semi >= tokens.size() || !kind_is(tokens[semi], TK::Semicolon))
@@ -4950,7 +5410,8 @@ public:
             }
         };
 
-        LineGeometry geo(tokens, opts_, true);
+        ContinuationContext continuation = continuation_context(tokens);
+        LineGeometry geo(tokens, opts_, true, &continuation);
         for (size_t open = 0; open < tokens.size(); ++open)
             decide_list(open, geo);
 
@@ -4986,14 +5447,14 @@ public:
                     tokens[i].mutable_.wrap.must_break_before = true;
         }
 
-        mark_expression_continuations(tokens);
+        mark_expression_continuations(tokens, continuation);
         assign_list_indents(tokens);
     }
 private:
     // The indent of each line of a list this pass broke, by
-    // list_indent_rule(), now that every break is decided; IndentPass takes
-    // it.  Lists go outermost first, so an inner list's lines are measured
-    // from the lines its enclosing list has placed, and override them.
+    // list_line_placement(), now that every break is decided; IndentPass
+    // takes it.  Tokens go in source order, so a list's ListIndent is taken
+    // from lines already placed.
     void assign_list_indents(TokenStream& tokens) const {
         auto line_start_of = [&](size_t idx) {
             for (size_t n = idx; n > 0; --n)
@@ -5036,407 +5497,24 @@ private:
                 col += spacing_gap(tokens, idx, opts_);
             return col;
         };
-        auto set_indent = [&](size_t k, int indent, size_t anchor) {
-            tokens[k].mutable_.wrap.line_indent = std::max(0, indent);
-            tokens[k].mutable_.wrap.indent_anchor = anchor;
-        };
-        // A struct or union body inside an item (`parameter type t = struct
-        // packed { ... }`) is a block: its members go one level in from the
-        // line its `{` is on, and its `}` back at that line's indent.
-        struct Body {
-            size_t close;
-            int line;
-        };
-        auto set_item_indent = [&](size_t first, size_t last, int indent, size_t anchor) {
-            if (first >= tokens.size()) return;
-            set_indent(first, indent, anchor);
-            std::vector<Body> bodies;
-            int cur = indent;  // the indent of the line `k` is on
-            auto open_body = [&](size_t k) {
-                const size_t close = tokens[k].immutable.syntax.matching_token;
-                if (close != npos && close > k && is_struct_or_union_body_brace(tokens, k))
-                    bodies.push_back({close, cur});
-            };
-            open_body(first);
-            for (size_t k = first + 1; k <= last && k < tokens.size(); ++k) {
-                // Conditional directives stay at column 0; one nested inside
-                // an item must not take the item's indent.
-                if (is_conditional_preprocessor_directive(tokens[k]))
-                    continue;
-                // In a body, a line also starts after a `;` or `{` that ends
-                // the one before; anywhere, after a directive's line
-                // (`.a(x[` / `` `ifdef A `` / `3`).
-                const bool starts_line = tokens[k].mutable_.wrap.must_break_before ||
-                                         (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                                          tokens[k].immutable.comment.role == CommentRole::OwnLine) ||
-                                         (tokens[k - 1].mutable_.wrap.must_break_after &&
-                                          (!bodies.empty() || tokens[k - 1].lex.is_directive));
-                if (!bodies.empty() && k == bodies.back().close) {
-                    if (starts_line) {
-                        cur = bodies.back().line;
-                        set_indent(k, cur, anchor);
-                    }
-                    bodies.pop_back();
-                    continue;
-                }
-                if (starts_line) {
-                    cur = bodies.empty() ? indent : bodies.back().line + opts_.indent_size;
-                    set_indent(k, cur, anchor);
-                }
-                open_body(k);
+        ListPlacementCache cache;
+        for (size_t k = 1; k < tokens.size(); ++k) {
+            const LinePlacement p =
+                list_line_placement(tokens, opts_, k, cache, line_start_of, column, line_indent, block_indent);
+            if (p.indent >= 0) {
+                tokens[k].mutable_.wrap.line_indent = p.indent;
+                tokens[k].mutable_.wrap.indent_anchor = p.anchor;
             }
-        };
-        // Is `k` inside a struct or union body that is itself inside the
-        // list `open` opens?
-        auto in_struct_body = [&](size_t k, size_t open) {
-            for (size_t o = innermost_open(tokens, k); o != npos && o > open; o = innermost_open(tokens, o))
-                if (is_struct_or_union_body_brace(tokens, o))
-                    return true;
-            return false;
-        };
-
-        for (size_t open = 0; open < tokens.size(); ++open) {
-            const WrapListKind kind = tokens[open].mutable_.wrap.list_kind;
-            if (kind == WrapListKind::None || tokens[open].mutable_.wrap.list_open != open)
-                continue;
-            // Forcing each top-level "item" of a statement block to one
-            // indent flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
-            if (is_statement_block_list(tokens, open))
-                continue;
-            const size_t close = tokens[open].immutable.syntax.matching_token;
-            if (close == npos || close >= tokens.size())
-                continue;
-            const auto items = top_level_list_items(tokens, open + 1, close);
-            if (items.empty())
-                continue;
-            const ListIndent r = list_indent_rule(tokens, opts_, open, line_start_of, column, line_indent, block_indent);
-
-            for (const auto& item : items)
-                set_item_indent(item.first, item.last, r.item, r.anchor);
-            // An empty item (`sub u (clk, a, , y);`) is only its comma, and
-            // top_level_list_items() has no item for it; the comma still
-            // starts a line of the list and takes the item indent.
-            {
-                int pd = 0, bd = 0, brd = 0;
-                for (size_t k = open + 1; k < close; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    const TK kk = tokens[k].lex.kind;
-                    if (kk == TK::OpenParenthesis) ++pd;
-                    else if (kk == TK::CloseParenthesis && pd > 0) --pd;
-                    else if (kk == TK::OpenBracket) ++bd;
-                    else if (kk == TK::CloseBracket && bd > 0) --bd;
-                    else if (kk == TK::OpenBrace || kk == TK::ApostropheOpenBrace) ++brd;
-                    else if (kk == TK::CloseBrace && brd > 0) --brd;
-                    else if (kk == TK::Comma && pd == 0 && bd == 0 && brd == 0 &&
-                             (tokens[k].mutable_.wrap.must_break_before ||
-                              tokens[k - 1].mutable_.wrap.must_break_after))
-                        set_indent(k, r.item, r.anchor);
-                }
-            }
-            for (size_t k = open + 1; k < close; ++k) {
-                if (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                    (tokens[k].immutable.comment.role == CommentRole::OwnLine ||
-                     tokens[k].mutable_.wrap.must_break_before) &&
-                    !in_struct_body(k, open))
-                    set_indent(k, r.item, r.anchor);
-                if ((kind == WrapListKind::ModuleParametersBlock ||
-                     kind == WrapListKind::ModuleParametersHanging ||
-                     kind == WrapListKind::InstanceParametersBlock ||
-                     kind == WrapListKind::InstanceParametersHanging) &&
-                    tokens[k].lex.is_directive &&
-                    !is_conditional_preprocessor_directive(tokens[k]) &&
-                    tokens[k].mutable_.wrap.must_break_before)
-                    set_indent(k, r.item, r.anchor);
-            }
-            if (tokens[close].mutable_.wrap.must_break_before)
-                set_indent(close, r.close, r.anchor);
-        }
-        // `function int f(` / `` `ifdef W `` / `` `endif `` / `);` -- a list
-        // with no item but a directive is no list above, yet its lines are
-        // broken: its close goes back to where the opener's line starts.
-        for (size_t open = 0; open < tokens.size(); ++open) {
-            const TK ok = tokens[open].lex.kind;
-            if (ok != TK::OpenParenthesis && ok != TK::OpenBracket && ok != TK::OpenBrace &&
-                ok != TK::ApostropheOpenBrace)
-                continue;
-            const size_t close = tokens[open].immutable.syntax.matching_token;
-            if (close == npos || close <= open + 1 || close >= tokens.size())
-                continue;
-            bool code = false, directive = false;
-            for (size_t k = open + 1; k < close && !code; ++k) {
-                code = is_code_token(tokens[k]);
-                directive = directive || tokens[k].lex.is_directive;
-            }
-            if (code || !directive || !tokens[close - 1].mutable_.wrap.must_break_after)
-                continue;
-            set_indent(close, line_indent(line_start_of(open)), open);
         }
     }
 
-    // A comment inside an expression ends a line in the middle of it:
-    //
-    //   assign d = a +
-    //              // why
-    //              b;
-    //
-    // The comment and the operand after it continue the expression, so they
-    // are indented past the statement rather than landing at its column,
-    // where they read as a new statement.  A line continues an expression
-    // when the code before it cannot end one -- an operator, an opening
-    // delimiter, a comma inside one -- or when the line itself starts with a
-    // binary operator (`| b;`).  Only lines no list layout owns: an item of
-    // a wrapped list, and the comments between items, take the list's
-    // indent, and a statement block's contents their scope's.  Decided here,
-    // after every break is final, from TokenKinds only.
-    static void mark_expression_continuations(TokenStream& tokens) {
-        std::vector<size_t> opens; // enclosing delimiters, innermost last
-        size_t prev = npos;        // last code token
-        // Unmatched conditional `?`s per nesting level (index 0 is outside
-        // every delimiter), so a `:` is known to be the conditional's second
-        // half rather than a label, a range or a pattern key.
-        std::vector<int> questions(1, 0);
-        bool prev_is_conditional_colon = false;
-        struct Branch { size_t prev; std::vector<size_t> opens; std::vector<int> questions; bool conditional_colon; };
-        std::vector<Branch> branches; // state at each open `ifdef, innermost last
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            Tok& t = tokens[i];
-            if (is_passthrough(t))
-                continue;
-            const bool starts_line = i > 0 && (t.mutable_.wrap.must_break_before ||
-                                               tokens[i - 1].mutable_.wrap.must_break_after);
-            if (starts_line && prev != npos && !t.lex.is_directive &&
-                !t.mutable_.macro.suppress_wrapping && !t.lex.in_attribute_instance &&
-                t.mutable_.wrap.list_kind == WrapListKind::None) {
-                const Tok& p = tokens[prev];
-                const size_t enclosing = opens.empty() ? npos : opens.back();
-                const bool in_list = enclosing != npos &&
-                                     tokens[enclosing].mutable_.wrap.list_open == enclosing &&
-                                     tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
-                const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
-                const bool block_open = (kind_is(p, TK::OpenBrace) &&
-                                         (p.immutable.topology.opens_brace_block ||
-                                          is_struct_or_union_body_brace(tokens, prev)));
-                const TK pk = p.lex.kind;
-                // `case (s) inside` / `matches`: the header's own break, set
-                // above, ends the header; the first case item is no operand.
-                const bool case_header_end = (pk == TK::InsideKeyword || pk == TK::MatchesKeyword) &&
-                                             p.mutable_.wrap.must_break_after;
-                // `always @*` -- the `*` is an event control, not a product.
-                const size_t before_prev = prev_code(tokens, prev);
-                const bool event_star = pk == TK::Star && before_prev != npos &&
-                                        kind_is(tokens[before_prev], TK::At);
-                const bool open_delim = pk == TK::OpenParenthesis || pk == TK::OpenBracket ||
-                                        pk == TK::OpenBrace || pk == TK::ApostropheOpenBrace;
-                // `@(posedge a or` -- the event list's `or` joins two events.
-                // A property's `a or b` joins two operands the same way.
-                const bool event_or = pk == TK::OrKeyword &&
-                                      (p.immutable.syntax.paren_depth > 0 || p.immutable.syntax.in_property_expr);
-                // `: b;` -- a line led by the conditional's `:` is its second half.
-                const bool leads_conditional_colon = kind_is(t, TK::Colon) && questions.back() > 0;
-                // `? ~d` -- and one led by its `?` is the first half.  A `?`
-                // is never a prefix, so the condition is on the line above.
-                const bool leads_conditional_question = kind_is(t, TK::Question) &&
-                                                        !t.lex.continues_vector_literal;
-                // `` `ifdef INV ~ `endif `` / `clk;` -- an operator that is
-                // only ever a prefix still has its operand to come.
-                const bool prefix_only_op = pk == TK::Tilde || pk == TK::Exclamation ||
-                                            pk == TK::TildeAnd || pk == TK::TildeOr;
-                // `logic a, // why` / `b;` -- a declarator or an assignment
-                // after a comma outside every delimiter is the rest of the
-                // statement.  Not after a list's `)` (`sub u1 (...),` /
-                // `u2 (...)`, a modport's `), dbg (`): those items own their
-                // layout.  And not a case item's next label (`S1, // c` /
-                // `S2: x = 1;`), which a `:` reached before anything that
-                // ends a declarator gives away.
-                bool statement_comma = pk == TK::Comma && enclosing == npos;
-                if (statement_comma && before_prev != npos &&
-                    kind_is(tokens[before_prev], TK::CloseParenthesis)) {
-                    const size_t list = tokens[before_prev].immutable.syntax.matching_token;
-                    if (list != npos && tokens[list].mutable_.wrap.list_kind != WrapListKind::None)
-                        statement_comma = false;
-                }
-                if (statement_comma) {
-                    int depth = 0;
-                    for (size_t k = i; k < tokens.size(); ++k) {
-                        if (!is_code_token(tokens[k])) continue;
-                        const TK kk = tokens[k].lex.kind;
-                        if (kk == TK::OpenParenthesis || kk == TK::OpenBracket || kk == TK::OpenBrace ||
-                            kk == TK::ApostropheOpenBrace)
-                            ++depth;
-                        else if (kk == TK::CloseParenthesis || kk == TK::CloseBracket || kk == TK::CloseBrace)
-                            --depth;
-                        if (depth != 0) continue;
-                        if (kk == TK::Colon) { statement_comma = false; break; }
-                        if (kk == TK::Semicolon || kk == TK::Question || is_assignment_op(kk))
-                            break;
-                    }
-                }
-                // `for (int i = 0; // init` / `i < 4; // cond` / `i++)` --
-                // the `;` of a `for` header separates its clauses and ends no
-                // statement; the clause after it continues the header.
-                bool for_header_semicolon = false;
-                if (pk == TK::Semicolon && enclosing != npos && kind_is(tokens[enclosing], TK::OpenParenthesis)) {
-                    const size_t owner = prev_code(tokens, enclosing);
-                    for_header_semicolon = owner != npos && kind_is(tokens[owner], TK::ForKeyword);
-                }
-                // `logic [7:0] // width` / `a, b;`, `typedef logic [7:0] // w` /
-                // `byte_t;`, `assign x // lhs` / `= y;` -- a comment after a
-                // declaration's type, or after the name an assignment is still
-                // to follow, splits a statement that has not ended.  Only at
-                // statement level, only across a comment, and only between
-                // tokens that cannot end and start a statement: a block label
-                // (`begin : blk // c`) and a macro that ends one are not heads.
-                // Not an instance (`sub // s` / `u_sub (`), whose port list owns
-                // its layout, and not a function header's tail (`function int
-                // // ret` / `f();`), which the scope it opens already indents.
-                bool declaration_head = false;
-                const bool statement_level =
-                    enclosing == npos ||
-                    (kind_is(tokens[enclosing], TK::OpenBrace) &&
-                     (tokens[enclosing].immutable.topology.opens_brace_block ||
-                      is_struct_or_union_body_brace(tokens, enclosing)));
-                if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
-                    bool comment_between = false;
-                    for (size_t k = prev + 1; k < i && !comment_between; ++k)
-                        comment_between = tokens[k].lex.comment_kind != CommentLexemeKind::None;
-                    const bool label = before_prev != npos && kind_is(tokens[before_prev], TK::Colon);
-                    const bool head =
-                        is_var_decl_leading_keyword(pk) || is_net_type_keyword(pk) ||
-                        pk == TK::VarKeyword || pk == TK::CloseBracket ||
-                        (pk == TK::Identifier && !label && !p.mutable_.macro.ends_statement);
-                    const TK tk = t.lex.kind;
-                    bool tail = tk == TK::Equals || tk == TK::OpenBracket || is_type_keyword(tk);
-                    if (tk == TK::Identifier) {
-                        const size_t after = next_code(tokens, i + 1, tokens.size());
-                        const TK ak = after == npos ? TK::Unknown : tokens[after].lex.kind;
-                        tail = pk != TK::Identifier ||
-                               (ak != TK::OpenParenthesis && ak != TK::Hash);
-                    }
-                    // A function or task header opens the scope its own
-                    // tail is indented by; a prototype (`extern`, `pure`,
-                    // a DPI import) opens none.
-                    bool scope_indents = false;
-                    for (size_t k = prev, seen = 0; k != npos && seen < 12; k = prev_code(tokens, k), ++seen) {
-                        const TK kk = tokens[k].lex.kind;
-                        if (kk == TK::Semicolon || kk == TK::CloseParenthesis)
-                            break;
-                        if (kk == TK::FunctionKeyword || kk == TK::TaskKeyword)
-                            scope_indents = true;
-                        else if (kk == TK::ExternKeyword || kk == TK::PureKeyword ||
-                                 kk == TK::ImportKeyword || kk == TK::ExportKeyword)
-                            scope_indents = false;
-                    }
-                    declaration_head = comment_between && head && tail && !scope_indents;
-                }
-                const bool continues =
-                    is_binary_op(pk) || is_assignment_op(pk) || pk == TK::Question || open_delim ||
-                    prefix_only_op || statement_comma || for_header_semicolon || declaration_head ||
-                    prev_is_conditional_colon || event_or || leads_conditional_colon ||
-                    leads_conditional_question ||
-                    (pk == TK::Comma && enclosing != npos) ||
-                    (t.lex.comment_kind == CommentLexemeKind::None && is_binary_op(t.lex.kind) &&
-                     !in_prefix_position(tokens, i)) ||
-                    // `@(posedge clk` / `` `ifdef R `` / `or negedge rst_n` --
-                    // a line led by the event list's `or` continues it, as
-                    // one led by a binary operator does.
-                    (kind_is(t, TK::OrKeyword) &&
-                     (t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.in_property_expr));
-                // `f(` / `` `ifdef W `` / `` `endif `` / `)` -- a delimiter
-                // with no code but a directive inside closes where its
-                // opener's line starts (WrapPass sets that indent).  One with
-                // only a comment (`f( // c` / `)`) still continues.  (`prev`
-                // is also the opener after `` `endif `` restores it, with the
-                // branches' code in between.)
-                bool empty_close = (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) ||
-                                    kind_is(t, TK::CloseBrace)) &&
-                                   t.immutable.syntax.matching_token == prev;
-                bool holds_directive = false;
-                for (size_t k = prev + 1; empty_close && k < i; ++k) {
-                    empty_close = !is_code_token(tokens[k]);
-                    holds_directive = holds_directive || tokens[k].lex.is_directive;
-                }
-                empty_close = empty_close && holds_directive;
-                if (continues && !list_boundary && !block_open && !case_header_end && !event_star &&
-                    !empty_close && !p.lex.in_attribute_instance)
-                    t.mutable_.wrap.continuation = true;
-            }
-            // Each branch of `` `ifdef `` continues from what preceded the
-            // `` `ifdef ``, not from the end of the branch before it.  In a
-            // branch run the chain has one branch, so `` `else `` has
-            // nothing to restore; `` `endif `` still does (below).
-            if (t.lex.is_directive) {
-                using SK = slang::syntax::SyntaxKind;
-                switch (t.lex.directive_kind) {
-                case SK::IfDefDirective:
-                case SK::IfNDefDirective:
-                    branches.push_back({prev, opens, questions, prev_is_conditional_colon});
-                    break;
-                case SK::ElsIfDirective:
-                case SK::ElseDirective:
-                    if (!branches.empty() && !t.lex.branch_resolved) {
-                        prev = branches.back().prev;
-                        opens = branches.back().opens;
-                        questions = branches.back().questions;
-                        prev_is_conditional_colon = branches.back().conditional_colon;
-                    }
-                    break;
-                case SK::EndIfDirective:
-                    // Inside a delimiter the `` `ifdef `` opened in and the
-                    // branches left open, what follows `` `endif `` continues
-                    // from what preceded the `` `ifdef ``:
-                    // `` [`ifdef W 63 `else 31 `endif `` / `:0]`.  Elsewhere
-                    // it follows the last branch: one that closed the
-                    // bracket (`if (a ||` / `` `ifdef A `` / `b) begin`) or
-                    // ended its statement or declarator has moved on.  The
-                    // delimiters stay as the last branch left them.
-                    if (!branches.empty()) {
-                        const auto& at = branches.back().opens;
-                        if (!at.empty() && !opens.empty() && opens.back() == at.back()) {
-                            prev = branches.back().prev;
-                            prev_is_conditional_colon = branches.back().conditional_colon;
-                        }
-                        branches.pop_back();
-                    }
-                    break;
-                default:
-                    break;
-                }
-            }
-            if (!is_code_token(t))
-                continue;
-            const TK k = t.lex.kind;
-            prev_is_conditional_colon = false;
-            if (k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
-                k == TK::ApostropheOpenBrace) {
-                opens.push_back(i);
-                questions.push_back(0);
-            } else if ((k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace) &&
-                       !opens.empty()) {
-                opens.pop_back();
-                questions.pop_back();
-            } else if (k == TK::Question && !t.lex.continues_vector_literal) {
-                ++questions.back();
-            } else if (k == TK::Colon && questions.back() > 0) {
-                --questions.back();
-                prev_is_conditional_colon = true;
-            } else if (k == TK::Semicolon && opens.empty()) {
-                questions.back() = 0;
-            }
-            prev = i;
-        }
-        // `b - c` / `// why` / `+ d;` -- an own-line comment inside a
-        // continued expression belongs with the line it sits above.  A
-        // comment is no operand, so the rules above never mark it, and it
-        // was left at the statement's indent between two indented lines.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            Tok& t = tokens[i];
-            if (is_passthrough(t) || t.lex.comment_kind == CommentLexemeKind::None ||
-                t.immutable.comment.role != CommentRole::OwnLine)
-                continue;
-            const size_t nx = next_code(tokens, i + 1, tokens.size());
-            if (nx != npos && tokens[nx].mutable_.wrap.continuation)
-                t.mutable_.wrap.continuation = true;
-        }
+    // Every line the rule in line_continues() continues, once every break
+    // is final.  LineGeometry measures with the same rule while the lists
+    // are decided.
+    void mark_expression_continuations(TokenStream& tokens, ContinuationContext& ctx) const {
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (line_continues(tokens, opts_, ctx, i))
+                tokens[i].mutable_.wrap.continuation = true;
     }
 
     static void apply_procedural_block_wrap(TokenStream& tokens) {
