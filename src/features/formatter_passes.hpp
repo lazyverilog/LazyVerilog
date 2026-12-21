@@ -2401,6 +2401,10 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     if (!starts_line || prev == npos || t.lex.is_directive || t.mutable_.macro.suppress_wrapping ||
         t.lex.in_attribute_instance || t.mutable_.wrap.list_kind != WrapListKind::None)
         return false;
+    // `end`, `join`, `endcase`, ... close a block: never the rest of an
+    // expression.
+    if (is_close_block(t.lex.kind) && !kind_is(t, TK::CloseBrace))
+        return false;
     const Tok& p = tokens[prev];
     const size_t enclosing = ctx.enclosing[i];
     const bool in_list = enclosing != npos &&
@@ -3989,6 +3993,34 @@ private:
         }
     }
 
+    // `@ev `M`, `@ev.triggered `M`, `##1 `M`, `` #`DLY `M `` -- a statement
+    // after a timing control that itself stands where a statement starts.
+    // (`@(...)` and `#5` at_statement_start() already reads.)
+    static bool after_timing_control(const TokenStream& tokens, size_t idx) {
+        size_t q = prev_code(tokens, idx);
+        if (q == npos)
+            return false;
+        auto operand = [&](size_t k) {
+            const TK kk = tokens[k].lex.kind;
+            return kk == TK::Identifier || kk == TK::MacroUsage || kk == TK::IntegerLiteral ||
+                   kk == TK::RealLiteral || kk == TK::TimeLiteral;
+        };
+        if (!operand(q))
+            return false;
+        for (size_t dot; (dot = prev_code(tokens, q)) != npos && kind_is(tokens[dot], TK::Dot);) {
+            const size_t name = prev_code(tokens, dot);
+            if (name == npos || !operand(name))
+                return false;
+            q = name;
+        }
+        const size_t control = prev_code(tokens, q);
+        if (control == npos ||
+            !(kind_is(tokens[control], TK::At) || kind_is(tokens[control], TK::Hash) ||
+              kind_is(tokens[control], TK::DoubleHash)))
+            return false;
+        return at_statement_start(tokens, prefixed_item_start(tokens, control));
+    }
+
     // Can a statement or item begin at `idx`?  Read from the facts already
     // frozen for the tokens before it, so a macro that ends a statement makes
     // the next macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
@@ -4235,7 +4267,8 @@ private:
                     (tokens[before].immutable.topology.opens_brace_block ||
                      is_struct_or_union_body_brace(tokens, before));
                 const bool item_start = statement_start || after_block_brace ||
-                                        (before != npos && kind_is(tokens[before], TK::Comma));
+                                        (before != npos && kind_is(tokens[before], TK::Comma)) ||
+                                        after_timing_control(tokens, start);
                 size_t end = npos;
                 if (tokens[inv_end].lex.ends_source_line && next != npos) {
                     // What the macro expands to is unknown, so where the user

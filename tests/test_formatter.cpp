@@ -4209,6 +4209,24 @@ TEST_CASE("formatter: a kept macro line break follows where the macro sits in it
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("formatter: a macro after a timing control starts its statement", "[formatter][macro]") {
+    // `@ev`, `@ev.triggered`, `##1`, `` #`DLY `` stand where a statement
+    // starts, so the macro after them is that statement and the next line a
+    // new one; `end` and `join` keep their columns.
+    const FormatOptions opts;
+    for (const std::string input : {
+             "module m;\n  initial begin\n    @ev `CHK(a)\n    x = 1;\n    ##1 `CHK(a)\n    x = 1;\n"
+             "    @ev.triggered `CHK(a)\n    x = 1;\n    #`DLY `CHK(a)\n    x = 1;\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    @ev `CHK(a)\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    fork\n      @ev `CHK(a)\n    join\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    fork\n      forever\n        @src_q `CHK(a, b)\n    join_none\n"
+             "  end\nendmodule\n",
+         }) {
+        CAPTURE(input);
+        CHECK(format_source(input, opts) == input);
+    }
+}
+
 TEST_CASE("formatter: a line break after an unknown macro stays wherever it is", "[formatter][macro]") {
     // One rule, wherever the macro is: the formatter does not know what the
     // macro expands to, so where the user ended its line stands.  The next
