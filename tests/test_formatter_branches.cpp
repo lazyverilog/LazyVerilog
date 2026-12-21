@@ -1,6 +1,9 @@
 // Runs per conditional-compilation branch selection
 // (src/features/formatter_branches.hpp).
 
+#include <algorithm>
+#include <functional>
+#include <random>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
 
@@ -90,14 +93,58 @@ TEST_CASE("branch runs: improper nesting takes one run", "[formatter][branch-run
     CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n")).empty());
 }
 
-TEST_CASE("branch runs: more than 16 runs takes one run", "[formatter][branch-runs]") {
+TEST_CASE("branch runs: any number of selections gets a run each", "[formatter][branch-runs]") {
+    // Five chains nested in each other's `else: 2^5 index combinations, six
+    // different selections (the innermost `ifdef, or the `else at one of the
+    // five levels).  No cap: every selection is laid out.
     std::string src = "module m;\n";
     for (int i = 0; i < 5; ++i)
         src += "`ifdef A" + std::to_string(i) + "\nassign a" + std::to_string(i) + " = 1;\n`else\n";
     for (int i = 0; i < 5; ++i)
         src += "assign z" + std::to_string(i) + " = 1;\n`endif\n";
     src += "endmodule\n";
-    CHECK(svfmt::branch_runs(collect(src)).empty());
+    CHECK(svfmt::branch_runs(collect(src)).size() == 6);
+
+    // Eight levels deep, two branches each: 2^8 = 256 index combinations.
+    std::string deep = "module m;\n";
+    for (int i = 0; i < 8; ++i)
+        deep += "`ifdef D" + std::to_string(i) + "\nassign d" + std::to_string(i) + " = 1;\n";
+    for (int i = 0; i < 8; ++i)
+        deep += "`else\nassign e" + std::to_string(i) + " = 1;\n`endif\n";
+    deep += "endmodule\n";
+    CHECK(svfmt::branch_runs(collect(deep)).size() == 9);
+
+    // Thirty levels: 2^30 index combinations would never finish; only the
+    // 31 selections a run can reach are enumerated.
+    std::string deeper = "module m;\n";
+    for (int i = 0; i < 30; ++i)
+        deeper += "`ifdef D" + std::to_string(i) + "\nassign d" + std::to_string(i) + " = 1;\n";
+    for (int i = 0; i < 30; ++i)
+        deeper += "`else\nassign e" + std::to_string(i) + " = 1;\n`endif\n";
+    deeper += "endmodule\n";
+    CHECK(svfmt::branch_runs(collect(deeper)).size() == 31);
+}
+
+TEST_CASE("branch runs: a chain with fewer branches than its level does not repeat runs",
+          "[formatter][branch-runs]") {
+    // Level i + 1 holds a three-way chain (`ifdef/`elsif/`else) beside a
+    // two-way one, so its index runs to 2, and the two-way chain takes its
+    // `else for index 1 and 2 alike.  Stepping both would walk the nesting
+    // under that `else twice per level: 3 * 2^22 steps for 67 runs.  Each
+    // level gives three runs (one per three-way branch) and the innermost
+    // `else one more.
+    const int k = 22;
+    std::string src = "module m;\n";
+    for (int i = 0; i < k; ++i) {
+        const std::string n = std::to_string(i);
+        src += "`ifdef A" + n + "\n`ifdef X" + n + "\nassign a = 1;\n`elsif Y" + n +
+               "\nassign b = 1;\n`else\nassign c = 1;\n`endif\n`else\n";
+    }
+    src += "assign z = 1;\n";
+    for (int i = 0; i < k; ++i)
+        src += "`endif\n";
+    src += "endmodule\n";
+    CHECK(svfmt::branch_runs(collect(src)).size() == 3 * k + 1);
 }
 
 TEST_CASE("branch runs: a format-off region inside a chain takes one run", "[formatter][branch-runs]") {
@@ -234,4 +281,39 @@ TEST_CASE("branch runs: a statement after a chain keeps its own indent", "[forma
     const std::string out = format_twice("module m;\n  always_comb begin\n`ifdef A\n    if (x)\n`endif\n"
                                          "    y = 1;\n`ifdef B\n    p = 1;\n`else\n    q = 1;\n`endif\n  end\nendmodule\n");
     CHECK(out.find("`ifdef B\n    p = 1;\n`else\n    q = 1;\n`endif\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: stepping only what a run reaches finds every selection", "[formatter][branch-runs]") {
+    // Random nestings: `ifdef/`ifndef, `elsif, chains with and without
+    // `else, siblings at one level with different branch counts.  The runs
+    // found must be exactly those every index combination gives.
+    std::mt19937 rng(12345);
+    std::function<std::string(int)> body = [&](int depth) {
+        std::string s;
+        const int items = 1 + static_cast<int>(rng() % 3);
+        for (int i = 0; i < items; ++i) {
+            if (depth < 4 && rng() % 2 == 0) {
+                s += (rng() % 2 ? "`ifdef A" : "`ifndef A") + std::to_string(rng() % 100) + "\n" + body(depth + 1);
+                const int elsifs = static_cast<int>(rng() % 3);
+                for (int e = 0; e < elsifs; ++e)
+                    s += "`elsif B" + std::to_string(rng() % 100) + "\n" + body(depth + 1);
+                if (rng() % 2)
+                    s += "`else\n" + body(depth + 1);
+                s += "`endif\n";
+            } else {
+                s += "assign x" + std::to_string(rng() % 1000) + " = 1;\n";
+            }
+        }
+        return s;
+    };
+    for (int round = 0; round < 300; ++round) {
+        const std::string src = "module m;\n" + body(0) + "endmodule\n";
+        auto t = collect(src);
+        auto fast = svfmt::branch_runs(t);
+        auto all = svfmt::branch_runs(t, true);
+        std::sort(fast.begin(), fast.end());
+        std::sort(all.begin(), all.end());
+        CAPTURE(src);
+        CHECK(fast == all);
+    }
 }
