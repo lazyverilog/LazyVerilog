@@ -6,6 +6,8 @@
 // yet: the harness skips it until that word is removed from the header.
 #include "features/formatter.hpp"
 #include "config.hpp"
+#include "features/formatter_lexer.hpp"
+#include "features/formatter_line_breaker.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
@@ -16,6 +18,23 @@
 #include <vector>
 
 namespace {
+
+svfmt::TokenStream lex_tokens(const std::string& src) {
+    FormatOptions opts;
+    return svfmt::TokenCollector(src, opts).collect();
+}
+
+// split_penalty() of the break before the token that follows the `nth` token
+// spelled `text` (or precedes it when `before`).
+int penalty_at(const std::string& src, const std::string& text, bool before = false, int nth = 0) {
+    const auto toks = lex_tokens(src);
+    for (size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i].lex.text == text && nth-- == 0)
+            return svfmt::split_penalty(toks, before ? i : i + 1);
+    }
+    FAIL("token not found: " << text);
+    return -1;
+}
 
 namespace fs = std::filesystem;
 
@@ -127,4 +146,38 @@ TEST_CASE("line breaker: pending fixtures", "[formatter][line-breaker]") {
     // Informational only: the count falls to zero as the tasks land.
     INFO(pending << " of " << fixtures.size() << " line-breaker fixtures are pending");
     SUCCEED(pending << " of " << fixtures.size() << " line-breaker fixtures are pending");
+}
+
+TEST_CASE("line breaker: clang-format precedence penalties", "[formatter][line-breaker]") {
+    const std::string chain = "a || b && c | d ^ e & f == g < h << i + j * k";
+    const std::vector<std::pair<std::string, int>> ops = {
+        {"||", 4}, {"&&", 5}, {"|", 6}, {"^", 7}, {"&", 8},
+        {"==", 9}, {"<", 10}, {"<<", 12}, {"+", 13}, {"*", 14}};
+    for (const auto& [op, cost] : ops)
+        CHECK(penalty_at(chain, op) == cost);
+    CHECK(penalty_at("f(a, b)", ",") == svfmt::BreakCost::kComma);
+    CHECK(penalty_at("c ? x : y", "?", true) == svfmt::BreakCost::kConditional);
+    CHECK(penalty_at("c ? x : y", ":", true) == svfmt::BreakCost::kConditional);
+    CHECK(penalty_at("c ? x : y", "?") == svfmt::BreakCost::kConditional);
+    CHECK(penalty_at("c ? x : y", ":") == svfmt::BreakCost::kConditional);
+    CHECK(penalty_at("assign x = y;", "=") == svfmt::BreakCost::kAssignment);
+
+    // SV-only operators map to the level of the clang token they merge onto.
+    CHECK(svfmt::binary_precedence(svfmt::TK::TripleEquals) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::ExclamationDoubleEquals) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::DoubleEqualsQuestion) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::ExclamationEqualsQuestion) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::DoubleStar) == 14);
+    CHECK(svfmt::binary_precedence(svfmt::TK::TripleLeftShift) == 12);
+    CHECK(svfmt::binary_precedence(svfmt::TK::MinusArrow) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::LessThanMinusArrow) == 9);
+    CHECK(svfmt::binary_precedence(svfmt::TK::InsideKeyword) == 10);
+    CHECK(svfmt::binary_precedence(svfmt::TK::DistKeyword) == 10);
+    CHECK(svfmt::binary_precedence(svfmt::TK::Identifier) == 0);
+
+    // Context: a case-item colon is no ternary, `<=` assigns at statement level.
+    CHECK(penalty_at("q <= d;", "<=") == svfmt::BreakCost::kAssignment);
+    CHECK(penalty_at("x = a <= b;", "<=") == 10);
+    CHECK(penalty_at("y = ~a;", "~") == 60);
+    CHECK(penalty_at("y = a - b;", "-") == 13);
 }
