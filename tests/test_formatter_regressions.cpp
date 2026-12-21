@@ -1754,8 +1754,15 @@ endmodule
     FormatOptions opts;
     opts.macros.statement_terminator_like = {"SEMI"};
     CHECK(format_stable(input, opts) == expected);
-    // Without the role the macro is an unknown expression leaf, as before.
+    // Without the role the macro is an unknown operand in the middle of the
+    // assignment: the line break the user wrote after it stays, and the next
+    // line continues the assignment.  Only the role ends the statement there,
+    // on two lines or on one.
     CHECK(format_stable(input) != expected);
+    std::string one_line = input;
+    one_line.replace(one_line.find("`SEMI\n    if"), 12, "`SEMI if");
+    CHECK(format_stable(one_line, opts) == expected);
+    CHECK(format_stable(one_line) != expected);
 }
 
 // FORMAT_BUG_FIX3.md: K-1 .. K-15.
@@ -9166,8 +9173,8 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
     const std::string macros = "module t;\n"
                                "assign m =\n"
                                "`define X(c) post_``c == w_``c &&\n"
-                               "`X(mstatus.mprv)\n`X(mstatus.tw)\n`X(mie)\n`X(mtvec)\n"
-                               "`X(mscratch)\n`X(mcounteren)\n`X(pmp_cfg)\n`X(ppp)\n"
+                               "`X(mstatus.mprv) `X(mstatus.tw) `X(mie) `X(mtvec) "
+                               "`X(mscratch) `X(mcounteren) `X(pmp_cfg) `X(ppp)\n"
                                "`undef X\n"
                                "1;\n"
                                "endmodule\n";
@@ -9372,9 +9379,7 @@ TEST_CASE("formatter regression: a row of macro calls breaks between the calls",
     opts.column_limit = 60;
     const std::string src = "module m;\n"
                             "assign y =\n"
-                            "  `X(aaaaaaaa)\n  `X(bbbbbbbb)\n  `X(cccccccc)\n"
-                            "  `X(dddddddd)\n  `X(eeeeeeee)\n  `X(ffffffff)\n"
-                            "  1;\n"
+                            "  `X(aaaaaaaa) `X(bbbbbbbb) `X(cccccccc) `X(dddddddd) `X(eeeeeeee) `X(ffffffff) 1;\n"
                             "endmodule\n";
     const std::string out = format_stable(src, opts);
     INFO("formatted:\n" << out);
@@ -9402,7 +9407,10 @@ TEST_CASE("formatter regression: a role macro's own line break is no continuatio
     // After a constraint whose last item is a macro (dv_base_env_cfg.sv).
     const std::string src = "class c extends uvm_object;\n"
                             "  constraint k {\n"
-                            "    `A(f) foreach (x[i]) {`A(x[i])}\n"
+                            "    `A(f)\n"
+                            "    foreach (x[i]) {\n"
+                            "      `A(x[i])\n"
+                            "    }\n"
                             "  }\n"
                             "\n"
                             "  `uvm_object_utils_begin(c)\n"

@@ -4148,11 +4148,23 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
         CHECK(out.find(line) != std::string::npos);
         CHECK(format_source(out, opts) == out);
     };
-    joined("module m;\nproperty p;\n@(posedge clk) `REQ(a)\n|-> b;\nendproperty\nendmodule\n", "`REQ(a) |-> b;");
-    joined("module m;\nsequence s;\n@(posedge clk) `REQ(a)\n##1 b;\nendsequence\nendmodule\n", "`REQ(a) ##1 b;");
-    joined("module m;\nassert property (@(posedge clk) `REQ(a)\n|-> b);\nendmodule\n", "`REQ(a) |-> b);");
-    joined("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A -> y == 1;");
-    joined("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD #(");
+    // The user's line break after the macro stays; the line after it starts
+    // with an operator, so it continues the expression one level in.
+    auto continued = [&](const std::string& in, const std::string& macro, const std::string& next) {
+        const std::string out = format_source(in, opts);
+        CAPTURE(in, out);
+        const size_t at = out.find(macro + "\n");
+        REQUIRE(at != std::string::npos);
+        const size_t line = out.rfind('\n', at) + 1;
+        const size_t indent = out.find_first_not_of(' ', line) - line;
+        const size_t next_line = at + macro.size() + 1;
+        CHECK(out.compare(next_line + indent + 2, next.size(), next) == 0);
+        CHECK(format_source(out, opts) == out);
+    };
+    continued("module m;\nproperty p;\n@(posedge clk) `REQ(a)\n|-> b;\nendproperty\nendmodule\n", "`REQ(a)", "|-> b;");
+    continued("module m;\nsequence s;\n@(posedge clk) `REQ(a)\n##1 b;\nendsequence\nendmodule\n", "`REQ(a)", "##1 b;");
+    continued("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A", "-> y == 1;");
+    continued("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD", "#(");
     // A coverpoint's expression, not its body.
     joined("covergroup g;\na: coverpoint {`A} { bins x = {1}; }\nendgroup\n", "coverpoint {`A} {");
     joined("covergroup g;\na: coverpoint b + {`A} { bins x = {1}; }\nendgroup\n", "coverpoint b + {`A} {");
@@ -4162,14 +4174,78 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
     joined("module m;\ntypedef struct packed { `F(8) logic d; } s;\nendmodule\n", "`F(8) logic d;");
 }
 
-TEST_CASE("formatter: an unknown macro's line break gives way to what continues it", "[formatter][macro]") {
+TEST_CASE("formatter: an unknown macro's line break stays before what continues it", "[formatter][macro]") {
     const FormatOptions opts;
-    // A token that can only carry on the operand.
-    CHECK(format_source("module m;\n  initial begin\n    `REG\n      = 2;\n  end\nendmodule\n", opts) ==
-          "module m;\n  initial begin\n    `REG = 2;\n  end\nendmodule\n");
-    // Not where a statement starts.
-    CHECK(format_source("module m;\n  assign a = `W\n    + 1;\nendmodule\n", opts) ==
+    // The next line starts with an operator: it continues one level in.
+    for (const std::string input : {
+             "module m;\n  initial begin\n    `REG\n      = 2;\n  end\nendmodule\n",
+             "module m;\n  assign a = `W\n    + 1;\nendmodule\n",
+         }) {
+        CAPTURE(input);
+        CHECK(format_source(input, opts) == input);
+    }
+    // Written on one line, it stays on one line.
+    CHECK(format_source("module m;\n  assign a = `W + 1;\nendmodule\n", opts) ==
           "module m;\n  assign a = `W + 1;\nendmodule\n");
+}
+
+TEST_CASE("formatter: a kept macro line break follows where the macro sits in its item", "[formatter][macro]") {
+    // In the middle of an item (after a type or keyword) the next line
+    // continues the item; a `,` stays at the end of the line it follows; a
+    // statement label or an attribute does not keep a macro from starting
+    // an item, on one line as on two.
+    const FormatOptions opts;
+    const std::string input = "module m(\n  input logic `T\n  a,\n  input a2,\n  `P\n  , input b\n);\n"
+                              "  wire `T\n  w1, w2;\n  initial begin\n    lbl3: `CHECK(x) if (a) b = 1;\n"
+                              "    (* full_case *) `CHECK(x) case (a) default: ; endcase\n  end\n"
+                              "  x0: `CHECK(x) assign a = b;\n  sub `INST_PARAMS\n  u (.a(a));\nendmodule\n";
+    const std::string expected = "module m(\n  input logic `T\n    a,\n  input a2,\n  `P,\n  input b\n);\n"
+                                 "  wire `T\n    w1, w2;\n  initial begin\n    lbl3: `CHECK(x)\n    if (a)\n"
+                                 "      b = 1;\n    (* full_case *) `CHECK(x)\n    case (a)\n      default:;\n"
+                                 "    endcase\n  end\n  x0: `CHECK(x)\n  assign a = b;\n  sub `INST_PARAMS\n"
+                                 "    u(.a(a));\nendmodule\n";
+    const std::string out = format_source(input, opts);
+    CHECK(out == expected);
+    CHECK(format_source(out, opts) == out);
+}
+
+TEST_CASE("formatter: a macro after a timing control starts its statement", "[formatter][macro]") {
+    // `@ev`, `@ev.triggered`, `##1`, `` #`DLY `` stand where a statement
+    // starts, so the macro after them is that statement and the next line a
+    // new one; `end` and `join` keep their columns.
+    const FormatOptions opts;
+    for (const std::string input : {
+             "module m;\n  initial begin\n    @ev `CHK(a)\n    x = 1;\n    ##1 `CHK(a)\n    x = 1;\n"
+             "    @ev.triggered `CHK(a)\n    x = 1;\n    #`DLY `CHK(a)\n    x = 1;\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    @ev `CHK(a)\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    fork\n      @ev `CHK(a)\n    join\n  end\nendmodule\n",
+             "module m;\n  initial begin\n    fork\n      forever\n        @src_q `CHK(a, b)\n    join_none\n"
+             "  end\nendmodule\n",
+         }) {
+        CAPTURE(input);
+        CHECK(format_source(input, opts) == input);
+    }
+}
+
+TEST_CASE("formatter: a line break after an unknown macro stays wherever it is", "[formatter][macro]") {
+    // One rule, wherever the macro is: the formatter does not know what the
+    // macro expands to, so where the user ended its line stands.  The next
+    // line continues one level in when it starts with an operator, and
+    // starts a new item in the macro's column otherwise.
+    for (const int blank : {0, 1}) {
+        FormatOptions opts;
+        opts.blank_lines_between_items = blank;
+        for (const std::string input : {
+                 "module m(\n  input a,\n  (* y *) `CONN\n  .b(b)\n);\nendmodule\n",
+                 "module m;\n  sub u(\n    .a(a),\n    `PORTS\n    .c(c)\n  );\nendmodule\n",
+                 "module m;\n  assign y = `A\n    + b;\nendmodule\n",
+                 "class c;\n  constraint k {\n    `A(f)\n    foreach (x[i]) {\n      `A(x[i])\n    }\n  }\nendclass\n",
+                 "module m;\n  initial begin\n    `LOG(\"hi\")\n    if (a)\n      b = 1;\n  end\nendmodule\n",
+             }) {
+            CAPTURE(blank, input);
+            CHECK(format_source(input, opts) == input);
+        }
+    }
 }
 
 TEST_CASE("formatter: a [format.macros] role overrides an unknown macro's line break", "[formatter][macro]") {

@@ -368,6 +368,12 @@ struct TopologyFacts {
     // one.  MacroPass refines it with [format.macros] into
     // MacroMetadata::ends_statement, which is what formatting passes read.
     bool may_end_macro_statement{false};
+
+    // Set on the last token of a macro invocation that ends its source line
+    // before a line that continues the expression (an operator first):
+    // the user's line break stands.  MacroPass keeps it for a macro
+    // [format.macros] gives no role (MacroMetadata::keeps_line_break).
+    bool macro_line_continues{false};
 };
 
 // 4. InputTriviaFacts: observation of original whitespace.  These are facts
@@ -454,7 +460,7 @@ struct BlankLineMetadata { int before{0}; };
 // ends_statement: this token ends a semicolonless macro statement or item.
 // Every consumer that asks "where does this statement end" treats it like the
 // statement's `;` (see TopologyFacts::may_end_macro_statement).
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool opens_indent_scope{false}; bool closes_indent_scope{false}; bool force_line_break{false}; bool ends_statement{false}; };
+struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool opens_indent_scope{false}; bool closes_indent_scope{false}; bool force_line_break{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
 
 struct MutableData {
     WrapMetadata wrap;

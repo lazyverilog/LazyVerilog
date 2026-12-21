@@ -43,12 +43,18 @@ macro; built-in roles cannot be changed"). Listing it again under its own role i
 
 ## Macros without a role
 
-Where a statement or item can start, a macro with no role goes by how you wrote it:
+The formatter does not know what a macro with no role expands to, so it goes by how you wrote it.
 
-- It ends its source line (only a comment may follow): it is an item of its own and keeps its line,
-  with or without arguments, whatever `blank_lines_between_items` is.
-- More code follows on its line: the next token decides. `` `T_DATA d0; `` stays a declaration, and
-  `` `CHECK(x) assign a = b; `` is two items.
+If you ended the line after the macro (only a comment may follow), the line break stays, wherever the
+macro is: in a statement block, a port or instance list, a call, an expression, a constraint. The next
+line is placed by what it is:
+
+- Inside an expression that has not ended (after `=`, an operator or an opening delimiter), it
+  continues the expression, one level in.
+- Where the macro starts an item, a line that starts with an operator (`+ b`, `= 2`, `|-> b`, `#(`,
+  a closing bracket) continues it, one level in. Any other line starts a new item in the macro's
+  column: the next statement, port or constraint.
+- In a property or sequence every line continues it: it is one expression.
 
 ```systemverilog
 class c;
@@ -56,14 +62,23 @@ class c;
   int a = 0;       // stays on its own line
   `T_DATA d0;      // stays joined
 endclass
+
+module m(
+  input a,
+  `CONN            // a new port
+  .b(b)
+);
+  assign y = `A
+    + b;           // continues the expression
+endmodule
 ```
 
-A token that can only continue an expression still joins: `` `REG `` followed by `= 2;` on the next
-line is one assignment, and `#(` on the next line is read as a parameter list. So does everything
-inside a property or sequence, which is one expression, and a macro right after a statement label
-or an attribute. A role always wins: an `object_like_expr` or `function_like_expr` macro
-joins what follows even if you broke the line after it, and a `statement_like` or
-`declaration_like` macro ends its line even if you did not.
+If more code follows on the macro's line, the next token decides. `` `T_DATA d0; `` stays a
+declaration, and `` `CHECK(x) assign a = b; `` is two items.
+
+A role always wins: an `object_like_expr` or `function_like_expr` macro joins what follows even if
+you broke the line after it, and a `statement_like` or `declaration_like` macro ends its line even
+if you did not.
 
 ## Roles
 
