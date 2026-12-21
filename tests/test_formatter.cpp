@@ -4189,6 +4189,26 @@ TEST_CASE("formatter: an unknown macro's line break stays before what continues 
           "module m;\n  assign a = `W + 1;\nendmodule\n");
 }
 
+TEST_CASE("formatter: a kept macro line break follows where the macro sits in its item", "[formatter][macro]") {
+    // In the middle of an item (after a type or keyword) the next line
+    // continues the item; a `,` stays at the end of the line it follows; a
+    // statement label or an attribute does not keep a macro from starting
+    // an item, on one line as on two.
+    const FormatOptions opts;
+    const std::string input = "module m(\n  input logic `T\n  a,\n  input a2,\n  `P\n  , input b\n);\n"
+                              "  wire `T\n  w1, w2;\n  initial begin\n    lbl3: `CHECK(x) if (a) b = 1;\n"
+                              "    (* full_case *) `CHECK(x) case (a) default: ; endcase\n  end\n"
+                              "  x0: `CHECK(x) assign a = b;\n  sub `INST_PARAMS\n  u (.a(a));\nendmodule\n";
+    const std::string expected = "module m(\n  input logic `T\n    a,\n  input a2,\n  `P,\n  input b\n);\n"
+                                 "  wire `T\n    w1, w2;\n  initial begin\n    lbl3: `CHECK(x)\n    if (a)\n"
+                                 "      b = 1;\n    (* full_case *) `CHECK(x)\n    case (a)\n      default:;\n"
+                                 "    endcase\n  end\n  x0: `CHECK(x)\n  assign a = b;\n  sub `INST_PARAMS\n"
+                                 "    u(.a(a));\nendmodule\n";
+    const std::string out = format_source(input, opts);
+    CHECK(out == expected);
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("formatter: a line break after an unknown macro stays wherever it is", "[formatter][macro]") {
     // One rule, wherever the macro is: the formatter does not know what the
     // macro expands to, so where the user ended its line stands.  The next

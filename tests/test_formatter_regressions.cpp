@@ -1754,10 +1754,11 @@ endmodule
     FormatOptions opts;
     opts.macros.statement_terminator_like = {"SEMI"};
     CHECK(format_stable(input, opts) == expected);
-    // Without the role, the line break the user wrote after the unknown
-    // macro stays, so the input keeps the same layout.  Written on one line,
-    // only the role ends the statement there.
-    CHECK(format_stable(input) == expected);
+    // Without the role the macro is an unknown operand in the middle of the
+    // assignment: the line break the user wrote after it stays, and the next
+    // line continues the assignment.  Only the role ends the statement there,
+    // on two lines or on one.
+    CHECK(format_stable(input) != expected);
     std::string one_line = input;
     one_line.replace(one_line.find("`SEMI\n    if"), 12, "`SEMI if");
     CHECK(format_stable(one_line, opts) == expected);

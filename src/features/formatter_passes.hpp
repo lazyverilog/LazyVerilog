@@ -3959,6 +3959,36 @@ public:
     }
 
 private:
+    // Where the item holding `idx` starts when only a statement label or
+    // attributes stand before it: `lbl: `M` and `(* keep *) `M` start at
+    // `lbl` and `(*`.  A case item's colon is not a label: the item's
+    // statement starts after it, as at_statement_start() already says.
+    static size_t prefixed_item_start(const TokenStream& tokens, size_t idx) {
+        size_t start = idx;
+        for (;;) {
+            const size_t p = prev_code(tokens, start);
+            if (p == npos)
+                return start;
+            const Tok& pt = tokens[p];
+            if (pt.lex.in_attribute_instance && !tokens[start].lex.in_attribute_instance) {
+                size_t a = p; // back to the first token of this attribute run
+                for (size_t q = prev_code(tokens, a); q != npos && tokens[q].lex.in_attribute_instance;
+                     q = prev_code(tokens, a))
+                    a = q;
+                start = a;
+                continue;
+            }
+            if (kind_is(pt, TK::Colon) && !pt.immutable.topology.is_case_item_colon &&
+                !pt.immutable.topology.is_block_name_colon && pt.immutable.syntax.paren_depth == 0 &&
+                pt.immutable.syntax.bracket_depth == 0) {
+                const size_t name = prev_code(tokens, p);
+                if (name != npos && kind_is(tokens[name], TK::Identifier) && at_statement_start(tokens, name))
+                    return name;
+            }
+            return start;
+        }
+    }
+
     // Can a statement or item begin at `idx`?  Read from the facts already
     // frozen for the tokens before it, so a macro that ends a statement makes
     // the next macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
@@ -4194,17 +4224,33 @@ private:
                 const bool in_case_item = in_case_body && !cases.back().seeking;
                 const size_t inv_end = macro_invocation_end(tokens, i);
                 const size_t next = next_code(tokens, inv_end + 1, tokens.size());
+                // Where an item starts: after what can end one, past a
+                // statement label or attributes (`lbl: `M`, `(* keep *) `M`),
+                // after a block's `{`, or after a list's `,`.
+                const size_t start = prefixed_item_start(tokens, i);
+                const bool statement_start = at_statement_start(tokens, start);
+                const size_t before = prev_code(tokens, start);
+                const bool after_block_brace =
+                    before != npos && kind_is(tokens[before], TK::OpenBrace) &&
+                    (tokens[before].immutable.topology.opens_brace_block ||
+                     is_struct_or_union_body_brace(tokens, before));
+                const bool item_start = statement_start || after_block_brace ||
+                                        (before != npos && kind_is(tokens[before], TK::Comma));
                 size_t end = npos;
                 if (tokens[inv_end].lex.ends_source_line && next != npos) {
                     // What the macro expands to is unknown, so where the user
-                    // ended its line stands, wherever it is: the next line
-                    // continues the expression when it starts with an
-                    // operator, and starts a new item otherwise.
-                    if (continues_after_macro_line(tokens, i, next))
+                    // ended its line stands, wherever it is.  A `,` or `;`
+                    // still ends the line it follows.  The next line continues
+                    // the expression or item the macro is inside, and where
+                    // the macro starts an item, it continues when it starts
+                    // with an operator and starts a new item otherwise.
+                    if (kind_is(tokens[next], TK::Comma) || kind_is(tokens[next], TK::Semicolon)) {
+                    } else if (!item_start || continues_after_macro_line(tokens, i, next)) {
                         tokens[inv_end].immutable.topology.macro_line_continues = true;
-                    else
+                    } else {
                         end = inv_end;
-                } else if (at_statement_start(tokens, i)) {
+                    }
+                } else if (statement_start) {
                     end = macro_statement_end(tokens, i, in_case_item, in_case_body);
                 }
                 if (end != npos) {
@@ -4571,11 +4617,21 @@ private:
             // statement by configuration alone.  Such a macro was no start,
             // so the one after it was never asked whether it is a statement
             // and swallowed the next.  Ask now, with the same test.
+            bool keeps_break = tokens[end].immutable.topology.macro_line_continues;
             if (!ends) {
                 const size_t before = prev_code(tokens, i);
                 if (before != npos && tokens[before].mutable_.macro.ends_statement &&
-                    !tokens[before].immutable.topology.may_end_macro_statement)
-                    ends = macro_statement_end(tokens, i, false, false) != npos;
+                    !tokens[before].immutable.topology.may_end_macro_statement) {
+                    // It starts an item, so a line break the user wrote after
+                    // it goes by the same rule as SyntaxPass's.
+                    const size_t next = next_code(tokens, end + 1, tokens.size());
+                    if (tokens[end].lex.ends_source_line && next != npos && keeps_break) {
+                        keeps_break = continues_after_macro_line(tokens, i, next);
+                        ends = !keeps_break;
+                    } else {
+                        ends = macro_statement_end(tokens, i, false, false) != npos;
+                    }
+                }
             }
             // A block-begin macro opens a body that runs to its block-end
             // macro (see simple_statement_end_from), exactly like `begin`.
@@ -4589,8 +4645,7 @@ private:
                 ends = next == npos || !kind_is(tokens[next], TK::Semicolon);
             }
             tokens[end].mutable_.macro.ends_statement = ends;
-            tokens[end].mutable_.macro.keeps_line_break =
-                tokens[end].immutable.topology.macro_line_continues && !mc.is_configured(t.lex.text);
+            tokens[end].mutable_.macro.keeps_line_break = keeps_break && !ends && !mc.is_configured(t.lex.text);
         }
     }
 
