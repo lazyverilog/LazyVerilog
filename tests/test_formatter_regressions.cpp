@@ -9118,3 +9118,31 @@ TEST_CASE("formatter regression: a second attribute is not a call chained onto t
     CHECK(call.find("(* attr_name *) (\n") != std::string::npos);
     CHECK(call.find(" arg_one_long,\n") != std::string::npos);
 }
+
+TEST_CASE("formatter regression: a broken call indents from its callee across an attribute",
+          "[formatter][regression][attribute]") {
+    // As in a call with no attribute: the arguments one level in from `ff`,
+    // the `)` under it.
+    FormatOptions opts;
+    opts.column_limit = 30;
+    CHECK(format_stable("module m;\ninitial y = ff (* a *) (xxxxxxxx, yyyyyyyy, zzzzzzzz);\nendmodule\n", opts) ==
+          "module m;\n"
+          "  initial\n"
+          "    y = ff (* a *) (\n"
+          "          xxxxxxxx,\n"
+          "          yyyyyyyy,\n"
+          "          zzzzzzzz\n"
+          "        );\n"
+          "endmodule\n");
+    // Measured from `ff`, breaking brings the arguments inside the limit;
+    // measured from the attribute's `)` they would start past it.
+    CHECK(format_stable("module m;\ninitial y = ff (* attribute_name_long *) (xxxxxxxx, yyyyyyyy);\nendmodule\n",
+                        opts) ==
+          "module m;\n"
+          "  initial\n"
+          "    y = ff (* attribute_name_long *) (\n"
+          "          xxxxxxxx,\n"
+          "          yyyyyyyy\n"
+          "        );\n"
+          "endmodule\n");
+}
