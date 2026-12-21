@@ -558,6 +558,20 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
             if (kind == svfmt::TK::Semicolon) break;
             if (kind == svfmt::TK::FunctionKeyword || kind == svfmt::TK::TaskKeyword) { is_decl = true; break; }
         }
+        // `covergroup cg(string name)`, `sequence s(a, b)`, `property p(...)`,
+        // `let max(a, b)`, `checker chk(logic clk)`: the formals right after
+        // the declared name.  Not a call later in the header, such as one in
+        // a covergroup's `@(e iff ok(a, b))`.
+        if (const size_t name = svfmt::prev_code(r.tokens, open);
+            !is_decl && name != svfmt::npos && r.tokens[name].lex.kind == svfmt::TK::Identifier) {
+            const size_t kw = svfmt::prev_code(r.tokens, name);
+            if (kw != svfmt::npos) {
+                const auto k = r.tokens[kw].lex.kind;
+                is_decl = k == svfmt::TK::SequenceKeyword || k == svfmt::TK::PropertyKeyword ||
+                          k == svfmt::TK::LetKeyword || k == svfmt::TK::CoverGroupKeyword ||
+                          k == svfmt::TK::CheckerKeyword;
+            }
+        }
         if (is_decl)
             continue;
         // A hanging list keeps its first argument after the `(` and hugs the
