@@ -220,6 +220,10 @@ struct LexemeFacts {
     // ...).  The body is one verbatim token, so without this the scope depth
     // after it was the depth before it.
     std::vector<slang::parsing::TokenKind> disabled_region_scope_keywords;
+    // A format-off region holds a conditional directive of a chain outside
+    // it: an `elsif/`else/`endif it did not open, or an `ifdef it does not
+    // close.
+    bool disabled_region_hides_directive{false};
 };
 
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching

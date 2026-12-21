@@ -154,12 +154,19 @@ TEST_CASE("branch runs: a format-off region inside a branch keeps the chain's ru
               .size() == 2);
 }
 
-TEST_CASE("branch runs: a chain whose `else a format-off region holds is one branch", "[formatter][branch-runs]") {
-    // The `else is text of the region, so the chain shows one branch and an
-    // empty one: its tokens are laid out together, as one run did.
-    const auto runs = svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
-                                                 "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"));
-    CHECK(runs.size() == 2);
+TEST_CASE("branch runs: a format-off region that hides a chain's directive takes one run", "[formatter][branch-runs]") {
+    // The `else is text of the region: the chains a run would see are not
+    // the ones the file compiles, so the file is laid out once.
+    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
+                                     "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"))
+              .empty());
+}
+
+TEST_CASE("branch runs: a format-off region holding a whole chain keeps the runs", "[formatter][branch-runs]") {
+    // `ifdef B ... `endif inside the region opens and closes there.
+    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\n// verilog_format: off\n`ifdef B\nassign  b = 1;\n"
+                                     "`endif\n// verilog_format: on\n`else\nassign a = 2;\n`endif\nendmodule\n"))
+              .size() == 2);
 }
 
 TEST_CASE("branch runs: a resolved directive restores no state", "[formatter][branch-runs]") {
@@ -351,4 +358,15 @@ TEST_CASE("branch runs: the formatted part of a branch with a format-off region 
     CHECK(out.find("\nx  =1;\n") != std::string::npos);
     CHECK(out.find("\n    if (a)\n      b = 2;\n") != std::string::npos);
     CHECK(out.find("\n    if (c)\n      d = 3;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a hidden `else in a nested chain leaves the outer indent alone", "[formatter][branch-runs]") {
+    // The region hides the inner `else, so the runs would pair two `begin`s
+    // with one `end` and carry the extra level to the end of the file.
+    const std::string src = "module m;\ninitial begin\n`ifdef A\n`ifdef B\nif (a) begin\n// verilog_format: off\n"
+                            "`else\n// verilog_format: on\nif (b) begin\n`endif\nx=1;\nend\n`else\nif (c) begin\n"
+                            "w=1;\nend\n`endif\ny=2;\nend\nendmodule\n";
+    const std::string out = format_twice(src);
+    INFO(out);
+    CHECK(out.find("\n    y = 2;\n  end\nendmodule\n") != std::string::npos);
 }
