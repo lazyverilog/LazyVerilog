@@ -1633,10 +1633,13 @@ inline bool is_instance_port_open(const TokenStream& tokens, size_t open);
 // `obj.sub.meth(`, `pkg::cls::fn(` and `cfg_db #(T)::set(` included, not its
 // last name.  A chain already broken (`).next(`) hangs from the line its `)`
 // starts.  `line_of(i)` is the first token of i's line; npos when the `(`
-// has no callee.
+// has no callee.  An attribute between the callee and its `(` is no part of
+// the callee: `ff (* a *) (x)` calls `ff`.
 template <class LineOf>
 inline size_t callee_chain_start(const TokenStream& tokens, size_t open, LineOf line_of) {
     size_t name = prev_code(tokens, open);
+    while (name != npos && !tokens[open].lex.in_attribute_instance && tokens[name].lex.in_attribute_instance)
+        name = prev_code(tokens, name);
     while (name != npos) {
         const size_t sep = prev_code(tokens, name);
         if (sep == npos || !(kind_is(tokens[sep], TK::Dot) || kind_is(tokens[sep], TK::DoubleColon)))
