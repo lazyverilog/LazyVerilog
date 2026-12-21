@@ -2119,7 +2119,17 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         }
     }
 
-    for (size_t o = innermost_open(tokens, k); o != npos; o = innermost_open(tokens, o)) {
+    // The struct or union bodies between `k` and the list `o` the loop is
+    // at, counted on the way out, and whether `k` closes one of them.
+    int bodies = 0;
+    bool closes_body = false;
+    auto count_body = [&](size_t b) {
+        if (is_struct_or_union_body_brace(tokens, b)) {
+            ++bodies;
+            closes_body = closes_body || tokens[b].immutable.syntax.matching_token == k;
+        }
+    };
+    for (size_t o = innermost_open(tokens, k); o != npos; count_body(o), o = innermost_open(tokens, o)) {
         const Tok& list = tokens[o];
         const WrapListKind kind = list.mutable_.wrap.list_kind;
         // Forcing each top-level "item" of a statement block to one indent
@@ -2141,15 +2151,6 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
                        .emplace(o, list_indent_rule(tokens, opts, o, line_start, column, line_indent, block_indent))
                        .first;
         const ListIndent r = rule->second;
-
-        // The struct or union bodies between the list and `k`.
-        int bodies = 0;
-        bool closes_body = false;
-        for (size_t b = innermost_open(tokens, k); b != npos && b > o; b = innermost_open(tokens, b))
-            if (is_struct_or_union_body_brace(tokens, b)) {
-                ++bodies;
-                closes_body = closes_body || tokens[b].immutable.syntax.matching_token == k;
-            }
 
         int indent = -1;
         const auto after = std::upper_bound(items.begin(), items.end(), k,
