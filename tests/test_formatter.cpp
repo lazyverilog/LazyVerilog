@@ -4087,6 +4087,37 @@ TEST_CASE("formatter: an unknown macro that ends its source line keeps its line"
     }
 }
 
+TEST_CASE("formatter: a macro after a label or an attribute keeps its line", "[formatter][macro]") {
+    // The macro still starts its item: a statement label or an attribute in
+    // front of it does not make it part of the line after it.
+    for (const int blank : {0, 1}) {
+        FormatOptions opts;
+        opts.blank_lines_between_items = blank;
+        for (const std::string input : {
+                 "class c;\n  (* keep *) `M\n  int a = 0;\nendclass\n",
+                 "class c;\n  (* keep *) (* dont_touch *) `M\n  int a = 0;\nendclass\n",
+                 "module m;\n  initial begin\n    lbl: `CHECK(a)\n    b = 1;\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    lbl: `WAIT\n    b = 1;\n  end\nendmodule\n",
+                 "module m;\n  a2: `ASSERT(x, y)\n  a3: assert property (p);\nendmodule\n",
+                 "module m;\n  initial begin\n    lbl: (* a *) `M\n    b = 1;\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    case (s)\n      A: (* par *) `M\n      default: x = 0;\n"
+                 "    endcase\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    if (a)\n      lbl: `M\n    else\n      y = 1;\n  end\nendmodule\n",
+                 // Written on one line it is a type or a prefix.
+                 "class c;\n  (* keep *) `T a;\nendclass\n",
+                 "class c;\n  (* keep *) `M int a = 0;\nendclass\n",
+                 "module m;\n  initial begin\n    lbl: `T z;\n  end\nendmodule\n",
+                 // A case item's colon and a conditional's are no labels.
+                 "module m;\n  initial begin\n    case (s)\n      A: `M\n      default: x = 0;\n"
+                 "    endcase\n  end\nendmodule\n",
+                 "module m;\n  assign x = c ? `A : `B;\nendmodule\n",
+             }) {
+            CAPTURE(blank, input);
+            CHECK(format_source(input, opts) == input);
+        }
+    }
+}
+
 TEST_CASE("formatter: an unknown macro ends its item before any statement on the next line", "[formatter][macro]") {
     for (const int blank : {0, 1}) {
         FormatOptions opts;

@@ -3846,6 +3846,36 @@ public:
     }
 
 private:
+    // Where the item holding `idx` starts when only a statement label or
+    // attributes stand before it: `lbl: `M` and `(* keep *) `M` start at
+    // `lbl` and `(*`.  A case item's colon is not a label: the item's
+    // statement starts after it, as at_statement_start() already says.
+    static size_t prefixed_item_start(const TokenStream& tokens, size_t idx) {
+        size_t start = idx;
+        for (;;) {
+            const size_t p = prev_code(tokens, start);
+            if (p == npos)
+                return start;
+            const Tok& pt = tokens[p];
+            if (pt.lex.in_attribute_instance && !tokens[start].lex.in_attribute_instance) {
+                size_t a = p; // back to the first token of this attribute run
+                for (size_t q = prev_code(tokens, a); q != npos && tokens[q].lex.in_attribute_instance;
+                     q = prev_code(tokens, a))
+                    a = q;
+                start = a;
+                continue;
+            }
+            if (kind_is(pt, TK::Colon) && !pt.immutable.topology.is_case_item_colon &&
+                !pt.immutable.topology.is_block_name_colon && pt.immutable.syntax.paren_depth == 0 &&
+                pt.immutable.syntax.bracket_depth == 0) {
+                const size_t name = prev_code(tokens, p);
+                if (name != npos && kind_is(tokens[name], TK::Identifier) && at_statement_start(tokens, name))
+                    return name;
+            }
+            return start;
+        }
+    }
+
     // Can a statement or item begin at `idx`?  Read from the facts already
     // frozen for the tokens before it, so a macro that ends a statement makes
     // the next macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
@@ -4083,7 +4113,8 @@ private:
             const bool first_in_braces = before != npos && kind_is(tokens[before], TK::OpenBrace) &&
                                          tokens[before].immutable.topology.opens_brace_block &&
                                          tokens[macro_invocation_end(tokens, i)].lex.ends_source_line;
-            if (kind_is(t, TK::MacroUsage) && (first_in_braces || at_statement_start(tokens, i))) {
+            if (kind_is(t, TK::MacroUsage) &&
+                (first_in_braces || at_statement_start(tokens, prefixed_item_start(tokens, i)))) {
                 const bool in_case_body = !cases.empty() && at_body_depth(t, cases.back());
                 const bool in_case_item = in_case_body && !cases.back().seeking;
                 const size_t end = macro_statement_end(tokens, i, in_case_item, in_case_body);
