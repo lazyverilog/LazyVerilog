@@ -9412,3 +9412,22 @@ TEST_CASE("formatter regression: a role macro's own line break is no continuatio
                             "endclass\n";
     CHECK(format_stable(src, opts) == src);
 }
+
+TEST_CASE("formatter regression: macros side by side that start a statement keep main's layout",
+          "[formatter][regression]") {
+    // Only a row inside an expression breaks between its calls.  A row that
+    // starts a statement is a type and a name, or items: breaking there, the
+    // second pass took each macro for an item of its own, a layout the first
+    // pass did not give.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    for (const std::string src : {
+             std::string("module m;\n  `REG `NAME(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa);\nendmodule\n"),
+             std::string("class c;\n  constraint k {\n    `C(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) "
+                         "`C(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)\n    `C(x)\n    `C(y)\n  }\nendclass\n"),
+         }) {
+        CAPTURE(src);
+        const std::string once = format_source(src, opts);
+        CHECK(format_source(once, opts) == once);
+    }
+}
