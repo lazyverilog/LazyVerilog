@@ -874,7 +874,28 @@ std::string tightness_of(const std::string& source, const RunConfig& c = tight_c
     return rep.text() + (rep.items.empty() ? "" : r.text);
 }
 
+std::string call_length_of(const std::string& source, const FormatOptions& opts) {
+    const RunConfig c{opts, "snippet"};
+    const Rendered r = render(source, opts);
+    Report rep;
+    check_call_length(r, {"snippet", source}, c, rep);
+    return rep.text() + (rep.items.empty() ? "" : r.text);
+}
+
 } // namespace
+
+TEST_CASE("call length: a covergroup's formals are a declaration's", "[formatter][invariants]") {
+    // A hanging list keeps its first formal after the `(`, so neither list
+    // of the header has a break that brings it inside the limit.
+    FormatOptions opts;
+    opts.column_limit = 40;
+    opts.function_declaration.layout = "hanging";
+    CHECK(call_length_of("class c;\n"
+                         "covergroup cg_boot_address(string name) with function sample(cfg_c cfg);\n"
+                         "endgroup\n"
+                         "endclass\n",
+                         opts) == "");
+}
 
 TEST_CASE("tightness: a section column may start at a name on a line without that section",
           "[formatter][invariants]") {
