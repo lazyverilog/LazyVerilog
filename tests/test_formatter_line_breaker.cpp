@@ -188,7 +188,7 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
     CHECK(penalty_at("x = f(.a(1));", "(", false) == 150);
     CHECK(penalty_at("x = a.b;", ".", true) == 150);
     // A `.` after `,` is a designated item, not a member access.
-    CHECK(penalty_at("f(a, .b(1));", ".", true) != 150);
+    CHECK(penalty_at("f(a, .b(1));", ".", true) == 1);
     // Open scope 19, `[` 500 / 200, `::` 500, `}` 1, `= {` 160.
     CHECK(penalty_at("x = f(a);", "(") == 19);
     CHECK(penalty_at("x = a[3];", "a", false) == 500);
@@ -216,8 +216,13 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
         FAIL("no colon");
         return false;
     };
-    CHECK_FALSE(colon_is_ternary("case (s) 1: y = a;", 0));
-    CHECK_FALSE(colon_is_ternary("x = a[3:0];", 0));
+    // Each source holds a `?`, so only the scan's stop rules (the enclosing
+    // `[`, the statement boundary) keep the non-ternary colon false.
+    CHECK_FALSE(colon_is_ternary("case (s) 1: y = a ? b : c;", 0));
+    CHECK(colon_is_ternary("case (s) 1: y = a ? b : c;", 1));
+    CHECK_FALSE(colon_is_ternary("x = c ? a[3:0] : b;", 0));
+    CHECK(colon_is_ternary("x = c ? a[3:0] : b;", 1));
+    CHECK_FALSE(colon_is_ternary("x = a ? b : c; y = d[3:0];", 1)); // `;` ends the `?`'s statement
     CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 0));
     CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 1));
     CHECK(colon_is_ternary("x = a[b ? 1 : 2];", 0));
