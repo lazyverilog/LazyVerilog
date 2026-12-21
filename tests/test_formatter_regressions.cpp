@@ -9157,6 +9157,25 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
                                                   opts);
     INFO("formatted:\n" << conditional);
     CHECK(conditional.find("bias(dst_fmt_q)") == std::string::npos);
+
+    // A run of macro calls continuing an expression (ibex compare_helper.sv):
+    // the joined line is a continuation, and its last call ending at column
+    // 101 stayed whole at a limit of 100.
+    opts.spacing.binary_operator_spacing = "both";
+    const std::string macros = "module t;\n"
+                               "assign m =\n"
+                               "`define X(c) post_``c == w_``c &&\n"
+                               "`X(mstatus.mprv)\n`X(mstatus.tw)\n`X(mie)\n`X(mtvec)\n"
+                               "`X(mscratch)\n`X(mcounteren)\n`X(pmp_cfg)\n`X(ppp)\n"
+                               "`undef X\n"
+                               "1;\n"
+                               "endmodule\n";
+    for (const int limit : {101, 100}) {
+        opts.column_limit = limit;
+        const std::string out = format_stable(macros, opts);
+        INFO("limit " << limit << " formatted:\n" << out);
+        CHECK((out.find("`X(ppp)") != std::string::npos) == (limit == 101));
+    }
 }
 
 // tools/mutate_formatter.py: decisions no other test pinned.
