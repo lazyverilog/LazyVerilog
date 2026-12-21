@@ -42,9 +42,14 @@ inline bool closes_chain(const Tok& t) {
 // it has fewer (so every run is code that compiles: a chain without `else
 // takes its empty branch), so N chains side by side take as many runs as the
 // widest of them, not the product.  A chain's directives are in every run
-// its chain is in.  Levels no present chain reaches in a run are not
-// enumerated, so nesting costs about one step per distinct selection.
-inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens) {
+// its chain is in.  A run steps only the levels a present chain reaches, and
+// a level only as far as its widest present chain (a narrower one already
+// takes its last branch), so each step yields a new selection.  Nested
+// chains multiply selections: every one is laid out, so deep nesting with
+// several multi-way chains per level costs time in proportion.
+//
+// `exhaustive` steps every index combination instead; tests compare the two.
+inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, bool exhaustive = false) {
     using namespace branch_detail;
     struct Open { size_t branch; bool has_else; };
     std::vector<Open> stack;
@@ -87,6 +92,8 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens) {
     std::vector<size_t> idx(count.size(), 0);
     for (bool more = true; more;) {
         size_t used = 0; // levels below this held a present chain
+        // reach[l]: the most branches a present chain at level l has.
+        std::vector<size_t> reach(count.size(), 0);
         std::vector<bool> mask(tokens.size(), false);
         // live[l]: the chain open at level l is present and in its selected
         // branch, so the tokens at depth l + 1 are present.
@@ -108,8 +115,10 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens) {
                 selected.push_back(std::min(idx[level], branches_of[i] - 1));
                 chain_present.push_back(present);
                 mask[i] = present;
-                if (present)
+                if (present) {
                     used = std::max(used, level + 1);
+                    reach[level] = std::max(reach[level], branches_of[i]);
+                }
             } else if (next_branch(t)) {
                 ++branch.back();
                 mask[i] = chain_present.back();
@@ -124,12 +133,19 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens) {
         }
         if (seen.insert(mask).second)
             runs.push_back(std::move(mask));
-        // Levels from `used` on held no present chain: any index there gives
-        // this same run, so step the deepest used level.
+        // Levels from `used` on held no present chain, and at a level an
+        // index past its widest present chain's last branch selects that
+        // same branch: either way the same run.  Step the deepest level that
+        // can still change the selection.
         more = false;
+        if (exhaustive) {
+            used = count.size();
+            reach = count;
+        }
         for (size_t l = used; l-- > 0;) {
             std::fill(idx.begin() + static_cast<std::ptrdiff_t>(l) + 1, idx.end(), 0);
-            if (++idx[l] < count[l]) {
+            if (idx[l] + 1 < reach[l]) {
+                ++idx[l];
                 more = true;
                 break;
             }
