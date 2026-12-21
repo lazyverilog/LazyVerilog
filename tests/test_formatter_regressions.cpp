@@ -9160,7 +9160,8 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
 
     // A run of macro calls continuing an expression (ibex compare_helper.sv):
     // the joined line is a continuation, and its last call ending at column
-    // 101 stayed whole at a limit of 100.
+    // 101 stayed on it at a limit of 100.  It moves to a line of its own,
+    // whole: calls side by side break between each other.
     opts.spacing.binary_operator_spacing = "both";
     const std::string macros = "module t;\n"
                                "assign m =\n"
@@ -9174,7 +9175,11 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
         opts.column_limit = limit;
         const std::string out = format_stable(macros, opts);
         INFO("limit " << limit << " formatted:\n" << out);
-        CHECK((out.find("`X(ppp)") != std::string::npos) == (limit == 101));
+        CHECK(out.find("`X(ppp)") != std::string::npos);
+        CHECK((out.find("`X(pmp_cfg) `X(ppp)") != std::string::npos) == (limit == 101));
+        std::istringstream in(out);
+        for (std::string line; std::getline(in, line);)
+            CHECK(static_cast<int>(line.size()) <= limit);
     }
 }
 
@@ -9356,4 +9361,73 @@ TEST_CASE("formatter regression: a broken call indents from its callee across an
           "          yyyyyyyy\n"
           "        );\n"
           "endmodule\n");
+}
+
+TEST_CASE("formatter regression: a row of macro calls breaks between the calls", "[formatter][regression]") {
+    // `` `X(a) `X(b) `` -- each call supplies its own operator, so the line
+    // can end between two calls.  Breaking inside the last call's `(` put its
+    // argument far right and every call after it further right, past the
+    // limit (ibex compare_helper.sv).
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string src = "module m;\n"
+                            "assign y =\n"
+                            "  `X(aaaaaaaa)\n  `X(bbbbbbbb)\n  `X(cccccccc)\n"
+                            "  `X(dddddddd)\n  `X(eeeeeeee)\n  `X(ffffffff)\n"
+                            "  1;\n"
+                            "endmodule\n";
+    const std::string out = format_stable(src, opts);
+    INFO("formatted:\n" << out);
+    std::istringstream in(out);
+    for (std::string line; std::getline(in, line);) {
+        CHECK(line.size() <= 60);
+        // No call is split: each `X(...)` stays whole.
+        CHECK(line.find("`X(\n") == std::string::npos);
+        CHECK(line.substr(line.find_first_not_of(' ') == std::string::npos ? 0 : line.find_first_not_of(' '))
+                  .rfind(")", 0) != 0);
+    }
+    CHECK(out.find("`X(dddddddd)") != std::string::npos);
+    CHECK(out.find("`X(ffffffff)") != std::string::npos);
+
+    // Short enough, the row stays on one line.
+    opts.column_limit = 0;
+    CHECK(format_stable(src, opts).find("assign y = `X(aaaaaaaa) `X(bbbbbbbb)") != std::string::npos);
+}
+
+TEST_CASE("formatter regression: a role macro's own line break is no continuation", "[formatter][regression]") {
+    // `` `uvm_object_utils_begin(c) `` ends its line by its role; the field
+    // macros after it are its block, not the rest of an expression.
+    FormatOptions opts;
+    opts.column_limit = 100;
+    // After a constraint whose last item is a macro (dv_base_env_cfg.sv).
+    const std::string src = "class c extends uvm_object;\n"
+                            "  constraint k {\n"
+                            "    `A(f) foreach (x[i]) {`A(x[i])}\n"
+                            "  }\n"
+                            "\n"
+                            "  `uvm_object_utils_begin(c)\n"
+                            "    `uvm_field_int(is_active, UVM_DEFAULT)\n"
+                            "    `uvm_field_int(addr, UVM_DEFAULT)\n"
+                            "  `uvm_object_utils_end\n"
+                            "endclass\n";
+    CHECK(format_stable(src, opts) == src);
+}
+
+TEST_CASE("formatter regression: macros side by side that start a statement keep main's layout",
+          "[formatter][regression]") {
+    // Only a row inside an expression breaks between its calls.  A row that
+    // starts a statement is a type and a name, or items: breaking there, the
+    // second pass took each macro for an item of its own, a layout the first
+    // pass did not give.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    for (const std::string src : {
+             std::string("module m;\n  `REG `NAME(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa);\nendmodule\n"),
+             std::string("class c;\n  constraint k {\n    `C(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) "
+                         "`C(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)\n    `C(x)\n    `C(y)\n  }\nendclass\n"),
+         }) {
+        CAPTURE(src);
+        const std::string once = format_source(src, opts);
+        CHECK(format_source(once, opts) == once);
+    }
 }
