@@ -1,0 +1,369 @@
+# Formatter structure: one branch path, one annotator, one item parser
+
+Status: draft for owner approval. Owner decisions are marked **(owner)**; calls
+the author made are marked **(author's call)**.
+
+## Why
+
+Formatter fixes keep adding one rule per case: a keyword added to a list, one
+more `prev_code()` scan, one more continuation condition. The structural audit
+(clang-format as the reference, artifact "lazyverilog formatter 구조 감사",
+built from commit c3449f0) traced most of them to two missing layers that
+clang-format has:
+
+- **No item structure.** clang-format's `UnwrappedLineParser` splits the file
+  into lines (one statement, declaration or block header each) once. Every
+  later stage knows "first token of a line = item start" and "a break inside a
+  line = continuation". lazyverilog answers "does an item start here?" and "is
+  this break a continuation?" in eight separate places
+  (`at_statement_start()`, `prefixed_item_start()`, `after_timing_control()`,
+  `follows_module_item_boundary()`, `starts_new_statement_keyword()`,
+  `macro_statement_end()`, `continues_from_prev()`,
+  `simple_statement_end_from()`/`controlled_body_extents()`), each with its own
+  keyword list.
+- **No single annotator.** clang-format's `TokenAnnotator` gives every token
+  one `TokenType` in one place, and consumers only test it. lazyverilog keeps
+  28 booleans in `TopologyFacts`, 99 inline predicates, and 38 `prev_code()`
+  classification scans inside consumer passes (Wrap 11, Indent 3, Align 8,
+  spacing 16). The same keyword sets are copied 5-7 times and disagree.
+
+A third, smaller cause: when a file's `` `ifdef `` chains do not balance,
+`branch_runs()` gives up and the whole file takes the legacy path, which keeps
+three per-pass `` `ifdef `` state machines alive.
+
+The owner wants these fixed at the root, so that new syntax stops costing one
+exception each (**owner**: "케이스별로 고치기 쉽다면 끝도없어서 좋은 구현이
+아니라니까"; remove per-context exceptions).
+
+## Goals
+
+1. One branch path: every file with a conditional directive is laid out per
+   branch, balanced or not.
+2. One annotator: every token's role and every bracket's kind is decided once,
+   in the fact stage. Consumer passes read it and never classify.
+3. One item parser: item boundaries, brace-less body extents and macro
+   statement ends are decided once. "A break inside an item is a continuation"
+   replaces the continuation whitelist.
+4. The cost-based line breaker (spec
+   `docs/superpowers/specs/2026-12-21-formatter-operator-breaking-design.md`
+   on branch `docs/operator-breaking-design`, not yet on main) is built on
+   the item structure: its "statement line" is an item.
+
+## Non-goals
+
+- No change to what the formatter decides on balanced, well-formed input,
+  except the bugs listed under "Expected output changes". Each part is a
+  refactor first.
+- Not in these three parts (audit ranks 3, 4 rest, 6): the general alignment
+  engine, the single break API for comments, moving block indentation onto
+  item levels. They come later, on top of this.
+- No slang syntax tree in the formatter path (see Approaches, B).
+
+## Anti-goals
+
+- A new keyword list, a new `prev_code()` scan in a consumer pass, or a new
+  `` `ifdef `` state machine, added to make a case pass.
+- An item parser that refuses input. Unparseable code, unexpanded macros and
+  half-written files must still format, as today.
+
+## Constraints
+
+- Everything in `CLAUDE.md` "Formatter" still holds: token-based, idempotent,
+  token stream never changes (`exit 2` safety), each pass writes only its own
+  metadata, no `input_trivia` reads except the three listed exceptions, no
+  per-pass `` `ifdef `` state machines inside a run.
+- Header-only, `namespace svfmt`, C++ as the rest of `src/features/`.
+- Each part is its own PR, squash-merged after an independent review and green
+  CI on all platforms. Order: ① → ② → ③ (**owner**).
+- Performance: format time stays within the existing `[scaling]` guards;
+  ③ adds one linear pass.
+
+## Approaches
+
+### ① Unbalanced `` `ifdef `` (audit rank 7)
+
+| | Approach | Trade-off |
+|---|---|---|
+| **A (chosen)** | `branch_runs()` accepts unbalanced chains; delete the two state machines that only the fallback uses. Keep SyntaxPass's machine, which also runs on the merged stream; replacing it is a later PR. | Small. Removes the fallback for every file. |
+| B | Also replace SyntaxPass's merged-stream machine now (take each token's syntax facts from the run that owns it). | Bigger and touches the merge; split out so ① stays small. |
+
+**Owner chose A.**
+
+### ② One annotator (audit rank 2)
+
+| | Approach | Trade-off |
+|---|---|---|
+| **A (chosen)** | `TokenRole` and `BracketKind` enums plus one `keyword_traits` table, filled once in SyntaxPass with a context stack; consumers read them; a test forbids classification scans in consumer passes. | Medium. Every later fix adds one role in one place. |
+| B | Keep the booleans, dedupe the keyword lists into shared functions. | Small, but consumers still classify; the duplication comes back. |
+
+**Owner chose A.**
+
+### ③ Items (audit ranks 1 + 5)
+
+| | Approach | Trade-off |
+|---|---|---|
+| **A (chosen)** | An item parser (`StructureParser`, a step of the fact stage): one forward, keyword-driven recursive-descent pass that splits tokens into items, as clang-format's `UnwrappedLineParser`. Every other pass reads items. | Large, but deletes the boundary and continuation lists. |
+| B | Use slang's syntax tree for items. | slang cannot parse code with unexpanded macros or errors properly, and the formatter must format it. Stays a test oracle (`[cst-oracle]`). |
+| C | Keep the eight deciders, move them behind shared helpers. | Small, but the lists stay and so does the stream of issues. |
+
+**Owner chose A.**
+
+## Design
+
+### ① One branch path
+
+`branch_runs()` (`formatter_branches.hpp`) returns an empty result only when
+the file has no conditional directive. Every case that returns `{}` today
+takes a run instead:
+
+| Input | Today | New |
+|---|---|---|
+| Chain still open at end of file | `{}` | The chain is closed at end of file. Its branches are counted as if an `` `endif `` followed the last token. |
+| `` `else ``/`` `elsif `` with no open chain | `{}` | A plain directive line: it opens no branch, belongs to whatever branch encloses it, and is present in that branch's runs. |
+| `` `endif `` with no open chain | `{}` | Same: a plain directive line. |
+| Second `` `else `` in one chain | `{}` | Starts one more branch, like `` `elsif ``. |
+| Format-off region hides a directive of an outer chain (`disabled_region_hides_directive`) | `{}` | The region stays one token of the branch it sits in; the hidden directive is text of that token and is ignored. |
+
+A run may then hold code that does not compile (two branches' code in one run
+when a directive is hidden or stray). That is accepted: the region and the
+directive lines print as written, and the code around them is laid out as
+well as the visible structure allows. **(author's call)** This is the same
+trade clang-format makes with unbalanced chains, and it keeps the owner's
+"every file is laid out per branch, no exceptions" rule.
+
+With no fallback left, a directive inside a run is always `branch_resolved`.
+The three `` `ifdef `` state machines then stand as follows:
+
+| Machine | Where it runs | ① does |
+|---|---|---|
+| `IndentPass::run_blocks()` `struct Branch { level, outer_units, open_bodies, scope_net, scopes }` (`formatter_passes.hpp:6187-6268`) | layout runs only; acts only on unresolved directives | delete: dead |
+| `continuation_context()` `struct Branch { prev, opens, questions, conditional_colon }` (free function, `formatter_passes.hpp:2262-2320`, called by WrapPass) | layout runs only | delete its `` `else ``/`` `elsif `` restore (dead). Keep its `` `endif `` restore: it is live in every run and is a layout rule (`` [`ifdef W 63 `else 31 `endif `` / `:0]` continues from `[`), not branch selection. It goes away with `continuation_context()` itself in ③. **(author's call)** |
+| SyntaxPass `mark_pattern_key_colons()` (`formatter_passes.hpp:4193-4212`) | layout runs (inert there) and the merged stream, where directives are unresolved | keep: live on the merged stream. It must accept a stray `` `else ``/`` `endif `` without touching an empty stack, and a chain left open at end of file. |
+
+Replacing the merged-stream machine is option B, a later PR; ③'s rule for
+facts on the merged stream (below) makes it removable.
+
+Kept on purpose (owner-decided directive rules, not fallbacks): lists that hold
+a directive expand, a directive right after `(` or right before `)` turns the
+list to block layout, alignment groups break at a directive line, directives
+print at column 0 on their own line.
+
+`CLAUDE.md` "Formatter": the sentence on `branch_runs()` drops "improper
+nesting" and the format-off exception.
+
+### ② One annotator
+
+Three new facts in `formatter_token.hpp`, written only by SyntaxPass:
+
+- `TokenRole role` on every token. It replaces the role booleans and the
+  consumer-side guesses. Initial values (a value per thing a consumer asks
+  today; a builder may add more, never a parallel boolean):
+  - colons: `CaseItemColon`, `BlockNameColon`, `ItemLabelColon`,
+    `StatementLabelColon`, `PatternKeyColon`, `UseClauseColon`,
+    `MinTypMaxColon`, `TernaryColon`, `RangeColon`, `BitSelectColon`;
+  - `?`: `TernaryQuestion`;
+  - `<=`: `NonblockingAssign`, `LessEqual`; `=`: `Assign`, `DefaultValue`,
+    `EnumValue`, `NamedArgValue`;
+  - `#`: `DelayHash`, `ParameterHash`; `@`: `EventControl`;
+  - unary vs binary for `+ - & | ^ ~& ~| ~^ !`: `UnaryOperator`,
+    `BinaryOperator`;
+  - `None` otherwise.
+- `BracketKind bracket` on every `(`/`[`/`{`/`'{` and its partner:
+  `ArgList`, `PortList`, `ParamList`, `InstancePorts`, `GateTerminals`,
+  `SubroutineFormals`, `Concat`, `Replication`, `Pattern`, `Dimension`,
+  `Repetition`, `BraceBlock`, `StructBody`, `Grouping`, `ControlHeader`,
+  `EventList`.
+- `keyword_traits(TK)`: one constexpr table, the only place that says which
+  keywords open a scope, close a scope (and what they close), control a
+  statement, start an item, or end a design unit. `is_close_block()`,
+  `is_outer_close()`, `closes_design_unit()`, `is_basic_sv_item_boundary()`,
+  `closer_matches()`, `is_control_keyword()`, `is_single_stmt_control()`,
+  `closes_control_header()` and the inline lists in `at_statement_start()`,
+  `follows_generate_control()`, `follows_module_item_boundary()` and AlignPass
+  `control_owned` read it.
+
+SyntaxPass fills them with a context stack of open brackets (what each open
+bracket is, and the expression context inside it), as clang-format's
+`AnnotatingParser` does with `Contexts`. The existing booleans that a role or
+bracket kind replaces are deleted in the same PR; `enclosing_open` and the
+depth facts stay.
+
+Macro roles (the `[format.macros]` config lookup) move to the fact stage,
+before SyntaxPass, so no fact reads a later pass's decision. Where MacroPass
+decides a statement end today stays until ③.
+
+Consumers (IndentPass, WrapPass, CommentPass, SpacingPass, AlignPass,
+BlankLinePass) stop calling `prev_code()`/`next_code()` to classify and stop
+calling the classification predicates (`is_instance_port_open()`,
+`is_relational_less_equal()`, `is_struct_or_union_body_brace()`,
+`in_prefix_position()` and the like); they read `role`/`bracket`. Hand-written
+depth loops in consumers use `enclosing_open`/`matching_token`.
+Walking to a neighbour for layout (the previous token's width, the token that
+starts this line) is not classification and stays.
+
+Guard: a test in `tests/test_formatter_invariants.cpp` reads
+`src/features/formatter_passes.hpp` and fails if consumer code calls
+`prev_code(`, `next_code(` or any retired predicate. Consumer code is each
+consumer pass's body (found by `class XPass final` and brace matching) plus
+the free functions only consumers call; most classification lives there, not
+in the classes (`spacing_gap()`, `line_continues()`, `continues_from_prev()`
+until ③ deletes it, `list_indent_rule()` and their helpers). The test names
+those free functions in a list next to the check; a free function joins the
+list when a consumer starts calling it. **(author's call)** A layout-only walk that needs a
+neighbour uses a differently named helper (`prev_on_line()` or similar) so the
+guard stays a plain text check. **(author's call)**
+
+### ③ Items
+
+The item parser is a step of the fact stage. SyntaxPass runs in three steps,
+in this order, and stays the only writer of these facts:
+
+1. brackets and depth (`matching_token`, `enclosing_open`, depths) and the
+   roles and bracket kinds that need nothing else (ternary `?`/`:`, unary vs
+   binary, `#` delay vs parameter, concat vs pattern, ...);
+2. the item parser (a `StructureParser` class SyntaxPass calls), which writes
+   items and also the roles and bracket kinds that depend on where an item
+   starts: `StatementLabelColon`, `ItemLabelColon`, `CaseItemColon`,
+   `NonblockingAssign` vs `LessEqual`, `InstancePorts` vs `ArgList`,
+   `GateTerminals`;
+3. the remaining roles that read items.
+
+This removes the loop where an item needs roles and a role needs item starts:
+each fact is written once, by the step that has what it needs. MacroPass keeps
+only its config-driven flags. **(author's call)**
+
+The item facts:
+
+```cpp
+enum class ItemKind {
+    Statement, Declaration, Instance, CaseItem, Label, Attribute,
+    MacroItem, BlockHeader, BlockFooter, DirectiveLine, CommentLine, Unknown
+};
+struct Item {
+    size_t first, last;   // token indices, inclusive
+    int level;            // nesting level: design unit, block, brace-less body
+    ItemKind kind;
+    size_t parent;        // enclosing item (the header that owns this body), npos at top
+};
+// per token:
+size_t item;              // index of the item the token belongs to
+bool starts_item;         // first code token of its item
+```
+
+Facts on the merged stream: AlignPass and BlankLinePass run once on the
+merged stream after a fresh SyntaxPass. Per-token facts that hold no token
+index (`role`, `bracket`, `starts_item`, the token's item kind and level) are
+copied from the run that owns the token, like pass metadata is today; facts
+that hold indices (`matching_token`, `enclosing_open`, `item`) are recomputed
+by the merged SyntaxPass's step 1 only. The merged stream runs no item parser
+and no role step, so it needs no `` `ifdef `` handling for them; consumers on
+the merged stream read only the copied per-token facts. **(author's call)**
+This matches how branch runs work: every layout fact comes from a run that
+saw one branch. `[cst-oracle]` checks both the runs and the copied facts.
+
+How it parses:
+
+- One forward pass, keyword-driven recursive descent over code tokens, as
+  `UnwrappedLineParser::parseStructuralElement()`. It reads SyntaxPass facts
+  (`matching_token`, `role`, `bracket`, `keyword_traits`) and never scans
+  backward.
+- An item ends at its `;`, at the `)` of a control header (the body is the
+  next item, one level deeper, with this header as parent), at `begin`/`fork`/
+  `{` of a block (header), at the matching `end*`/`}` (footer), and at the
+  macro statement end below.
+- Labels and attributes: `l1:` and `(* ... *)` before an item are `Label` /
+  `Attribute` items that are prefixes of the item they precede (parent = that
+  item); a break after them inside the same statement is a continuation.
+  **(author's call)** This one rule replaces the per-prefix cases (statement
+  label, case label, timing control, attribute).
+- Timing controls `@(...)`, `#d` are part of the statement they control.
+- Brace-less bodies (`if`, `else`, `for`, `foreach`, `while`, `repeat`,
+  `forever`, `do`, `case` items, `randsequence` productions, block macros)
+  are items one level deeper with the header as parent. This replaces
+  `simple_statement_end_from()`, `begin_end_statement_end_from()`,
+  `controlled_body_extents()` and `extend_over_conditional_branches()`.
+- Macro statement end, decided once, in this order: the macro's configured
+  role; else `LexemeFacts::ends_source_line` plus whether the next token can
+  start an item; else the same-line shape checks `macro_statement_end()` does
+  today. The result is only an item boundary. `may_end_macro_statement`,
+  `macro_line_continues`, `MacroMetadata::ends_statement`, `keeps_line_break`,
+  MacroPass's re-query loop, `juxtaposed_macro` and `is_macro_item_boundary`
+  are deleted.
+- Comments: an own-line comment between items is a `CommentLine` item
+  attached to the next item (clang-format's `distributeComments()`); a trailing
+  comment belongs to the item it trails.
+- Directive lines: between items, a directive line is a `DirectiveLine` item
+  at level 0. Inside an item (in a port list, an expression, a statement) it
+  belongs to that item and does not split it: the code after it continues the
+  item, as today. **(author's call)** No output change.
+- Recovery: anything the parser does not recognise is an `Unknown` item that
+  runs to the next `;`, to a block keyword or to a closer of an enclosing
+  bracket/block, whichever comes first. It never fails.
+
+How consumers use it:
+
+- "Does an item start here?" → `starts_item`. "Is this line break a
+  continuation?" → the break is inside an item (not before its first token).
+  `continues_from_prev()`'s 18 continue conditions and 12 vetoes,
+  `at_statement_start()`, `prefixed_item_start()`, `after_timing_control()`,
+  `follows_module_item_boundary()` and `starts_new_statement_keyword()` are
+  deleted; their callers read items.
+- IndentPass takes brace-less body extents and their level from items. Its
+  scope stack and header-part overrides stay for now (audit rank 6, later).
+- A continuation line's indent is what it is today (+1 indent level, or the
+  list's own rule from WrapPass). The line breaker changes it later.
+- AlignPass's line rebuild (`push_line`) groups by item instead of by
+  re-parsed lines where it decides what a line is; its per-aligner exclusion
+  lists stay until the alignment engine (later).
+
+Verification: `[cst-oracle]` grows to item boundaries: for every fixture slang
+parses cleanly, every slang statement/member start must be a `starts_item`
+token and vice versa (with the listed known differences, e.g. prefixes).
+
+### Then: the line breaker
+
+After ③ merges, branch `feat/cost-line-breaker` rebases onto it and continues
+from its plan's Task 3. Its "statement line" is one item, and its backward
+scans for ternary `?`/`:`, nonblocking `<=`, unary role, statement start,
+for-header membership and in-function-declaration read `role`, `bracket` and
+items instead (ledgered as a carry on that branch).
+
+## Expected output changes
+
+Everything else is unchanged; drift on the external corpora the nightly
+workflow pins (`.github/workflows/formatter-corpus-nightly.yml`; locally
+`ibex`, `cva6`, `cv32e40p`) must show only these, and each gets a regression test in the PR that fixes it.
+
+| Part | Input | Today | After |
+|---|---|---|---|
+| ① | `` `ifdef `` without `` `endif `` at the end of a file, with an `` `ifdef X `` / `` `else `` split `if` earlier | the `` `else `` branch's `if (b)` nests under `if (a)` | both branches at the same indent, as with the `` `endif `` present |
+| ② | an instance right after `endcase` | laid out as a call (`sub u1(.a(a), .bb(bb));`) | laid out as an instance, like its neighbours |
+| ③ | `localparam // p` then `P = 1;` | `P = 1;` at statement indent | continuation indent, as `wire // n` / `e;` |
+| ③ | `#5 // wait` then `y = 1;` | `y = 1;` at statement indent | continuation indent |
+| ③ | `l1: // first` then `x = 1;` | `x = 1;` at statement indent | continuation indent, as a case item's body |
+| ③ | ``do `STEP(i) while (i < 4);`` | the `while` is read as a loop with an empty body | read as the `do`'s closing `while` |
+
+Not fixed here, on purpose: a statement label still splits a statement
+alignment group (needs the alignment engine).
+
+## Left to the builder
+
+- Exact role and bracket-kind names beyond the initial lists, and the context
+  stack's shape.
+- How `Item` storage is laid out (vector plus per-token index is the
+  suggestion).
+- The order of consumer migrations inside ② and ③, as long as each PR deletes
+  what it replaces and the guards pass.
+- How to name the layout-only neighbour helper for the ② guard.
+
+## Testing
+
+- Every existing formatter test passes unchanged in each PR (except tests that
+  pin a listed bug; those change with the fix, called out in the PR).
+- `[invariants]`, `[align-oracle]`, `[cst-oracle]`, `[scaling]` pass.
+- ①: tests for each new row of the table (open chain at EOF, stray `` `else ``,
+  stray `` `endif ``, double `` `else ``, hidden directive), each idempotent.
+- ②: the guard test; `[cst-oracle]` checks roles where slang gives them.
+- ③: `[cst-oracle]` item boundaries; one test per deleted decider showing the
+  case it handled still formats the same.
+- Drift: before/after on the external corpus per PR; only the listed changes.
