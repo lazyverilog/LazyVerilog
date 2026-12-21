@@ -964,16 +964,22 @@ inline bool carries_on_item(const Tok& t) {
            (k == TK::MinusArrow && t.immutable.syntax.brace_depth > 0);
 }
 
-// The user ended a macro's line before `next`: does the line `next` starts
-// continue the expression?  It does when it starts with an operator (`+ b`,
+// The user ended the line of the macro starting at `macro` before `next`:
+// does the line `next` starts continue the expression?  Inside an
+// expression it does; where the macro starts an item, it does when the
+// line starts with an operator (`+ b`,
 // `= 2`, `|-> b`, `-> y` in a constraint, `#(` of a parameter list, a
 // closing bracket); any other token starts a new item (`.b(b)`, `foreach`,
 // `#10 a = 1;`).  A property or sequence is one expression, so in one every
 // line continues it.
-inline bool continues_after_macro_line(const TokenStream& tokens, size_t next) {
+inline bool macro_in_expression(const TokenStream& tokens, size_t macro);
+
+inline bool continues_after_macro_line(const TokenStream& tokens, size_t macro, size_t next) {
     const Tok& n = tokens[next];
     const TK k = n.lex.kind;
-    if (n.immutable.syntax.in_property_expr || carries_on_item(n))
+    // `` x = `X(a) `` / `` `X(b) `` / `1;` -- a macro inside an expression
+    // that has not ended: whatever comes next continues it.
+    if (n.immutable.syntax.in_property_expr || carries_on_item(n) || macro_in_expression(tokens, macro))
         return true;
     // A block's `}` ends the item, as `end` does.
     if (k == TK::CloseBrace && n.immutable.syntax.matching_token != npos &&
@@ -2345,19 +2351,29 @@ inline ContinuationContext continuation_context(const TokenStream& tokens) {
 // line continues the expression.  A row that starts a statement
 // (`` `REG `NAME(x); ``, macro items in a constraint) is none: there the
 // break, once in the source, makes each macro an item of its own.
+// The first token of the macro invocation that ends at `end` (the bare
+// macro, or the `)` closing its arguments), or npos.
+inline size_t macro_invocation_start(const TokenStream& tokens, size_t end) {
+    if (kind_is(tokens[end], TK::MacroUsage))
+        return end;
+    if (!kind_is(tokens[end], TK::CloseParenthesis))
+        return npos;
+    const size_t open = tokens[end].immutable.syntax.matching_token;
+    return open != npos && open > 0 && kind_is(tokens[open - 1], TK::MacroUsage) ? open - 1 : npos;
+}
+
+inline bool macro_in_expression(const TokenStream& tokens, size_t macro);
+
 inline bool macro_row_in_expression(const TokenStream& tokens, size_t callee) {
-    auto invocation_start = [&](size_t end) -> size_t {
-        if (kind_is(tokens[end], TK::MacroUsage))
-            return end;
-        if (!kind_is(tokens[end], TK::CloseParenthesis))
-            return npos;
-        const size_t open = tokens[end].immutable.syntax.matching_token;
-        return open != npos && open > 0 && kind_is(tokens[open - 1], TK::MacroUsage) ? open - 1 : npos;
-    };
-    size_t before = prev_code(tokens, callee);
-    if (before == npos || invocation_start(before) == npos)
-        return false;
-    for (size_t first; before != npos && (first = invocation_start(before)) != npos;)
+    const size_t before = prev_code(tokens, callee);
+    return before != npos && macro_invocation_start(tokens, before) != npos && macro_in_expression(tokens, callee);
+}
+
+// `` x = `A `` -- does the macro invocation starting at `macro`, with the
+// row of invocations side by side before it, sit inside an expression?
+inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
+    size_t before = prev_code(tokens, macro);
+    for (size_t first; before != npos && (first = macro_invocation_start(tokens, before)) != npos;)
         before = prev_code(tokens, first);
     if (before == npos)
         return false;
@@ -4184,7 +4200,7 @@ private:
                     // ended its line stands, wherever it is: the next line
                     // continues the expression when it starts with an
                     // operator, and starts a new item otherwise.
-                    if (continues_after_macro_line(tokens, next))
+                    if (continues_after_macro_line(tokens, i, next))
                         tokens[inv_end].immutable.topology.macro_line_continues = true;
                     else
                         end = inv_end;
