@@ -7272,14 +7272,20 @@ public:
                     // port after it: the port's row starts on the next line.
                     auto item = items[n];
                     for (size_t k = item.last; k-- > item.first;) {
-                        if (tokens[k].mutable_.macro.ends_statement &&
-                            (tokens[k].mutable_.wrap.must_break_after ||
-                             tokens[k + 1].mutable_.wrap.must_break_before)) {
-                            const size_t rest = next_code(tokens, k + 1, item.last + 1);
-                            if (rest != npos)
-                                item.first = rest;
+                        if (!tokens[k].mutable_.macro.ends_statement)
+                            continue;
+                        const size_t rest = next_code(tokens, k + 1, item.last + 1);
+                        if (rest == npos)
                             break;
-                        }
+                        // A trailing comment may sit between the macro and
+                        // the line break (`` `PORTS // c ``).
+                        bool breaks = false;
+                        for (size_t j = k; j < rest && !breaks; ++j)
+                            breaks = tokens[j].mutable_.wrap.must_break_after ||
+                                     tokens[j + 1].mutable_.wrap.must_break_before;
+                        if (breaks)
+                            item.first = rest;
+                        break;
                     }
                     // The names after the first are one field with it: the
                     // row's comma is the one that ends the last of them.

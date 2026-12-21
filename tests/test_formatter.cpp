@@ -4244,6 +4244,19 @@ TEST_CASE("formatter: a port after a macro's own row keeps its alignment", "[for
     CHECK(col("bb") == col(" c\n") + 1);
     CHECK(col("output") == col("input"));
     CHECK(format_source(out, opts) == out);
+
+    // A trailing comment on the macro's row changes nothing.
+    std::string commented = input;
+    commented.replace(commented.find("`PORTS"), 6, "`PORTS // more");
+    const std::string out2 = format_source(commented, opts);
+    CAPTURE(out2);
+    const auto col2 = [&](const std::string& name) {
+        const size_t at = out2.find(name);
+        REQUIRE(at != std::string::npos);
+        return at - out2.rfind('\n', at);
+    };
+    CHECK(col2("aa") == col2("bb"));
+    CHECK(format_source(out2, opts) == out2);
 }
 
 TEST_CASE("formatter: a macro after a timing control starts its statement", "[formatter][macro]") {
