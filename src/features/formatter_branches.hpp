@@ -6,6 +6,7 @@
 #include "formatter_renderer.hpp"
 
 #include <algorithm>
+#include <set>
 #include <vector>
 
 namespace svfmt {
@@ -29,10 +30,10 @@ inline bool closes_chain(const Tok& t) {
 } // namespace branch_detail
 
 // The runs a file needs: one presence mask per branch selection (mask[i]:
-// token i is in the run), in run order, duplicates dropped.  Empty when the
-// file takes one run: no conditional directive, improper nesting, a
-// format-off region inside a chain (it can swallow a directive), or more than
-// `max_runs` selections.
+// token i is in the run), in run order, duplicates dropped.  Every selection
+// gets its run, however many there are.  Empty when the file takes one run:
+// no conditional directive, improper nesting, or a format-off region inside
+// a chain (it can swallow a directive).
 //
 // A chain is one `ifdef/`ifndef ... `endif; its branches are numbered from 0
 // at each `elsif/`else, and a chain without `else has one more, empty,
@@ -41,8 +42,9 @@ inline bool closes_chain(const Tok& t) {
 // it has fewer (so every run is code that compiles: a chain without `else
 // takes its empty branch), so N chains side by side take as many runs as the
 // widest of them, not the product.  A chain's directives are in every run
-// its chain is in.
-inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, size_t max_runs = 16) {
+// its chain is in.  Levels no present chain reaches in a run are not
+// enumerated, so nesting costs about one step per distinct selection.
+inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens) {
     using namespace branch_detail;
     struct Open { size_t branch; bool has_else; };
     std::vector<Open> stack;
@@ -78,22 +80,13 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, siz
     }
     if (!any || !stack.empty())
         return {};
-    size_t total = 1;
-    for (size_t c : count) {
-        total *= c;
-        if (total > max_runs)
-            return {};
-    }
 
     std::vector<std::vector<bool>> runs;
+    std::set<std::vector<bool>> seen;
+    // Mixed radix over the levels, level 0 most significant.
     std::vector<size_t> idx(count.size(), 0);
-    for (size_t r = 0; r < total; ++r) {
-        // Mixed radix, level 0 most significant.
-        size_t rest = r;
-        for (size_t l = count.size(); l-- > 0;) {
-            idx[l] = rest % count[l];
-            rest /= count[l];
-        }
+    for (bool more = true; more;) {
+        size_t used = 0; // levels below this held a present chain
         std::vector<bool> mask(tokens.size(), false);
         // live[l]: the chain open at level l is present and in its selected
         // branch, so the tokens at depth l + 1 are present.
@@ -115,6 +108,8 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, siz
                 selected.push_back(std::min(idx[level], branches_of[i] - 1));
                 chain_present.push_back(present);
                 mask[i] = present;
+                if (present)
+                    used = std::max(used, level + 1);
             } else if (next_branch(t)) {
                 ++branch.back();
                 mask[i] = chain_present.back();
@@ -127,8 +122,19 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, siz
                 mask[i] = inside_live();
             }
         }
-        if (std::find(runs.begin(), runs.end(), mask) == runs.end())
+        if (seen.insert(mask).second)
             runs.push_back(std::move(mask));
+        // Levels from `used` on held no present chain: any index there gives
+        // this same run, so step the deepest used level.
+        more = false;
+        for (size_t l = used; l-- > 0;) {
+            std::fill(idx.begin() + static_cast<std::ptrdiff_t>(l) + 1, idx.end(), 0);
+            if (++idx[l] < count[l]) {
+                more = true;
+                break;
+            }
+            idx[l] = 0;
+        }
     }
     return runs;
 }

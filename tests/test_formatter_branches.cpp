@@ -90,14 +90,36 @@ TEST_CASE("branch runs: improper nesting takes one run", "[formatter][branch-run
     CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n")).empty());
 }
 
-TEST_CASE("branch runs: more than 16 runs takes one run", "[formatter][branch-runs]") {
+TEST_CASE("branch runs: any number of selections gets a run each", "[formatter][branch-runs]") {
+    // Five chains nested in each other's `else: 2^5 index combinations, six
+    // different selections (the innermost `ifdef, or the `else at one of the
+    // five levels).  No cap: every selection is laid out.
     std::string src = "module m;\n";
     for (int i = 0; i < 5; ++i)
         src += "`ifdef A" + std::to_string(i) + "\nassign a" + std::to_string(i) + " = 1;\n`else\n";
     for (int i = 0; i < 5; ++i)
         src += "assign z" + std::to_string(i) + " = 1;\n`endif\n";
     src += "endmodule\n";
-    CHECK(svfmt::branch_runs(collect(src)).empty());
+    CHECK(svfmt::branch_runs(collect(src)).size() == 6);
+
+    // Eight levels deep, two branches each: 2^8 = 256 index combinations.
+    std::string deep = "module m;\n";
+    for (int i = 0; i < 8; ++i)
+        deep += "`ifdef D" + std::to_string(i) + "\nassign d" + std::to_string(i) + " = 1;\n";
+    for (int i = 0; i < 8; ++i)
+        deep += "`else\nassign e" + std::to_string(i) + " = 1;\n`endif\n";
+    deep += "endmodule\n";
+    CHECK(svfmt::branch_runs(collect(deep)).size() == 9);
+
+    // Thirty levels: 2^30 index combinations would never finish; only the
+    // 31 selections a run can reach are enumerated.
+    std::string deeper = "module m;\n";
+    for (int i = 0; i < 30; ++i)
+        deeper += "`ifdef D" + std::to_string(i) + "\nassign d" + std::to_string(i) + " = 1;\n";
+    for (int i = 0; i < 30; ++i)
+        deeper += "`else\nassign e" + std::to_string(i) + " = 1;\n`endif\n";
+    deeper += "endmodule\n";
+    CHECK(svfmt::branch_runs(collect(deeper)).size() == 31);
 }
 
 TEST_CASE("branch runs: a format-off region inside a chain takes one run", "[formatter][branch-runs]") {
