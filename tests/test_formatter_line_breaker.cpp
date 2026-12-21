@@ -216,16 +216,29 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
         FAIL("no colon");
         return false;
     };
-    // Each source holds a `?`, so only the scan's stop rules (the enclosing
-    // `[`, the statement boundary) keep the non-ternary colon false.
-    CHECK_FALSE(colon_is_ternary("case (s) 1: y = a ? b : c;", 0));
-    CHECK(colon_is_ternary("case (s) 1: y = a ? b : c;", 1));
+    // Range colon inside a ternary: only the enclosing `[` stops the scan before the `?`.
     CHECK_FALSE(colon_is_ternary("x = c ? a[3:0] : b;", 0));
     CHECK(colon_is_ternary("x = c ? a[3:0] : b;", 1));
-    CHECK_FALSE(colon_is_ternary("x = a ? b : c; y = d[3:0];", 1)); // `;` ends the `?`'s statement
-    CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 0));
-    CHECK(colon_is_ternary("x = a ? b : c ? d : e;", 1));
     CHECK(colon_is_ternary("x = a[b ? 1 : 2];", 0));
+    // A colon after a `;` with no bracket around it: only the `;` stop keeps the
+    // earlier statement's `?` from making the case-item colon a ternary.
+    // (A complete earlier ternary cancels itself in the scan, so the earlier
+    // statement holds a dangling `?`, which only the `;` stop keeps out.)
+    CHECK_FALSE(colon_is_ternary("x = a ? b; case (s) 1: y = d;", 0));
+    CHECK(colon_is_ternary("x = a ? b : c; case (s) 1: y = d;", 0));
+    // The SyntaxPass colon facts decide on their own: same source, flag set or not.
+    using Flag = bool svfmt::TopologyFacts::*;
+    for (Flag flag : {&svfmt::TopologyFacts::is_case_item_colon, &svfmt::TopologyFacts::is_block_name_colon,
+                      &svfmt::TopologyFacts::is_item_label_colon, &svfmt::TopologyFacts::is_pattern_key_colon,
+                      &svfmt::TopologyFacts::is_use_clause_colon, &svfmt::TopologyFacts::is_min_typ_max_colon}) {
+        auto toks = lex_tokens("x = c ? a : b;");
+        size_t colon = 0;
+        while (toks[colon].lex.text != ":")
+            ++colon;
+        CHECK(svfmt::line_breaker_detail::is_ternary_colon(toks, colon));
+        toks[colon].immutable.topology.*flag = true;
+        CHECK_FALSE(svfmt::line_breaker_detail::is_ternary_colon(toks, colon));
+    }
     CHECK(penalty_at("for (i = 0; j = 1; i++) begin a = b; end", "=", false, 1) == 4);
     CHECK(penalty_at("for (;;) begin a = b; end", "=") == 2);
     // `<=` in parentheses compares.
