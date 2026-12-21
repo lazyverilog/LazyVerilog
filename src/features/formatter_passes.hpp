@@ -4021,6 +4021,27 @@ private:
         return at_statement_start(tokens, prefixed_item_start(tokens, control));
     }
 
+    // Whatever the macro at `macro` expands to, the line break after it is
+    // the formatter's to place, not the user's to keep: the next token is a
+    // separator or a closer (`,` `;` `)` `]` `}`), whose place the formatter
+    // decides everywhere, or the macro is a timing control's operand
+    // (`@`EV`, `#`D`), so what follows is the statement it controls.
+    static bool owns_line_break_after_macro(const TokenStream& tokens, size_t macro, size_t next) {
+        switch (tokens[next].lex.kind) {
+        case TK::Comma:
+        case TK::Semicolon:
+        case TK::CloseParenthesis:
+        case TK::CloseBracket:
+        case TK::CloseBrace:
+            return true;
+        default:
+            break;
+        }
+        const size_t before = prev_code(tokens, macro);
+        return before != npos && (kind_is(tokens[before], TK::At) || kind_is(tokens[before], TK::Hash) ||
+                                  kind_is(tokens[before], TK::DoubleHash));
+    }
+
     // Can a statement or item begin at `idx`?  Read from the facts already
     // frozen for the tokens before it, so a macro that ends a statement makes
     // the next macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
@@ -4277,7 +4298,7 @@ private:
                     // the expression or item the macro is inside, and where
                     // the macro starts an item, it continues when it starts
                     // with an operator and starts a new item otherwise.
-                    if (kind_is(tokens[next], TK::Comma) || kind_is(tokens[next], TK::Semicolon)) {
+                    if (owns_line_break_after_macro(tokens, i, next)) {
                     } else if (!item_start || continues_after_macro_line(tokens, i, next)) {
                         tokens[inv_end].immutable.topology.macro_line_continues = true;
                     } else {
@@ -7245,7 +7266,27 @@ public:
                 };
                 std::vector<Decl> decls;
                 for (size_t n = 0; n < items.size(); ++n) {
-                    const auto& item = items[n];
+                    // `` `PORTS `` / `output logic bb` -- a macro row that
+                    // ends an item of its own (MacroPass: the user's line
+                    // break after it starts a new item) is not part of the
+                    // port after it: the port's row starts on the next line.
+                    auto item = items[n];
+                    for (size_t k = item.last; k-- > item.first;) {
+                        if (!tokens[k].mutable_.macro.ends_statement)
+                            continue;
+                        const size_t rest = next_code(tokens, k + 1, item.last + 1);
+                        if (rest == npos)
+                            break;
+                        // A trailing comment may sit between the macro and
+                        // the line break (`` `PORTS // c ``).
+                        bool breaks = false;
+                        for (size_t j = k; j < rest && !breaks; ++j)
+                            breaks = tokens[j].mutable_.wrap.must_break_after ||
+                                     tokens[j + 1].mutable_.wrap.must_break_before;
+                        if (breaks)
+                            item.first = rest;
+                        break;
+                    }
                     // The names after the first are one field with it: the
                     // row's comma is the one that ends the last of them.
                     size_t run = n;

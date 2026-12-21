@@ -51,10 +51,14 @@ line is placed by what it is:
 
 - Inside an expression that has not ended (after `=`, an operator or an opening delimiter), it
   continues the expression, one level in.
-- Where the macro starts an item, a line that starts with an operator (`+ b`, `= 2`, `|-> b`, `#(`,
-  a closing bracket) continues it, one level in. Any other line starts a new item in the macro's
-  column: the next statement, port or constraint.
+- Where the macro starts an item, a line that starts with an operator (`+ b`, `= 2`, `|-> b`, `#(`)
+  continues it, one level in. Any other line starts a new item in the macro's column: the next
+  statement, port or constraint.
 - In a property or sequence every line continues it: it is one expression.
+
+Some places are the formatter's whatever the macro is, so a line break there does not stay: a `,`,
+`;`, `)`, `]` or `}` joins the macro's line (`` repeat (`N) ``), and after a timing control
+(`` @`EV ``, `` #`D ``) the statement it controls is placed as after `@ev`.
 
 ```systemverilog
 class c;

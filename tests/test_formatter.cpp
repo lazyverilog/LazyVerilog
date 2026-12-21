@@ -4209,6 +4209,56 @@ TEST_CASE("formatter: a kept macro line break follows where the macro sits in it
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("formatter: the formatter places a closer or a timing control's statement after a macro", "[formatter][macro]") {
+    // Whatever the macro is, `)` `]` `}` close their bracket and the statement
+    // after `@`EV` is the one it controls: those places are the formatter's,
+    // as `,` and `;` are, so the user's line break before them goes.
+    const FormatOptions opts;
+    const std::string input = "module m;\n  assign r = {`B\n  };\n  initial begin\n    repeat (`N\n    ) x = 1;\n"
+                              "  end\n  always @`EV\n    x = 1;\n  initial begin\n    @`EV\n    x = 1;\n  end\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n  assign r = {`B};\n  initial begin\n    repeat (`N)\n      x = 1;\n"
+                                 "  end\n  always @`EV\n    x = 1;\n  initial begin\n    @`EV x = 1;\n  end\n"
+                                 "endmodule\n";
+    const std::string out = format_source(input, opts);
+    CHECK(out == expected);
+    CHECK(format_source(out, opts) == out);
+}
+
+TEST_CASE("formatter: a port after a macro's own row keeps its alignment", "[formatter][macro][align]") {
+    // `` `PORTS `` ends an item of its own, so `output logic bb` is a port
+    // row like the others and aligns with them.
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = true;
+    const std::string input = "module m(\n  input logic [7:0] aa,\n  `PORTS\n  output logic bb,\n  input logic c\n);\n"
+                              "endmodule\n";
+    const std::string out = format_source(input, opts);
+    CAPTURE(out);
+    const auto col = [&](const std::string& name) {
+        const size_t at = out.find(name);
+        REQUIRE(at != std::string::npos);
+        return at - out.rfind('\n', at);
+    };
+    CHECK(col("aa") == col("bb"));
+    CHECK(col("bb") == col(" c\n") + 1);
+    CHECK(col("output") == col("input"));
+    CHECK(format_source(out, opts) == out);
+
+    // A trailing comment on the macro's row changes nothing.
+    std::string commented = input;
+    commented.replace(commented.find("`PORTS"), 6, "`PORTS // more");
+    const std::string out2 = format_source(commented, opts);
+    CAPTURE(out2);
+    const auto col2 = [&](const std::string& name) {
+        const size_t at = out2.find(name);
+        REQUIRE(at != std::string::npos);
+        return at - out2.rfind('\n', at);
+    };
+    CHECK(col2("aa") == col2("bb"));
+    CHECK(format_source(out2, opts) == out2);
+}
+
 TEST_CASE("formatter: a macro after a timing control starts its statement", "[formatter][macro]") {
     // `@ev`, `@ev.triggered`, `##1`, `` #`DLY `` stand where a statement
     // starts, so the macro after them is that statement and the next line a
