@@ -181,6 +181,12 @@ struct LexemeFacts {
     // keeps these pieces closed up, so the fact survives re-lexing.
     bool continues_vector_literal{false};
 
+    // No code follows the token on its source line, only comments at most.
+    // Read for one thing: an unknown macro that ends its line where a
+    // statement can start is an item of its own (macro_statement_end()), as a
+    // comment is own-line or trailing by where it was written.
+    bool ends_source_line{false};
+
     // One row of a UDP `table`, from its first symbol to just before its `;`,
     // kept as one token with its source spelling.  Rows are grids people
     // align by hand (`0  (01) : ? : 0`), and splitting them into symbols let

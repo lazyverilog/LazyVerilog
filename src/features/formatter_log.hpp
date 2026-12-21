@@ -134,6 +134,7 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
 
         // LexemeFacts: immutable lexer identity.
         out << "  lex.kind: " << token_kind_name(lex.kind) << "\n";
+        out << "  lex.ends_source_line: " << bool01(lex.ends_source_line) << "\n";
         out << "  lex.kind_value: " << static_cast<int>(lex.kind) << "\n";
         out << "  lex.text: \"" << escaped_for_log(lex.text) << "\"\n";
         out << "  lex.lower_text: \"" << escaped_for_log(lower_ascii(lex.text)) << "\"\n";

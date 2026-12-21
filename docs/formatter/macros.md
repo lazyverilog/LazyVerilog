@@ -41,6 +41,30 @@ macro; built-in roles cannot be changed"). Listing it again under its own role i
 `object_like_expr`, `function_like_expr`, `control_flow_like`, `statement_terminator_like` and
 `whitespace_sensitive` have no built-in entries.
 
+## Macros without a role
+
+Where a statement or item can start, a macro with no role goes by how you wrote it:
+
+- It ends its source line (only a comment may follow): it is an item of its own and keeps its line,
+  with or without arguments, whatever `blank_lines_between_items` is.
+- More code follows on its line: the next token decides. `` `T_DATA d0; `` stays a declaration, and
+  `` `CHECK(x) assign a = b; `` is two items.
+
+```systemverilog
+class c;
+  `uvm_component_new
+  int a = 0;       // stays on its own line
+  `T_DATA d0;      // stays joined
+endclass
+```
+
+A token that can only continue an expression still joins: `` `REG `` followed by `= 2;` on the next
+line is one assignment, and `#(` on the next line is read as a parameter list. So does everything
+inside a property or sequence, which is one expression, and a macro right after a statement label
+or an attribute. A role always wins: an `object_like_expr` or `function_like_expr` macro
+joins what follows even if you broke the line after it, and a `statement_like` or
+`declaration_like` macro ends its line even if you did not.
+
 ## Roles
 
 | Role | Use for | Effect |

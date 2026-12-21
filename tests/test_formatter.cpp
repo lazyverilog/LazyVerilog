@@ -4040,6 +4040,119 @@ TEST_CASE("formatter: an attribute after a macro leaves the other macro rules al
     }
 }
 
+TEST_CASE("formatter: removing a blank line keeps the line break it stood for", "[formatter][options]") {
+    // A bare macro ends its item where it ends its source line; the blank
+    // line going away does not change that.
+    const std::string input = "class c;\n"
+                              "  `uvm_component_new\n"
+                              "\n"
+                              "  int a = 0;\n"
+                              "endclass\n";
+    FormatOptions opts;
+    opts.blank_lines_between_items = 0;
+    CHECK(format_source(input, opts) == "class c;\n"
+                                        "  `uvm_component_new\n"
+                                        "  int a = 0;\n"
+                                        "endclass\n");
+    opts.blank_lines_between_items = 1;
+    CHECK(format_source(input, opts) == input);
+}
+
+TEST_CASE("formatter: an unknown macro that ends its source line keeps its line", "[formatter][macro]") {
+    for (const int blank : {0, 1, 2}) {
+        for (const int limit : {0, 60}) {
+            FormatOptions opts;
+            opts.blank_lines_between_items = blank;
+            opts.column_limit = limit;
+            for (const std::string body : {
+                     "`M\n  int a = 0;",
+                     "`M\n  rand my_t a;",
+                     "`M\n  my_t a;",
+                     "`M(x)\n  my_t a;",
+                     "`M // note\n  int a;",
+                     "`M\n  (* keep *) int a;",
+                     "`A\n  `B\n  int a;",
+                     "`A\n  `B(x)\n  my_t a;",
+                     // Written on one line it is a type or a prefix.
+                     "`M int a = 0;",
+                     "`T a;",
+                     "`T(8) a;",
+                     "`M (* keep *) int a;",
+                 }) {
+                const std::string input = "class c;\n  " + body + "\nendclass\n";
+                CAPTURE(blank, limit, input);
+                CHECK(format_source(input, opts) == input);
+            }
+        }
+    }
+}
+
+TEST_CASE("formatter: an unknown macro ends its item before any statement on the next line", "[formatter][macro]") {
+    for (const int blank : {0, 1}) {
+        FormatOptions opts;
+        opts.blank_lines_between_items = blank;
+        for (const std::string input : {
+                 "module m;\n  initial begin\n    `CHECK(a)\n    @(posedge clk);\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    `CHECK(a)\n    #10 a = 1;\n  end\nendmodule\n",
+                 "module m;\n  initial begin\n    `WAIT\n    ++i;\n  end\nendmodule\n",
+                 // The first item of a brace body, like the ones after it.
+                 "class c;\n  constraint k {\n    `A\n    x > 1;\n    `A\n    y > 1;\n  }\nendclass\n",
+                 // After a brace body that holds only a macro.
+                 "class c;\n  `CG(a)\n  cp: coverpoint x {\n    `DV\n  }\n  `CG_END\n  `CG(d)\n  `CG_END\nendclass\n",
+                 "class c;\n  constraint k {\n    `A(x)\n  }\n  `M\n  int a;\nendclass\n",
+                 // The macro above is not the instance's module.
+                 "module m;\n  if (P)\n    `MOD\n  u_x(\n    .a(b)\n  );\nendmodule\n",
+             }) {
+            CAPTURE(blank, input);
+            CHECK(format_source(input, opts) == input);
+        }
+    }
+}
+
+TEST_CASE("formatter: an unknown macro in an expression does not end an item", "[formatter][macro]") {
+    const FormatOptions opts;
+    auto joined = [&](const std::string& in, const std::string& line) {
+        const std::string out = format_source(in, opts);
+        CAPTURE(in, out);
+        CHECK(out.find(line) != std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    };
+    joined("module m;\nproperty p;\n@(posedge clk) `REQ(a)\n|-> b;\nendproperty\nendmodule\n", "`REQ(a) |-> b;");
+    joined("module m;\nsequence s;\n@(posedge clk) `REQ(a)\n##1 b;\nendsequence\nendmodule\n", "`REQ(a) ##1 b;");
+    joined("module m;\nassert property (@(posedge clk) `REQ(a)\n|-> b);\nendmodule\n", "`REQ(a) |-> b);");
+    joined("class c;\nconstraint k {\nx > 1;\n`A\n-> y == 1;\n}\nendclass\n", "`A -> y == 1;");
+    joined("module m;\n`MOD\n#(.W(3)) u_x (.a(b));\nendmodule\n", "`MOD #(");
+    // A coverpoint's expression, not its body.
+    joined("covergroup g;\na: coverpoint {`A} { bins x = {1}; }\nendgroup\n", "coverpoint {`A} {");
+    joined("covergroup g;\na: coverpoint b + {`A} { bins x = {1}; }\nendgroup\n", "coverpoint b + {`A} {");
+    joined("covergroup g;\na: coverpoint b inside {`S} { bins x = {1}; }\nendgroup\n", "inside {`S} {");
+    // On one line, first in a brace body.
+    joined("class c;\nconstraint k { `C(x) a < 3; }\nendclass\n", "`C(x) a < 3;");
+    joined("module m;\ntypedef struct packed { `F(8) logic d; } s;\nendmodule\n", "`F(8) logic d;");
+}
+
+TEST_CASE("formatter: an unknown macro's line break gives way to what continues it", "[formatter][macro]") {
+    const FormatOptions opts;
+    // A token that can only carry on the operand.
+    CHECK(format_source("module m;\n  initial begin\n    `REG\n      = 2;\n  end\nendmodule\n", opts) ==
+          "module m;\n  initial begin\n    `REG = 2;\n  end\nendmodule\n");
+    // Not where a statement starts.
+    CHECK(format_source("module m;\n  assign a = `W\n    + 1;\nendmodule\n", opts) ==
+          "module m;\n  assign a = `W + 1;\nendmodule\n");
+}
+
+TEST_CASE("formatter: a [format.macros] role overrides an unknown macro's line break", "[formatter][macro]") {
+    FormatOptions opts;
+    opts.macros.object_like_expr.push_back("T");
+    opts.macros.function_like_expr.push_back("TF");
+    opts.macros.statement_like.push_back("S");
+    CHECK(format_source("class c;\n  `T\n  a;\n  `TF(8)\n  b;\n  `S int d;\nendclass\n", opts) ==
+          "class c;\n  `T a;\n  `TF(8) b;\n  `S\n  int d;\nendclass\n");
+    // An attribute after it is no argument list.
+    CHECK(format_source("class c;\n  `S (* keep *) int d;\nendclass\n", opts) ==
+          "class c;\n  `S\n  (* keep *) int d;\nendclass\n");
+}
+
 TEST_CASE("formatter: assignment operator spacing supports every mode", "[formatter][options]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;

@@ -160,6 +160,7 @@ public:
         mark_block_event_keywords();
         mark_production_join_keywords();
         freeze_whitespace_sensitive_arguments();
+        mark_source_line_ends();
         return tokens_;
     }
 
@@ -338,6 +339,22 @@ private:
                 tokens_[prev].lex.kind == TKind::Colon)
                 tokens_[i].lex.kind = TKind::Identifier;
             prev = i;
+        }
+    }
+
+    // LexemeFacts::ends_source_line.  Backwards, so a run of comments after a
+    // token is asked about once.
+    void mark_source_line_ends() {
+        for (size_t i = tokens_.size(); i-- > 0;) {
+            if (i + 1 == tokens_.size()) {
+                tokens_[i].lex.ends_source_line = true;
+                continue;
+            }
+            const Tok& next = tokens_[i + 1];
+            tokens_[i].lex.ends_source_line =
+                next.immutable.input_trivia.starts_original_line ||
+                next.lex.comment_kind == CommentLexemeKind::Line ||
+                (next.lex.comment_kind == CommentLexemeKind::Block && next.lex.ends_source_line);
         }
     }
 
