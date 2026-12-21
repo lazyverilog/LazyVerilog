@@ -2436,8 +2436,18 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
         }
         declaration_head = comment_between && head && tail && !scope_indents;
     }
+    // `` `X(a) `X(b) `` / `` `X(c) `` -- a macro call side by side with
+    // the one before it, in a statement that one does not end, carries on
+    // that statement (the calls supply their own operators).  Not after a
+    // macro whose role ends its line (`` `uvm_object_utils_begin(c) ``).
+    const size_t prev_open = pk == TK::CloseParenthesis ? p.immutable.syntax.matching_token : npos;
+    const bool juxtaposed_macro =
+        kind_is(t, TK::MacroUsage) && !p.mutable_.macro.ends_statement &&
+        !p.immutable.topology.may_end_macro_statement && !p.mutable_.wrap.must_break_after &&
+        (pk == TK::MacroUsage ||
+         (prev_open != npos && prev_open > 0 && kind_is(tokens[prev_open - 1], TK::MacroUsage)));
     const bool continues =
-        is_binary_op(pk) || is_assignment_op(pk) || pk == TK::Question || open_delim ||
+        is_binary_op(pk) || is_assignment_op(pk) || pk == TK::Question || open_delim || juxtaposed_macro ||
         prefix_only_op || statement_comma || for_header_semicolon || declaration_head ||
         ctx.after_conditional_colon[i] || event_or || leads_conditional_colon ||
         leads_conditional_question ||
@@ -5362,6 +5372,29 @@ public:
             if (tokens[open].immutable.topology.starts_argument_list) {
                 if (open < nested_argument_open.size() && nested_argument_open[open])
                     return;
+                // `` `X(a) `X(b) `X(c) `` -- macro calls side by side supply
+                // their own operators, so the line can end between two of
+                // them.  A call past the limit starts its own line there
+                // first; breaking inside its `(` put the argument far right
+                // and every call after it further right.
+                if (opts_.function_call.break_policy == "auto" && opts_.line_limit() > 0 && open > 0 &&
+                    kind_is(tokens[open - 1], TK::MacroUsage) && !tokens[open - 1].lex.in_attribute_instance) {
+                    const size_t callee = open - 1;
+                    const size_t before = prev_code(tokens, callee);
+                    const bool after_macro =
+                        before != npos && before + 1 == callee &&
+                        (kind_is(tokens[before], TK::MacroUsage) ||
+                         (kind_is(tokens[before], TK::CloseParenthesis) &&
+                          tokens[before].immutable.syntax.matching_token != npos &&
+                          tokens[before].immutable.syntax.matching_token > 0 &&
+                          kind_is(tokens[tokens[before].immutable.syntax.matching_token - 1], TK::MacroUsage)));
+                    if (after_macro && geo.line_start(callee) != callee &&
+                        geo.column(open) + geo.width(open, close + 1) > opts_.line_limit()) {
+                        tokens[callee].mutable_.wrap.must_break_before = true;
+                        geo.invalidate(before, close);
+                        decided_open = before;
+                    }
+                }
                 auto items = top_level_list_items(tokens, open + 1, close);
                 if (items.empty())
                     return;
