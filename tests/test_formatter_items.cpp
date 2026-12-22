@@ -1,0 +1,264 @@
+// Item facts: StructureParser (src/features/formatter_items.hpp), the item
+// step of SyntaxPass.  Each case asserts the facts of the tokens it names.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_message.hpp>
+
+#include "config.hpp"
+#include "features/formatter_lexer.hpp"
+#include "features/formatter_branches.hpp"
+#include "features/formatter_passes.hpp"
+#include "features/formatter_token.hpp"
+
+#include <string>
+#include <vector>
+
+namespace {
+
+using svfmt::ItemKind;
+
+// One token's item facts, the parent named by its token's text.
+struct ItemFacts {
+    std::string text;
+    bool code = false;
+    bool starts = false;
+    ItemKind kind = ItemKind::None;
+    int level = 0;
+    std::string parent;
+    size_t first = svfmt::npos;
+    size_t index = 0;
+};
+
+// collect + SyntaxPass, then each token's item facts.
+std::vector<ItemFacts> items(const std::string& src) {
+    FormatOptions opts;
+    svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+    svfmt::SyntaxPass{}.run(tokens);
+    std::vector<ItemFacts> out;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const auto& s = tokens[i].immutable.syntax;
+        ItemFacts f;
+        f.text = tokens[i].lex.text;
+        f.code = svfmt::is_code_token(tokens[i]);
+        f.starts = s.starts_item;
+        f.kind = s.item_kind;
+        f.level = s.item_level;
+        f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
+        f.first = s.item_first;
+        f.index = i;
+        out.push_back(f);
+    }
+    return out;
+}
+
+// The `nth` (0-based) token spelled `text`.
+const ItemFacts& tok(const std::vector<ItemFacts>& v, const std::string& text, int nth = 0) {
+    for (const auto& f : v)
+        if (f.text == text && nth-- == 0)
+            return f;
+    FAIL("no token `" << text << "`");
+    static ItemFacts none;
+    return none;
+}
+
+// The token starting with `prefix` (directives: `` `ifdef X ``).
+const ItemFacts& tok_prefix(const std::vector<ItemFacts>& v, const std::string& prefix, int nth = 0) {
+    for (const auto& f : v)
+        if (f.text.rfind(prefix, 0) == 0 && nth-- == 0)
+            return f;
+    FAIL("no token starting `" << prefix << "`");
+    static ItemFacts none;
+    return none;
+}
+
+void check_start(const ItemFacts& f, ItemKind kind, int level, const std::string& parent = "") {
+    INFO("token `" << f.text << "` #" << f.index);
+    CHECK(f.starts);
+    CHECK(f.first == f.index);
+    CHECK(f.kind == kind);
+    CHECK(f.level == level);
+    CHECK(f.parent == parent);
+}
+
+std::string in_module(const std::string& body) { return "module m;\n" + body + "\nendmodule\n"; }
+
+} // namespace
+
+TEST_CASE("items: module items", "[formatter][items]") {
+    const auto v = items("module m; wire a; assign b = c; sub u (.a(a)); endmodule\n");
+    check_start(tok(v, "module"), ItemKind::BlockHeader, 0);
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "sub"), ItemKind::Instance, 1, "module");
+    check_start(tok(v, "endmodule"), ItemKind::BlockFooter, 0);
+    CHECK_FALSE(tok(v, "a").starts);
+    CHECK_FALSE(tok(v, "b").starts);
+    CHECK_FALSE(tok(v, "u").starts);
+}
+
+TEST_CASE("items: brace-less bodies", "[formatter][items]") {
+    const auto v = items(in_module("initial if (a) x = 1; else y = 2;"));
+    check_start(tok(v, "initial"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "if");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "else");
+    CHECK_FALSE(tok(v, "a").starts);
+    CHECK(tok(v, "a").first == tok(v, "if").index);
+}
+
+TEST_CASE("items: label prefix", "[formatter][items]") {
+    const auto v = items(in_module("initial begin l1: x = 1; end"));
+    const auto& l1 = tok(v, "l1");
+    CHECK(l1.starts);
+    CHECK(l1.kind == ItemKind::Label);
+    CHECK(tok(v, ":").kind == ItemKind::Label);
+    const auto& x = tok(v, "x");
+    CHECK_FALSE(x.starts);
+    CHECK(x.kind == ItemKind::Statement);
+    CHECK(x.first == l1.index);
+    CHECK(l1.level == 2);
+    CHECK(l1.parent == "initial");
+}
+
+TEST_CASE("items: timing control", "[formatter][items]") {
+    const auto v = items(in_module("initial begin #5 y = 1; @(posedge c) z = 2; end"));
+    CHECK(tok(v, "#").starts);
+    CHECK(tok(v, "@").starts);
+    CHECK(tok(v, "#").kind == ItemKind::Statement);
+    CHECK_FALSE(tok(v, "y").starts);
+    CHECK_FALSE(tok(v, "z").starts);
+    CHECK(tok(v, "y").first == tok(v, "#").index);
+    CHECK(tok(v, "z").first == tok(v, "@").index);
+}
+
+TEST_CASE("items: case items", "[formatter][items]") {
+    const auto v = items(in_module("always_comb case (s) A: x = 2; default: x = 0; endcase"));
+    const auto& a = tok(v, "A");
+    CHECK(a.starts);
+    CHECK(a.kind == ItemKind::CaseItem);
+    const auto& x = tok(v, "x");
+    check_start(x, ItemKind::Statement, a.level + 1, "A");
+    check_start(tok(v, "default"), ItemKind::CaseItem, a.level, "case");
+    check_start(tok(v, "x", 1), ItemKind::Statement, a.level + 1, "default");
+    check_start(tok(v, "endcase"), ItemKind::BlockFooter, tok(v, "case").level, "always_comb");
+}
+
+TEST_CASE("items: do-while", "[formatter][items]") {
+    const auto v = items(in_module("initial do x++; while (c);"));
+    const auto& d = tok(v, "do");
+    check_start(d, ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "do");
+    check_start(tok(v, "while"), ItemKind::Statement, d.level, d.parent);
+    CHECK_FALSE(tok(v, "c").starts);
+}
+
+TEST_CASE("items: directive inside an item does not split it", "[formatter][items]") {
+    const auto v = items("module m(input a,\n`ifdef X\n input b,\n`endif\n input c); endmodule\n");
+    for (const auto& f : v) {
+        if (!f.code)
+            continue;
+        INFO("token `" << f.text << "`");
+        CHECK(f.starts == (f.text == "module" || f.text == "endmodule"));
+    }
+    const size_t module = tok(v, "module").index;
+    CHECK(tok_prefix(v, "`ifdef").first == module);
+    CHECK_FALSE(tok_prefix(v, "`ifdef").starts);
+    CHECK(tok_prefix(v, "`endif").first == module);
+    CHECK_FALSE(tok_prefix(v, "`endif").starts);
+}
+
+TEST_CASE("items: directive between items", "[formatter][items]") {
+    const auto v = items(in_module("wire a;\n`ifdef X\nwire b;\n`endif"));
+    check_start(tok_prefix(v, "`ifdef"), ItemKind::DirectiveLine, 1, "module");
+    check_start(tok_prefix(v, "`endif"), ItemKind::DirectiveLine, 1, "module");
+    check_start(tok(v, "wire", 1), ItemKind::Declaration, 1, "module");
+}
+
+TEST_CASE("items: format-off region", "[formatter][items]") {
+    const auto v = items(in_module("assign a = b;\n// verilog_format: off\nwire   a ;\n// verilog_format: on\n"
+                                   "assign c = d;"));
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "assign", 1), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "endmodule"), ItemKind::BlockFooter, 0);
+    // The region's verbatim text is an item of its own between them.
+    for (const auto& f : v) {
+        if (f.code || f.text.find("wire") == std::string::npos)
+            continue;
+        CHECK(f.starts);
+        CHECK(f.level == 1);
+    }
+}
+
+TEST_CASE("items: recovery never fails", "[formatter][items]") {
+    const char* inputs[] = {
+        "module m;\nwire a;\nassign a = b;\n",
+        "module m;\nalways_comb case (s)\n1: x = 1;\nend\nendmodule\n",
+        "module m;\nassign x = (a + ;\nendmodule\n",
+        "module m;\nend\nwire a;\nendmodule\n",
+        "module m;\n`M(\nendmodule\n",
+        "module m(",
+    };
+    for (const char* src : inputs) {
+        INFO(src);
+        const auto v = items(src);
+        for (const auto& f : v) {
+            INFO("token `" << f.text << "` #" << f.index);
+            if (f.code)
+                CHECK(f.kind != ItemKind::None);
+            CHECK(f.first <= f.index);
+            CHECK(f.starts == (f.first == f.index));
+        }
+    }
+}
+
+TEST_CASE("items: blocks, else-if chains, assertions and macros", "[formatter][items]") {
+    // A block opener after a header joins it; its footer stands at the
+    // header's level.
+    auto v = items(in_module("always_ff @(posedge clk) begin\nif (a) begin\nx <= 1;\nend else if (b) begin\n"
+                             "x <= 2;\nend else\nx <= 3;\nend"));
+    check_start(tok(v, "always_ff"), ItemKind::BlockHeader, 1, "module");
+    CHECK_FALSE(tok(v, "@").starts);
+    CHECK_FALSE(tok(v, "begin").starts);
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "always_ff");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "if");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 2, "always_ff");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "always_ff");
+    CHECK_FALSE(tok(v, "if", 1).starts);
+    check_start(tok(v, "x", 1), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "else", 1), ItemKind::BlockHeader, 2, "always_ff");
+    check_start(tok(v, "x", 2), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "end", 2), ItemKind::BlockFooter, 1, "module");
+
+    v = items(in_module("a_x: assert property (@(posedge c) a) else $error(\"x\");\nwire w;"));
+    check_start(tok(v, "a_x"), ItemKind::Label, 1, "module");
+    CHECK(tok(v, "assert").first == tok(v, "a_x").index);
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 1, "module");
+    check_start(tok(v, "$error"), ItemKind::Statement, 2, "else");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+
+    // A macro statement end (may_end_macro_statement) ends its item.
+    v = items(in_module("initial begin\n`uvm_info(\"a\", \"b\", UVM_LOW)\nx = 1;\nend"));
+    check_start(tok(v, "`uvm_info"), ItemKind::MacroItem, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "initial");
+
+    // Comments: own-line between items, trailing on the item they trail.
+    v = items(in_module("wire a; // t\n// own\nwire b;"));
+    const auto& t = tok(v, "// t");
+    CHECK_FALSE(t.starts);
+    CHECK(t.first == tok(v, "wire").index);
+    check_start(tok(v, "// own"), ItemKind::CommentLine, 1, "module");
+
+    // Class methods behind qualifiers, constraint blocks.
+    v = items("class c;\nrand bit x;\nconstraint k { x == 1; }\nvirtual function void f();\nendfunction\n"
+              "endclass\n");
+    check_start(tok(v, "class"), ItemKind::BlockHeader, 0);
+    check_start(tok(v, "rand"), ItemKind::Declaration, 1, "class");
+    check_start(tok(v, "constraint"), ItemKind::BlockHeader, 1, "class");
+    check_start(tok(v, "x", 1), ItemKind::Statement, 2, "constraint");
+    check_start(tok(v, "}"), ItemKind::BlockFooter, 1, "class");
+    check_start(tok(v, "virtual"), ItemKind::BlockHeader, 1, "class");
+    CHECK_FALSE(tok(v, "function").starts);
+    check_start(tok(v, "endfunction"), ItemKind::BlockFooter, 1, "class");
+    check_start(tok(v, "endclass"), ItemKind::BlockFooter, 0);
+}

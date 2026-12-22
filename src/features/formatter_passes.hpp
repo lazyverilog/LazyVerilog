@@ -1,5 +1,6 @@
 #pragma once
 
+#include "formatter_items.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
 #include <cctype>
@@ -3688,6 +3689,11 @@ public:
         for (Tok& t : tokens) {
             t.immutable.syntax.bracket = BracketKind::None;
             t.immutable.syntax.role = TokenRole::None;
+            t.immutable.syntax.item_first = npos;
+            t.immutable.syntax.item_parent = npos;
+            t.immutable.syntax.item_kind = ItemKind::None;
+            t.immutable.syntax.starts_item = false;
+            t.immutable.syntax.item_level = 0;
         }
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
@@ -4173,6 +4179,9 @@ public:
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
         mark_header_owners(tokens);
+        // Step 2: items, from the roles and kinds above (formatter_items.hpp).
+        // No pass reads them yet.
+        StructureParser(tokens).run();
     }
 
 private:

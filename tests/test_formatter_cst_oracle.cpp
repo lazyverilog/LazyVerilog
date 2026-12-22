@@ -17,6 +17,9 @@
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceManager.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
@@ -314,4 +317,252 @@ TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[format
     INFO("files " << files);
     CHECK(files > 10);
     CHECK(mismatches == 0);
+}
+
+namespace {
+
+// A slang statement or member that starts at a source token: its kind and
+// its parent's.
+struct Start {
+    SyntaxKind kind;
+    SyntaxKind parent;
+};
+
+// The first token of `node` that is written: an implicit type (`cp:
+// coverpoint x` has one before its label) has none.
+slang::parsing::Token first_written_token(const SyntaxNode& node) {
+    for (size_t i = 0; i < node.getChildCount(); ++i) {
+        if (const SyntaxNode* child = node.childNode(i)) {
+            if (const slang::parsing::Token t = first_written_token(*child))
+                return t;
+            continue;
+        }
+        const slang::parsing::Token t = node.childToken(i);
+        if (t && !t.isMissing() && !t.rawText().empty())
+            return t;
+    }
+    return {};
+}
+
+void collect_starts(const SyntaxNode& node, const slang::SourceManager& sm, slang::BufferID buffer,
+                    std::map<size_t, std::vector<Start>>& out) {
+    if (slang::syntax::StatementSyntax::isKind(node.kind) || slang::syntax::MemberSyntax::isKind(node.kind)) {
+        const slang::parsing::Token tok = first_written_token(node);
+        const slang::SourceLocation loc = tok ? tok.location() : slang::SourceLocation();
+        if (tok && !tok.isMissing() && !sm.isMacroLoc(loc) && sm.isFileLoc(loc) && loc.buffer() == buffer)
+            out[loc.offset()].push_back({node.kind, node.parent ? node.parent->kind : SyntaxKind::Unknown});
+    }
+    for (size_t i = 0; i < node.getChildCount(); ++i)
+        if (const SyntaxNode* child = node.childNode(i))
+            collect_starts(*child, sm, buffer, out);
+}
+
+bool is_block_statement(SyntaxKind k) {
+    return k == SyntaxKind::SequentialBlockStatement || k == SyntaxKind::ParallelBlockStatement ||
+           k == SyntaxKind::GenerateBlock;
+}
+
+// The known differences between `starts_item` and slang's statement and
+// member starts: where the item parser's granularity differs from the
+// grammar's on purpose (inventory J, plus those named here).  Returns the
+// class, or "" for a real disagreement.  Of inventory J's list, a prefix
+// label or attribute starts its item as slang's statement does, a `for`
+// header's declaration and a DPI import's prototype are no start slang
+// reports, a generate region's items are members both ways, and macro items
+// and directive and comment lines are no slang tokens: none needs a class.
+std::string start_difference(const svfmt::TokenStream& tokens, size_t i, const std::vector<Start>* slang_starts,
+                             const Owner& owner) {
+    const svfmt::Tok& t = tokens[i];
+    const auto& s = t.immutable.syntax;
+    const TokenKind k = t.lex.kind;
+    if (s.starts_item) {
+        // Ours, not slang's.
+        if (s.item_kind == svfmt::ItemKind::BlockFooter)
+            return "BlockFooter";  // end*, join*, endcase, `}`: no statement of their own
+        if (k == TokenKind::ElseKeyword)
+            return "else";  // an else clause is no statement
+        if (k == TokenKind::WhileKeyword && owner.owner == SyntaxKind::DoWhileStatement)
+            return "do-while while";  // part of the do statement
+        if (s.item_kind == svfmt::ItemKind::CaseItem)
+            return "case item";  // a case item's labels are no statement; its body is
+        // `constraint c { a < b; }`, `randomize() with { a < b; }`: a
+        // constraint item is neither statement nor member.
+        const size_t open = s.enclosing_open;
+        if (open < tokens.size() && (tokens[open].immutable.syntax.bracket == svfmt::BracketKind::ConstraintBrace ||
+                                     tokens[open].immutable.syntax.bracket == svfmt::BracketKind::BraceBlock))
+            return "constraint block item";
+        // `property p; @(posedge c) a |-> b; endproperty`: a property's or
+        // sequence's body is an expression.
+        const size_t parent = s.item_parent;
+        if (parent < tokens.size() && (tokens[parent].lex.kind == TokenKind::PropertyKeyword ||
+                                       tokens[parent].lex.kind == TokenKind::SequenceKeyword))
+            return "property/sequence body";
+        return "";
+    }
+    // Slang's, not ours.
+    for (const Start& st : *slang_starts) {
+        // `if (c) begin`, `always_ff @(e) begin`, `A: begin`: the block
+        // opener joins the header it follows.
+        if (is_block_statement(st.kind) &&
+            (s.item_kind == svfmt::ItemKind::BlockHeader || s.item_kind == svfmt::ItemKind::CaseItem))
+            return "block opener in its header";
+        // `@(e) x = 1;`, `always @(e)`, `wait (c) x = 1;`: one item.
+        if (st.kind == SyntaxKind::TimingControlStatement || st.kind == SyntaxKind::WaitStatement ||
+            st.parent == SyntaxKind::TimingControlStatement || st.parent == SyntaxKind::WaitStatement)
+            return "timing control";
+        // `else if (c)`: one header.
+        if (k == TokenKind::IfKeyword && (st.parent == SyntaxKind::ElseClause))
+            return "else";
+        // A port of a header's port list (ANSI or not) is inside the header
+        // item.
+        if (st.parent == SyntaxKind::AnsiPortList || st.parent == SyntaxKind::NonAnsiPortList)
+            return "ANSI port";
+        // `virtual function`, `local int x;`: the item starts at the qualifier.
+        if (st.parent == SyntaxKind::ClassMethodDeclaration || st.parent == SyntaxKind::ClassPropertyDeclaration ||
+            st.parent == SyntaxKind::ClassMethodPrototype)
+            return "class-item qualifier";
+        // `module m import p::*; #(...)`: inside the header item, as a port.
+        if (st.kind == SyntaxKind::PackageImportDeclaration &&
+            (st.parent == SyntaxKind::ModuleHeader || st.parent == SyntaxKind::InterfaceHeader ||
+             st.parent == SyntaxKind::ProgramHeader))
+            return "header import";
+        // `assert property (p);`: slang's empty pass statement is the
+        // assertion's own `;`.
+        if (st.kind == SyntaxKind::EmptyStatement && st.parent == SyntaxKind::ActionBlock)
+            return "assertion's null action";
+        // `bind target m u (...);`: one item, the instantiation inside.
+        if (st.parent == SyntaxKind::BindDirective)
+            return "bind instantiation";
+    }
+    return "";
+}
+
+// The stream as slang compiled it: a code token in a conditional branch
+// slang left out (absent from its tokens, and no macro's) is dropped, and the
+// conditional directives are resolved -- a branch run that holds slang's
+// branches.
+svfmt::TokenStream active_stream(const svfmt::TokenStream& full, const std::map<size_t, Owner>& owners) {
+    using SK = slang::syntax::SyntaxKind;
+    svfmt::TokenStream out;
+    int depth = 0;
+    size_t macro_args_end = svfmt::npos;
+    for (size_t i = 0; i < full.size(); ++i) {
+        svfmt::Tok t = full[i];
+        if (svfmt::is_conditional_preprocessor_directive(t)) {
+            const SK dk = t.lex.directive_kind;
+            if (dk == SK::IfDefDirective || dk == SK::IfNDefDirective)
+                ++depth;
+            else if (dk == SK::EndIfDirective && depth > 0)
+                --depth;
+            t.lex.branch_resolved = true;
+            out.push_back(std::move(t));
+            continue;
+        }
+        if (t.lex.kind == TokenKind::MacroUsage && svfmt::is_code_token(t)) {
+            const size_t open = svfmt::next_code(full, i + 1, full.size());
+            if (open != svfmt::npos && full[open].lex.kind == TokenKind::OpenParenthesis &&
+                full[open].immutable.syntax.matching_token != svfmt::npos)
+                macro_args_end = full[open].immutable.syntax.matching_token;
+        }
+        const bool in_macro = t.lex.kind == TokenKind::MacroUsage || (macro_args_end != svfmt::npos && i <= macro_args_end);
+        if (depth > 0 && svfmt::is_code_token(t) && !in_macro && !t.lex.is_table_row &&
+            owners.find(t.lex.range.start().offset()) == owners.end())
+            continue;
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("items agree with slang statement and member starts", "[formatter][cst-oracle]") {
+    std::vector<std::string> mismatches;
+    std::map<std::string, int> classes;
+    int checked_files = 0, checked_external = 0, compared = 0, slang_starts = 0, our_starts = 0, macro_items = 0,
+        unclassified = 0;
+    for (const lvtest::CorpusFile& f : lvtest::corpus()) {
+        const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
+        if (!parsed.clean)
+            continue;
+        const auto& tree = parsed.tree;
+        ++checked_files;
+        checked_external += f.external;
+        std::map<size_t, Owner> owners;
+        collect(tree->root(), tree->sourceManager(), parsed.buffer, owners);
+        std::map<size_t, std::vector<Start>> starts;
+        collect_starts(tree->root(), tree->sourceManager(), parsed.buffer, starts);
+
+        FormatOptions opts;
+        svfmt::TokenStream full = svfmt::TokenCollector(f.text, opts).collect();
+        svfmt::SyntaxPass{}.run(full);  // matching tokens for active_stream()
+        svfmt::TokenStream tokens = active_stream(full, owners);
+        svfmt::SyntaxPass{}.run(tokens);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const svfmt::Tok& t = tokens[i];
+            if (!svfmt::is_code_token(t) || !t.lex.range.start().valid())
+                continue;
+            if (t.lex.kind == TokenKind::MacroUsage) {
+                // A macro item's `` `M ``: slang starts on its expansion.
+                macro_items += t.immutable.syntax.starts_item;
+                continue;
+            }
+            const size_t off = t.lex.range.start().offset();
+            const auto it = owners.find(off);
+            if (it == owners.end() || it->second.kind != t.lex.kind)
+                continue;
+            ++compared;
+            const auto st = starts.find(off);
+            const bool theirs = st != starts.end();
+            const bool ours = t.immutable.syntax.starts_item;
+            slang_starts += theirs;
+            our_starts += ours;
+            if (ours == theirs)
+                continue;
+            const std::string cls = start_difference(tokens, i, theirs ? &st->second : nullptr, it->second);
+            if (!cls.empty()) {
+                // LAZYVERILOG_ITEMS_ORACLE_REPORT prints a few of each class.
+                if (++classes[cls] <= 3 && std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT")) {
+                    const size_t line =
+                        1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
+                    std::printf("sample %s: `%s` %s:%zu\n", cls.c_str(), t.lex.text.c_str(), f.name.c_str(), line);
+                }
+                continue;
+            }
+            ++unclassified;
+            if (mismatches.size() >= 80 && !std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT"))
+                continue;
+            const size_t line = 1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
+            const size_t bol = f.text.rfind('\n', off == 0 ? 0 : off - 1);
+            const size_t eol = f.text.find('\n', off);
+            const size_t from = bol == std::string::npos ? 0 : bol + 1;
+            std::string kinds;
+            if (theirs)
+                for (const Start& s : st->second)
+                    kinds += std::string(slang::syntax::toString(s.kind)) + " in " +
+                             std::string(slang::syntax::toString(s.parent)) + "; ";
+            mismatches.push_back(std::string(ours ? "starts_item, slang no start" : "slang start, no starts_item") +
+                                 ": `" + t.lex.text + "` " + f.name + ":" + std::to_string(line) + " [" + kinds +
+                                 "item " + std::to_string(static_cast<int>(t.immutable.syntax.item_kind)) + "]: " +
+                                 f.text.substr(from, (eol == std::string::npos ? f.text.size() : eol) - from));
+        }
+    }
+    std::string summary = "files " + std::to_string(checked_files) + " (external " + std::to_string(checked_external) +
+                          "), tokens compared " + std::to_string(compared) + ", slang starts " +
+                          std::to_string(slang_starts) + ", starts_item " + std::to_string(our_starts) +
+                          ", macro items " + std::to_string(macro_items) + ", outside every class " +
+                          std::to_string(unclassified) + "\n";
+    for (const auto& [cls, n] : classes)
+        summary += "  " + cls + ": " + std::to_string(n) + "\n";
+    std::string text;
+    for (size_t m = 0; m < mismatches.size() && m < 80; ++m)
+        text += mismatches[m] + "\n";
+    if (std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT")) {
+        std::printf("%s", summary.c_str());
+        for (const auto& m : mismatches)
+            std::printf("%s\n", m.c_str());
+    }
+    INFO(summary);
+    INFO(text);
+    CHECK(checked_files - checked_external >= 80);
+    CHECK(mismatches.empty());
 }

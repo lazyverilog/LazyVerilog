@@ -8377,6 +8377,63 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
     }
 }
 
+TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
+    // StructureParser (SyntaxPass's item step) is one forward pass.  Timed
+    // alone, on streams SyntaxPass has annotated, against a structurally
+    // identical input half the size, min of interleaved runs: linear is 2,
+    // quadratic 4.  Two shapes: brace-less `if (c)` / `else` nested 200
+    // deep (a body done pops every header above it, and each looks ahead for
+    // an `else`), and a 20k-line file of `assign`s.
+    auto nested = [](int depth) {
+        std::string s = "module m;\ninitial begin\n";
+        for (int copy = 0; copy < 50; ++copy) {
+            for (int d = 0; d < depth; ++d)
+                s += "if (c)\n";
+            s += "x = 1;\n";
+            for (int d = 0; d < depth; ++d)
+                s += "else y = 1;\n";
+        }
+        return s + "end\nendmodule\n";
+    };
+    auto assigns = [](int lines) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < lines; ++i)
+            s += "assign a" + std::to_string(i) + " = b + c;\n";
+        return s + "endmodule\n";
+    };
+    auto annotated = [](const std::string& src) {
+        FormatOptions opts;
+        svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+        svfmt::SyntaxPass{}.run(tokens);
+        return tokens;
+    };
+    constexpr int kRuns = 15;
+    struct Shape {
+        const char* name;
+        std::string small, large;
+    };
+    const Shape shapes[] = {{"nested if/else", nested(100), nested(200)}, {"assigns", assigns(10000), assigns(20000)}};
+    for (const Shape& shape : shapes) {
+        CAPTURE(shape.name);
+        svfmt::TokenStream small = annotated(shape.small), large = annotated(shape.large);
+        double small_best = 1e9, large_best = 1e9;
+        for (int r = 0; r < kRuns; ++r) {
+            for (int side = 0; side < 2; ++side) {
+                svfmt::TokenStream& tokens = side ? large : small;
+                const auto t0 = std::chrono::steady_clock::now();
+                svfmt::StructureParser(tokens).run();
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+            }
+        }
+        // The deepest token is 200 levels in, and every `else` starts an item.
+        REQUIRE(large.back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
+        const double ratio = large_best / small_best;
+        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+        CHECK(ratio < 3.0);
+    }
+}
+
 TEST_CASE("formatter regression: a range edit on CRLF lines keeps the line ends", "[formatter][regression]") {
     // The span ended past the last line's `\r`, so applying the edit deleted
     // it and joined the line's CRLF into a bare LF.

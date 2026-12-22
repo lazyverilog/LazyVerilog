@@ -425,6 +425,27 @@ enum class TokenRole : uint8_t {
 // ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
 
+// What an item is, or the part of one a token is in (StructureParser,
+// formatter_items.hpp).  `l1: x = 1;` is one item: `l1` and its `:` are its
+// Label part, the rest its Statement part.  None only on a token no item owns.
+enum class ItemKind : uint8_t {
+    None,
+    Statement,      // `x = 1;`, `assign a = b;`, a process keyword with a brace-less body
+    Declaration,    // `wire a;`, `logic [7:0] q;`, `T x;`, a prototype
+    Instance,       // `sub u (...);`, `and g (...);`
+    CaseItem,       // a case item's labels through its colon: `A, B:`, `default:`
+    Label,          // a statement label and its colon, before the item it names
+    Attribute,      // `(* keep *)` before an item
+    MacroItem,      // a macro invocation that is a whole item: `` `uvm_info(...) ``
+    BlockHeader,    // what opens a block or owns a body: `module m (...);`, `if (c)`,
+                    // `always_ff @(posedge clk) begin`, `else`, `do`, `case (s)`
+    BlockFooter,    // what closes a block: `end : b`, `endcase`, `endmodule`, `}`
+    DirectiveLine,  // a directive between items
+    CommentLine,    // an own-line comment between items
+    Unknown,        // what the parser does not recognise, up to a `;`, a block
+                    // keyword or a closer
+};
+
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
 // delimiters, statement ranges, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
@@ -457,6 +478,21 @@ struct SyntaxFacts {
     // `first: if (a) x else y;`.  `if`, `else` and `repeat` there choose
     // between productions; they control no statement.
     bool in_production{false};
+
+    // Items, written by StructureParser (SyntaxPass's second step) on every
+    // token: code, comments, directives and verbatim text alike.
+    // item_first: the first token of the item this token is in, its prefixes
+    // (label, attributes) included -- the item's identity.  item_parent: the
+    // first token of the header item that owns the item (a block's or a
+    // body's header), npos at the top.  starts_item: true exactly on an
+    // item_first token.  item_kind: the kind of the token's own part.
+    // item_level: nesting -- design unit 0, each block, brace-less body and
+    // case item body one deeper; a footer stands at its header's level.
+    size_t item_first{npos};
+    size_t item_parent{npos};
+    ItemKind item_kind{ItemKind::None};
+    bool starts_item{false};
+    uint16_t item_level{0};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes

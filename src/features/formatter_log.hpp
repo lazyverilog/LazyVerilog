@@ -129,6 +129,25 @@ inline const char* token_role_name(TokenRole role) {
     return "<unknown-token-role>";
 }
 
+inline const char* item_kind_name(ItemKind kind) {
+    switch (kind) {
+    case ItemKind::None: return "None";
+    case ItemKind::Statement: return "Statement";
+    case ItemKind::Declaration: return "Declaration";
+    case ItemKind::Instance: return "Instance";
+    case ItemKind::CaseItem: return "CaseItem";
+    case ItemKind::Label: return "Label";
+    case ItemKind::Attribute: return "Attribute";
+    case ItemKind::MacroItem: return "MacroItem";
+    case ItemKind::BlockHeader: return "BlockHeader";
+    case ItemKind::BlockFooter: return "BlockFooter";
+    case ItemKind::DirectiveLine: return "DirectiveLine";
+    case ItemKind::CommentLine: return "CommentLine";
+    case ItemKind::Unknown: return "Unknown";
+    }
+    return "<unknown-item-kind>";
+}
+
 inline const char* comment_lexeme_kind_name(CommentLexemeKind kind) {
     switch (kind) {
     case CommentLexemeKind::None: return "None";
@@ -218,6 +237,9 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.in_modport: " << bool01(imm.syntax.in_modport) << "\n";
         out << "  immutable.syntax.bracket: " << bracket_kind_name(imm.syntax.bracket) << "\n";
         out << "  immutable.syntax.role: " << token_role_name(imm.syntax.role) << "\n";
+        out << "  immutable.syntax.item: first=" << npos_or_index(imm.syntax.item_first)
+            << " parent=" << npos_or_index(imm.syntax.item_parent) << " starts=" << bool01(imm.syntax.starts_item)
+            << " kind=" << item_kind_name(imm.syntax.item_kind) << " level=" << imm.syntax.item_level << "\n";
 
         // CommentFacts: early-frozen comment role.
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";
