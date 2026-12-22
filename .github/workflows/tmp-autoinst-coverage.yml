@@ -37,8 +37,7 @@ jobs:
           gcovr --root . --object-directory build --filter 'src/features/autoinst_positional' --filter src/port_order.cpp \
             --exclude-throw-branches --exclude-unreachable-branches \
             --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file --txt --txt-summary
-  # The new tests against the source the review was of: which fail there?
-  before:
+  corpus:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -47,15 +46,22 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-autoinst-before-${{ github.sha }}
+          key: ccache-autoinst-corpus-${{ github.sha }}
           restore-keys: |
+            ccache-autoinst-corpus-
             ccache-autoinst-before-
             ccache-autoinst-bench-
-      - run: sudo apt-get update -q && sudo apt-get install -yq ccache
-      - run: git checkout a4d039a -- src tests/test_index_cache.cpp CMakeLists.txt
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - run: cmake --build build --parallel 4 --target lazyverilog-tests
-      - run: build/lazyverilog-tests "[autoinst-positional]" || true
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache && git worktree add ../reviewed a4d039a
+      - run: |
+          for d in . ../reviewed; do
+            cmake -S $d -B $d/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null
+            cmake --build $d/build --parallel 4 --target lazyverilog-lsp
+          done
+      - name: Compare
+        run: |
+          mkdir ../corp && for r in alexforencich/verilog-ethernet pulp-platform/common_cells lowRISC/ibex openhwgroup/cva6 pulp-platform/axi YosysHQ/picorv32 olofk/serv ZipCPU/wb2axip; do git clone -q --depth 1 https://github.com/$r.git ../corp/${r#*/} & done; wait
+          ls ../corp | xargs -P 4 -I{} sh -c 'timeout 1500 python3 .tmp-ci/corpus_compare.py ../reviewed/build/lazyverilog-lsp build/lazyverilog-lsp ../corp/{} > {}.out 2>&1; true'
+          cat *.out
   bench:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
