@@ -63,6 +63,25 @@ inline const char* comment_role_name(CommentRole role) {
     return "<unknown-comment-role>";
 }
 
+inline const char* bracket_kind_name(BracketKind kind) {
+    switch (kind) {
+    case BracketKind::None: return "None";
+    case BracketKind::ArgList: return "ArgList";
+    case BracketKind::PortList: return "PortList";
+    case BracketKind::ParamList: return "ParamList";
+    case BracketKind::SubroutineFormals: return "SubroutineFormals";
+    case BracketKind::Concat: return "Concat";
+    case BracketKind::Replication: return "Replication";
+    case BracketKind::Pattern: return "Pattern";
+    case BracketKind::Dimension: return "Dimension";
+    case BracketKind::Repetition: return "Repetition";
+    case BracketKind::BraceBlock: return "BraceBlock";
+    case BracketKind::StructBody: return "StructBody";
+    case BracketKind::Grouping: return "Grouping";
+    }
+    return "<unknown-bracket-kind>";
+}
+
 inline const char* comment_lexeme_kind_name(CommentLexemeKind kind) {
     switch (kind) {
     case CommentLexemeKind::None: return "None";
@@ -150,14 +169,11 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
             << " bracket=" << imm.syntax.bracket_depth << " brace=" << imm.syntax.brace_depth << "\n";
         out << "  immutable.syntax.in_covergroup: " << bool01(imm.syntax.in_covergroup) << "\n";
         out << "  immutable.syntax.in_modport: " << bool01(imm.syntax.in_modport) << "\n";
+        out << "  immutable.syntax.bracket: " << bracket_kind_name(imm.syntax.bracket) << "\n";
 
         // TopologyFacts: stable graph-ish labels.
         out << "  immutable.topology.opens_indent_scope: " << bool01(imm.topology.opens_indent_scope) << "\n";
         out << "  immutable.topology.closes_indent_scope: " << bool01(imm.topology.closes_indent_scope) << "\n";
-        out << "  immutable.topology.starts_argument_list: " << bool01(imm.topology.starts_argument_list) << "\n";
-        out << "  immutable.topology.ends_argument_list: " << bool01(imm.topology.ends_argument_list) << "\n";
-        out << "  immutable.topology.starts_parameter_list: " << bool01(imm.topology.starts_parameter_list) << "\n";
-        out << "  immutable.topology.starts_port_list: " << bool01(imm.topology.starts_port_list) << "\n";
 
         // CommentFacts: early-frozen comment role.
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";

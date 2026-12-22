@@ -228,6 +228,24 @@ struct LexemeFacts {
     std::vector<slang::syntax::SyntaxKind> hidden_directives;
 };
 
+// What a bracket opens, decided once by SyntaxPass and set on the opener and
+// its matching_token alike.  Each bracket has exactly one kind.
+enum class BracketKind : uint8_t {
+    None,
+    ArgList,            // `f(a, b)`, `new(a)`, `sub u (...)`: a call-shaped list
+    PortList,           // `module m (input a);`
+    ParamList,          // any `#(`: header, class, instance override, specialization
+    SubroutineFormals,  // `function void f(int a);`
+    Concat,             // `{a, b}`, and any `{` of no other kind
+    Replication,        // the inner `{` of `{4{a}}`
+    Pattern,            // `'{a: 1}`
+    Dimension,          // `[7:0]`, and any `[` of no other kind (selects too)
+    Repetition,         // an SVA repetition `[*3]`, `[->2]`, `[=1]`, `[+]`
+    BraceBlock,         // a statement block: `constraint c { x < 4; }`
+    StructBody,         // `struct packed { logic a; }`
+    Grouping,           // `(a + b)`, and any `(` of no other kind
+};
+
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
 // delimiters, statement ranges, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
@@ -237,9 +255,8 @@ struct SyntaxFacts {
     // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
     // not closed before it, or npos -- also npos past a close with no match.
     size_t enclosing_open{npos};
-    // `{` that opens a struct or union body (`struct packed {`, `union tagged
-    // {`): its header, back to the last `;`, `{` or `}`, holds the keyword.
-    bool opens_struct_body{false};
+    // What this bracket opens (BracketKind); None on any other token.
+    BracketKind bracket{BracketKind::None};
 
     int paren_depth{0};
     int bracket_depth{0};
@@ -268,32 +285,13 @@ struct TopologyFacts {
     bool opens_indent_scope{false};
     bool closes_indent_scope{false};
 
-    // `{` is overloaded in SystemVerilog: it opens a constraint or coverage
-    // body, but it also opens a concatenation, a set-membership list, an
-    // assignment pattern and a streaming expression.  Only a statement block
-    // holds a `;` at its own depth, so that is what separates the two -- a
-    // TokenKind fact, not a lookbehind on which keyword happens to precede it,
-    // which would have to enumerate `constraint`, `coverpoint`, `cross`, `dist`
-    // and every `foreach`/`if` nested inside a constraint body.  Set on the
-    // opening brace only.
-    bool opens_brace_block{false};
-
-    bool starts_argument_list{false};
-    bool ends_argument_list{false};
-
-    bool starts_parameter_list{false};
-    bool starts_port_list{false};
-
     // Set on every `(`, each by one forward walk in SyntaxPass, so a long
     // statement does not cost a backward scan per `(` (O(n^2) in its calls).
     // header_keyword: the `module`/`interface`/`program` keyword whose header
     // holds this `(` (find_header_keyword_before), or npos.
-    // opens_subroutine_formals: the `(` of a function/task declaration's
-    // formals (is_function_task_declaration_open).
     // after_subroutine_keyword: a `function`/`task` keyword comes after the
     // last `;` before this `(`.
     size_t header_keyword{npos};
-    bool opens_subroutine_formals{false};
     bool after_subroutine_keyword{false};
     // instance_chain_head / gate_chain_head: on the `(` of a later instance
     // in `sub u1 (...), u2 (...);` (`and g1 (...), g2 (...);`), the first
@@ -327,9 +325,6 @@ struct TopologyFacts {
     // after the last `;` or block boundary before it.
     bool is_use_clause_colon{false};
 
-    // The inner `{` of a replication, `{4{a}}`: it binds to its multiplier.
-    bool is_replication_brace{false};
-
     // A `:` of a min:typ:max triple -- `#(1:2:3)`, a specify path delay
     // `= (1:2:3)`, a timing check limit -- not a ternary's.
     bool is_min_typ_max_colon{false};
@@ -357,10 +352,6 @@ struct TopologyFacts {
     // (`with { a < 5; b == 3; }`), even when that brace sits inside
     // parentheses.  It ends a constraint, not a `for` header clause.
     bool separates_brace_block_items{false};
-
-    // The `[` of an SVA repetition -- `[*n]`, `[+]`, `[->n]`, `[=n]` --
-    // whose operator is not the implication or assignment it spells.
-    bool is_repetition_bracket{false};
 
     // Set on the last token of a macro invocation -- the bare macro, or the
     // `)` closing its arguments -- that stands as a whole statement or item

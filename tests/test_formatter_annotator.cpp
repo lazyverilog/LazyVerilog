@@ -4,9 +4,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_message.hpp>
 
+#include "config.hpp"
+#include "features/formatter_lexer.hpp"
+#include "features/formatter_passes.hpp"
 #include "features/formatter_token.hpp"
 
 #include <initializer_list>
+#include <string>
 
 namespace {
 
@@ -132,4 +136,53 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
           {TK::EndKeyword, TK::JoinKeyword, TK::JoinAnyKeyword, TK::JoinNoneKeyword, TK::CloseBrace,
            TK::EndCaseKeyword});
     check(PropertyArguments, "PropertyArguments", {TK::PropertyKeyword, TK::SequenceKeyword, TK::ExpectKeyword});
+}
+
+namespace {
+
+using svfmt::BracketKind;
+
+// The facts SyntaxPass hands out for `src`.
+svfmt::TokenStream facts(const std::string& src) {
+    FormatOptions opts;
+    svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+    svfmt::SyntaxPass{}.run(tokens);
+    return tokens;
+}
+
+// The bracket kind of the `nth` token spelled `text` (0-based), checked to be
+// the same on its partner.
+BracketKind kind_at(const svfmt::TokenStream& t, const std::string& text, int nth = 0) {
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (t[i].lex.text != text || nth-- > 0)
+            continue;
+        const size_t partner = t[i].immutable.syntax.matching_token;
+        INFO("token " << i << " `" << text << "`");
+        REQUIRE(partner < t.size());
+        REQUIRE(t[partner].immutable.syntax.bracket == t[i].immutable.syntax.bracket);
+        return t[i].immutable.syntax.bracket;
+    }
+    FAIL("no token `" << text << "`");
+    return BracketKind::None;
+}
+
+} // namespace
+
+TEST_CASE("annotator: bracket kinds", "[formatter][annotator]") {
+    CHECK(kind_at(facts("initial x = f(a, b);\n"), "(") == BracketKind::ArgList);
+    CHECK(kind_at(facts("module m (input a);\nendmodule\n"), "(") == BracketKind::PortList);
+    CHECK(kind_at(facts("module m #(parameter W = 1) ();\nendmodule\n"), "(") == BracketKind::ParamList);
+    CHECK(kind_at(facts("function void f(int a);\nendfunction\n"), "(") == BracketKind::SubroutineFormals);
+
+    CHECK(kind_at(facts("assign x = {a, b};\n"), "{") == BracketKind::Concat);
+    const auto replication = facts("assign x = {4{a}};\n");
+    CHECK(kind_at(replication, "{", 0) == BracketKind::Concat);
+    CHECK(kind_at(replication, "{", 1) == BracketKind::Replication);
+    CHECK(kind_at(facts("initial x = '{a: 1};\n"), "'{") == BracketKind::Pattern);
+    CHECK(kind_at(facts("logic [7:0] x;\n"), "[") == BracketKind::Dimension);
+    CHECK(kind_at(facts("assert property (a[*3]);\n"), "[") == BracketKind::Repetition);
+
+    CHECK(kind_at(facts("class c;\nconstraint k { x < 4; }\nendclass\n"), "{") == BracketKind::BraceBlock);
+    CHECK(kind_at(facts("struct packed { logic a; } s;\n"), "{") == BracketKind::StructBody);
+    CHECK(kind_at(facts("assign x = (a + b);\n"), "(") == BracketKind::Grouping);
 }

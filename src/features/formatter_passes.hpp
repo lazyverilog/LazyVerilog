@@ -466,9 +466,10 @@ inline bool opens_indent_scope_at(const TokenStream& tokens, size_t idx) {
         return false;
     // is_open_block() lists OpenBrace unconditionally, but only a statement
     // block indents its contents -- a concatenation or assignment pattern does
-    // not.  SyntaxPass froze which is which.
+    // not.  SyntaxPass froze which is which: a BraceBlock, or a StructBody
+    // that holds a `;` (none, before its walk has decided).
     if (kind_is(tokens[idx], TK::OpenBrace))
-        return tokens[idx].immutable.topology.opens_brace_block;
+        return tokens[idx].immutable.topology.opens_indent_scope;
     // `property`/`sequence` open a block only as a declaration.  After an
     // assertion keyword they introduce an expression, which no
     // `endproperty` ever closes:  `a_x: assert property (@(posedge c) a);`
@@ -499,7 +500,7 @@ inline bool closes_indent_scope_at(const TokenStream& tokens, size_t idx) {
     if (kind_is(tokens[idx], TK::CloseBrace)) {
         const size_t open = tokens[idx].immutable.syntax.matching_token;
         return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-               tokens[open].immutable.topology.opens_brace_block;
+               tokens[open].immutable.topology.opens_indent_scope;
     }
     return is_close_block(tokens[idx].lex.kind);
 }
@@ -913,7 +914,7 @@ inline bool continues_after_macro_line(const TokenStream& tokens, size_t macro, 
         return true;
     // A block's `}` ends the item, as `end` does.
     if (k == TK::CloseBrace && n.immutable.syntax.matching_token != npos &&
-        tokens[n.immutable.syntax.matching_token].immutable.topology.opens_brace_block)
+        tokens[n.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)
         return false;
     if (k == TK::Hash) {
         const size_t after = next_code(tokens, next + 1, tokens.size());
@@ -942,7 +943,7 @@ inline bool opens_constraint_block(const TokenStream& tokens, size_t brace, cons
         return true;
     // Only inside a constraint block: `if (a) {b, c} = 2;` in a procedural
     // block is a concatenation.
-    if (open.empty() || !tokens[open.back()].immutable.topology.opens_brace_block ||
+    if (open.empty() || tokens[open.back()].immutable.syntax.bracket != BracketKind::BraceBlock ||
         std::none_of(open.begin(), open.end(), constraint_brace))
         return false;
     const size_t p = prev_code(tokens, brace);
@@ -1157,12 +1158,6 @@ struct VarDeclLine {
     bool continued{false};
 };
 
-// `struct packed {` and `union tagged packed {` -- SyntaxFacts::
-// opens_struct_body, which SyntaxPass sets (mark_struct_bodies()).
-inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brace) {
-    return brace < tokens.size() && tokens[brace].immutable.syntax.opens_struct_body;
-}
-
 // The innermost bracket open before `idx` that is not closed before it, or
 // npos: SyntaxFacts::enclosing_open, which SyntaxPass sets.
 inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
@@ -1179,8 +1174,9 @@ inline bool starts_variable_declaration(const TokenStream& tokens, size_t first,
         return false;
     // A struct member is a declaration inside parentheses too:
     // `parameter type t = struct packed { logic a; }`.
+    const size_t open = innermost_open(tokens, first);
     if (tokens[first].immutable.syntax.paren_depth > 0 &&
-        !is_struct_or_union_body_brace(tokens, innermost_open(tokens, first)))
+        !(open != npos && tokens[open].immutable.syntax.bracket == BracketKind::StructBody))
         return false;
     const size_t nx = next_code(tokens, first + 1, end);
     if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
@@ -1652,14 +1648,6 @@ struct ListIndent {
     size_t anchor{npos};
 };
 
-// A statement block (`constraint c { ... }`, a coverpoint's bins) is
-// `;`-separated, not a list: it opens an indent scope, and its lines take
-// that scope's indent, not list_indent_rule()'s.
-inline bool is_statement_block_list(const TokenStream& tokens, size_t open) {
-    return tokens[open].mutable_.wrap.list_kind == WrapListKind::BraceBlock &&
-           tokens[open].immutable.topology.opens_brace_block;
-}
-
 template <class LineStart, class Column, class LineIndent, class BlockIndent>
 inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOptions& opts, size_t open,
                                    LineStart line_start, Column column, LineIndent line_indent,
@@ -1903,8 +1891,7 @@ public:
             w += gap(k) + token_width(t);
             if (tk == TK::Semicolon || tk == TK::OpenBrace || tk == TK::ApostropheOpenBrace ||
                 (tk == TK::OpenParenthesis &&
-                 (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list ||
-                  is_instance_port_open(tokens_, k))))
+                 (t.immutable.syntax.bracket != BracketKind::Grouping || is_instance_port_open(tokens_, k))))
                 break;
         }
         return w;
@@ -2096,7 +2083,7 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     int bodies = 0;
     bool closes_body = false;
     auto count_body = [&](size_t b) {
-        if (is_struct_or_union_body_brace(tokens, b)) {
+        if (tokens[b].immutable.syntax.bracket == BracketKind::StructBody) {
             ++bodies;
             closes_body = closes_body || tokens[b].immutable.syntax.matching_token == k;
         }
@@ -2105,8 +2092,12 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         const Tok& list = tokens[o];
         const WrapListKind kind = list.mutable_.wrap.list_kind;
         // Forcing each top-level "item" of a statement block to one indent
-        // flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
-        if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o || is_statement_block_list(tokens, o))
+        // flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.  A
+        // statement block (`constraint c { ... }`, a coverpoint's bins) is
+        // `;`-separated, not a list: it opens an indent scope, and its lines
+        // take that scope's indent, not list_indent_rule()'s.
+        if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o ||
+            (kind == WrapListKind::BraceBlock && list.immutable.syntax.bracket == BracketKind::BraceBlock))
             continue;
         const size_t close = list.immutable.syntax.matching_token;
         if (close == npos || close >= tokens.size() || k > close)
@@ -2302,7 +2293,8 @@ inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
         k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
         return true;
     if (k == TK::OpenBrace)
-        return !b.immutable.topology.opens_brace_block && !is_struct_or_union_body_brace(tokens, before);
+        return b.immutable.syntax.bracket != BracketKind::BraceBlock &&
+               b.immutable.syntax.bracket != BracketKind::StructBody;
     return false;
 }
 
@@ -2331,8 +2323,8 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
                          tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
     const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
     const bool block_open = (kind_is(p, TK::OpenBrace) &&
-                             (p.immutable.topology.opens_brace_block ||
-                              is_struct_or_union_body_brace(tokens, prev)));
+                             (p.immutable.syntax.bracket == BracketKind::BraceBlock ||
+                              p.immutable.syntax.bracket == BracketKind::StructBody));
     const TK pk = p.lex.kind;
     // `case (s) inside` / `matches`: the header's own break, set
     // above, ends the header; the first case item is no operand.
@@ -2416,8 +2408,8 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     const bool statement_level =
         enclosing == npos ||
         (kind_is(tokens[enclosing], TK::OpenBrace) &&
-         (tokens[enclosing].immutable.topology.opens_brace_block ||
-          is_struct_or_union_body_brace(tokens, enclosing)));
+         (tokens[enclosing].immutable.syntax.bracket == BracketKind::BraceBlock ||
+          tokens[enclosing].immutable.syntax.bracket == BracketKind::StructBody));
     if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
         bool comment_between = false;
         for (size_t k = prev + 1; k < i && !comment_between; ++k)
@@ -2599,8 +2591,8 @@ inline size_t find_header_keyword_before(const TokenStream& tokens, size_t open)
     return tokens[open].immutable.topology.header_keyword;
 }
 
-// Sets TopologyFacts::opens_subroutine_formals and after_subroutine_keyword
-// on every `(`.  Needs matching_token.
+// Sets BracketKind::SubroutineFormals and TopologyFacts::after_subroutine_keyword
+// on every `(`.  Needs matching_token and the kinds SyntaxPass's walk gave.
 //
 // The first option is about the declaration header:
 //
@@ -2629,8 +2621,12 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
         if (k == TK::OpenParenthesis) {
             formals_at[i] = formals;
             const size_t before = prev_code(tokens, i);
-            t.immutable.topology.opens_subroutine_formals =
-                formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword));
+            // A call-shaped `(` (`function void f(`) becomes the formals; a
+            // `#(` (`function void C#(T)::f(`) stays a ParamList.
+            BracketKind& kind = t.immutable.syntax.bracket;
+            if (formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword)) &&
+                (kind == BracketKind::None || kind == BracketKind::ArgList))
+                kind = BracketKind::SubroutineFormals;
             t.immutable.topology.after_subroutine_keyword = after_keyword;
         }
         if (k == TK::FunctionKeyword || k == TK::TaskKeyword)
@@ -2643,11 +2639,6 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
         else if (k == TK::OpenParenthesis || is_close_block(k) || is_outer_close(k))
             formals = false;
     }
-}
-
-inline bool is_function_task_declaration_open(const TokenStream& tokens, size_t open) {
-    return open < tokens.size() && kind_is(tokens[open], TK::OpenParenthesis) &&
-           tokens[open].immutable.topology.opens_subroutine_formals;
 }
 
 // The `)` closing a control header or timing control -- `if (c)`,
@@ -2721,7 +2712,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
     if (tokens[open].immutable.syntax.in_covergroup)
         return false;
     // `a ##1 d [=3];` -- an SVA repetition, not a declarator's dimension.
-    if (tokens[open].immutable.topology.is_repetition_bracket)
+    if (tokens[open].immutable.syntax.bracket == BracketKind::Repetition)
         return false;
     size_t close = tokens[open].immutable.syntax.matching_token;
     if (close == npos)
@@ -2734,8 +2725,8 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
     const bool ends_port_list =
         kind_is(tokens[after], TK::CloseParenthesis) &&
         tokens[after].immutable.syntax.matching_token != npos &&
-        (tokens[tokens[after].immutable.syntax.matching_token].immutable.topology.starts_port_list ||
-         is_function_task_declaration_open(tokens, tokens[after].immutable.syntax.matching_token));
+        (tokens[after].immutable.syntax.bracket == BracketKind::PortList ||
+         tokens[after].immutable.syntax.bracket == BracketKind::SubroutineFormals);
     if (!(kind_is(tokens[after], TK::Semicolon) || kind_is(tokens[after], TK::Comma) ||
           is_assignment_op(tokens[after].lex.kind) || ends_port_list))
         return false;
@@ -2996,7 +2987,7 @@ inline size_t module_header_parameter_hash_owner(const TokenStream& tokens, size
         return npos;
     size_t open = next_code(tokens, hash + 1, tokens.size());
     if (open == npos || !kind_is(tokens[open], TK::OpenParenthesis) ||
-        !tokens[open].immutable.topology.starts_parameter_list)
+        tokens[open].immutable.syntax.bracket != BracketKind::ParamList)
         return npos;
     return find_header_keyword_before(tokens, open);
 }
@@ -3297,7 +3288,7 @@ inline void mark_instance_chains(TokenStream& tokens) {
 // Is `open` the `(` of an instance's parameter overrides,
 // `sub #(.W(8)) u (...)`?  `cls #(.T(int)) obj = new();` is a type's.
 inline bool is_instance_parameter_open(const TokenStream& tokens, size_t open) {
-    if (!tokens[open].immutable.topology.starts_parameter_list)
+    if (!kind_is(tokens[open], TK::OpenParenthesis) || tokens[open].immutable.syntax.bracket != BracketKind::ParamList)
         return false;
     const size_t end = tokens.size();
     const size_t close = tokens[open].immutable.syntax.matching_token;
@@ -3347,7 +3338,7 @@ inline void mark_named_items(TokenStream& tokens) {
 // parameter override, `#(.WIDTH(`?  `fn(.x(1))` names a call's argument.
 inline bool is_instance_connection_open(const TokenStream& tokens, size_t open) {
     const size_t list = tokens[open].immutable.topology.named_item_list;
-    return list != npos && (tokens[list].immutable.topology.starts_parameter_list ||
+    return list != npos && (tokens[list].immutable.syntax.bracket == BracketKind::ParamList ||
                             is_instance_port_open(tokens, list));
 }
 
@@ -3392,7 +3383,26 @@ class SyntaxPass final {
         }
     }
 
-    // SyntaxFacts::opens_struct_body, in one pass: a `{` opens a struct or
+    // The bracket kinds the walk left open, and the closers.  A `'{` is a
+    // Pattern; a `(`, `[` or `{` of no kind is a Grouping, a Dimension or a
+    // Concat.  Every closer takes its opener's kind.
+    static void finish_bracket_kinds(TokenStream& tokens) {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            switch (tokens[i].lex.kind) {
+            case TK::ApostropheOpenBrace: kind = BracketKind::Pattern; break;
+            case TK::OpenParenthesis: if (kind == BracketKind::None) kind = BracketKind::Grouping; break;
+            case TK::OpenBracket: if (kind == BracketKind::None) kind = BracketKind::Dimension; break;
+            case TK::OpenBrace: if (kind == BracketKind::None) kind = BracketKind::Concat; break;
+            default: continue;
+            }
+            const size_t close = tokens[i].immutable.syntax.matching_token;
+            if (close != npos && close > i && close < tokens.size())
+                tokens[close].immutable.syntax.bracket = kind;
+        }
+    }
+
+    // BracketKind::StructBody, in one pass: a `{` opens a struct or
     // union body when the keyword is in its header -- the code since the last
     // `;`, `{` or `}`.  Qualifiers sit between (`struct packed {`, `union
     // tagged packed {`); expression braces and aggregate literals have none.
@@ -3403,7 +3413,8 @@ class SyntaxPass final {
         std::vector<std::pair<size_t, bool>> calls;  // macro argument close, keyword before
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& t = tokens[i];
-            t.immutable.syntax.opens_struct_body = kind_is(t, TK::OpenBrace) && keyword;
+            if (kind_is(t, TK::OpenBrace) && keyword)
+                t.immutable.syntax.bracket = BracketKind::StructBody;
             if (!is_code_token(t))
                 continue;
             if (!calls.empty() && i == calls.back().first) {
@@ -3429,6 +3440,8 @@ class SyntaxPass final {
 
 public:
     void run(TokenStream& tokens) {
+        for (Tok& t : tokens)
+            t.immutable.syntax.bracket = BracketKind::None;
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
         // Paren/bracket depth at each open brace, so a `;` nested inside
@@ -3504,7 +3517,7 @@ public:
                     // `assign c = {a, b;` -- its `;` made the brace a
                     // block; an unclosed one indents nothing.
                     for (size_t j = kept; j < braces.size(); ++j)
-                        tokens[braces[j]].immutable.topology.opens_brace_block = false;
+                        tokens[braces[j]].immutable.syntax.bracket = BracketKind::None;
                     braces.resize(kept);
                     brace_ctx.resize(kept);
                     brd = static_cast<int>(kept);
@@ -3551,7 +3564,7 @@ public:
             if (kind_is(t, TK::OpenParenthesis)) {
                 size_t prev_i = prev_code(tokens, i);
                 const Tok* prev = prev_i == npos ? nullptr : &tokens[prev_i];
-                t.immutable.topology.starts_parameter_list = prev && kind_is(*prev, TK::Hash);
+                const bool parameter_list = prev && kind_is(*prev, TK::Hash);
                 // An attribute's own `(` opens no argument list, and one
                 // before a list is no part of the callee: `(* a *) (* b *)`
                 // is two attributes, `f (* a *) (b)` calls f.
@@ -3578,15 +3591,19 @@ public:
                         after_callee_paren = false;
                 }
                 // `super.new(name)`, `c = new(a, b)` -- a constructor call.
-                t.immutable.topology.starts_argument_list = callee &&
+                const bool argument_list = callee &&
                     (kind_is(*callee, TK::Identifier) || kind_is(*callee, TK::SystemIdentifier) ||
                      kind_is(*callee, TK::MacroUsage) || kind_is(*callee, TK::NewKeyword) || after_callee_paren);
-                t.immutable.topology.starts_port_list =
-                    pd == 0 &&
-                    find_header_keyword_before(tokens, i) != npos &&
-                    !(prev && kind_is(*prev, TK::Hash));
+                // `module m (` is call-shaped too: the port list wins.
+                // mark_subroutine_formals() turns a declaration's formals
+                // into SubroutineFormals; finish_bracket_kinds() makes any
+                // other `(` a Grouping.
+                const bool port_list = !parameter_list && pd == 0 && find_header_keyword_before(tokens, i) != npos;
+                t.immutable.syntax.bracket = parameter_list ? BracketKind::ParamList
+                                             : port_list    ? BracketKind::PortList
+                                             : argument_list ? BracketKind::ArgList
+                                                             : BracketKind::None;
             }
-            // ends_argument_list is set later when matching token is known (see below)
 
             if (t.lex.comment_kind != CommentLexemeKind::None) {
                 bool comma_interstitial_block = false;
@@ -3632,7 +3649,7 @@ public:
             if (kind_is(t, TK::ClockingKeyword) && t.immutable.topology.opens_indent_scope)
                 in_clocking_block = true;
             if (kind_is(t, TK::OpenParenthesis)) { parens.push_back(i); ++pd; }
-            else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; t.immutable.topology.ends_argument_list = tokens[j].immutable.topology.starts_argument_list; } pd = std::max(0, pd - 1); }
+            else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } pd = std::max(0, pd - 1); }
             else if (kind_is(t, TK::OpenBracket)) { brackets.push_back(i); ++bd; }
             else if (kind_is(t, TK::CloseBracket)) { if (!brackets.empty()) { auto j = brackets.back(); brackets.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } bd = std::max(0, bd - 1); }
             // ApostropheOpenBrace (`'{`) is a single token but it opens a brace
@@ -3641,11 +3658,18 @@ public:
             // leaving matching_token unset -- and left brace_depth short by one
             // for the rest of the file.
             else if (kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) {
+                // `{` is overloaded in SystemVerilog: it opens a constraint
+                // or coverage body, but also a concatenation, a set-membership
+                // list, an assignment pattern and a streaming expression.
+                // Only a statement block holds a `;` at its own depth, so that
+                // is what makes a brace a BraceBlock -- a TokenKind fact, not
+                // a lookbehind enumerating `constraint`, `coverpoint`,
+                // `cross`, `dist` and every `foreach`/`if` inside them.
                 // `constraint c {`, and inside one `foreach (q[i]) {`,
                 // `if (a) {`, `else {`: a constraint block, whatever it
                 // holds (`` { `A(q[i]) } `` has no `;` to say so).
                 if (kind_is(t, TK::OpenBrace) && opens_constraint_block(tokens, i, braces))
-                    t.immutable.topology.opens_brace_block = true;
+                    t.immutable.syntax.bracket = BracketKind::BraceBlock;
                 braces.push_back(i); brace_ctx.emplace_back(pd, bd); ++brd;
             }
             else if (kind_is(t, TK::CloseBrace)) {
@@ -3655,9 +3679,9 @@ public:
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
                     // `;` of its own, and no expression brace holds a block.
-                    if (tokens[j].immutable.topology.opens_brace_block && !braces.empty() &&
+                    if (tokens[j].immutable.syntax.bracket == BracketKind::BraceBlock && !braces.empty() &&
                         brace_ctx.back() == std::pair<int, int>(pd, bd))
-                        tokens[braces.back()].immutable.topology.opens_brace_block = true;
+                        tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
                 }
                 brd = std::max(0, brd - 1);
             }
@@ -3665,7 +3689,7 @@ public:
                 // A `;` at the brace's own depth makes the brace a statement
                 // block.  No expression brace can hold one.
                 if (!braces.empty() && brace_ctx.back() == std::pair<int, int>(pd, bd)) {
-                    tokens[braces.back()].immutable.topology.opens_brace_block = true;
+                    tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
                     t.immutable.topology.separates_brace_block_items = true;
                 }
                 in_modport = false;
@@ -3679,7 +3703,6 @@ public:
         mark_named_items(tokens);
         mark_use_clause_colons(tokens);
         mark_enclosing_opens(tokens);
-        mark_struct_bodies(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             // `bins t = (1 [->2] => 0);` -- a transition list repeats a value the
             // way a sequence repeats an expression, and sits in parentheses.
@@ -3688,10 +3711,12 @@ public:
             if (!kind_is(tokens[i], TK::OpenBracket) ||
                 !(tokens[i].immutable.syntax.in_property_expr || in_transition))
                 continue;
+            // `[*n]`, `[+]`, `[->n]`, `[=n]`: the operator is not the
+            // implication or assignment it spells.
             const size_t op = next_code(tokens, i + 1, tokens.size());
-            tokens[i].immutable.topology.is_repetition_bracket =
-                op != npos && (kind_is(tokens[op], TK::Star) || kind_is(tokens[op], TK::Plus) ||
-                               kind_is(tokens[op], TK::MinusArrow) || kind_is(tokens[op], TK::Equals));
+            if (op != npos && (kind_is(tokens[op], TK::Star) || kind_is(tokens[op], TK::Plus) ||
+                               kind_is(tokens[op], TK::MinusArrow) || kind_is(tokens[op], TK::Equals)))
+                tokens[i].immutable.syntax.bracket = BracketKind::Repetition;
         }
 
         size_t stmt_start = 0;
@@ -3720,7 +3745,7 @@ public:
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
-            if (!kind_is(t, TK::OpenBrace) || t.immutable.topology.opens_brace_block ||
+            if (!kind_is(t, TK::OpenBrace) || t.immutable.syntax.bracket == BracketKind::BraceBlock ||
                 t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.matching_token == npos ||
                 !holds_only_macros(i, t.immutable.syntax.matching_token))
                 continue;
@@ -3731,8 +3756,8 @@ public:
                 if (kind_is(h, TK::Semicolon) || kind_is(h, TK::OpenBrace) || kind_is(h, TK::CloseBrace))
                     break;
                 if (kind_is(h, TK::CoverPointKeyword) || kind_is(h, TK::ConstraintKeyword)) {
-                    t.immutable.topology.opens_brace_block =
-                        kind_is(h, TK::ConstraintKeyword) || follows_coverpoint_expression(tokens, n - 1, i);
+                    if (kind_is(h, TK::ConstraintKeyword) || follows_coverpoint_expression(tokens, n - 1, i))
+                        t.immutable.syntax.bracket = BracketKind::BraceBlock;
                     break;
                 }
             }
@@ -3749,14 +3774,19 @@ public:
                 t.immutable.topology.opens_indent_scope = false;
                 t.immutable.topology.closes_indent_scope = false;
             } else if (kind_is(t, TK::OpenBrace)) {
-                t.immutable.topology.opens_indent_scope = t.immutable.topology.opens_brace_block;
+                t.immutable.topology.opens_indent_scope = t.immutable.syntax.bracket == BracketKind::BraceBlock;
             } else if (kind_is(t, TK::CloseBrace)) {
                 const size_t open = t.immutable.syntax.matching_token;
                 t.immutable.topology.closes_indent_scope =
                     open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-                    tokens[open].immutable.topology.opens_brace_block;
+                    tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock;
             }
         }
+        // A struct or union body is a block when a `;` says so (above);
+        // mark_struct_bodies() then makes it a StructBody.  From here on a
+        // `{` opens a statement block -- a BraceBlock, or a StructBody that
+        // holds a `;` -- exactly when it opens an indent scope.
+        mark_struct_bodies(tokens);
 
         // `end : blk`, `begin : blk`, `endmodule : m` -- a colon that names
         // the block its keyword opens or closes.  Only keywords take a label;
@@ -3797,7 +3827,7 @@ public:
                    is_unary_op(k);
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_brace_block)
+            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_indent_scope)
                 continue;
             size_t k = prev_code(tokens, i);
             if (k == npos || !ends_operand(tokens[k].lex.kind))
@@ -3816,11 +3846,10 @@ public:
                 operand = true;
                 k = prev_code(tokens, k);
             }
-            tokens[i].immutable.topology.is_replication_brace =
-                operand && k != npos &&
-                ((kind_is(tokens[k], TK::OpenBrace) &&
-                  !tokens[k].immutable.topology.opens_brace_block) ||
-                 kind_is(tokens[k], TK::ApostropheOpenBrace));
+            if (operand && k != npos &&
+                ((kind_is(tokens[k], TK::OpenBrace) && !tokens[k].immutable.topology.opens_indent_scope) ||
+                 kind_is(tokens[k], TK::ApostropheOpenBrace)))
+                tokens[i].immutable.syntax.bracket = BracketKind::Replication;
         }
 
         // `q <= repeat (n) @(e) d;` -- a `repeat` right after an assignment
@@ -3864,6 +3893,7 @@ public:
                 at_statement_start(tokens, name))
                 tokens[i].immutable.topology.is_item_label_colon = true;
         }
+        finish_bracket_kinds(tokens);
     }
 
 private:
@@ -4186,8 +4216,8 @@ private:
                 const size_t before = prev_code(tokens, start);
                 const bool after_block_brace =
                     before != npos && kind_is(tokens[before], TK::OpenBrace) &&
-                    (tokens[before].immutable.topology.opens_brace_block ||
-                     is_struct_or_union_body_brace(tokens, before));
+                    (tokens[before].immutable.syntax.bracket == BracketKind::BraceBlock ||
+                     tokens[before].immutable.syntax.bracket == BracketKind::StructBody);
                 const bool item_start = statement_start || after_block_brace ||
                                         (before != npos && kind_is(tokens[before], TK::Comma)) ||
                                         after_timing_control(tokens, start);
@@ -4303,21 +4333,6 @@ inline bool is_class_header_parameter_list(const TokenStream& tokens, size_t ope
     return owner != npos && kind_is(tokens[owner], TK::ClassKeyword);
 }
 
-// Reads the classification SyntaxPass already froze.  The previous version
-// tested only the token before the brace for `=`, `'` or `[`, which recognised
-// an assignment pattern but missed `inside {...}`, `{<<8{...}}`, and every
-// concatenation reached through an operator or a comma -- their closing braces
-// were pushed onto their own line as if they were an `end`.
-inline bool is_expression_brace(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size())
-        return false;
-    // `'{` only ever opens an assignment pattern.
-    if (kind_is(tokens[brace], TK::ApostropheOpenBrace))
-        return true;
-    return kind_is(tokens[brace], TK::OpenBrace) &&
-           !tokens[brace].immutable.topology.opens_brace_block;
-}
-
 // `{}` with nothing between the braces, not even a comment.
 inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
     return brace < tokens.size() && kind_is(tokens[brace], TK::OpenBrace) &&
@@ -4341,7 +4356,7 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (!e.immutable.topology.opens_brace_block || e.immutable.syntax.paren_depth == 0)
+        if (!e.immutable.topology.opens_indent_scope || e.immutable.syntax.paren_depth == 0)
             return false;
         const size_t close = e.immutable.syntax.matching_token;
         for (size_t k = n; close != npos && k < close; ++k)
@@ -4682,7 +4697,8 @@ public:
             // `parameter type t = struct packed { logic a; logic b; }`.
             if (kind_is(t, TK::Semicolon) &&
                 (t.immutable.syntax.paren_depth == 0 ||
-                 is_struct_or_union_body_brace(tokens, innermost_open(tokens, i)))) {
+                 (innermost_open(tokens, i) != npos &&
+                  tokens[innermost_open(tokens, i)].immutable.syntax.bracket == BracketKind::StructBody))) {
                 // Every statement-ending `;` ends its line -- including one
                 // before a delay (`@(posedge clk); #1 x = y;`), which used to
                 // be exempt.  The module-header `import p::*; #(...)` that
@@ -4756,7 +4772,7 @@ public:
                    (t.immutable.syntax.paren_depth > 0 ||
                     is_empty_brace_pair(tokens, t.immutable.syntax.matching_token) ||
                     (t.immutable.syntax.matching_token != npos &&
-                     is_expression_brace(tokens, t.immutable.syntax.matching_token))))))
+                     !tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)))))
                 t.mutable_.wrap.must_break_before = true;
             size_t next_i = next_code(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
@@ -4768,8 +4784,7 @@ public:
             // `cx: cross a, b { ... } cy: cross a, b;`, starts a new item.
             const size_t close_opener = kind_is(t, TK::CloseBrace) ? t.immutable.syntax.matching_token : npos;
             const bool closes_statement_block =
-                close_opener != npos && tokens[close_opener].immutable.topology.opens_brace_block &&
-                !is_struct_or_union_body_brace(tokens, close_opener);
+                close_opener != npos && tokens[close_opener].immutable.syntax.bracket == BracketKind::BraceBlock;
             bool close_brace_before_decl_name =
                 kind_is(t, TK::CloseBrace) && !closes_statement_block && next_i != npos &&
                 (kind_is(tokens[next_i], TK::Identifier) || kind_is(tokens[next_i], TK::SystemIdentifier) ||
@@ -4805,7 +4820,7 @@ public:
                  !(kind_is(t, TK::CloseBrace) &&
                    (t.immutable.syntax.paren_depth > 0 ||
                     (t.immutable.syntax.matching_token != npos &&
-                     is_expression_brace(tokens, t.immutable.syntax.matching_token)))))) {
+                     !tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope))))) {
                 t.mutable_.wrap.must_break_after = true;
             }
             // The name after `begin :` / `end :` ends the line its keyword
@@ -4819,7 +4834,7 @@ public:
             if (opts_.statement.begin_newline && !block_keyword_in_argument &&
                 (kind_is(t, TK::BeginKeyword) ||
                  is_fork_block_open(tokens, i) ||
-                 (kind_is(t, TK::OpenBrace) && !is_expression_brace(tokens, i) &&
+                 (kind_is(t, TK::OpenBrace) && t.immutable.topology.opens_indent_scope &&
                   !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
                 t.mutable_.wrap.must_break_before = true;
             if (kind_is(t, TK::OpenBrace) && is_multiline_brace_construct(tokens, i)) {
@@ -4855,8 +4870,8 @@ public:
                 };
                 if (is_empty_brace_pair(tokens, i)) {
                     // `constraint c {}` -- nothing to put on a line of its own.
-                } else if (is_struct_or_union_body_brace(tokens, i) ||
-                    (t.immutable.topology.opens_brace_block &&
+                } else if (t.immutable.syntax.bracket == BracketKind::StructBody ||
+                    (t.immutable.syntax.bracket == BracketKind::BraceBlock &&
                      (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment())))
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -4864,7 +4879,7 @@ public:
             // member with no `;` of its own (`` `FIELD(b) }``) inside
             // parentheses, where a macro does not end a statement's line.
             if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token < i &&
-                is_struct_or_union_body_brace(tokens, t.immutable.syntax.matching_token) &&
+                t.immutable.syntax.bracket == BracketKind::StructBody &&
                 !is_empty_brace_pair(tokens, t.immutable.syntax.matching_token))
                 t.mutable_.wrap.must_break_before = true;
             if (opts_.statement.wrap_end_else_clauses && !block_keyword_in_argument && kind_is(t, TK::ElseKeyword) && i > 0 && (kind_is(tokens[i - 1], TK::EndKeyword) || kind_is(tokens[i - 1], TK::CloseBrace))) t.mutable_.wrap.must_break_before = true;
@@ -4965,7 +4980,7 @@ public:
             // is `;`-separated: its statements break at their own `;`, and a
             // top-level comma belongs to the statement it sits in.
             const bool statement_block = kind == WrapListKind::BraceBlock &&
-                                         tokens[open].immutable.topology.opens_brace_block;
+                                         tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock;
             for (size_t n = 0; n < items.size(); ++n) {
                 if (statement_block && n > 0)
                     break;
@@ -5203,12 +5218,11 @@ public:
                 // initializer is a statement's call, as in a typedef.
                 for (size_t o = tokens[i].immutable.syntax.enclosing_open;
                      nested && o != npos && o > argument_stack.back(); o = tokens[o].immutable.syntax.enclosing_open)
-                    nested = !is_struct_or_union_body_brace(tokens, o);
+                    nested = tokens[o].immutable.syntax.bracket != BracketKind::StructBody;
                 nested_argument_open[i] = nested || tokens[i].immutable.syntax.bracket_depth > 0;
                 // A `#(...)` list is a list of values too: the paren of a
                 // named override `.W(16)` inside it is an operand, not a call.
-                if (tokens[i].immutable.topology.starts_argument_list ||
-                    tokens[i].immutable.topology.starts_parameter_list)
+                if (tokens[i].immutable.syntax.bracket != BracketKind::Grouping)
                     argument_stack.push_back(i);
             } else if (kind_is(tokens[i], TK::CloseParenthesis) &&
                        tokens[i].immutable.syntax.matching_token != npos) {
@@ -5285,15 +5299,15 @@ public:
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
                 } else if (is_multiline_brace_construct(tokens, open)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                } else if (!tokens[open].immutable.topology.opens_brace_block &&
-                           !is_struct_or_union_body_brace(tokens, open) &&
+                } else if (tokens[open].immutable.syntax.bracket != BracketKind::BraceBlock &&
+                           tokens[open].immutable.syntax.bracket != BracketKind::StructBody &&
                            comment_splits_list(open, close)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_parameter_list) {
+            if (tokens[open].immutable.syntax.bracket == BracketKind::ParamList) {
                 // Any `#(` that is not a parameter port list -- a
                 // specialization (`extends p #(T)`), an instance's override
                 // list, a parameterized type -- is a list of values: it stays
@@ -5337,7 +5351,7 @@ public:
                 // the item (assign_list_indents()).
                 bool has_body = false;
                 for (size_t k = open + 1; k < close && !has_body; ++k)
-                    has_body = is_struct_or_union_body_brace(tokens, k);
+                    has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                 bool expand = declaration
                     ? block || items.size() > 1 || directive || has_body ||
                       one_line > opts_.line_limit()
@@ -5361,7 +5375,7 @@ public:
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_port_list) {
+            if (tokens[open].immutable.syntax.bracket == BracketKind::PortList) {
                 apply_list(open, WrapListKind::ModulePorts, true, true, true);
                 return;
             }
@@ -5449,7 +5463,7 @@ public:
                 // formal (assign_list_indents()), as in a parameter list.
                 bool has_body = false;
                 for (size_t k = open + 1; k < close && !has_body; ++k)
-                    has_body = is_struct_or_union_body_brace(tokens, k);
+                    has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                 // A directive among the formals ends its lines as a comment
                 // does, and one on the list's first or last line leaves
                 // nothing to hang from or close on, as in a parameter list.
@@ -5472,7 +5486,8 @@ public:
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_argument_list) {
+            if (tokens[open].immutable.syntax.bracket == BracketKind::ArgList ||
+                tokens[open].immutable.syntax.bracket == BracketKind::SubroutineFormals) {
                 if (open < nested_argument_open.size() && nested_argument_open[open])
                     return;
                 // `` `X(a) `X(b) `X(c) `` -- macro calls side by side supply
@@ -6147,7 +6162,7 @@ public:
                 t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
             // The port list's `(` -- on a line of its own after a header
             // `import` -- sits with its header, as a `#(` there does.
-            if (t.immutable.topology.starts_port_list)
+            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList)
                 if (size_t hdr = find_header_keyword_before(tokens, i); hdr != npos)
                     t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
             const bool nested_unit = t.immutable.topology.opens_design_unit && !outer_units.empty();
@@ -7135,7 +7150,7 @@ public:
                     // port lines fits them, so the port is left as written.
                     bool has_body = false;
                     for (size_t k = item.first; k <= item.last && !has_body; ++k)
-                        has_body = is_struct_or_union_body_brace(tokens, k);
+                        has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                     if (has_body)
                         continue;
                     // A port that spans lines (`input logic [` / `` `ifdef W ``
@@ -7870,9 +7885,11 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             }
         }
         if ((enclosing != npos && enclosing < tokens.size() && is_code_token(t) &&
-             tokens[enclosing].immutable.topology.is_repetition_bracket) ||
-            (li != npos && tokens[li].immutable.topology.is_repetition_bracket) ||
-            (lli != npos && tokens[lli].immutable.topology.is_repetition_bracket)) {
+             tokens[enclosing].immutable.syntax.bracket == BracketKind::Repetition) ||
+            (li != npos && kind_is(tokens[li], TK::OpenBracket) &&
+             tokens[li].immutable.syntax.bracket == BracketKind::Repetition) ||
+            (lli != npos && kind_is(tokens[lli], TK::OpenBracket) &&
+             tokens[lli].immutable.syntax.bracket == BracketKind::Repetition)) {
             return 0;
         }
     }
@@ -7943,10 +7960,12 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         // call nothing either.
         const size_t list = tokens[at].immutable.topology.named_item_list;
         if ((list != npos &&
-             (tokens[list].immutable.topology.starts_port_list || tokens[at].immutable.syntax.in_modport)) ||
+             (tokens[list].immutable.syntax.bracket == BracketKind::PortList || tokens[at].immutable.syntax.in_modport)) ||
             is_gate_terminal_open(tokens, at))
             return false;
-        if (tokens[at].immutable.topology.starts_argument_list)
+        const BracketKind list_kind = tokens[at].immutable.syntax.bracket;
+        if (list_kind == BracketKind::ArgList || list_kind == BracketKind::PortList ||
+            list_kind == BracketKind::SubroutineFormals)
             return true;
         const size_t callee = prev_code(tokens, at);
         return callee != npos && kind_is(tokens[callee], TK::NewKeyword);
@@ -7989,7 +8008,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
          // `{b, c}[3:0]` -- a select on a concatenation.  A `}` that
          // closes a block or a struct body ends no expression.
          (kind_is(L, TK::CloseBrace) && L.immutable.syntax.matching_token != npos &&
-          !tokens[L.immutable.syntax.matching_token].immutable.topology.opens_brace_block)) &&
+          !tokens[L.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)) &&
         !closes_strength(tokens, i - 1))
         spaces = 0;
     if (kind_is(t, TK::OpenBracket) && is_identifier_like(L) &&
@@ -8017,7 +8036,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     const bool instance_ports =
         kind_is(t, TK::OpenParenthesis) &&
         (t.mutable_.wrap.list_kind == WrapListKind::InstancePorts || is_instance_port_open(tokens, i));
-    if (kind_is(t, TK::OpenParenthesis) && is_function_task_declaration_open(tokens, i))
+    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::SubroutineFormals)
         spaces = opts.function_declaration.space_before_paren ? 1 : 0;
     // Function/task call spacing.  `new` lexes as its own keyword rather
     // than an identifier, but `new(...)` is a constructor call and must
@@ -8057,7 +8076,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && t.mutable_.wrap.list_kind == WrapListKind::ModportBody)
         spaces = 1;
-    if (kind_is(t, TK::OpenParenthesis) && t.immutable.topology.starts_port_list &&
+    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList &&
         kind_is(L, TK::CloseParenthesis))
         spaces = 0;
     if (kind_is(t, TK::OpenParenthesis) && is_control_keyword(L.lex.kind))
@@ -8077,11 +8096,11 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         !kind_is(t, TK::Semicolon) && !kind_is(t, TK::Comma)) spaces = 1;
     // A statement block kept on one line, `with { a < 5; b == 3; }`,
     // is padded inside its braces like `begin ... end`.
-    if (kind_is(L, TK::OpenBrace) && L.immutable.topology.opens_brace_block)
+    if (kind_is(L, TK::OpenBrace) && L.immutable.topology.opens_indent_scope)
         spaces = 1;
     if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token != npos &&
         kind_is(tokens[t.immutable.syntax.matching_token], TK::OpenBrace) &&
-        tokens[t.immutable.syntax.matching_token].immutable.topology.opens_brace_block)
+        tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)
         spaces = 1;
     // An empty block has nothing to pad: `constraint c {}`.
     if (kind_is(t, TK::CloseBrace) && is_empty_brace_pair(tokens, i - 1))
@@ -8368,7 +8387,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         spaces = 0;
 
     // `{4{a}}` -- the multiplier binds to its replicated braces.
-    if (kind_is(t, TK::OpenBrace) && t.immutable.topology.is_replication_brace)
+    if (kind_is(t, TK::OpenBrace) && t.immutable.syntax.bracket == BracketKind::Replication)
         spaces = 0;
 
     // Stream concatenation header: `{`, the stream operator, an optional

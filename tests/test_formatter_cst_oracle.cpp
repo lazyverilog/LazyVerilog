@@ -114,7 +114,10 @@ const std::vector<Fact>& facts() {
                      o.grandparent != SyntaxKind::TaskDeclaration);
          }},
         // A unit header's ports; a modport's list is laid out as a modport.
-        {"starts_port_list", [](const svfmt::Tok& t) { return t.immutable.topology.starts_port_list; },
+        {"starts_port_list",
+         [](const svfmt::Tok& t) {
+             return t.lex.kind == TokenKind::OpenParenthesis && t.immutable.syntax.bracket == svfmt::BracketKind::PortList;
+         },
          [](const Owner& o) {
              return o.kind == TokenKind::OpenParenthesis && o.grandparent != SyntaxKind::ModportItem &&
                     (o.owner == SyntaxKind::AnsiPortList || o.owner == SyntaxKind::NonAnsiPortList);
@@ -126,7 +129,10 @@ const std::vector<Fact>& facts() {
                      o.owner == SyntaxKind::PatternCaseItem || o.owner == SyntaxKind::RandCaseItem);
          }},
         // The inner `{` of `{4{a}}` and of `'{2{x}}`.
-        {"is_replication_brace", [](const svfmt::Tok& t) { return t.immutable.topology.is_replication_brace; },
+        {"is_replication_brace",
+         [](const svfmt::Tok& t) {
+             return t.lex.kind == TokenKind::OpenBrace && t.immutable.syntax.bracket == svfmt::BracketKind::Replication;
+         },
          [](const Owner& o) {
              return o.kind == TokenKind::OpenBrace &&
                     (o.replicated || o.owner == SyntaxKind::ReplicatedAssignmentPattern);
@@ -143,11 +149,20 @@ const std::vector<Fact>& facts() {
              return o.kind == TokenKind::Colon && (o.owner == SyntaxKind::AssignmentPatternItem ||
                                                    o.owner == SyntaxKind::NamedStructurePatternMember);
          }},
-        {"starts_argument_list", [](const svfmt::Tok& t) { return t.immutable.topology.starts_argument_list; },
+        {"starts_argument_list",
+         [](const svfmt::Tok& t) {
+             const svfmt::BracketKind k = t.immutable.syntax.bracket;
+             return t.lex.kind == TokenKind::OpenParenthesis &&
+                    (k == svfmt::BracketKind::ArgList || k == svfmt::BracketKind::PortList ||
+                     k == svfmt::BracketKind::SubroutineFormals);
+         },
          [](const Owner& o) { return o.kind == TokenKind::OpenParenthesis && o.owner == SyntaxKind::ArgumentList; },
          true},
         // `#(` also opens a delay, which the formatter lays out the same way.
-        {"starts_parameter_list", [](const svfmt::Tok& t) { return t.immutable.topology.starts_parameter_list; },
+        {"starts_parameter_list",
+         [](const svfmt::Tok& t) {
+             return t.lex.kind == TokenKind::OpenParenthesis && t.immutable.syntax.bracket == svfmt::BracketKind::ParamList;
+         },
          [](const Owner& o) {
              return o.kind == TokenKind::OpenParenthesis &&
                     (o.owner == SyntaxKind::ParameterPortList || o.owner == SyntaxKind::ParameterValueAssignment);
@@ -282,7 +297,9 @@ TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[format
                 if (mismatches++ < 5)
                     UNSCOPED_INFO(f.name << " token " << i << " `" << tokens[i].lex.text << "`");
             }
-            if (tokens[i].immutable.syntax.opens_struct_body != body_walk(tokens, i)) {
+            const bool struct_body = tokens[i].lex.kind == TokenKind::OpenBrace &&
+                                     tokens[i].immutable.syntax.bracket == svfmt::BracketKind::StructBody;
+            if (struct_body != body_walk(tokens, i)) {
                 if (body_mismatches++ < 5)
                     UNSCOPED_INFO(f.name << " brace " << i << " struct body fact differs");
             }

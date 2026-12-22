@@ -284,6 +284,18 @@ int gap_before(const Rendered& r, size_t i) {
     return static_cast<int>(at - k);
 }
 
+// A call-shaped `(` (an argument, port or formals list) and a `#(`.
+bool opens_call_list(const svfmt::Tok& t) {
+    const svfmt::BracketKind k = t.immutable.syntax.bracket;
+    return t.lex.kind == svfmt::TK::OpenParenthesis &&
+           (k == svfmt::BracketKind::ArgList || k == svfmt::BracketKind::PortList ||
+            k == svfmt::BracketKind::SubroutineFormals);
+}
+
+bool opens_parameter_list(const svfmt::Tok& t) {
+    return t.lex.kind == svfmt::TK::OpenParenthesis && t.immutable.syntax.bracket == svfmt::BracketKind::ParamList;
+}
+
 bool visible(const Rendered& r, size_t i) {
     return r.trace.line[i] >= 0 && !svfmt::is_passthrough(r.tokens[i]);
 }
@@ -532,7 +544,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
             continue;
         if (t.lex.kind == svfmt::TK::OpenParenthesis) {
             nested[i] = !lists.empty() || t.immutable.syntax.bracket_depth > 0;
-            if (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list)
+            if (opens_call_list(t) || opens_parameter_list(t))
                 lists.push_back(i);
         } else if (t.lex.kind == svfmt::TK::CloseParenthesis && !lists.empty() &&
                    lists.back() == t.immutable.syntax.matching_token) {
@@ -541,7 +553,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
     }
     for (size_t open = 0; open < r.tokens.size(); ++open) {
         const svfmt::Tok& t = r.tokens[open];
-        if (!t.immutable.topology.starts_argument_list || !visible(r, open))
+        if (!opens_call_list(t) || !visible(r, open))
             continue;
         const size_t close = t.immutable.syntax.matching_token;
         if (close == svfmt::npos || close >= r.tokens.size() || !visible(r, close) ||
@@ -613,17 +625,17 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
         lists_open[i] = depth;
         if (!svfmt::is_code_token(t))
             continue;
-        if (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list)
+        if (opens_call_list(t) || opens_parameter_list(t))
             ++depth;
         else if (t.lex.kind == svfmt::TK::CloseParenthesis && t.immutable.syntax.matching_token != svfmt::npos &&
-                 (r.tokens[t.immutable.syntax.matching_token].immutable.topology.starts_argument_list ||
-                  r.tokens[t.immutable.syntax.matching_token].immutable.topology.starts_parameter_list))
+                 (opens_call_list(r.tokens[t.immutable.syntax.matching_token]) ||
+                  opens_parameter_list(r.tokens[t.immutable.syntax.matching_token])))
             --depth;
     }
     for (size_t open = 0; open < r.tokens.size(); ++open) {
         const svfmt::Tok& t = r.tokens[open];
         // A call inside another list or a bracket is never measured alone.
-        if (!t.immutable.topology.starts_argument_list || !visible(r, open) || lists_open[open] > 0 ||
+        if (!opens_call_list(t) || !visible(r, open) || lists_open[open] > 0 ||
             t.immutable.syntax.bracket_depth > 0 || svfmt::is_gate_terminal_open(r.tokens, open))
             continue;
         const size_t close = t.immutable.syntax.matching_token;
@@ -663,7 +675,7 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
             if (kind == svfmt::TK::Semicolon || kind == svfmt::TK::OpenBrace ||
                 kind == svfmt::TK::ApostropheOpenBrace ||
                 (kind == svfmt::TK::OpenParenthesis &&
-                 (n.immutable.topology.starts_argument_list || n.immutable.topology.starts_parameter_list)))
+                 (opens_call_list(n) || opens_parameter_list(n))))
                 break;
         }
         int padding = 0;

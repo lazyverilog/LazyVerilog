@@ -166,18 +166,18 @@ that owns it, and these facts are compared with the grammar:
 | --- | --- |
 | `opens_design_unit` | keyword of a module/interface/program/package header, class, checker, primitive or config |
 | `is_prototype` | `function`/`task` of a body-less prototype or DPI export; `class` of `typedef class` |
-| `starts_port_list` | `(` of a unit header's ANSI or non-ANSI port list (not a modport's) |
+| `bracket` `PortList` | `(` of a unit header's ANSI or non-ANSI port list (not a modport's) |
 | `is_case_item_colon` | `:` of a case, pattern-case or randcase item |
-| `is_replication_brace` | inner `{` of `{n{...}}` and `'{n{...}}` |
+| `bracket` `Replication` | inner `{` of `{n{...}}` and `'{n{...}}` |
 | enum body (`WrapListKind::EnumBody`) | `{` of an enum type |
 | `is_block_name_colon` | `:` of a block name |
 | `is_pattern_key_colon` | `:` after a key of an assignment or structure pattern |
-| `starts_argument_list` | every `(` of an argument list is one (one way) |
-| `starts_parameter_list` | every `(` of a parameter port list or value assignment is one (one way) |
+| `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
+| `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
 
 "One way" facts are wider than the grammar node on purpose:
-`starts_argument_list` is any call-shaped `(`, instance ports and gate
-terminals included, and `starts_parameter_list` also opens a `#(` delay.
+a call-shaped `(` (`ArgList`, `PortList`, `SubroutineFormals`) includes
+instance ports and gate terminals, and a `ParamList` also opens a `#(` delay.
 Only a `(` the grammar calls an argument or parameter list and the
 formatter missed is a mismatch.
 
