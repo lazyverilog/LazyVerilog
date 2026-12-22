@@ -199,6 +199,32 @@ TEST_CASE("items: loose case colons", "[formatter][items]") {
     CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);
     CHECK(tok(v, ":", 2).role == TokenRole::TernaryColon);   // d : e
     CHECK(tok(v, ":", 3).role == TokenRole::CaseItemColon);  // default:
+    // A nested case is its own: its `endcase` leaves the enclosing case's
+    // item inside its `begin` block.
+    const auto n = items(in_module("initial `M(case (s) 1: begin case (t) 2: a = 1; endcase "
+                                   "l: b = c ? d : e; end default: c = 0; endcase)"));
+    CHECK(tok(n, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(n, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(n, ":", 2).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(n, ":", 3).role == TokenRole::TernaryColon);   // d : e
+    CHECK(tok(n, ":", 4).role == TokenRole::CaseItemColon);  // default:
+    // A `begin` inside the nested case's item.
+    const auto b = items(in_module("initial `M(case (s) 1: case (t) 2: begin a = 1; l: b = 0; end "
+                                   "3: x = 1; endcase default: c = 0; endcase)"));
+    CHECK(tok(b, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(b, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(b, ":", 2).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(b, ":", 3).role == TokenRole::CaseItemColon);  // 3:
+    CHECK(tok(b, ":", 4).role == TokenRole::CaseItemColon);  // default:
+    // Two levels of nesting, each inside a `begin`.
+    const auto t = items(in_module("initial `M(case (s) 1: begin case (t) 2: begin case (u) 3: a = 1; endcase "
+                                   "l: b = 0; end endcase m: c = 1; end default: d = 0; endcase)"));
+    CHECK(tok(t, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(t, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(t, ":", 2).role == TokenRole::CaseItemColon);  // 3:
+    CHECK(tok(t, ":", 3).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(t, ":", 4).role != TokenRole::CaseItemColon);  // m:
+    CHECK(tok(t, ":", 5).role == TokenRole::CaseItemColon);  // default:
 }
 
 TEST_CASE("items: label rules kept from before items", "[formatter][items]") {

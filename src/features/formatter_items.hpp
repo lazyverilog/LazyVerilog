@@ -797,7 +797,11 @@ private:
                     cases.pop_back();
                     if (cases.empty())
                         break;
-                    cases.back() = {true, 0, 0};
+                    // The nested case was one statement of the enclosing
+                    // case's item: it ends that item only when no block of
+                    // the item is open around it.
+                    if (cases.back().blocks == 0)
+                        cases.back() = {true, 0, 0};
                     continue;
                 }
                 if (is_case_keyword(k)) {
