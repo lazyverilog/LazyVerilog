@@ -10500,3 +10500,405 @@ TEST_CASE("formatter regression: a control keyword after an unexpanded macro sta
         CHECK(format_stable(expected) == expected);
     }
 }
+
+TEST_CASE("item starts: at_statement_start case still formats the same", "[formatter][regression][item-starts]") {
+    // An item starts after a `;`, a block keyword, an `else`, a `do`, a `forever`, a block name, a delay and a
+    // control header: a macro there is a statement of its own.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "x = 1; `STEP(a)\n"
+        "if (c) `STEP(b) else `STEP(c)\n"
+        "do `STEP(d) while (c);\n"
+        "forever `STEP(e)\n"
+        "begin : blk `STEP(f) end\n"
+        "#5 `STEP(g)\n"
+        "@(posedge clk) `STEP(h)\n"
+        "for (int i = 0; i < 4; i++) `STEP(i)\n"
+        "y = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    x = 1;\n"
+        "    `STEP(a)\n"
+        "    if (c)\n"
+        "      `STEP(b)\n"
+        "    else\n"
+        "      `STEP(c)\n"
+        "    do\n"
+        "      `STEP(d)\n"
+        "    while (c);\n"
+        "    forever\n"
+        "      `STEP(e)\n"
+        "    begin: blk\n"
+        "      `STEP(f)\n"
+        "    end\n"
+        "    #5 `STEP(g)\n"
+        "    @(posedge clk) `STEP(h)\n"
+        "    for (int i = 0; i < 4; i++)\n"
+        "      `STEP(i)\n"
+        "    y = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: prefixed_item_start case still formats the same", "[formatter][regression][item-starts]") {
+    // A statement label or attributes before a macro are part of its item: the item starts at them.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "(* keep *) `DECL(a)\n"
+        "wire w;\n"
+        "initial begin\n"
+        "lbl: `STEP(a)\n"
+        "x = 1;\n"
+        "lbl2: (* full *) `STEP(b)\n"
+        "y = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  (* keep *) `DECL(a)\n"
+        "  wire w;\n"
+        "  initial begin\n"
+        "    lbl: `STEP(a)\n"
+        "    x = 1;\n"
+        "    lbl2: (* full *) `STEP(b)\n"
+        "    y = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: after_timing_control case still formats the same", "[formatter][regression][item-starts]") {
+    // A bare-operand timing control (`@ev`, `@ev.triggered`, `##1`, `` #`DLY ``) prefixes the statement after it.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "@ev `STEP(a)\n"
+        "x = 1;\n"
+        "@ev.triggered `STEP(b)\n"
+        "##1 `STEP(c)\n"
+        "#`DLY `STEP(d)\n"
+        "y = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    @ev `STEP(a)\n"
+        "    x = 1;\n"
+        "    @ev.triggered `STEP(b)\n"
+        "    ##1 `STEP(c)\n"
+        "    #`DLY `STEP(d)\n"
+        "    y = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: follows_module_item_boundary case still formats the same", "[formatter][regression][item-starts]") {
+    // An instance starts a module item after a `;`, a generate `begin`/`else`, a macro item and a label.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "sub u0 (.a(a));\n"
+        "generate\n"
+        "if (P) begin : g\n"
+        "sub u1 (.a(a));\n"
+        "end else\n"
+        "sub u2 (.a(a));\n"
+        "endgenerate\n"
+        "`ASSERT(A, b)\n"
+        "sub u3 (.a(a));\n"
+        "lbl: sub u4 (.a(a));\n"
+        "and g0 (y, a, b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  sub u0(\n"
+        "    .a(a)\n"
+        "  );\n"
+        "  generate\n"
+        "    if (P) begin: g\n"
+        "      sub u1(\n"
+        "        .a(a)\n"
+        "      );\n"
+        "    end\n"
+        "    else\n"
+        "      sub u2(\n"
+        "        .a(a)\n"
+        "      );\n"
+        "  endgenerate\n"
+        "  `ASSERT(A, b)\n"
+        "  sub u3(\n"
+        "    .a(a)\n"
+        "  );\n"
+        "  lbl: sub u4(\n"
+        "    .a(a)\n"
+        "  );\n"
+        "  and g0(y, a, b);\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: starts_new_statement_keyword case still formats the same", "[formatter][regression][item-starts]") {
+    // A keyword that can never continue an expression starts the item after a macro on the same line.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "`FOO(a) assign x = 1;\n"
+        "`BAR(b) always_comb y = 2;\n"
+        "initial begin\n"
+        "`STEP(a) if (c) z = 1;\n"
+        "`STEP(b) return;\n"
+        "`STEP(c) $display(\"x\");\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  `FOO(a)\n"
+        "  assign x = 1;\n"
+        "  `BAR(b)\n"
+        "  always_comb\n"
+        "    y = 2;\n"
+        "  initial begin\n"
+        "    `STEP(a)\n"
+        "    if (c)\n"
+        "      z = 1;\n"
+        "    `STEP(b)\n"
+        "    return;\n"
+        "    `STEP(c)\n"
+        "    $display(\"x\");\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: wrap_starts_line case still formats the same", "[formatter][regression][item-starts]") {
+    // A kept blank line and a format-on marker start a line; after a blank line inside a statement the
+    // next line continues it.
+    // Expected: the output before consumers read item starts.
+    FormatOptions opts;
+    opts.blank_lines_between_items = 1;
+    const std::string input =
+        "module m;\n"
+        "assign a = b\n"
+        "\n"
+        "+ c;\n"
+        "wire w;\n"
+        "\n"
+        "wire v;\n"
+        "initial begin\n"
+        "// verilog_format: off\n"
+        "x   =   1;\n"
+        "// verilog_format: on\n"
+        "y = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign a = b\n"
+        "\n"
+        "    + c;\n"
+        "  wire w;\n"
+        "\n"
+        "  wire v;\n"
+        "  initial begin\n"
+        "// verilog_format: off\n"
+        "x   =   1;\n"
+        "// verilog_format: on\n"
+        "    y = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+    // The line after a format-off region starts a statement of its own (`z = 1;`), not a continuation.
+    {
+        const std::string input2 =
+            "module m;\n"
+            "initial begin\n"
+            "// verilog_format: off\n"
+            "x   =   1;\n"
+            "// verilog_format: on\n"
+            "+ y;\n"
+            "a = b\n"
+            "// verilog_format: off\n"
+            "+   c;\n"
+            "// verilog_format: on\n"
+            "z = 1;\n"
+            "end\n"
+            "wire w;\n"
+            "\n"
+            "wire v;\n"
+            "endmodule\n";
+        const std::string expected2 =
+            "module m;\n"
+            "  initial begin\n"
+            "// verilog_format: off\n"
+            "x   =   1;\n"
+            "// verilog_format: on\n"
+            "    +y;\n"
+            "    a = b\n"
+            "// verilog_format: off\n"
+            "+   c;\n"
+            "// verilog_format: on\n"
+            "    z = 1;\n"
+            "  end\n"
+            "  wire w;\n"
+            "\n"
+            "  wire v;\n"
+            "endmodule\n";
+        CHECK(format_stable(input2) == expected2);
+        CHECK(format_stable(expected2) == expected2);
+    }
+}
+
+TEST_CASE("item starts: stmt_end case still formats the same", "[formatter][regression][item-starts]") {
+    // A process body ends where its item ends: past a `,` and a call's arguments.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "always @(posedge clk) q <= d;\n"
+        "always @(e) #5 x = 1, y = 2;\n"
+        "always_ff @(posedge clk)\n"
+        "if (r) q <= 0; else q <= d;\n"
+        "initial x = f(a, b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always @(posedge clk)\n"
+        "    q <= d;\n"
+        "  always @(e)\n"
+        "    #5 x = 1, y = 2;\n"
+        "  always_ff @(posedge clk)\n"
+        "    if (r)\n"
+        "      q <= 0;\n"
+        "    else\n"
+        "      q <= d;\n"
+        "  initial\n"
+        "    x = f(a, b);\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: case item seeking case still formats the same", "[formatter][regression][item-starts]") {
+    // Case items start after a header, an item's statement, and a macro statement that ends its item.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m;\n"
+        "always_comb begin\n"
+        "case (s)\n"
+        "A: `STEP(a)\n"
+        "B: `STEP(b) `STEP(c)\n"
+        "`OP: x = 1;\n"
+        "default: `STEP(f)\n"
+        "endcase\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always_comb begin\n"
+        "    case (s)\n"
+        "      A: `STEP(a)\n"
+        "      B: `STEP(b)\n"
+        "      `STEP(c)\n"
+        "      `OP: x = 1;\n"
+        "      default: `STEP(f)\n"
+        "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: the macro list rule case still formats the same", "[formatter][regression][item-starts]") {
+    // In a broken list, an unknown macro the user ended a line after ends an item: the next line starts
+    // in the item column.
+    // Expected: the output before consumers read item starts.
+    const std::string input =
+        "module m (\n"
+        "input logic a,\n"
+        "`PORTS\n"
+        "output logic b\n"
+        ");\n"
+        "sub u (\n"
+        ".a(a),\n"
+        "`CONN\n"
+        ".b(b)\n"
+        ");\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m(\n"
+        "  input logic a,\n"
+        "  `PORTS\n"
+        "  output logic b\n"
+        ");\n"
+        "  sub u(\n"
+        "    .a(a),\n"
+        "    `CONN\n"
+        "    .b(b)\n"
+        "  );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("item starts: the AlignPass port-row split case still formats the same", "[formatter][regression][item-starts]") {
+    // A macro row that ends an item of its own is not part of the port after it.
+    // Expected: the output before consumers read item starts.
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    opts.instance.align = true;
+    const std::string input =
+        "module m (\n"
+        "input logic a,\n"
+        "`PORTS\n"
+        "output logic b\n"
+        ");\n"
+        "sub u (\n"
+        ".a(a),\n"
+        "`CONN\n"
+        ".b(b)\n"
+        ");\n"
+        "endmodule\n"
+        "module n (\n"
+        "input logic a,\n"
+        "`PORTS // c\n"
+        "output logic [3:0] bbbb,\n"
+        "input ccc\n"
+        ");\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m(\n"
+        "  input       logic                   a                       ,\n"
+        "  `PORTS\n"
+        "  output      logic                   b\n"
+        ");\n"
+        "  sub u (\n"
+        "    .a (a),\n"
+        "    `CONN\n"
+        "    .b(b)\n"
+        "  );\n"
+        "endmodule\n"
+        "module n(\n"
+        "  input       logic                   a                       ,\n"
+        "  `PORTS // c\n"
+        "  output      logic       [3:0]       bbbb                    ,\n"
+        "  input                               ccc\n"
+        ");\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}

@@ -414,7 +414,6 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         const auto& x = a[i].immutable;
         const auto& y = b[i].immutable;
         CHECK(x.syntax.matching_token == y.syntax.matching_token);
-        CHECK(x.syntax.stmt_end == y.syntax.stmt_end);
         CHECK(x.syntax.enclosing_open == y.syntax.enclosing_open);
         CHECK(x.syntax.bracket == y.syntax.bracket);
         CHECK(x.syntax.role == y.syntax.role);

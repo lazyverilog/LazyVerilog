@@ -1120,7 +1120,9 @@ inline size_t var_decl_group_end(const TokenStream& tokens, const std::vector<Va
 }
 
 // Does token `i` (> 0) start a line, by the breaks WrapPass has decided so
-// far?  A blank line BlankLinePass keeps also starts one.
+// far?  A blank line BlankLinePass keeps also starts one.  This is where a
+// line starts, not where an item does (an item spans lines, a line holds
+// items), so items do not replace it.
 inline bool wrap_starts_line(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
     return tokens[i].mutable_.wrap.must_break_before || tokens[i - 1].mutable_.wrap.must_break_after ||
            ends_verbatim_line(tokens[i - 1]) ||
@@ -1809,7 +1811,9 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     if (is_passthrough(t))
         return false;
     // A blank line BlankLinePass keeps starts a line too; WrapPass records
-    // its break only once the lists are decided.
+    // its break only once the lists are decided.  Not wrap_starts_line():
+    // the line after a format-off region is never a continuation here, as
+    // that one would make `z = 1;` after `// verilog_format: on` one.
     const bool starts_line = i > 0 && (t.mutable_.wrap.must_break_before ||
                                        tokens[i - 1].mutable_.wrap.must_break_after ||
                                        (opts.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i)));
@@ -2957,20 +2961,6 @@ public:
                 tokens[i].immutable.syntax.bracket = BracketKind::Repetition;
         }
 
-        size_t stmt_start = 0;
-        int stmt_pd = 0;
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (kind_is(tokens[i], TK::OpenParenthesis)) ++stmt_pd;
-            else if (kind_is(tokens[i], TK::CloseParenthesis)) stmt_pd = std::max(0, stmt_pd - 1);
-            // `for (int i = 0; i < n; i++)` — the header separators live inside
-            // the parens and do not end the enclosing statement.
-            if (kind_is(tokens[i], TK::Semicolon) && stmt_pd > 0)
-                continue;
-            if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::Comma)) {
-                for (size_t j = stmt_start; j <= i && j < tokens.size(); ++j) tokens[j].immutable.syntax.stmt_end = i;
-                stmt_start = i + 1;
-            }
-        }
         // A constraint or coverpoint body with no item in it -- `constraint c {}`,
         // or one holding only comments or macros -- has no `;` to say so, and is
         // a block all the same: its `}` closes a scope and a label may follow

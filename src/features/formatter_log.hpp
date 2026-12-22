@@ -239,7 +239,6 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
 
         // SyntaxFacts: parser-ish stable facts.
         out << "  immutable.syntax.matching_token: " << npos_or_index(imm.syntax.matching_token) << "\n";
-        out << "  immutable.syntax.stmt_end: " << npos_or_index(imm.syntax.stmt_end) << "\n";
         out << "  immutable.syntax.depths: paren=" << imm.syntax.paren_depth
             << " bracket=" << imm.syntax.bracket_depth << " brace=" << imm.syntax.brace_depth << "\n";
         out << "  immutable.syntax.in_covergroup: " << bool01(imm.syntax.in_covergroup) << "\n";

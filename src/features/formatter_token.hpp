@@ -490,7 +490,6 @@ enum class ItemBody : uint8_t {
 // where the formatter later chooses to put spaces or newlines.
 struct SyntaxFacts {
     size_t matching_token{npos};
-    size_t stmt_end{npos};
     // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
     // not closed before it, or npos -- also npos past a close with no match.
     size_t enclosing_open{npos};
