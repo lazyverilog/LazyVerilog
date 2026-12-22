@@ -173,11 +173,13 @@ endmodule
 - Chains side by side share their selections: a file of many `` `ifdef ``/`` `else `` chains is laid out twice.
   Nested chains add selections: every selection is laid out, however many there are, so a branch is always
   formatted with the code it compiles with. Formatting time grows with the number of selections, so a file
-  with deep nesting and several multi-way chains at each level takes longer to format. A file whose chains do not
-  nest properly is laid out once, with every branch in place.
+  with deep nesting and several multi-way chains at each level takes longer to format. Unbalanced files are laid out per selection too: an open chain
+  closes at end of file, a stray `` `else ``/`` `elsif ``/`` `endif `` is a plain directive line, and a second `` `else ``
+  starts one more branch. Code after a chain whose branches differ in block depth (one branch opens a `begin` the
+  others do not) follows the first branch, as clang-format does.
 - A `verilog_format: off` region inside a branch stays as written, and the rest of the file, that branch
-  included, is laid out per selection. A region that hides a directive of a chain outside it (an `` `else ``
-  of a chain opened before the region, say) makes the file laid out once.
+  included, is laid out per selection. A region that hides a directive (an `` `else `` of a chain opened before
+  the region, say) acts as the conditional directives it hides, in order, where it stands.
 - Alignment works on the finished lines as before: instance and ANSI port columns still run across a chain,
   and a directive line still ends a declaration's alignment group.
 - A function call with a conditional directive among its arguments breaks at every argument, as a function's

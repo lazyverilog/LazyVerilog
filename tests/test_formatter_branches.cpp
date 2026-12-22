@@ -249,6 +249,21 @@ std::string one_run(const std::string& src, const FormatOptions& opts = FormatOp
 
 } // namespace
 
+TEST_CASE("branch runs: open chains at end of file keep the indent before them", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\ninitial begin\n`ifdef A\nif (a) begin\nx=1;\n`ifdef B\n"
+                                         "if (b) begin\ny=1;\nend\nendmodule\n");
+    CHECK(out.find("\n  initial begin\n`ifdef A\n    if (a) begin\n") != std::string::npos);
+    CHECK(out.find("\n      x = 1;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a stray `elsif is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`elsif B\nassign b = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`elsif B")]);
+    CHECK(runs[0][at(t, "b")]);
+}
+
 TEST_CASE("branch runs: a region hiding `endif then `ifdef closes one chain and opens another", "[formatter][branch-runs]") {
     const std::string src = "module m;\n`ifdef A\nassign a=1;\n// verilog_format: off\n`endif\n`ifdef B\n"
                             "// verilog_format: on\nassign b=1;\n`endif\nendmodule\n";
@@ -283,7 +298,7 @@ TEST_CASE("branch runs: git conflict markers format as branches", "[formatter][b
     CHECK(out.find("\n  assign a = 2;\n") != std::string::npos);
 }
 
-TEST_CASE("branch runs: a format-off region inside a chain formats as one run did", "[formatter][branch-runs]") {
+TEST_CASE("branch runs: a format-off region inside a chain formats as a single resolved run does", "[formatter][branch-runs]") {
     const std::string src = "module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n`else\n"
                             "assign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n";
     CHECK(format_twice(src) == one_run(src));

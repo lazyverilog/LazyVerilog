@@ -4180,6 +4180,8 @@ private:
     // The `:` after a key directly inside `'{...}`, and not the one that
     // answers a `?` there.
     static void mark_pattern_key_colons(TokenStream& tokens) {
+        // A format-off region's hidden directives are not applied here (merged stream; the region prints
+        // verbatim), so a hidden `else inside '{...} does not restore `opens` -- accepted as rare.
         struct Open { bool pattern; int questions; };
         std::vector<Open> opens;
         // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
