@@ -9440,3 +9440,30 @@ TEST_CASE("formatter regression: macros side by side that start a statement keep
         CHECK(format_source(once, opts) == once);
     }
 }
+
+TEST_CASE("formatter regression: an instance after endcase is an instance", "[formatter][regression]") {
+    // `endcase` ends a generate case with no `;`: the instance after it was
+    // taken for a call and kept on one line, unlike the same instance below.
+    const std::string src = "module m;\n"
+                            "  case (P)\n"
+                            "    0: sub u0 (.a(a));\n"
+                            "  endcase\n"
+                            "  sub u1 (.a(a), .bb(bb));\n"
+                            "  sub u2 (.a(a), .bb(bb));\n"
+                            "endmodule\n";
+    CHECK(format_stable(src) == "module m;\n"
+                                "  case (P)\n"
+                                "    0: sub u0(\n"
+                                "      .a(a)\n"
+                                "    );\n"
+                                "  endcase\n"
+                                "  sub u1(\n"
+                                "    .a(a),\n"
+                                "    .bb(bb)\n"
+                                "  );\n"
+                                "  sub u2(\n"
+                                "    .a(a),\n"
+                                "    .bb(bb)\n"
+                                "  );\n"
+                                "endmodule\n");
+}

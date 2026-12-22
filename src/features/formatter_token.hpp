@@ -569,7 +569,7 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
     case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
     case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
-    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser;
+    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
     case TK::CloseBrace: return ClosesBlock | GenericCloser;
     case TK::EndGenerateKeyword: return ClosesBlock | StatementSync | ItemBoundary;
     case TK::EndGroupKeyword: return ClosesBlock | ItemBoundary;

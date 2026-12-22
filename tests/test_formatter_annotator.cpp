@@ -125,7 +125,8 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
     check(ItemBoundary, "ItemBoundary",
           {TK::BeginKeyword, TK::EndKeyword, TK::GenerateKeyword, TK::EndGenerateKeyword, TK::EndTaskKeyword,
            TK::EndFunctionKeyword, TK::EndClockingKeyword, TK::EndGroupKeyword, TK::EndPropertyKeyword,
-           TK::EndSequenceKeyword, TK::EndCheckerKeyword, TK::EndSpecifyKeyword, TK::EndClassKeyword});
+           TK::EndSequenceKeyword, TK::EndCheckerKeyword, TK::EndSpecifyKeyword, TK::EndClassKeyword,
+           TK::EndCaseKeyword});
     check(GenericCloser, "GenericCloser",
           {TK::EndKeyword, TK::JoinKeyword, TK::JoinAnyKeyword, TK::JoinNoneKeyword, TK::CloseBrace,
            TK::EndCaseKeyword});
