@@ -9440,3 +9440,134 @@ TEST_CASE("formatter regression: macros side by side that start a statement keep
         CHECK(format_source(once, opts) == once);
     }
 }
+
+TEST_CASE("formatter regression: an instance after endcase is an instance", "[formatter][regression]") {
+    // `endcase` ends a generate case with no `;`: the instance after it was
+    // taken for a call and kept on one line, unlike the same instance below.
+    const std::string src = "module m;\n"
+                            "  case (P)\n"
+                            "    0: sub u0 (.a(a));\n"
+                            "  endcase\n"
+                            "  sub u1 (.a(a), .bb(bb));\n"
+                            "  sub u2 (.a(a), .bb(bb));\n"
+                            "endmodule\n";
+    CHECK(format_stable(src) == "module m;\n"
+                                "  case (P)\n"
+                                "    0: sub u0(\n"
+                                "      .a(a)\n"
+                                "    );\n"
+                                "  endcase\n"
+                                "  sub u1(\n"
+                                "    .a(a),\n"
+                                "    .bb(bb)\n"
+                                "  );\n"
+                                "  sub u2(\n"
+                                "    .a(a),\n"
+                                "    .bb(bb)\n"
+                                "  );\n"
+                                "endmodule\n");
+}
+
+TEST_CASE("formatter regression: an instance after join or a nested unit's end is an instance",
+          "[formatter][regression]") {
+    // `join*` and a nested design unit's `end*` close with no `;`: the
+    // instance after one was taken for a call and kept on one line.
+    // A checker may be instantiated in procedural code, after a fork.
+    for (const std::string join : {"join", "join_any", "join_none"}) {
+        CAPTURE(join);
+        const std::string src = "module m;\n"
+                                "  initial begin\n"
+                                "    fork\n"
+                                "      #1;\n"
+                                "    " + join + "\n"
+                                "    chk u1 (.a(a), .bb(bb));\n"
+                                "    chk u2 (.a(a), .bb(bb));\n"
+                                "  end\n"
+                                "endmodule\n";
+        CHECK(parses_cleanly(src));
+        CHECK(format_stable(src) == "module m;\n"
+                                    "  initial begin\n"
+                                    "    fork\n"
+                                    "      #1;\n"
+                                    "    " + join + "\n"
+                                    "    chk u1(\n"
+                                    "      .a(a),\n"
+                                    "      .bb(bb)\n"
+                                    "    );\n"
+                                    "    chk u2(\n"
+                                    "      .a(a),\n"
+                                    "      .bb(bb)\n"
+                                    "    );\n"
+                                    "  end\n"
+                                    "endmodule\n");
+    }
+    // Modules, interfaces and programs nest in a module.
+    for (const std::string unit : {"module", "interface", "program"}) {
+        CAPTURE(unit);
+        const std::string src = "module m;\n"
+                                "  " + unit + " inner;\n"
+                                "  end" + unit + "\n"
+                                "  sub u1 (.a(a), .bb(bb));\n"
+                                "  sub u2 (.a(a), .bb(bb));\n"
+                                "endmodule\n";
+        CHECK(parses_cleanly(src));
+        CHECK(format_stable(src) == "module m;\n"
+                                    "  " + unit + " inner;\n"
+                                    "  end" + unit + "\n"
+                                    "  sub u1(\n"
+                                    "    .a(a),\n"
+                                    "    .bb(bb)\n"
+                                    "  );\n"
+                                    "  sub u2(\n"
+                                    "    .a(a),\n"
+                                    "    .bb(bb)\n"
+                                    "  );\n"
+                                    "endmodule\n");
+    }
+}
+
+TEST_CASE("formatter regression: error recovery -- final and program end an illegal unclosed `(` as initial and module do",
+          "[formatter][regression]") {
+    // Illegal on purpose (error recovery): a `(` left open before a
+    // `final` block or a `program` header was
+    // still open inside it: the `if` body stayed on the `if` line and the
+    // program's ports were laid out as an expression, unlike after
+    // `initial` and `module`.
+    CHECK(format_stable("module m;\n"
+                        "  assign a = (b, c\n"
+                        "  final if (x) y = 1;\n"
+                        "  assign c = d;\n"
+                        "endmodule\n") == "module m;\n"
+                                          "  assign a = (b, c final\n"
+                                          "    if (x)\n"
+                                          "      y = 1;\n"
+                                          "  assign c = d;\n"
+                                          "endmodule\n");
+    CHECK(format_stable("module m;\n"
+                        "  assign a = (b, c\n"
+                        "  program p(input x, input y);\n"
+                        "    assign c = d;\n"
+                        "  endprogram\n"
+                        "endmodule\n") == "module m;\n"
+                                          "  assign a = (b, c program p(\n"
+                                          "    input x,\n"
+                                          "    input y\n"
+                                          "  );\n"
+                                          "    assign c = d;\n"
+                                          "  endprogram\n"
+                                          "endmodule\n");
+    // A deferred assertion's `final` is no block: the code block's brace
+    // around it stays open.
+    const std::string deferred = "module m;\n"
+                                 "  initial begin\n"
+                                 "    randsequence (main)\n"
+                                 "      main: first;\n"
+                                 "      first: {\n"
+                                 "        assert final (x == (y + 1));\n"
+                                 "        $display(\"a\", b);\n"
+                                 "      };\n"
+                                 "    endsequence\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_stable(deferred) == deferred);
+}

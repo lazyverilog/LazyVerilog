@@ -459,3 +459,19 @@ TEST_CASE("branch runs: a second `else formats every branch", "[formatter][branc
     CHECK(out.find("  assign b = 1;\n") != std::string::npos);
     CHECK(out.find("  assign c = 1;\n") != std::string::npos);
 }
+
+TEST_CASE("branch runs: a do-while around configured block macros formats as without a chain", "[formatter][branch-runs]") {
+    // A guard: SyntaxPass runs again on the merged stream, which holds the
+    // branch runs' MacroPass output.  It already passed when that re-run read
+    // the output (the stale DoWhileWhile reached no pass that reads it);
+    // "annotator: facts never read what a later pass wrote" checks the facts.
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"MY_BEGIN"};
+    opts.macros.block_end_like = {"MY_END"};
+    opts.macros.statement_like = {"MY_STMT"};
+    const std::string body = "module m;\ninitial begin\ndo `MY_BEGIN\nx = 1;\ny = 2;\n`MY_END while (c);\n"
+                             "do `MY_STMT(x) while (c);\ndo x++; while (c);\nend\nendmodule\n";
+    const std::string without = format_twice(body, opts);
+    const std::string with = format_twice("`ifdef X\n`endif\n" + body, opts);
+    CHECK(with == "`ifdef X\n`endif\n" + without);
+}

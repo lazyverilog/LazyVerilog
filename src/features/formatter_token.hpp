@@ -3,8 +3,10 @@
 #include "../config.hpp"
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 #include <slang/parsing/Token.h>
 #include <slang/syntax/SyntaxKind.h>
@@ -141,6 +143,91 @@ enum class CommentLexemeKind {
     Block,
 };
 
+// The role `[format.macros]` gives a macro by name.  `None`: no list names
+// it, and the formatter keeps it an expression-like leaf.
+enum class MacroRole : uint8_t {
+    None,
+    ObjectLikeExpr,
+    FunctionLikeExpr,
+    StatementLike,
+    DeclarationLike,
+    ControlFlowLike,
+    BlockBeginLike,
+    BlockEndLike,
+    StatementTerminatorLike,
+};
+
+// A statement, item or block macro ends its line.
+constexpr bool forces_line_break(MacroRole r) {
+    return r == MacroRole::StatementLike || r == MacroRole::DeclarationLike || r == MacroRole::BlockBeginLike ||
+           r == MacroRole::BlockEndLike;
+}
+
+// The `[format.macros]` lists, looked up by a macro's spelling.  The lexer
+// asks for each macro's role (LexemeFacts::macro_role); MacroPass asks
+// whether its arguments are whitespace sensitive.
+struct MacroClassifier {
+    std::unordered_set<std::string> object_like_expr;
+    std::unordered_set<std::string> function_like_expr;
+    std::unordered_set<std::string> statement_like;
+    std::unordered_set<std::string> declaration_like;
+    std::unordered_set<std::string> control_flow_like;
+    std::unordered_set<std::string> statement_terminator_like;
+    std::unordered_set<std::string> block_begin_like;
+    std::unordered_set<std::string> block_end_like;
+    std::unordered_set<std::string> whitespace_sensitive;
+
+    explicit MacroClassifier(const MacroOptions& m) {
+        auto add = [](std::unordered_set<std::string>& dst, const std::vector<std::string>& src) {
+            for (const auto& n : src) {
+                std::string s = n;
+                if (!s.empty() && s[0] == '`') s = s.substr(1);
+                dst.insert(s);
+            }
+        };
+        add(object_like_expr,  m.object_like_expr);
+        add(function_like_expr, m.function_like_expr);
+        add(statement_like,    m.statement_like);
+        add(declaration_like,  m.declaration_like);
+        add(control_flow_like, m.control_flow_like);
+        add(statement_terminator_like, m.statement_terminator_like);
+        add(block_begin_like,  m.block_begin_like);
+        add(block_end_like,    m.block_end_like);
+        add(whitespace_sensitive, m.whitespace_sensitive);
+    }
+
+    static std::string extract_name(const std::string& raw_text) {
+        std::string name = raw_text;
+        if (!name.empty() && name[0] == '`') name = name.substr(1);
+        size_t end = 0;
+        while (end < name.size() && (std::isalnum((unsigned char)name[end]) || name[end] == '_' || name[end] == '$'))
+            ++end;
+        return name.substr(0, end);
+    }
+
+    // A name in more than one list takes the first role here.  A macro no
+    // list names is MacroRole::None: unknown macros are safest as
+    // expression-like leaves, which keeps the formatter from inventing
+    // statement, declaration or block structure for an expansion the lexer
+    // does not know.  Users opt into stronger roles with [format.macros].
+    MacroRole role(const std::string& raw_text) const {
+        std::string name = extract_name(raw_text);
+        if (function_like_expr.count(name)) return MacroRole::FunctionLikeExpr;
+        if (object_like_expr.count(name))   return MacroRole::ObjectLikeExpr;
+        if (block_end_like.count(name))    return MacroRole::BlockEndLike;
+        if (block_begin_like.count(name))  return MacroRole::BlockBeginLike;
+        if (control_flow_like.count(name)) return MacroRole::ControlFlowLike;
+        if (statement_terminator_like.count(name)) return MacroRole::StatementTerminatorLike;
+        if (declaration_like.count(name))  return MacroRole::DeclarationLike;
+        if (statement_like.count(name))    return MacroRole::StatementLike;
+        return MacroRole::None;
+    }
+
+    bool is_whitespace_sensitive(const std::string& raw_text) const {
+        return whitespace_sensitive.count(extract_name(raw_text)) > 0;
+    }
+};
+
 struct LexemeFacts {
     slang::parsing::TokenKind kind{slang::parsing::TokenKind::Unknown};
 
@@ -187,6 +274,11 @@ struct LexemeFacts {
     // comment is own-line or trailing by where it was written.
     bool ends_source_line{false};
 
+    // The role `[format.macros]` gives a macro invocation (a code
+    // MacroUsage; None on every other token).  Set by the lexer, so it is
+    // there before SyntaxPass and the same on every copy of the stream.
+    MacroRole macro_role{MacroRole::None};
+
     // One row of a UDP `table`, from its first symbol to just before its `;`,
     // kept as one token with its source spelling.  Rows are grids people
     // align by hand (`0  (01) : ? : 0`), and splitting them into symbols let
@@ -227,6 +319,112 @@ struct LexemeFacts {
     std::vector<slang::syntax::SyntaxKind> hidden_directives;
 };
 
+// What a bracket opens, decided once by SyntaxPass and set on the opener and
+// its matching_token alike.  Each bracket has exactly one kind.
+enum class BracketKind : uint8_t {
+    None,
+    ArgList,            // `f(a, b)`, `new(a)`, `sub u (...)`: a call-shaped list
+    PortList,           // `module m (input a);`
+    ParamList,          // any `#(` but a class's own: header, instance override, specialization
+    SubroutineFormals,  // `function void f(int a);`, and the formals of a declared
+                        // `sequence s(a)`, `property p(a)`, `let f(a)`, `covergroup g(int a)`,
+                        // `checker c(logic a)`
+    Concat,             // `{a, b}`, and any `{` of no other kind
+    Replication,        // the inner `{` of `{4{a}}`
+    Pattern,            // `'{a: 1}`
+    Dimension,          // `[7:0]`, and any `[` of no other kind (selects too)
+    Repetition,         // an SVA repetition `[*3]`, `[->2]`, `[=1]`, `[+]`
+    BraceBlock,         // a statement block: `with { x < 4; }`, a constraint's `if (c) {`
+    StructBody,         // `struct packed { logic a; }`
+    Grouping,           // `(a + b)`, and any `(` of no other kind
+    EventList,          // the `(` after `@`: `@(posedge clk)`, `covergroup g @(e)`
+    ControlHeader,      // `if (c)`, `for (...)`, `case (s)`, `wait (e)` -- not an
+                        // intra-assignment `repeat (n)`, which times its assignment
+    Strength,           // a drive or charge strength, `(strong0, weak1)`
+    Stream,             // the `{` of a stream concatenation, `{<<8{x}}`
+    EnumBody,           // `enum {A, B}` -- not a member value's `{2'b0, 2'b1}`
+    ModportPorts,       // a modport item's own `(`: `modport a (input x), b (...)`
+    ConstraintBrace,    // `constraint c {`, a `dist {...}` list, a coverpoint's bins body
+                        // `coverpoint x {`; the first and last are statement blocks
+                        // (ScopeOpen), a `dist` list is not
+    ClassParameterPorts,  // a class's own parameter ports: `class c #(type T = int)` -- not
+                          // `extends p #(T)`, which is a ParamList
+};
+
+// A `#(`: any ParamList, or a class's own parameter ports.
+constexpr bool is_parameter_list(BracketKind k) {
+    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts;
+}
+
+// A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
+// subroutine's formals, a modport item's ports -- rather than a grouping, an
+// event list, a control header or a strength.
+constexpr bool is_paren_list(BracketKind k) {
+    return k == BracketKind::ArgList || k == BracketKind::PortList || is_parameter_list(k) ||
+           k == BracketKind::SubroutineFormals || k == BracketKind::ModportPorts;
+}
+
+// What a token does where it stands, decided once by SyntaxPass.  Most tokens
+// have no role; each has at most one.
+enum class TokenRole : uint8_t {
+    None,
+    CaseItemColon,       // the `:` ending a case item's labels, `` `OP, 4'hc: ``, `default:`
+    BlockNameColon,      // `begin : b`, `end : b`, `fork : f`, `endmodule : m` -- never after `}`
+    LabelColon,          // after a statement or item label: `a_x: assert ...`, `cp: coverpoint x;`
+    PatternKeyColon,     // after a pattern's key: `'{default: 0}`, `matches '{a: .x}`
+    UseClauseColon,      // a config `use` clause's `lib.cell:cfg`
+    MinTypMaxColon,      // `#(1:2:3)`, a specify path delay `= (1:2:3)`, a timing check limit
+    TernaryQuestion,     // a conditional's `?` -- not a digit of `4'b1?0`
+    TernaryColon,        // the `:` answering a `?`, inside `[...]` too (`a[c ? 1 : 0]`)
+    RangeColon,          // any other `:` inside `[...]`: `[7:0]`
+    DelayHash,           // a `#` not before `(`: `#5`, `#d`, `` #`DLY ``
+    ParameterHash,       // a `#` before `(`: `sub #(8) u`, and as yet a delay `#(d)` too
+    EventControl,        // any `@` but a sampling event's
+    SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
+    NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
+                         // key's `:` or `tagged Name`: `(.a(x)`, `input .a(addr)`, `tagged V .n`
+    StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`
+    BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
+    ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses
+                         // (and a macro argument's or a property's `;`)
+    ForkBlock,           // a `fork` that opens a block -- not `wait fork`, `disable fork`
+    Process,             // `initial`/`always*`/`final` opening a procedural block -- not a
+                         // deferred assertion's `final`, not `always` in a property
+    PropertyOperator,    // `if`/`else` in a property, its `case`/`endcase` inside
+                         // parentheses; `if`/`else`/`repeat` in a randsequence production
+    Prototype,           // a `function`/`task` with no body (`extern`, `pure virtual`, DPI
+                         // `import`/`export`, a modport's `import`), `typedef class`
+    DesignUnitOpen,      // a `module`/`interface`/`package`/`program`/`class`/`checker`/
+                         // `config`/`primitive` starting a unit -- not `interface class`,
+                         // `virtual interface`, `extern module`, an interface port's type
+    DoWhileWhile,        // the `while` closing a `do`: `do x++; while (c);`
+    IntraAssignRepeat,   // the `repeat` timing an assignment: `q <= repeat (2) @(e) d;`
+    ScopeOpen,           // any other token that indents what follows until its closer:
+                         // `begin`, `case`, a non-prototype `function`, a declaring
+                         // `clocking`, a statement-block `{` (a BraceBlock, a constraint
+                         // or coverpoint body, or a struct body holding a `;`).  A
+                         // ForkBlock opens one too.
+    ScopeClose,          // a closer of the block keywords (ClosesBlock): `end`,
+                         // `endcase`, `endfunction`, ...; `join`/`join_any`/`join_none`,
+                         // which close a ForkBlock; `endclass`, `endchecker`,
+                         // `endconfig`, `endprimitive`; a ScopeOpen `{`'s `}`.  Not
+                         // `endmodule`/`endinterface`/`endpackage`/`endprogram`
+                         // (OuterClose), nor a PropertyOperator `endcase`.
+    MacroArguments,      // the `(` right after a macro, opening its arguments: `` `M(a) ``
+    ArrayNewInit,        // the `(` right after `new[n]`: an array's initializer, `new[10](a)`
+    LoopHeaderOpen,      // the `(` right after `for`/`foreach`/`while`/`repeat` (LoopWithHeader)
+    CaseHeaderOpen,      // the `(` right after `case`/`casex`/`casez`/`randsequence`
+                         // (CaseHeaderBreak), whose header the items follow -- not a
+                         // PropertyOperator `case`, nor one inside parentheses
+    RandJoin,            // a production's `join` (lexed as a word): the word after `rand`
+                         // before `(`, `rand join (0.5) a b`
+    TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
+};
+
+// A token that indents what follows until its ScopeClose: a ScopeOpen, or a
+// ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
+constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
+
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
 // delimiters, statement ranges, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
@@ -236,9 +434,10 @@ struct SyntaxFacts {
     // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
     // not closed before it, or npos -- also npos past a close with no match.
     size_t enclosing_open{npos};
-    // `{` that opens a struct or union body (`struct packed {`, `union tagged
-    // {`): its header, back to the last `;`, `{` or `}`, holds the keyword.
-    bool opens_struct_body{false};
+    // What this bracket opens (BracketKind); None on any other token.
+    BracketKind bracket{BracketKind::None};
+    // What this token does where it stands (TokenRole).
+    TokenRole role{TokenRole::None};
 
     int paren_depth{0};
     int bracket_depth{0};
@@ -264,35 +463,15 @@ struct SyntaxFacts {
 // simpler.  Example: an opening parenthesis can be known to start an argument
 // list without deciding whether that list is rendered on one line or many lines.
 struct TopologyFacts {
-    bool opens_indent_scope{false};
-    bool closes_indent_scope{false};
-
-    // `{` is overloaded in SystemVerilog: it opens a constraint or coverage
-    // body, but it also opens a concatenation, a set-membership list, an
-    // assignment pattern and a streaming expression.  Only a statement block
-    // holds a `;` at its own depth, so that is what separates the two -- a
-    // TokenKind fact, not a lookbehind on which keyword happens to precede it,
-    // which would have to enumerate `constraint`, `coverpoint`, `cross`, `dist`
-    // and every `foreach`/`if` nested inside a constraint body.  Set on the
-    // opening brace only.
-    bool opens_brace_block{false};
-
-    bool starts_argument_list{false};
-    bool ends_argument_list{false};
-
-    bool starts_parameter_list{false};
-    bool starts_port_list{false};
-
     // Set on every `(`, each by one forward walk in SyntaxPass, so a long
     // statement does not cost a backward scan per `(` (O(n^2) in its calls).
     // header_keyword: the `module`/`interface`/`program` keyword whose header
-    // holds this `(` (find_header_keyword_before), or npos.
-    // opens_subroutine_formals: the `(` of a function/task declaration's
-    // formals (is_function_task_declaration_open).
+    // holds this `(` (find_header_keyword_before), or npos.  Also on every
+    // `import` and `#`: the keyword whose header holds the `import` (`module
+    // m import p::*; (...)`) or whose parameter ports the `#(` opens.
     // after_subroutine_keyword: a `function`/`task` keyword comes after the
     // last `;` before this `(`.
     size_t header_keyword{npos};
-    bool opens_subroutine_formals{false};
     bool after_subroutine_keyword{false};
     // instance_chain_head / gate_chain_head: on the `(` of a later instance
     // in `sub u1 (...), u2 (...);` (`and g1 (...), g2 (...);`), the first
@@ -304,62 +483,6 @@ struct TopologyFacts {
     // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
-
-    // The `:` that ends a case item's label list (`` `OP, 4'hc: ``,
-    // `default:`).  What precedes it can be any expression -- a literal, an
-    // identifier, a macro -- so spacing cannot be decided from the left token.
-    bool is_case_item_colon{false};
-
-    // The `:` naming a block after its keyword: `begin : blk`, `end : blk`,
-    // `fork : f`, `endmodule : m`.  Never after `}` -- braces take no label.
-    bool is_block_name_colon{false};
-
-    // The `:` after a statement or item label: `a_x: assert property ...`,
-    // `cp: coverpoint x;`, `x: cross a, b;`.
-    bool is_item_label_colon{false};
-
-    // The `:` after a key of an assignment pattern, `'{default: 0}`, or of a
-    // structure pattern, `matches '{a: .x}`.
-    bool is_pattern_key_colon{false};
-
-    // The `:` in a config's `use` clause, `use lib.cell:cfg;`: a `use` comes
-    // after the last `;` or block boundary before it.
-    bool is_use_clause_colon{false};
-
-    // The inner `{` of a replication, `{4{a}}`: it binds to its multiplier.
-    bool is_replication_brace{false};
-
-    // A `:` of a min:typ:max triple -- `#(1:2:3)`, a specify path delay
-    // `= (1:2:3)`, a timing check limit -- not a ternary's.
-    bool is_min_typ_max_colon{false};
-
-    // A `function`/`task` keyword that declares a prototype with no body --
-    // `extern`, `import "DPI-C"`, `export "DPI-C"`, `pure virtual`, a
-    // modport's `import task` -- or a `class` forward-declared by `typedef`.
-    // Nothing closes these, so they open no indent scope.
-    bool is_prototype{false};
-
-    // A `module`/`interface`/`package`/`program` keyword that starts a design
-    // unit.  `interface class` and `virtual interface` do not: the first is a
-    // class closed by `endclass`, the second a variable's type.
-    bool opens_design_unit{false};
-
-    // The `while` that closes a `do` (`do x++; while (c);`,
-    // `do begin ... end while (c);`).  It controls nothing.
-    bool ends_do_while{false};
-
-    // The `repeat` of an intra-assignment timing control
-    // (`q <= repeat (2) @(posedge clk) d;`).  It controls no statement.
-    bool is_intra_assignment_repeat{false};
-
-    // A `;` whose innermost enclosing delimiter is a statement-block brace
-    // (`with { a < 5; b == 3; }`), even when that brace sits inside
-    // parentheses.  It ends a constraint, not a `for` header clause.
-    bool separates_brace_block_items{false};
-
-    // The `[` of an SVA repetition -- `[*n]`, `[+]`, `[->n]`, `[=n]` --
-    // whose operator is not the implication or assignment it spells.
-    bool is_repetition_bracket{false};
 
     // Set on the last token of a macro invocation -- the bare macro, or the
     // `)` closing its arguments -- that stands as a whole statement or item
@@ -460,8 +583,9 @@ struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
 // ends_statement: this token ends a semicolonless macro statement or item.
 // Every consumer that asks "where does this statement end" treats it like the
-// statement's `;` (see TopologyFacts::may_end_macro_statement).
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool opens_indent_scope{false}; bool closes_indent_scope{false}; bool force_line_break{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
+// statement's `;` (see TopologyFacts::may_end_macro_statement).  A macro's
+// configured role is a lexeme fact (LexemeFacts::macro_role), not here.
+struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
 
 struct MutableData {
     WrapMetadata wrap;
@@ -495,6 +619,175 @@ struct Tok {
     MutableData mutable_;
 };
 
+inline bool opens_scope(const Tok& t) { return opens_scope(t.immutable.syntax.role); }
+
+// A `{` that opens a statement block other than a struct body: a BraceBlock,
+// or a ConstraintBrace that is a scope -- a constraint's or a coverpoint's
+// body, not a `dist` list.
+inline bool opens_statement_block(const Tok& t) {
+    const BracketKind k = t.immutable.syntax.bracket;
+    return k == BracketKind::BraceBlock ||
+           (k == BracketKind::ConstraintBrace && t.immutable.syntax.role == TokenRole::ScopeOpen);
+}
+
+// A `{` whose body holds statements or items: a statement block, or a struct
+// body.  (Only after SyntaxPass: mid-pass, BraceBlock still covers the
+// braces mark_list_bodies() later makes ConstraintBrace.)
+inline bool opens_brace_body(const Tok& t) {
+    return opens_statement_block(t) || t.immutable.syntax.bracket == BracketKind::StructBody;
+}
+
 using TokenStream = std::vector<Tok>;
+
+using TK = slang::parsing::TokenKind;
+
+// One bit per keyword set the formatter passes used to spell out for
+// themselves.  Written here once; SyntaxPass hands the table out.
+enum KeywordTrait : uint32_t {
+    ControlWithHeader = 1u << 0,
+    SingleStatementControl = 1u << 1,
+    OpensBlock = 1u << 2,
+    ClosesBlock = 1u << 3,
+    OuterOpen = 1u << 4,
+    OuterClose = 1u << 5,
+    BlockDesignUnitOpen = 1u << 6,
+    ClosesDesignUnit = 1u << 7,
+    UnitLevelSync = 1u << 8,
+    ProceduralBlock = 1u << 9,
+    TypeKeyword = 1u << 10,
+    NetType = 1u << 11,
+    DeclarationLeading = 1u << 12,
+    DeclarationScope = 1u << 13,
+    StatementHeaderOwner = 1u << 14,
+    ClosesHeaderOwner = 1u << 15,
+    GenerateControl = 1u << 16,
+    LoopWithHeader = 1u << 17,
+    OpensCase = 1u << 18,
+    CaseHeaderBreak = 1u << 19,
+    QualifiedStatement = 1u << 20,
+    ConstraintControl = 1u << 21,
+    Assertion = 1u << 22,
+    FinalHostAssertion = 1u << 23,
+    OpensUnconditionally = 1u << 24,
+    StatementSync = 1u << 25,
+    ModuleLikeHeader = 1u << 26,
+    ItemBoundary = 1u << 27,
+    GenericCloser = 1u << 28,
+    PropertyArguments = 1u << 29,
+};
+
+constexpr uint32_t keyword_traits(TK k) {
+    using enum KeywordTrait;
+    switch (k) {
+    case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | QualifiedStatement | ConstraintControl;
+    case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | LoopWithHeader;
+    case TK::ForeachKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader | ConstraintControl;
+    case TK::WhileKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
+    case TK::CaseKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::CaseXKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::CaseZKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::RepeatKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
+    case TK::ForeverKeyword: return SingleStatementControl | ClosesHeaderOwner;
+    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally | StatementSync | ItemBoundary;
+    case TK::ClassKeyword: return OpensBlock | BlockDesignUnitOpen | DeclarationScope;
+    case TK::FunctionKeyword: return OpensBlock | DeclarationScope;
+    case TK::TaskKeyword: return OpensBlock | DeclarationScope;
+    case TK::OpenBrace: return OpensBlock;
+    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally | StatementSync | ItemBoundary;
+    case TK::CoverGroupKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::PropertyKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
+    case TK::SequenceKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
+    case TK::CheckerKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::ClockingKeyword: return OpensBlock | DeclarationScope;
+    case TK::ConfigKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::PrimitiveKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::SpecifyKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::TableKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::ForkKeyword: return OpensBlock;
+    case TK::RandCaseKeyword: return OpensBlock | OpensCase | OpensUnconditionally;
+    case TK::RandSequenceKeyword: return OpensBlock | StatementHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
+    case TK::EndKeyword: return ClosesBlock | StatementSync | ItemBoundary | GenericCloser;
+    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
+    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
+    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::CloseBrace: return ClosesBlock | GenericCloser;
+    case TK::EndGenerateKeyword: return ClosesBlock | StatementSync | ItemBoundary;
+    case TK::EndGroupKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndPropertyKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndSequenceKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndClockingKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndConfigKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndPrimitiveKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndSpecifyKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndTableKeyword: return ClosesBlock;
+    case TK::JoinKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::JoinAnyKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::JoinNoneKeyword: return ClosesBlock | GenericCloser | ItemBoundary;
+    case TK::ModuleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
+    case TK::InterfaceKeyword: return OuterOpen | ModuleLikeHeader;
+    case TK::PackageKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally;
+    case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
+    case TK::ProgramKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally | ModuleLikeHeader;
+    case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndPackageKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndProgramKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::AlwaysKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysCombKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysFFKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysLatchKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::InitialKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::FinalKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::LogicKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::WireKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RegKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::BitKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ByteKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ShortIntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::IntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::LongIntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::IntegerKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RealKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RealTimeKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ShortRealKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::TimeKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::StringKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::CHandleKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::EventKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::VoidKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::SignedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::UnsignedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::PackedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::TriKeyword: return NetType;
+    case TK::Tri0Keyword: return NetType;
+    case TK::Tri1Keyword: return NetType;
+    case TK::TriAndKeyword: return NetType;
+    case TK::TriOrKeyword: return NetType;
+    case TK::TriRegKeyword: return NetType;
+    case TK::WAndKeyword: return NetType;
+    case TK::WOrKeyword: return NetType;
+    case TK::UWireKeyword: return NetType;
+    case TK::Supply0Keyword: return NetType;
+    case TK::Supply1Keyword: return NetType;
+    case TK::AutomaticKeyword: return DeclarationLeading;
+    case TK::StaticKeyword: return DeclarationLeading;
+    case TK::ConstKeyword: return DeclarationLeading;
+    case TK::RandKeyword: return DeclarationLeading;
+    case TK::RandCKeyword: return DeclarationLeading;
+    case TK::WaitKeyword: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::At: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::Hash: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::AssertKeyword: return Assertion | FinalHostAssertion;
+    case TK::AssumeKeyword: return Assertion | FinalHostAssertion;
+    case TK::CoverKeyword: return Assertion | FinalHostAssertion;
+    case TK::RestrictKeyword: return Assertion;
+    case TK::ExpectKeyword: return Assertion | PropertyArguments;
+    case TK::AssignKeyword: return StatementSync;
+    default: return 0;
+    }
+}
+constexpr bool has_trait(TK k, KeywordTrait t) { return (keyword_traits(k) & t) != 0; }
 
 } // namespace svfmt

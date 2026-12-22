@@ -61,65 +61,21 @@ inline int token_width(const Tok& t) {
     return t.lex.columns;
 }
 
-inline bool is_control_keyword(TK k) {
-    return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword ||
-           k == TK::WhileKeyword || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword || k == TK::RepeatKeyword;
-}
-inline bool is_open_block(TK k) {
-    return k == TK::BeginKeyword || k == TK::ClassKeyword || k == TK::FunctionKeyword ||
-           k == TK::TaskKeyword || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword || k == TK::OpenBrace ||
-           k == TK::GenerateKeyword || k == TK::CoverGroupKeyword ||
-           k == TK::PropertyKeyword || k == TK::SequenceKeyword || k == TK::CheckerKeyword ||
-           k == TK::ClockingKeyword || k == TK::ConfigKeyword || k == TK::PrimitiveKeyword ||
-           k == TK::SpecifyKeyword || k == TK::TableKeyword || k == TK::ForkKeyword ||
-           // Closed by `endcase` / `endsequence` like their plain forms.
-           k == TK::RandCaseKeyword || k == TK::RandSequenceKeyword;
-}
-inline bool is_outer_open(TK k) {
-    return k == TK::ModuleKeyword || k == TK::InterfaceKeyword || k == TK::PackageKeyword ||
-           k == TK::MacromoduleKeyword || k == TK::ProgramKeyword;
-}
-inline bool is_close_block(TK k) {
-    return k == TK::EndKeyword || k == TK::EndClassKeyword || k == TK::EndFunctionKeyword ||
-           k == TK::EndTaskKeyword || k == TK::EndCaseKeyword || k == TK::CloseBrace ||
-           k == TK::EndGenerateKeyword || k == TK::EndGroupKeyword || k == TK::EndPropertyKeyword ||
-           k == TK::EndSequenceKeyword || k == TK::EndCheckerKeyword || k == TK::EndClockingKeyword ||
-           k == TK::EndConfigKeyword || k == TK::EndPrimitiveKeyword || k == TK::EndSpecifyKeyword ||
-           k == TK::EndTableKeyword || k == TK::JoinKeyword || k == TK::JoinAnyKeyword ||
-           k == TK::JoinNoneKeyword;
-}
-inline bool is_outer_close(TK k) {
-    return k == TK::EndModuleKeyword || k == TK::EndInterfaceKeyword || k == TK::EndPackageKeyword ||
-           k == TK::EndProgramKeyword;
-}
+inline bool is_control_keyword(TK k) { return has_trait(k, ControlWithHeader); }
+inline bool is_open_block(TK k) { return has_trait(k, OpensBlock); }
+inline bool is_outer_open(TK k) { return has_trait(k, OuterOpen); }
+inline bool is_close_block(TK k) { return has_trait(k, ClosesBlock); }
+inline bool is_outer_close(TK k) { return has_trait(k, OuterClose); }
 // Design units that are also ordinary blocks elsewhere in the passes:
 // `default_indent_level_inside_outmost_block` treats them as units.
-inline bool is_block_design_unit_open(TK k) {
-    return k == TK::ClassKeyword || k == TK::CheckerKeyword || k == TK::PrimitiveKeyword ||
-           k == TK::ConfigKeyword;
-}
-inline bool closes_design_unit(TK k) {
-    return is_outer_close(k) || k == TK::EndClassKeyword || k == TK::EndCheckerKeyword ||
-           k == TK::EndPrimitiveKeyword || k == TK::EndConfigKeyword;
-}
+inline bool is_block_design_unit_open(TK k) { return has_trait(k, BlockDesignUnitOpen); }
+inline bool closes_design_unit(TK k) { return has_trait(k, ClosesDesignUnit); }
 // Keywords that never stand inside a paren, bracket or brace: SyntaxPass
 // drops any group still open there (broken code).  `interface` and
 // `function`/`task` are left out -- they appear in port lists and modports.
-inline bool is_unit_level_sync_keyword(TK k) {
-    return k == TK::ModuleKeyword || k == TK::MacromoduleKeyword || k == TK::PackageKeyword ||
-           k == TK::EndModuleKeyword || k == TK::EndInterfaceKeyword || k == TK::EndPackageKeyword ||
-           k == TK::EndProgramKeyword || k == TK::EndClassKeyword || k == TK::EndCheckerKeyword ||
-           k == TK::EndPrimitiveKeyword || k == TK::EndConfigKeyword || k == TK::EndFunctionKeyword ||
-           k == TK::EndTaskKeyword || k == TK::AlwaysKeyword || k == TK::AlwaysCombKeyword ||
-           k == TK::AlwaysFFKeyword || k == TK::AlwaysLatchKeyword || k == TK::InitialKeyword;
-}
+inline bool is_unit_level_sync_keyword(TK k) { return has_trait(k, UnitLevelSync); }
 // Never inside a paren or bracket, but a brace may hold them.
-inline bool is_statement_sync_keyword(TK k) {
-    return k == TK::AssignKeyword || k == TK::BeginKeyword || k == TK::EndKeyword ||
-           k == TK::GenerateKeyword || k == TK::EndGenerateKeyword;
-}
+inline bool is_statement_sync_keyword(TK k) { return has_trait(k, StatementSync); }
 inline bool is_assignment_op(TK k) {
     return k == TK::Equals || k == TK::LessThanEquals ||
            k == TK::PlusEqual || k == TK::MinusEqual ||
@@ -153,20 +109,13 @@ inline bool no_space_after(TK k) {
 inline bool wants_before(const std::string& mode) { return mode == "before" || mode == "both"; }
 inline bool wants_after(const std::string& mode) { return mode == "after" || mode == "both"; }
 
-inline bool is_single_stmt_control(TK k) {
-    return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword ||
-           k == TK::WhileKeyword || k == TK::RepeatKeyword || k == TK::ForeverKeyword;
-}
+inline bool is_single_stmt_control(TK k) { return has_trait(k, SingleStatementControl); }
 // The token form also turns away an intra-assignment `repeat`, which
 // controls no statement.
 inline bool is_single_stmt_control(const Tok& t) {
-    return is_single_stmt_control(t.lex.kind) && !t.immutable.topology.is_intra_assignment_repeat;
+    return is_single_stmt_control(t.lex.kind) && t.immutable.syntax.role != TokenRole::IntraAssignRepeat;
 }
-inline bool is_procedural_block_keyword(TK k) {
-    return k == TK::InitialKeyword || k == TK::FinalKeyword ||
-           k == TK::AlwaysKeyword || k == TK::AlwaysCombKeyword ||
-           k == TK::AlwaysFFKeyword || k == TK::AlwaysLatchKeyword;
-}
+inline bool is_procedural_block_keyword(TK k) { return has_trait(k, ProceduralBlock); }
 inline bool is_unary_op(TK k) {
     return k == TK::Tilde || k == TK::Exclamation ||
            k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
@@ -210,27 +159,11 @@ inline bool can_begin_unary_expression(TK k) {
            k == TK::TildeXor || k == TK::XorTilde ||
            k == TK::DoublePlus || k == TK::DoubleMinus;
 }
-inline bool is_type_keyword(TK k) {
-    return k == TK::LogicKeyword || k == TK::WireKeyword || k == TK::RegKeyword ||
-           k == TK::BitKeyword || k == TK::ByteKeyword || k == TK::ShortIntKeyword ||
-           k == TK::IntKeyword || k == TK::LongIntKeyword || k == TK::IntegerKeyword ||
-           k == TK::RealKeyword || k == TK::RealTimeKeyword || k == TK::ShortRealKeyword ||
-           k == TK::TimeKeyword || k == TK::StringKeyword || k == TK::CHandleKeyword ||
-           k == TK::EventKeyword || k == TK::VoidKeyword ||
-           k == TK::SignedKeyword || k == TK::UnsignedKeyword || k == TK::PackedKeyword;
-}
+inline bool is_type_keyword(TK k) { return has_trait(k, TypeKeyword); }
 // `rand`/`randc` qualify a class property the way `static` does.
-inline bool is_var_decl_leading_keyword(TK k) {
-    return is_type_keyword(k) || k == TK::AutomaticKeyword || k == TK::StaticKeyword ||
-           k == TK::ConstKeyword || k == TK::RandKeyword || k == TK::RandCKeyword;
-}
+inline bool is_var_decl_leading_keyword(TK k) { return has_trait(k, DeclarationLeading); }
 // The net types `wire` is not: `tri0 t;`, `supply0 gnd;`, `wand w;`.
-inline bool is_net_type_keyword(TK k) {
-    return k == TK::TriKeyword || k == TK::Tri0Keyword || k == TK::Tri1Keyword ||
-           k == TK::TriAndKeyword || k == TK::TriOrKeyword || k == TK::TriRegKeyword ||
-           k == TK::WAndKeyword || k == TK::WOrKeyword || k == TK::UWireKeyword ||
-           k == TK::Supply0Keyword || k == TK::Supply1Keyword;
-}
+inline bool is_net_type_keyword(TK k) { return has_trait(k, NetType); }
 inline bool is_port_direction(TK k) {
     return k == TK::InputKeyword || k == TK::OutputKeyword ||
            k == TK::InOutKeyword || k == TK::RefKeyword;
@@ -257,6 +190,8 @@ inline bool is_code_token(const Tok& t) {
 // A randsequence production's `if`/`else`/`repeat` choose between
 // productions the same way (`first: if (a) x else y;`), and its `case` is a
 // block like the property one.
+//
+// SyntaxPass writes the answer as TokenRole::PropertyOperator; read that.
 inline bool is_property_operator_keyword(const Tok& t) {
     const TK k = t.lex.kind;
     if (t.immutable.syntax.in_production)
@@ -266,32 +201,6 @@ inline bool is_property_operator_keyword(const Tok& t) {
     if (k == TK::CaseKeyword || k == TK::EndCaseKeyword)
         return t.immutable.syntax.paren_depth > 0;
     return k == TK::IfKeyword || k == TK::ElseKeyword;
-}
-
-inline bool is_covergroup_event_at(const TokenStream& tokens, size_t at) {
-    if (at >= tokens.size() || !kind_is(tokens[at], TK::At))
-        return false;
-    for (size_t n = at; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon))
-            break;
-        if (kind_is(tokens[i], TK::CoverGroupKeyword))
-            return true;
-    }
-    return false;
-}
-
-inline size_t prev_code(const TokenStream& tokens, size_t before);
-
-// `clocking cb @(posedge clk);` -- the `@` after the name a clocking block
-// declares.  `default clocking @(e);` has no name and is not one.
-inline bool is_named_clocking_event_at(const TokenStream& tokens, size_t at) {
-    if (at >= tokens.size() || !kind_is(tokens[at], TK::At))
-        return false;
-    const size_t name = prev_code(tokens, at);
-    const size_t kw = name == npos ? npos : prev_code(tokens, name);
-    return kw != npos && kind_is(tokens[name], TK::Identifier) && kind_is(tokens[kw], TK::ClockingKeyword);
 }
 
 inline size_t prev_code(const TokenStream& tokens, size_t before) {
@@ -352,9 +261,18 @@ inline bool unary_pair_merges(TK l, TK t) {
     }
 }
 
-// `initial`/`always*`/`final` opening a procedural block.  A deferred
-// assertion's `final` (`assert final (c);`, also `assume`/`cover`) is not
-// one: it has no body, only the assertion's condition.
+// A deferred assertion's `final` (`assert final (c);`, also `assume`/
+// `cover`): it has no body, only the assertion's condition.
+inline bool is_deferred_assertion_final(const TokenStream& tokens, size_t idx) {
+    if (idx >= tokens.size() || !kind_is(tokens[idx], TK::FinalKeyword))
+        return false;
+    const size_t p = prev_code(tokens, idx);
+    return p != npos && has_trait(tokens[p].lex.kind, FinalHostAssertion);
+}
+
+// `initial`/`always*`/`final` opening a procedural block; a deferred
+// assertion's `final` is not one.  SyntaxPass writes the answer as
+// TokenRole::Process; read that.
 inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size() || !is_procedural_block_keyword(tokens[idx].lex.kind))
         return false;
@@ -362,11 +280,7 @@ inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     // property `always` is an operator (IEEE 1800 16.12.11), not a process.
     if (kind_is(tokens[idx], TK::AlwaysKeyword) && tokens[idx].immutable.syntax.in_property_expr)
         return false;
-    if (!kind_is(tokens[idx], TK::FinalKeyword))
-        return true;
-    const size_t p = prev_code(tokens, idx);
-    return !(p != npos && (kind_is(tokens[p], TK::AssertKeyword) || kind_is(tokens[p], TK::AssumeKeyword) ||
-                           kind_is(tokens[p], TK::CoverKeyword)));
+    return !is_deferred_assertion_final(tokens, idx);
 }
 
 // Operators whose spelling is also a unary operator.
@@ -375,6 +289,7 @@ inline bool is_sign_or_reduction_op(TK k) {
            k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde;
 }
 
+// SyntaxPass writes the answer as TokenRole::ForkBlock; read that.
 inline bool is_fork_block_open(const TokenStream& tokens, size_t fork_idx) {
     if (fork_idx >= tokens.size() || !kind_is(tokens[fork_idx], TK::ForkKeyword))
         return false;
@@ -446,25 +361,11 @@ inline bool is_covergroup_sample_function_header(const TokenStream& tokens, size
 
 inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
 
-// A `.` that opens a named connection, port expression or pattern variable
-// rather than a member select keeps a space after the token before it:
-// `, .b(x)`, a modport's `input .a(addr)`, `tagged Valid .n` and `'{a: .x}`.
-inline bool dot_keeps_space_after(const TokenStream& tokens, size_t dot) {
-    const size_t p = prev_code(tokens, dot);
-    if (p == npos)
-        return false;
-    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
-        tokens[p].immutable.topology.is_pattern_key_colon)
-        return true;
-    const size_t pp = prev_code(tokens, p);
-    return kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword);
-}
-
 // A `function`/`task` that is only a prototype, or a `typedef class`.  The
 // qualifiers that make a prototype sit between the keyword and the previous
 // item boundary: `extern`, `pure virtual`, `import "DPI-C" context c_name =`,
-// `export "DPI-C"`, and a modport's `import`/`export`.  SyntaxPass freezes the
-// answer as TopologyFacts::is_prototype.
+// `export "DPI-C"`, and a modport's `import`/`export`.  SyntaxPass writes the
+// answer as TokenRole::Prototype; read that.
 inline bool is_prototype_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size())
         return false;
@@ -493,12 +394,14 @@ inline bool is_prototype_at(const TokenStream& tokens, size_t idx) {
     return false;
 }
 
+// A keyword that starts a design unit.  SyntaxPass writes the answer as
+// TokenRole::DesignUnitOpen; read that.
 inline bool opens_design_unit_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size())
         return false;
     // `typedef class c;` is a prototype; `interface class` opens at `class`.
     if (is_block_design_unit_open(tokens[idx].lex.kind))
-        return !tokens[idx].immutable.topology.is_prototype;
+        return !is_prototype_at(tokens, idx);
     if (!is_outer_open(tokens[idx].lex.kind))
         return false;
     const size_t p = prev_code(tokens, idx);
@@ -516,56 +419,16 @@ inline bool opens_design_unit_at(const TokenStream& tokens, size_t idx) {
     return !(n != npos && (kind_is(tokens[n], TK::ClassKeyword) || kind_is(tokens[n], TK::Dot)));
 }
 
-inline bool opens_indent_scope_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size())
+// A clocking declaration names its event: `[default|global] clocking [cb]
+// @(...)`.  `default clocking cb;` and a modport's `clocking cb` only refer
+// to one and have no `endclocking`.
+inline bool declares_clocking_block(const TokenStream& tokens, size_t idx) {
+    if (idx >= tokens.size() || !kind_is(tokens[idx], TK::ClockingKeyword))
         return false;
-    if (tokens[idx].immutable.topology.opens_design_unit)
-        return false;
-    if (tokens[idx].immutable.topology.is_prototype || is_property_operator_keyword(tokens[idx]))
-        return false;
-    if (kind_is(tokens[idx], TK::ForkKeyword))
-        return is_fork_block_open(tokens, idx);
-    if (is_covergroup_sample_function_header(tokens, idx))
-        return false;
-    // is_open_block() lists OpenBrace unconditionally, but only a statement
-    // block indents its contents -- a concatenation or assignment pattern does
-    // not.  SyntaxPass froze which is which.
-    if (kind_is(tokens[idx], TK::OpenBrace))
-        return tokens[idx].immutable.topology.opens_brace_block;
-    // `property`/`sequence` open a block only as a declaration.  After an
-    // assertion keyword they introduce an expression, which no
-    // `endproperty` ever closes:  `a_x: assert property (@(posedge c) a);`
-    if (kind_is(tokens[idx], TK::PropertyKeyword) || kind_is(tokens[idx], TK::SequenceKeyword)) {
-        const size_t p = prev_code(tokens, idx);
-        const TK pk = p == npos ? TK::Unknown : tokens[p].lex.kind;
-        return pk != TK::AssertKeyword && pk != TK::AssumeKeyword && pk != TK::CoverKeyword &&
-               pk != TK::RestrictKeyword && pk != TK::ExpectKeyword;
-    }
-    // A clocking declaration names its event: `[default|global] clocking
-    // [cb] @(...)`.  `default clocking cb;` and a modport's `clocking cb`
-    // only refer to one and have no `endclocking`.
-    if (kind_is(tokens[idx], TK::ClockingKeyword)) {
-        size_t n = next_code(tokens, idx + 1, tokens.size());
-        if (n != npos && kind_is(tokens[n], TK::Identifier))
-            n = next_code(tokens, n + 1, tokens.size());
-        return n != npos && kind_is(tokens[n], TK::At);
-    }
-    return is_open_block(tokens[idx].lex.kind);
-}
-
-// The dedent half of opens_indent_scope_at().  A closing brace dedents only
-// when its own opening brace indented; pairing them through matching_token is
-// what stops an expression brace from dropping a level it never added and
-// shifting every following line of the file.
-inline bool closes_indent_scope_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size() || is_property_operator_keyword(tokens[idx]))
-        return false;
-    if (kind_is(tokens[idx], TK::CloseBrace)) {
-        const size_t open = tokens[idx].immutable.syntax.matching_token;
-        return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-               tokens[open].immutable.topology.opens_brace_block;
-    }
-    return is_close_block(tokens[idx].lex.kind);
+    size_t n = next_code(tokens, idx + 1, tokens.size());
+    if (n != npos && kind_is(tokens[n], TK::Identifier))
+        n = next_code(tokens, n + 1, tokens.size());
+    return n != npos && kind_is(tokens[n], TK::At);
 }
 
 inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
@@ -576,8 +439,54 @@ inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
     return npos;
 }
 
+// The code token before `i` / the first one in [first, end), for a decision
+// about layout: a width or a column, where a line breaks, the shape of an
+// item inside a list already classified, or the spacing a neighbour's facts
+// ask for.  Neither stops at a line end.  What a token is -- its role, its
+// bracket's kind -- is a SyntaxPass fact, which a consumer reads; a consumer
+// walks to a neighbour only through these and bracket_owner(), so the test
+// "invariant: consumers do not classify tokens" can tell the two apart.
+inline size_t layout_prev(const TokenStream& tokens, size_t i) { return prev_code(tokens, i); }
+inline size_t layout_next(const TokenStream& tokens, size_t first, size_t end) {
+    return next_code(tokens, first, end);
+}
+
+// The code token right before an opening bracket: the keyword, name or macro
+// the bracket belongs to (`if (`, `while (`, `f(`, `` `M( ``, `new [`, the `#`
+// of `#(`).  A consumer reads that token's facts: its role -- never its kind
+// or its traits, which would classify the bracket in the consumer.  The test
+// "invariant: consumers do not classify tokens" bans `kind_is(tokens[` and
+// `has_trait(tokens[` on any of these three.
+inline size_t bracket_owner(const TokenStream& tokens, size_t open) { return prev_code(tokens, open); }
+
+// A loop over the top level of a stretch steps over each bracket group in
+// one go, from its opener to its closer: what lies between is nested, and the
+// closer ends the group at the stretch's own level.  A closer whose opener
+// lies outside the stretch is no group of it and reads as a plain token.
+// (This replaces hand-counted paren/bracket/brace depths, which ignored such
+// a closer the same way.)
+inline bool opens_group(const Tok& t) {
+    return kind_is(t, TK::OpenParenthesis) || kind_is(t, TK::OpenBracket) || kind_is(t, TK::OpenBrace) ||
+           kind_is(t, TK::ApostropheOpenBrace);
+}
+
+// The closer of the group `open` starts, when it closes before `end`; npos
+// when the group runs past `end` or never closes, so the rest of the stretch
+// is nested.
+inline size_t group_close_before(const TokenStream& tokens, size_t open, size_t end) {
+    const size_t close = tokens[open].immutable.syntax.matching_token;
+    return close == npos || close <= open || close >= end ? npos : close;
+}
+
+// The same, walking back: the opener of the group
+// `close` ends, when it opens at or after `begin`; npos otherwise.
+inline size_t group_open_from(const TokenStream& tokens, size_t close, size_t begin) {
+    const size_t open = tokens[close].immutable.syntax.matching_token;
+    return open == npos || open >= close || open < begin ? npos : open;
+}
+
 inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
-    if (!is_procedural_block_at(tokens, proc))
+    if (proc >= tokens.size() || tokens[proc].immutable.syntax.role != TokenRole::Process)
         return npos;
 
     size_t cur = next_code(tokens, proc + 1, tokens.size());
@@ -602,8 +511,6 @@ inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
     }
     return cur;
 }
-
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body);
 
 inline size_t single_statement_control_body_start(const TokenStream& tokens, size_t control) {
     if (control == npos || control >= tokens.size() ||
@@ -671,23 +578,30 @@ inline size_t skip_leading_timing_control(const TokenStream& tokens, size_t firs
     return cur;
 }
 
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
+// Where the statement starting at `body` ends, from its structure.  What
+// macros do there comes from `macros`, which answers opens_block(i),
+// closes_block(i) and ends_statement(i): SyntaxPass, which runs before
+// MacroPass, walks with StatementMacrosBeforeMacroPass
+// (statement_end_before_macro_pass()); the passes after MacroPass with its
+// decisions (simple_statement_end_from()).
+template <class Macros>
+inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const Macros& macros) {
     if (body == npos || body >= tokens.size())
         return npos;
 
     if (kind_is(tokens[body], TK::BeginKeyword))
         return begin_end_statement_end_from(tokens, body);
 
-    // A configured block_begin_like macro is a `begin`: the statement runs to
-    // the invocation of its matching block_end_like macro.
-    if (kind_is(tokens[body], TK::MacroUsage) && tokens[body].mutable_.macro.opens_indent_scope) {
+    // A block macro is a `begin`: the statement runs to the invocation of
+    // its matching closing macro.
+    if (macros.opens_block(body)) {
         int depth = 0;
         for (size_t i = body; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::MacroUsage) || !is_code_token(tokens[i]))
                 continue;
-            if (tokens[i].mutable_.macro.opens_indent_scope)
+            if (macros.opens_block(i))
                 ++depth;
-            else if (tokens[i].mutable_.macro.closes_indent_scope && --depth == 0) {
+            else if (macros.closes_block(i) && --depth == 0) {
                 size_t end = i;
                 size_t open = next_code(tokens, i + 1, tokens.size());
                 if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
@@ -716,7 +630,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
 
     // `do stmt while (c);` is one statement ending at the `;` after `while`.
     if (kind_is(tokens[body], TK::DoKeyword)) {
-        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()));
+        const size_t inner_end = statement_end_walk(tokens, next_code(tokens, body + 1, tokens.size()), macros);
         const size_t w = inner_end == npos ? npos : next_code(tokens, inner_end + 1, tokens.size());
         if (w == npos || !kind_is(tokens[w], TK::WhileKeyword))
             return inner_end;
@@ -733,18 +647,15 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
     if ((kind_is(tokens[body], TK::UniqueKeyword) || kind_is(tokens[body], TK::Unique0Keyword) ||
          kind_is(tokens[body], TK::PriorityKeyword))) {
         const size_t qualified = next_code(tokens, body + 1, tokens.size());
-        if (qualified != npos &&
-            (kind_is(tokens[qualified], TK::IfKeyword) || kind_is(tokens[qualified], TK::CaseKeyword) ||
-             kind_is(tokens[qualified], TK::CaseXKeyword) || kind_is(tokens[qualified], TK::CaseZKeyword)))
-            return simple_statement_end_from(tokens, qualified);
+        if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
+            return statement_end_walk(tokens, qualified, macros);
     }
 
     // `initial case (s) ... endcase` -- a case statement ends at its own
     // `endcase`, not at the `;` of its first item.
     auto opens_case = [&](size_t k) {
-        return (kind_is(tokens[k], TK::CaseKeyword) || kind_is(tokens[k], TK::CaseXKeyword) ||
-                kind_is(tokens[k], TK::CaseZKeyword) || kind_is(tokens[k], TK::RandCaseKeyword)) &&
-               !is_property_operator_keyword(tokens[k]);
+        return has_trait(tokens[k].lex.kind, OpensCase) &&
+               tokens[k].immutable.syntax.role != TokenRole::PropertyOperator;
     };
     if (opens_case(body)) {
         int depth = 0;
@@ -753,7 +664,8 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
                 continue;
             if (opens_case(i))
                 ++depth;
-            else if (kind_is(tokens[i], TK::EndCaseKeyword) && !is_property_operator_keyword(tokens[i]) &&
+            else if (kind_is(tokens[i], TK::EndCaseKeyword) &&
+                     tokens[i].immutable.syntax.role != TokenRole::PropertyOperator &&
                      --depth == 0)
                 return i;
         }
@@ -767,13 +679,13 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
             return npos;
         size_t then_body = next_code(tokens, tokens[cond_open].immutable.syntax.matching_token + 1,
                                      tokens.size());
-        size_t then_end = simple_statement_end_from(tokens, then_body);
+        size_t then_end = statement_end_walk(tokens, then_body, macros);
         if (then_end == npos)
             return npos;
         size_t maybe_else = next_code(tokens, then_end + 1, tokens.size());
         if (maybe_else != npos && kind_is(tokens[maybe_else], TK::ElseKeyword)) {
             size_t else_body = next_code(tokens, maybe_else + 1, tokens.size());
-            size_t else_end = simple_statement_end_from(tokens, else_body);
+            size_t else_end = statement_end_walk(tokens, else_body, macros);
             return else_end == npos ? then_end : else_end;
         }
         return then_end;
@@ -793,7 +705,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
         size_t nested = single_statement_control_body_start(tokens, body);
         if (kind_is(tokens[body], TK::ForeverKeyword))
             nested = skip_leading_timing_control(tokens, nested);
-        return nested == npos ? npos : simple_statement_end_from(tokens, nested);
+        return nested == npos ? npos : statement_end_walk(tokens, nested, macros);
     }
 
     int pd = 0, bd = 0, brd = 0;
@@ -808,10 +720,35 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
         else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
         // A semicolonless macro statement ends where its `;` would be.
         if (pd == 0 && bd == 0 && brd == 0 &&
-            (kind_is(tokens[i], TK::Semicolon) || tokens[i].mutable_.macro.ends_statement))
+            (kind_is(tokens[i], TK::Semicolon) || macros.ends_statement(i)))
             return i;
     }
     return npos;
+}
+
+// Before MacroPass: no macro opens a block or ends a statement, as on every
+// first run.  Built from facts only, so SyntaxPass reads no pass's output.
+struct StatementMacrosBeforeMacroPass {
+    bool opens_block(size_t) const { return false; }
+    bool closes_block(size_t) const { return false; }
+    bool ends_statement(size_t) const { return false; }
+};
+
+inline size_t statement_end_before_macro_pass(const TokenStream& tokens, size_t body) {
+    return statement_end_walk(tokens, body, StatementMacrosBeforeMacroPass{});
+}
+
+// After MacroPass: configured block macros (LexemeFacts::macro_role) and the
+// semicolonless macro statements MacroPass decided.
+struct StatementMacrosAfterMacroPass {
+    const TokenStream& tokens;
+    bool opens_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockBeginLike; }
+    bool closes_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockEndLike; }
+    bool ends_statement(size_t i) const { return tokens[i].mutable_.macro.ends_statement; }
+};
+
+inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
+    return statement_end_walk(tokens, body, StatementMacrosAfterMacroPass{tokens});
 }
 
 inline bool is_declaration_keyword(TK k) {
@@ -819,23 +756,7 @@ inline bool is_declaration_keyword(TK k) {
            k == TK::LocalParamKeyword || k == TK::VarKeyword || k == TK::ConstKeyword;
 }
 
-// `{<<8{data}}` -- the `<<` of a stream concatenation, not the shift operator
-// it shares a spelling with.  A shift can never appear directly after `{`,
-// because a concatenation element cannot begin with one, so the position alone
-// separates them without any lookahead.
-inline bool is_stream_operator_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size())
-        return false;
-    if (!kind_is(tokens[idx], TK::LeftShift) && !kind_is(tokens[idx], TK::RightShift))
-        return false;
-    const size_t p = prev_code(tokens, idx);
-    return p != npos && kind_is(tokens[p], TK::OpenBrace);
-}
-
-inline bool starts_module_like_header(TK k) {
-    return k == TK::ModuleKeyword || k == TK::InterfaceKeyword ||
-           k == TK::MacromoduleKeyword || k == TK::ProgramKeyword;
-}
+inline bool starts_module_like_header(TK k) { return has_trait(k, ModuleLikeHeader); }
 
 // -----------------------------------------------------------------------------
 // Semicolonless macro statements
@@ -874,6 +795,8 @@ inline bool starts_new_statement_keyword(TK k) {
         return true;
     if (is_outer_close(k) || is_outer_open(k) || is_procedural_block_keyword(k))
         return true;
+    if (has_trait(k, Assertion))
+        return true;
     switch (k) {
     case TK::AssignKeyword: case TK::DeassignKeyword: case TK::ForceKeyword:
     case TK::ReleaseKeyword: case TK::IfKeyword: case TK::ElseKeyword:
@@ -884,8 +807,7 @@ inline bool starts_new_statement_keyword(TK k) {
     case TK::BeginKeyword: case TK::ReturnKeyword: case TK::BreakKeyword:
     case TK::ContinueKeyword: case TK::WaitKeyword: case TK::DisableKeyword:
     case TK::UniqueKeyword: case TK::Unique0Keyword: case TK::PriorityKeyword:
-    case TK::AssertKeyword: case TK::AssumeKeyword: case TK::CoverKeyword:
-    case TK::RestrictKeyword: case TK::ExpectKeyword: case TK::GenerateKeyword:
+    case TK::GenerateKeyword:
     case TK::GenVarKeyword: case TK::FunctionKeyword: case TK::TaskKeyword:
     case TK::TypedefKeyword: case TK::ImportKeyword: case TK::ExportKeyword:
     case TK::ParameterKeyword: case TK::LocalParamKeyword: case TK::DefParamKeyword:
@@ -922,16 +844,6 @@ inline bool is_strength_keyword(TK k) {
         default:
             return false;
     }
-}
-
-// `)` closing a drive or charge strength -- `wire (pull1, pull0) [3:0] w`.
-// What follows is a declaration's packed dimension, not a select.
-inline bool closes_strength(const TokenStream& tokens, size_t close) {
-    if (!kind_is(tokens[close], TK::CloseParenthesis)) return false;
-    const size_t open = tokens[close].immutable.syntax.matching_token;
-    if (open == npos) return false;
-    const size_t first = next_code(tokens, open + 1, close);
-    return first != npos && is_strength_keyword(tokens[first].lex.kind);
 }
 
 // The invocation's last token: the `)` closing its arguments, or the macro.
@@ -982,8 +894,7 @@ inline bool continues_after_macro_line(const TokenStream& tokens, size_t macro, 
     if (n.immutable.syntax.in_property_expr || carries_on_item(n) || macro_in_expression(tokens, macro))
         return true;
     // A block's `}` ends the item, as `end` does.
-    if (k == TK::CloseBrace && n.immutable.syntax.matching_token != npos &&
-        tokens[n.immutable.syntax.matching_token].immutable.topology.opens_brace_block)
+    if (n.immutable.syntax.role == TokenRole::ScopeClose && k == TK::CloseBrace)
         return false;
     if (k == TK::Hash) {
         const size_t after = next_code(tokens, next + 1, tokens.size());
@@ -1012,7 +923,7 @@ inline bool opens_constraint_block(const TokenStream& tokens, size_t brace, cons
         return true;
     // Only inside a constraint block: `if (a) {b, c} = 2;` in a procedural
     // block is a concatenation.
-    if (open.empty() || !tokens[open.back()].immutable.topology.opens_brace_block ||
+    if (open.empty() || tokens[open.back()].immutable.syntax.bracket != BracketKind::BraceBlock ||
         std::none_of(open.begin(), open.end(), constraint_brace))
         return false;
     const size_t p = prev_code(tokens, brace);
@@ -1024,7 +935,7 @@ inline bool opens_constraint_block(const TokenStream& tokens, size_t brace, cons
         return false;
     const size_t o = tokens[p].immutable.syntax.matching_token;
     const size_t kw = o == npos ? npos : prev_code(tokens, o);
-    return kw != npos && (kind_is(tokens[kw], TK::ForeachKeyword) || kind_is(tokens[kw], TK::IfKeyword));
+    return kw != npos && has_trait(tokens[kw].lex.kind, ConstraintControl);
 }
 
 // `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and that
@@ -1200,7 +1111,7 @@ inline bool is_expression_operator(TK k);
 // identifier, which only whitespace ends (`\bus+1 ;`).  A delimiter column
 // counts it as part of the field before it.
 inline int escaped_name_gap(const TokenStream& tokens, size_t delim) {
-    const size_t before = delim == npos || delim == 0 ? npos : prev_code(tokens, delim);
+    const size_t before = delim == npos || delim == 0 ? npos : layout_prev(tokens, delim);
     return before != npos && tokens[before].lex.is_escaped_identifier ? 1 : 0;
 }
 
@@ -1227,12 +1138,6 @@ struct VarDeclLine {
     bool continued{false};
 };
 
-// `struct packed {` and `union tagged packed {` -- SyntaxFacts::
-// opens_struct_body, which SyntaxPass sets (mark_struct_bodies()).
-inline bool is_struct_or_union_body_brace(const TokenStream& tokens, size_t brace) {
-    return brace < tokens.size() && tokens[brace].immutable.syntax.opens_struct_body;
-}
-
 // The innermost bracket open before `idx` that is not closed before it, or
 // npos: SyntaxFacts::enclosing_open, which SyntaxPass sets.
 inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
@@ -1249,8 +1154,9 @@ inline bool starts_variable_declaration(const TokenStream& tokens, size_t first,
         return false;
     // A struct member is a declaration inside parentheses too:
     // `parameter type t = struct packed { logic a; }`.
+    const size_t open = innermost_open(tokens, first);
     if (tokens[first].immutable.syntax.paren_depth > 0 &&
-        !is_struct_or_union_body_brace(tokens, innermost_open(tokens, first)))
+        !(open != npos && tokens[open].immutable.syntax.bracket == BracketKind::StructBody))
         return false;
     const size_t nx = next_code(tokens, first + 1, end);
     if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
@@ -1266,38 +1172,51 @@ inline bool starts_variable_declaration(const TokenStream& tokens, size_t first,
 // `end`; `eq_out` is its first top-level `=`.
 inline size_t var_decl_semicolon(const TokenStream& tokens, size_t first, size_t end, size_t& eq_out) {
     eq_out = npos;
-    int pd = 0, bd = 0, brd = 0;
     for (size_t k = first; k < end; ++k) {
         if (!is_code_token(tokens[k])) continue;
-        if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-        else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-        else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-        else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-        else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-        else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-        if (pd == 0 && bd == 0 && brd == 0) {
-            if (eq_out == npos && kind_is(tokens[k], TK::Equals))
-                eq_out = k;
-            if (kind_is(tokens[k], TK::Semicolon))
-                return k;
+        if (opens_group(tokens[k])) {
+            k = group_close_before(tokens, k, end);
+            if (k == npos)
+                break;
+            continue;
         }
+        if (eq_out == npos && kind_is(tokens[k], TK::Equals))
+            eq_out = k;
+        if (kind_is(tokens[k], TK::Semicolon))
+            return k;
     }
     return npos;
 }
 
+// The first `,` in [begin, end) outside a `[...]`, else `end`: the end of a
+// non-ANSI port declaration's first declarator (`input [W-1:0] a, b;`).
+inline size_t first_comma_outside_brackets(const TokenStream& tokens, size_t begin, size_t end) {
+    for (size_t k = begin; k < end; ++k) {
+        if (!is_code_token(tokens[k])) continue;
+        if (kind_is(tokens[k], TK::OpenBracket)) {
+            k = group_close_before(tokens, k, end);
+            if (k == npos)
+                break;
+        } else if (kind_is(tokens[k], TK::Comma)) {
+            return k;
+        }
+    }
+    return end;
+}
+
 // The last top-level name in [begin, end), dimensions skipped.
 inline size_t previous_decl_name(const TokenStream& tokens, size_t begin, size_t end) {
-    int local_pd = 0, local_brd = 0;
     for (size_t n = end; n > begin; --n) {
         size_t k = n - 1;
         if (!is_code_token(tokens[k])) continue;
-        if (kind_is(tokens[k], TK::CloseParenthesis)) ++local_pd;
-        else if (kind_is(tokens[k], TK::OpenParenthesis) && local_pd > 0) --local_pd;
-        else if (kind_is(tokens[k], TK::CloseBrace)) ++local_brd;
-        else if ((kind_is(tokens[k], TK::OpenBrace) ||
-                  kind_is(tokens[k], TK::ApostropheOpenBrace)) && local_brd > 0) --local_brd;
-        if (local_pd != 0 || local_brd != 0)
+        // A `(...)` or `{...}` group is one step back, to its opener.
+        if (kind_is(tokens[k], TK::CloseParenthesis) || kind_is(tokens[k], TK::CloseBrace)) {
+            const size_t open = group_open_from(tokens, k, begin);
+            if (open == npos)
+                return npos;
+            n = open + 1;
             continue;
+        }
         if (kind_is(tokens[k], TK::CloseBracket)) {
             size_t open = tokens[k].immutable.syntax.matching_token;
             if (open != npos && open > begin && open < k)
@@ -1314,17 +1233,15 @@ inline size_t previous_decl_name(const TokenStream& tokens, size_t begin, size_t
 // delay `wire #(1, 2) w1, w2;` or a parameterized type `p #(A, B) h;`
 // separates no declarators.
 inline size_t first_top_level_delim(const TokenStream& tokens, size_t begin, size_t end) {
-    int bd = 0, pd = 0, brd = 0;
     for (size_t k = begin; k < end; ++k) {
         if (!is_code_token(tokens[k])) continue;
-        if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-        else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-        else if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-        else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-        else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-        else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-        else if (bd == 0 && pd == 0 && brd == 0 && kind_is(tokens[k], TK::Comma))
+        if (opens_group(tokens[k])) {
+            k = group_close_before(tokens, k, end);
+            if (k == npos)
+                break;
+        } else if (kind_is(tokens[k], TK::Comma)) {
             return k;
+        }
     }
     return end;
 }
@@ -1416,26 +1333,30 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
     // or `arr` reads as the type, `[i]` as its packed dimension
     // and `d` as the declarator.
     {
-        int pd = 0, bd = 0, brd = 0;
+        const size_t stop = eq == npos ? semi : eq;
+        // `x[0]: y = 1;` -- a case label with a select.  No
+        // declaration holds a case item's colon; without this
+        // `x` reads as the type and `[0]` as its dimension.
+        for (size_t k = first; k < stop; ++k)
+            if (is_code_token(tokens[k]) && tokens[k].immutable.syntax.role == TokenRole::CaseItemColon)
+                return false;
         bool after_select = false;
-        for (size_t k = first; k < (eq == npos ? semi : eq); ++k) {
+        for (size_t k = first; k < stop; ++k) {
             if (!is_code_token(tokens[k])) continue;
-            if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-            else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-            else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-            else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) {
-                --bd;
-                after_select = after_select || (pd == 0 && bd == 0 && brd == 0);
+            if (opens_group(tokens[k])) {
+                const bool select = kind_is(tokens[k], TK::OpenBracket);
+                k = group_close_before(tokens, k, stop);
+                if (k == npos)
+                    break;
+                after_select = after_select || select;
             }
-            else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-            else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-            else if (pd == 0 && bd == 0 && brd == 0 && is_assignment_op(tokens[k].lex.kind))
+            else if (is_assignment_op(tokens[k].lex.kind))
                 return false;
             // `data[0] < data[1];` in a constraint, `a[0] ##1 b[1];`
             // in a sequence -- an expression statement that starts
             // with a select reads as type, dimension and declarator
             // just as the assignments above do.
-            else if (pd == 0 && bd == 0 && brd == 0 && is_expression_operator(tokens[k].lex.kind))
+            else if (is_expression_operator(tokens[k].lex.kind))
                 return false;
             // `ifs[i].ready = r;` -- a member select (#237): `ifs`
             // would read as the type, `[i]` as its dimension and
@@ -1443,12 +1364,7 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
             // past a dimension and before its `=`; the `.` of
             // `virtual my_if #(8).mp vif;` or `wire #top.d w;` comes
             // before any.
-            else if (pd == 0 && bd == 0 && brd == 0 && after_select && kind_is(tokens[k], TK::Dot))
-                return false;
-            // `x[0]: y = 1;` -- a case label with a select.  No
-            // declaration holds a case item's colon; without this
-            // `x` reads as the type and `[0]` as its dimension.
-            if (tokens[k].immutable.topology.is_case_item_colon)
+            else if (after_select && kind_is(tokens[k], TK::Dot))
                 return false;
         }
     }
@@ -1612,7 +1528,7 @@ struct VarDeclItem {
 // columns of the declarations around it.
 inline size_t skip_attribute_instances(const TokenStream& tokens, size_t first, size_t end) {
     while (first != npos && first < end && tokens[first].lex.in_attribute_instance) {
-        const size_t next = next_code(tokens, first + 1, end);
+        const size_t next = layout_next(tokens, first + 1, end);
         if (next == npos)
             break;
         first = next;
@@ -1680,19 +1596,19 @@ inline bool is_instance_port_open(const TokenStream& tokens, size_t open);
 // the callee: `ff (* a *) (x)` calls `ff`.
 template <class LineOf>
 inline size_t callee_chain_start(const TokenStream& tokens, size_t open, LineOf line_of) {
-    size_t name = prev_code(tokens, open);
+    size_t name = bracket_owner(tokens, open);
     while (name != npos && !tokens[open].lex.in_attribute_instance && tokens[name].lex.in_attribute_instance)
-        name = prev_code(tokens, name);
+        name = layout_prev(tokens, name);
     while (name != npos) {
-        const size_t sep = prev_code(tokens, name);
+        const size_t sep = layout_prev(tokens, name);
         if (sep == npos || !(kind_is(tokens[sep], TK::Dot) || kind_is(tokens[sep], TK::DoubleColon)))
             break;
-        size_t q = prev_code(tokens, sep);
+        size_t q = layout_prev(tokens, sep);
         while (q != npos && (kind_is(tokens[q], TK::CloseParenthesis) || kind_is(tokens[q], TK::CloseBracket)) &&
                tokens[q].immutable.syntax.matching_token != npos) {
-            q = prev_code(tokens, tokens[q].immutable.syntax.matching_token);
+            q = bracket_owner(tokens, tokens[q].immutable.syntax.matching_token);
             if (q != npos && kind_is(tokens[q], TK::Hash))
-                q = prev_code(tokens, q);
+                q = layout_prev(tokens, q);
         }
         if (q != npos && line_of(q) != line_of(open))
             return line_of(open);
@@ -1722,14 +1638,6 @@ struct ListIndent {
     size_t anchor{npos};
 };
 
-// A statement block (`constraint c { ... }`, a coverpoint's bins) is
-// `;`-separated, not a list: it opens an indent scope, and its lines take
-// that scope's indent, not list_indent_rule()'s.
-inline bool is_statement_block_list(const TokenStream& tokens, size_t open) {
-    return tokens[open].mutable_.wrap.list_kind == WrapListKind::BraceBlock &&
-           tokens[open].immutable.topology.opens_brace_block;
-}
-
 template <class LineStart, class Column, class LineIndent, class BlockIndent>
 inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOptions& opts, size_t open,
                                    LineStart line_start, Column column, LineIndent line_indent,
@@ -1740,12 +1648,12 @@ inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOption
     int base = line_indent(open_line);
     ListIndent r{base + opts.indent_size, base, open_line};
 
-    size_t name = prev_code(tokens, open);
+    size_t name = bracket_owner(tokens, open);
     int name_col = name == npos ? base : column(name);
     // A hanging list's items line up with its first one, which sits after
     // whatever space the inside-paren options put after `(`.
     int after_open_col = column(open) + token_width(tokens[open]);
-    if (const size_t first = next_code(tokens, open + 1, close);
+    if (const size_t first = layout_next(tokens, open + 1, close);
         first != npos && !tokens[first].mutable_.wrap.must_break_before &&
         !tokens[first - 1].lex.is_directive && !tokens[open].mutable_.wrap.must_break_after)
         after_open_col += spacing_gap(tokens, first, opts);
@@ -1775,14 +1683,14 @@ inline ListIndent list_indent_rule(const TokenStream& tokens, const FormatOption
         // Ports indent from the instantiated module's line, not from
         // wherever a hanging `#(...)` override list left the `(`.
         if (size_t inst = instance_name_before(tokens, open); inst != npos) {
-            size_t mod = prev_code(tokens, inst);
+            size_t mod = layout_prev(tokens, inst);
             while (mod != npos && tokens[mod].lex.in_attribute_instance)
-                mod = prev_code(tokens, mod);
+                mod = layout_prev(tokens, mod);
             if (mod != npos && kind_is(tokens[mod], TK::CloseParenthesis) &&
                 tokens[mod].immutable.syntax.matching_token != npos) {
-                const size_t hash = prev_code(tokens, tokens[mod].immutable.syntax.matching_token);
+                const size_t hash = bracket_owner(tokens, tokens[mod].immutable.syntax.matching_token);
                 if (hash != npos && kind_is(tokens[hash], TK::Hash))
-                    mod = prev_code(tokens, hash);
+                    mod = layout_prev(tokens, hash);
             }
             // A macro that is an item of its own is not this instance's
             // module, though it stands where one would.
@@ -1973,8 +1881,7 @@ public:
             w += gap(k) + token_width(t);
             if (tk == TK::Semicolon || tk == TK::OpenBrace || tk == TK::ApostropheOpenBrace ||
                 (tk == TK::OpenParenthesis &&
-                 (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list ||
-                  is_instance_port_open(tokens_, k))))
+                 (is_paren_list(t.immutable.syntax.bracket) || is_instance_port_open(tokens_, k))))
                 break;
         }
         return w;
@@ -2079,34 +1986,40 @@ inline bool is_conditional_preprocessor_directive(const Tok& t);
 
 inline std::vector<ListItem> top_level_list_items(const TokenStream& tokens, size_t first, size_t close) {
     std::vector<ListItem> out;
-    size_t start = next_code(tokens, first, close);
+    size_t start = layout_next(tokens, first, close);
     size_t last = npos;
-    int pd = 0, bd = 0, brd = 0;
-    for (size_t i = first; i < close && i < tokens.size(); ++i) {
+    const size_t end = std::min(close, tokens.size());
+    for (size_t i = first; i < end; ++i) {
         // `` `ifdef WIDE output [63:0] q `else output [31:0] q `endif `` --
         // the branches have no comma between them, but a conditional
         // directive at the list's own depth still separates two items.
         // Without this the second branch was part of the first item, so its
         // `` `else `` took the item indent and the two alignments disagreed.
-        if (pd == 0 && bd == 0 && brd == 0 && is_conditional_preprocessor_directive(tokens[i])) {
+        if (is_conditional_preprocessor_directive(tokens[i])) {
             if (start != npos && last != npos)
                 out.push_back({start, last, npos});
-            start = next_code(tokens, i + 1, close);
+            start = layout_next(tokens, i + 1, close);
             last = npos;
             continue;
         }
         if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::OpenParenthesis)) ++pd;
-        else if (kind_is(tokens[i], TK::CloseParenthesis) && pd > 0) --pd;
-        else if (kind_is(tokens[i], TK::OpenBracket)) ++bd;
-        else if (kind_is(tokens[i], TK::CloseBracket) && bd > 0) --bd;
-        else if (kind_is(tokens[i], TK::OpenBrace) || kind_is(tokens[i], TK::ApostropheOpenBrace)) ++brd;
-        else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
+        // A nested group is part of the item it is in, up to its closer;
+        // one left open runs to the end of the list.
+        if (opens_group(tokens[i])) {
+            const size_t group_close = group_close_before(tokens, i, end);
+            if (group_close == npos) {
+                for (; i < end; ++i)
+                    if (is_code_token(tokens[i]))
+                        last = i;
+                break;
+            }
+            i = group_close;
+        }
 
-        if (kind_is(tokens[i], TK::Comma) && pd == 0 && bd == 0 && brd == 0) {
+        if (kind_is(tokens[i], TK::Comma)) {
             if (start != npos && last != npos)
                 out.push_back({start, last, i});
-            start = next_code(tokens, i + 1, close);
+            start = layout_next(tokens, i + 1, close);
             last = npos;
         } else {
             last = i;
@@ -2166,7 +2079,7 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     int bodies = 0;
     bool closes_body = false;
     auto count_body = [&](size_t b) {
-        if (is_struct_or_union_body_brace(tokens, b)) {
+        if (tokens[b].immutable.syntax.bracket == BracketKind::StructBody) {
             ++bodies;
             closes_body = closes_body || tokens[b].immutable.syntax.matching_token == k;
         }
@@ -2175,8 +2088,12 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         const Tok& list = tokens[o];
         const WrapListKind kind = list.mutable_.wrap.list_kind;
         // Forcing each top-level "item" of a statement block to one indent
-        // flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.
-        if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o || is_statement_block_list(tokens, o))
+        // flattened `if (c) len < 4;` and `foreach (q[i]) q[i] > 0;`.  A
+        // statement block (`constraint c { ... }`, a coverpoint's bins) is
+        // `;`-separated, not a list: it opens an indent scope, and its lines
+        // take that scope's indent, not list_indent_rule()'s.
+        if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o ||
+            (kind == WrapListKind::BraceBlock && opens_statement_block(list)))
             continue;
         const size_t close = list.immutable.syntax.matching_token;
         if (close == npos || close >= tokens.size() || k > close)
@@ -2318,7 +2235,7 @@ inline ContinuationContext continuation_context(const TokenStream& tokens) {
                    !opens.empty()) {
             opens.pop_back();
             questions.pop_back();
-        } else if (k == TK::Question && !t.lex.continues_vector_literal) {
+        } else if (t.immutable.syntax.role == TokenRole::TernaryQuestion) {
             ++questions.back();
         } else if (k == TK::Colon && questions.back() > 0) {
             --questions.back();
@@ -2372,7 +2289,7 @@ inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
         k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
         return true;
     if (k == TK::OpenBrace)
-        return !b.immutable.topology.opens_brace_block && !is_struct_or_union_body_brace(tokens, before);
+        return !opens_brace_body(b);
     return false;
 }
 
@@ -2400,9 +2317,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
                          tokens[enclosing].mutable_.wrap.list_open == enclosing &&
                          tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
     const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
-    const bool block_open = (kind_is(p, TK::OpenBrace) &&
-                             (p.immutable.topology.opens_brace_block ||
-                              is_struct_or_union_body_brace(tokens, prev)));
+    const bool block_open = kind_is(p, TK::OpenBrace) && opens_brace_body(p);
     const TK pk = p.lex.kind;
     // `case (s) inside` / `matches`: the header's own break, set
     // above, ends the header; the first case item is no operand.
@@ -2422,8 +2337,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     const bool leads_conditional_colon = kind_is(t, TK::Colon) && ctx.open_question[i];
     // `? ~d` -- and one led by its `?` is the first half.  A `?`
     // is never a prefix, so the condition is on the line above.
-    const bool leads_conditional_question = kind_is(t, TK::Question) &&
-                                            !t.lex.continues_vector_literal;
+    const bool leads_conditional_question = t.immutable.syntax.role == TokenRole::TernaryQuestion;
     // `` `ifdef INV ~ `endif `` / `clk;` -- an operator that is
     // only ever a prefix still has its operand to come.
     const bool prefix_only_op = pk == TK::Tilde || pk == TK::Exclamation ||
@@ -2485,9 +2399,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     bool declaration_head = false;
     const bool statement_level =
         enclosing == npos ||
-        (kind_is(tokens[enclosing], TK::OpenBrace) &&
-         (tokens[enclosing].immutable.topology.opens_brace_block ||
-          is_struct_or_union_body_brace(tokens, enclosing)));
+        (kind_is(tokens[enclosing], TK::OpenBrace) && opens_brace_body(tokens[enclosing]));
     if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
         bool comment_between = false;
         for (size_t k = prev + 1; k < i && !comment_between; ++k)
@@ -2669,8 +2581,12 @@ inline size_t find_header_keyword_before(const TokenStream& tokens, size_t open)
     return tokens[open].immutable.topology.header_keyword;
 }
 
-// Sets TopologyFacts::opens_subroutine_formals and after_subroutine_keyword
-// on every `(`.  Needs matching_token.
+// Sets BracketKind::SubroutineFormals and TopologyFacts::after_subroutine_keyword
+// on every `(`.  Needs matching_token and the kinds SyntaxPass's walk gave.
+//
+// `sequence s(a, b)`, `property p(...)`, `let max(a, b)`, `covergroup cg(int
+// lo, int hi)`, `checker chk(logic clk)` -- the formals of a declaration are
+// SubroutineFormals too, though no `function`/`task` keyword comes first.
 //
 // The first option is about the declaration header:
 //
@@ -2699,8 +2615,19 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
         if (k == TK::OpenParenthesis) {
             formals_at[i] = formals;
             const size_t before = prev_code(tokens, i);
-            t.immutable.topology.opens_subroutine_formals =
-                formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword));
+            // A call-shaped `(` (`function void f(`) becomes the formals; a
+            // `#(` (`function void C#(T)::f(`) stays a ParamList.
+            BracketKind& kind = t.immutable.syntax.bracket;
+            const size_t kw = before != npos && kind_is(tokens[before], TK::Identifier) ? prev_code(tokens, before)
+                                                                                         : npos;
+            const bool declared = kw != npos && (kind_is(tokens[kw], TK::SequenceKeyword) ||
+                                                 kind_is(tokens[kw], TK::PropertyKeyword) ||
+                                                 kind_is(tokens[kw], TK::LetKeyword) ||
+                                                 kind_is(tokens[kw], TK::CoverGroupKeyword) ||
+                                                 kind_is(tokens[kw], TK::CheckerKeyword));
+            if (((formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword))) || declared) &&
+                (kind == BracketKind::None || kind == BracketKind::ArgList))
+                kind = BracketKind::SubroutineFormals;
             t.immutable.topology.after_subroutine_keyword = after_keyword;
         }
         if (k == TK::FunctionKeyword || k == TK::TaskKeyword)
@@ -2715,27 +2642,13 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
     }
 }
 
-inline bool is_function_task_declaration_open(const TokenStream& tokens, size_t open) {
-    return open < tokens.size() && kind_is(tokens[open], TK::OpenParenthesis) &&
-           tokens[open].immutable.topology.opens_subroutine_formals;
-}
-
 // The `)` closing a control header or timing control -- `if (c)`,
-// `foreach (m[i])`, `@(posedge clk)`, `#(D)` -- ends what comes before the
-// statement it controls.
-inline bool closes_control_header(const TokenStream& tokens, size_t close) {
-    if (close >= tokens.size() || !kind_is(tokens[close], TK::CloseParenthesis))
-        return false;
-    const size_t open = tokens[close].immutable.syntax.matching_token;
-    const size_t before = open == npos ? npos : prev_code(tokens, open);
-    if (before == npos)
-        return false;
-    if (tokens[before].immutable.topology.is_intra_assignment_repeat)
-        return false;
-    const TK k = tokens[before].lex.kind;
-    return is_single_stmt_control(k) || is_control_keyword(k) || k == TK::WaitKeyword ||
-           k == TK::At || k == TK::Hash || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword;
+// `foreach (m[i])`, `@(posedge clk)`, `#(D)` (any `#(...)` as yet) -- ends
+// what comes before the statement it controls.
+inline bool closes_control_header(const Tok& close) {
+    const BracketKind k = close.immutable.syntax.bracket;
+    return kind_is(close, TK::CloseParenthesis) &&
+           (k == BracketKind::ControlHeader || k == BracketKind::EventList || is_parameter_list(k));
 }
 
 // A `<=` is a nonblocking assignment only as a statement's first assignment
@@ -2751,8 +2664,8 @@ inline bool is_relational_less_equal(const TokenStream& tokens, size_t idx) {
     for (size_t i = prev_code(tokens, idx); i != npos; i = prev_code(tokens, i)) {
         const Tok& t = tokens[i];
         if (kind_is(t, TK::Semicolon) || t.mutable_.macro.ends_statement ||
-            closes_control_header(tokens, i) || is_close_block(t.lex.kind) ||
-            kind_is(t, TK::BeginKeyword) || t.immutable.topology.is_case_item_colon)
+            closes_control_header(t) || is_close_block(t.lex.kind) ||
+            kind_is(t, TK::BeginKeyword) || t.immutable.syntax.role == TokenRole::CaseItemColon)
             return false;
         const auto& ts = t.immutable.syntax;
         if (ts.paren_depth == 0 && ts.bracket_depth == 0 && ts.brace_depth == 0 &&
@@ -2793,7 +2706,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
     if (tokens[open].immutable.syntax.in_covergroup)
         return false;
     // `a ##1 d [=3];` -- an SVA repetition, not a declarator's dimension.
-    if (tokens[open].immutable.topology.is_repetition_bracket)
+    if (tokens[open].immutable.syntax.bracket == BracketKind::Repetition)
         return false;
     size_t close = tokens[open].immutable.syntax.matching_token;
     if (close == npos)
@@ -2806,8 +2719,9 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
     const bool ends_port_list =
         kind_is(tokens[after], TK::CloseParenthesis) &&
         tokens[after].immutable.syntax.matching_token != npos &&
-        (tokens[tokens[after].immutable.syntax.matching_token].immutable.topology.starts_port_list ||
-         is_function_task_declaration_open(tokens, tokens[after].immutable.syntax.matching_token));
+        (tokens[after].immutable.syntax.bracket == BracketKind::PortList ||
+         (tokens[after].immutable.syntax.bracket == BracketKind::SubroutineFormals &&
+          tokens[tokens[after].immutable.syntax.matching_token].immutable.topology.after_subroutine_keyword));
     if (!(kind_is(tokens[after], TK::Semicolon) || kind_is(tokens[after], TK::Comma) ||
           is_assignment_op(tokens[after].lex.kind) || ends_port_list))
         return false;
@@ -2856,7 +2770,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
                 return type != npos && kind_is(tokens[type], TK::Identifier);
             };
             if (enclosing || separator || colon ||
-                (closes_control_header(tokens, i) && !closes_parameter_override()) ||
+                (closes_control_header(tokens[i]) && !closes_parameter_override()) ||
                 tokens[i].mutable_.macro.ends_statement)
                 break;
             // `endfunction` / `int q[$];` and `begin` / `int q[$];` -- a
@@ -2875,7 +2789,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
             // `begin : gen` -- the block's name belongs to its opener, not to
             // the first item after it (`begin : gen assign wl[g] = 1;`).
             const size_t before = prev_code(tokens, i);
-            if (before != npos && tokens[before].immutable.topology.is_block_name_colon)
+            if (before != npos && tokens[before].immutable.syntax.role == TokenRole::BlockNameColon)
                 break;
             begin = i;
         }
@@ -2978,6 +2892,9 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
     return declares(first, first_end);
 }
 
+// The module-like header keyword whose header holds the `import` at
+// `import_idx` (`module m import p::*; (...)`), or npos.  SyntaxPass writes
+// the answer as TopologyFacts::header_keyword on the `import`; read that.
 inline size_t module_header_import_owner(const TokenStream& tokens, size_t import_idx) {
     if (import_idx >= tokens.size() || !kind_is(tokens[import_idx], TK::ImportKeyword))
         return npos;
@@ -3063,12 +2980,15 @@ inline bool is_conditional_preprocessor_directive(const Tok& t) {
     }
 }
 
+// The module-like header keyword whose parameter ports the `#(` at `hash`
+// opens, or npos.  SyntaxPass writes the answer as
+// TopologyFacts::header_keyword on the `#`; read that.
 inline size_t module_header_parameter_hash_owner(const TokenStream& tokens, size_t hash) {
     if (hash >= tokens.size() || !kind_is(tokens[hash], TK::Hash))
         return npos;
     size_t open = next_code(tokens, hash + 1, tokens.size());
     if (open == npos || !kind_is(tokens[open], TK::OpenParenthesis) ||
-        !tokens[open].immutable.topology.starts_parameter_list)
+        !is_parameter_list(tokens[open].immutable.syntax.bracket))
         return npos;
     return find_header_keyword_before(tokens, open);
 }
@@ -3079,32 +2999,11 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
         if (prev == npos)
             return true;
 
-        return kind_is(tokens[prev], TK::Semicolon) ||
-               kind_is(tokens[prev], TK::BeginKeyword) ||
-               kind_is(tokens[prev], TK::EndKeyword) ||
-               kind_is(tokens[prev], TK::GenerateKeyword) ||
-               kind_is(tokens[prev], TK::EndGenerateKeyword) ||
-               // Module items may appear immediately after a subroutine body.
-               // For example, demo/memory_top.sv declares a module-local task
-               // and then instantiates `memory u_mem2 (...)`.  `endtask` and
-               // `endfunction` are therefore valid item boundaries just like a
-               // declaration semicolon.  Without these explicit boundaries the
-               // instance's top-level port list falls through to function-call
-               // wrapping, which indents named ports relative to the instance
-               // name column instead of using the configured instance-port
-               // indentation.
-               kind_is(tokens[prev], TK::EndTaskKeyword) ||
-               kind_is(tokens[prev], TK::EndFunctionKeyword) ||
-               // The same holds for every other item that closes with a
-               // keyword and no `;`: an instance right after `endclocking`
-               // was laid out as a call.
-               kind_is(tokens[prev], TK::EndClockingKeyword) ||
-               kind_is(tokens[prev], TK::EndGroupKeyword) ||
-               kind_is(tokens[prev], TK::EndPropertyKeyword) ||
-               kind_is(tokens[prev], TK::EndSequenceKeyword) ||
-               kind_is(tokens[prev], TK::EndCheckerKeyword) ||
-               kind_is(tokens[prev], TK::EndSpecifyKeyword) ||
-               kind_is(tokens[prev], TK::EndClassKeyword);
+        // Module items may appear immediately after a subroutine body
+        // (`endtask`, `endfunction`) and after every other item that closes
+        // with a keyword and no `;`: an instance right after `endclocking`
+        // was laid out as a call.
+        return kind_is(tokens[prev], TK::Semicolon) || has_trait(tokens[prev].lex.kind, ItemBoundary);
     };
 
     auto follows_named_generate_boundary = [&](size_t prev) {
@@ -3113,7 +3012,7 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
 
         // `begin : gen_a`, `end : gen_a` -- the name ends its keyword.
         if (const size_t colon = prev_code(tokens, prev);
-            colon != npos && tokens[colon].immutable.topology.is_block_name_colon)
+            colon != npos && tokens[colon].immutable.syntax.role == TokenRole::BlockNameColon)
             return true;
 
         if (kind_is(tokens[prev], TK::Colon)) {
@@ -3172,13 +3071,12 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
     auto follows_generate_control = [&](size_t prev) {
         if (prev == npos)
             return false;
-        if (kind_is(tokens[prev], TK::ElseKeyword) || tokens[prev].immutable.topology.is_case_item_colon)
+        if (kind_is(tokens[prev], TK::ElseKeyword) || tokens[prev].immutable.syntax.role == TokenRole::CaseItemColon)
             return true;
         if (!kind_is(tokens[prev], TK::CloseParenthesis) || tokens[prev].immutable.syntax.matching_token == npos)
             return false;
         const size_t control = prev_code(tokens, tokens[prev].immutable.syntax.matching_token);
-        return control != npos &&
-               (kind_is(tokens[control], TK::IfKeyword) || kind_is(tokens[control], TK::ForKeyword));
+        return control != npos && has_trait(tokens[control].lex.kind, GenerateControl);
     };
 
     auto follows_sv_item_boundary = [&](size_t prev) {
@@ -3391,7 +3289,7 @@ inline void mark_instance_chains(TokenStream& tokens) {
 // Is `open` the `(` of an instance's parameter overrides,
 // `sub #(.W(8)) u (...)`?  `cls #(.T(int)) obj = new();` is a type's.
 inline bool is_instance_parameter_open(const TokenStream& tokens, size_t open) {
-    if (!tokens[open].immutable.topology.starts_parameter_list)
+    if (!kind_is(tokens[open], TK::OpenParenthesis) || !is_parameter_list(tokens[open].immutable.syntax.bracket))
         return false;
     const size_t end = tokens.size();
     const size_t close = tokens[open].immutable.syntax.matching_token;
@@ -3441,17 +3339,17 @@ inline void mark_named_items(TokenStream& tokens) {
 // parameter override, `#(.WIDTH(`?  `fn(.x(1))` names a call's argument.
 inline bool is_instance_connection_open(const TokenStream& tokens, size_t open) {
     const size_t list = tokens[open].immutable.topology.named_item_list;
-    return list != npos && (tokens[list].immutable.topology.starts_parameter_list ||
+    return list != npos && (is_parameter_list(tokens[list].immutable.syntax.bracket) ||
                             is_instance_port_open(tokens, list));
 }
 
-// Sets TopologyFacts::is_use_clause_colon: what a walk back from each `:`
-// to a `use` or a boundary would find, carried forward.
+// Sets TokenRole::UseClauseColon: what a walk back from each `:` to a `use`
+// or a boundary would find, carried forward.
 inline void mark_use_clause_colons(TokenStream& tokens) {
     bool after_use = false;
     for (Tok& t : tokens) {
-        if (kind_is(t, TK::Colon))
-            t.immutable.topology.is_use_clause_colon = after_use;
+        if (kind_is(t, TK::Colon) && after_use)
+            t.immutable.syntax.role = TokenRole::UseClauseColon;
         if (!is_code_token(t))
             continue;
         if (kind_is(t, TK::UseKeyword))
@@ -3459,6 +3357,33 @@ inline void mark_use_clause_colons(TokenStream& tokens) {
         else if (kind_is(t, TK::Semicolon) || is_open_block(t.lex.kind) || is_close_block(t.lex.kind))
             after_use = false;
     }
+}
+
+// The keyword that owns a `#(` in a class header: `class` for the class's own
+// parameter port list (`class base #(type T = int)`), `extends`/`implements`
+// for a specialization of another class (`extends p #(T)`).  npos when the
+// `#(` is not in a class header.
+inline size_t class_header_parameter_list_owner(const TokenStream& tokens, size_t open) {
+    size_t hash = prev_code(tokens, open);
+    if (hash == npos || !kind_is(tokens[hash], TK::Hash))
+        return npos;
+    for (size_t n = hash; n > 0; --n) {
+        size_t i = n - 1;
+        if (!is_code_token(tokens[i])) continue;
+        if (kind_is(tokens[i], TK::Semicolon))
+            break;
+        if (kind_is(tokens[i], TK::ExtendsKeyword) || kind_is(tokens[i], TK::ImplementsKeyword) ||
+            kind_is(tokens[i], TK::ClassKeyword))
+            return i;
+    }
+    return npos;
+}
+
+// `class base #(type T = int, int W = 8)` -- the class's own parameter ports.
+// SyntaxPass writes the answer as BracketKind::ClassParameterPorts; read that.
+inline bool is_class_header_parameter_list(const TokenStream& tokens, size_t open) {
+    const size_t owner = class_header_parameter_list_owner(tokens, open);
+    return owner != npos && kind_is(tokens[owner], TK::ClassKeyword);
 }
 
 // SyntaxPass is the early fact-freeze pass.  It writes SyntaxFacts,
@@ -3486,7 +3411,243 @@ class SyntaxPass final {
         }
     }
 
-    // SyntaxFacts::opens_struct_body, in one pass: a `{` opens a struct or
+    // The roles that read the ones before them, set once those are.  A `:`
+    // inside brackets that has no other role (no key's, label's,
+    // min:typ:max's or conditional's) is a range's.  A `#` before `(`
+    // is a ParameterHash, any other a DelayHash.  An `@` after a covergroup's
+    // keyword in its header, or after the name a clocking block declares
+    // (`default clocking @(e);` has none), is a sampling event; any other `@`
+    // an event control.  A named item's `.` follows a `(`, a `,`, a port
+    // direction, a pattern key's `:` or `tagged Name`, never a member
+    // select's operand.  A `(` right after a loop or case keyword opens its
+    // header (LoopHeaderOpen, CaseHeaderOpen), which reads the keyword's
+    // PropertyOperator role, set before.
+    static void finish_roles(TokenStream& tokens) {
+        bool after_covergroup = false;  // a `covergroup` since the last `;`
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            if (!is_code_token(t))
+                continue;
+            TokenRole& role = t.immutable.syntax.role;
+            switch (t.lex.kind) {
+            case TK::Colon:
+                if (role == TokenRole::None && t.immutable.syntax.bracket_depth > 0)
+                    role = TokenRole::RangeColon;
+                break;
+            case TK::Hash: {
+                const size_t next = next_code(tokens, i + 1, tokens.size());
+                role = next != npos && kind_is(tokens[next], TK::OpenParenthesis) ? TokenRole::ParameterHash
+                                                                                 : TokenRole::DelayHash;
+                break;
+            }
+            case TK::At: {
+                const size_t name = prev_code(tokens, i);
+                const size_t kw = name == npos ? npos : prev_code(tokens, name);
+                const bool clocking = kw != npos && kind_is(tokens[name], TK::Identifier) &&
+                                      kind_is(tokens[kw], TK::ClockingKeyword);
+                role = after_covergroup || clocking ? TokenRole::SamplingEvent : TokenRole::EventControl;
+                break;
+            }
+            case TK::OpenParenthesis: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                if (kind_is(tokens[p], TK::MacroUsage)) {
+                    role = TokenRole::MacroArguments;
+                } else if (kind_is(tokens[p], TK::CloseBracket) && tokens[p].immutable.syntax.matching_token != npos) {
+                    const size_t owner = prev_code(tokens, tokens[p].immutable.syntax.matching_token);
+                    if (owner != npos && kind_is(tokens[owner], TK::NewKeyword))
+                        role = TokenRole::ArrayNewInit;
+                } else if (has_trait(tokens[p].lex.kind, LoopWithHeader)) {
+                    role = TokenRole::LoopHeaderOpen;
+                } else if (has_trait(tokens[p].lex.kind, CaseHeaderBreak) &&
+                           tokens[p].immutable.syntax.role != TokenRole::PropertyOperator &&
+                           tokens[p].immutable.syntax.paren_depth == 0) {
+                    role = TokenRole::CaseHeaderOpen;
+                }
+                break;
+            }
+            case TK::Identifier: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                const size_t n = next_code(tokens, i + 1, tokens.size());
+                if (kind_is(tokens[p], TK::TaggedKeyword))
+                    role = TokenRole::TaggedMember;
+                else if (kind_is(tokens[p], TK::RandKeyword) && n != npos && kind_is(tokens[n], TK::OpenParenthesis))
+                    role = TokenRole::RandJoin;
+                break;
+            }
+            case TK::Dot: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                const size_t pp = prev_code(tokens, p);
+                if (kind_is(tokens[p], TK::Comma) || kind_is(tokens[p], TK::OpenParenthesis) ||
+                    is_port_direction(tokens[p].lex.kind) ||
+                    tokens[p].immutable.syntax.role == TokenRole::PatternKeyColon ||
+                    (kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword)))
+                    role = TokenRole::NamedItemDot;
+                break;
+            }
+            default:
+                break;
+            }
+            if (kind_is(t, TK::CoverGroupKeyword))
+                after_covergroup = true;
+            else if (kind_is(t, TK::Semicolon))
+                after_covergroup = false;
+        }
+    }
+
+    // `enum {A, B}` -- an EnumBody: the `enum` keyword comes before the `{`
+    // at its brace depth, with no `;` or assignment between (`enum {A =
+    // {2'b0, 2'b1}}`: a member value's braces follow its `=`).
+    //
+    // `constraint c {`, `x dist {...}`, `coverpoint x {` -- a
+    // ConstraintBrace: the keyword is the nearest one back to the item's
+    // `;` or `{`; a coverpoint's `{` comes after its expression (`coverpoint
+    // {a, b};` samples a concatenation).  The constraint and coverpoint
+    // bodies stay scopes: the keyword roles are set by now.
+    //
+    // Only a brace of no kind (a Concat to be) or a BraceBlock takes one.
+    static void mark_list_bodies(TokenStream& tokens) {
+        auto enum_body = [&](size_t brace) {
+            for (size_t j = brace; j > 0; --j) {
+                const size_t k = j - 1;
+                if (!is_code_token(tokens[k]))
+                    continue;
+                if (kind_is(tokens[k], TK::EnumKeyword))
+                    return tokens[k].immutable.syntax.brace_depth == tokens[brace].immutable.syntax.brace_depth;
+                if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
+                    return false;
+            }
+            return false;
+        };
+        auto constraint_brace = [&](size_t brace) {
+            for (size_t n = brace; n > 0; --n) {
+                const size_t i = n - 1;
+                if (!is_code_token(tokens[i]))
+                    continue;
+                if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
+                    return false;
+                if (kind_is(tokens[i], TK::CoverPointKeyword))
+                    return follows_coverpoint_expression(tokens, i, brace);
+                if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
+                    return true;
+            }
+            return false;
+        };
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            if (!kind_is(tokens[i], TK::OpenBrace) || (kind != BracketKind::None && kind != BracketKind::BraceBlock))
+                continue;
+            if (kind == BracketKind::None && enum_body(i))
+                kind = BracketKind::EnumBody;
+            else if (constraint_brace(i))
+                kind = BracketKind::ConstraintBrace;
+        }
+    }
+
+    // Once the kinds are final: a class's own `#(` is ClassParameterPorts (its
+    // `)` too), and every `import` and `#` learns the module-like header that
+    // holds it (TopologyFacts::header_keyword; npos when none does).
+    static void mark_header_owners(TokenStream& tokens) {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::ParamList &&
+                is_class_header_parameter_list(tokens, i)) {
+                t.immutable.syntax.bracket = BracketKind::ClassParameterPorts;
+                const size_t close = t.immutable.syntax.matching_token;
+                if (close != npos && close > i && close < tokens.size())
+                    tokens[close].immutable.syntax.bracket = BracketKind::ClassParameterPorts;
+            }
+        }
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            if (kind_is(t, TK::ImportKeyword))
+                t.immutable.topology.header_keyword = module_header_import_owner(tokens, i);
+            else if (kind_is(t, TK::Hash))
+                t.immutable.topology.header_keyword = module_header_parameter_hash_owner(tokens, i);
+        }
+    }
+
+    // The bracket kinds the walk left open, and the closers.  A `'{` is a
+    // Pattern; a `(` of no kind is a Strength when a strength keyword comes
+    // first in it (`(strong0, weak1)`, `trireg (small)`), else a Grouping; a
+    // `[` or `{` of no kind is a Dimension or a Concat.  Every closer takes
+    // its opener's kind.
+    static void finish_bracket_kinds(TokenStream& tokens) {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            switch (tokens[i].lex.kind) {
+            case TK::ApostropheOpenBrace: kind = BracketKind::Pattern; break;
+            case TK::OpenParenthesis:
+                if (kind == BracketKind::None) {
+                    const size_t first = next_code(tokens, i + 1, tokens.size());
+                    kind = first != npos && is_strength_keyword(tokens[first].lex.kind) ? BracketKind::Strength
+                                                                                        : BracketKind::Grouping;
+                }
+                break;
+            case TK::OpenBracket: if (kind == BracketKind::None) kind = BracketKind::Dimension; break;
+            case TK::OpenBrace: if (kind == BracketKind::None) kind = BracketKind::Concat; break;
+            default: continue;
+            }
+            const size_t close = tokens[i].immutable.syntax.matching_token;
+            if (close != npos && close > i && close < tokens.size())
+                tokens[close].immutable.syntax.bracket = kind;
+        }
+    }
+
+    // The role of a keyword, or ScopeOpen/ScopeClose on a brace; run()
+    // writes it once, after the walk.  A `{` is a ScopeOpen when the walk
+    // made it a BraceBlock (before mark_struct_bodies() turns a struct body
+    // holding a `;` into a StructBody), its `}` a ScopeClose.
+    static TokenRole keyword_role(const TokenStream& tokens, size_t i) {
+        const Tok& t = tokens[i];
+        const TK k = t.lex.kind;
+        if (is_property_operator_keyword(t))
+            return TokenRole::PropertyOperator;
+        if (k == TK::OpenBrace)
+            return t.immutable.syntax.bracket == BracketKind::BraceBlock ? TokenRole::ScopeOpen : TokenRole::None;
+        if (k == TK::CloseBrace) {
+            // Pairing through matching_token is what stops an expression
+            // brace's `}` from dropping a level it never added.
+            const size_t open = t.immutable.syntax.matching_token;
+            return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
+                           tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock
+                       ? TokenRole::ScopeClose
+                       : TokenRole::None;
+        }
+        // Nothing closes a prototype, so it opens no scope.
+        if (is_prototype_at(tokens, i))
+            return TokenRole::Prototype;
+        // A design unit opens no ScopeOpen: IndentPass indents its body by
+        // default_indent_level_inside_outmost_block.
+        if (opens_design_unit_at(tokens, i))
+            return TokenRole::DesignUnitOpen;
+        if (is_procedural_block_at(tokens, i))
+            return TokenRole::Process;
+        if (k == TK::ForkKeyword)
+            return is_fork_block_open(tokens, i) ? TokenRole::ForkBlock : TokenRole::None;
+        if (is_close_block(k))
+            return TokenRole::ScopeClose;
+        if (!is_open_block(k) || is_covergroup_sample_function_header(tokens, i))
+            return TokenRole::None;
+        // `property`/`sequence` open a block only as a declaration.  After an
+        // assertion keyword they introduce an expression, which no
+        // `endproperty` ever closes:  `a_x: assert property (@(posedge c) a);`
+        if (k == TK::PropertyKeyword || k == TK::SequenceKeyword) {
+            const size_t p = prev_code(tokens, i);
+            if (p != npos && has_trait(tokens[p].lex.kind, Assertion))
+                return TokenRole::None;
+        }
+        if (k == TK::ClockingKeyword && !declares_clocking_block(tokens, i))
+            return TokenRole::None;
+        return TokenRole::ScopeOpen;
+    }
+
+    // BracketKind::StructBody, in one pass: a `{` opens a struct or
     // union body when the keyword is in its header -- the code since the last
     // `;`, `{` or `}`.  Qualifiers sit between (`struct packed {`, `union
     // tagged packed {`); expression braces and aggregate literals have none.
@@ -3497,7 +3658,8 @@ class SyntaxPass final {
         std::vector<std::pair<size_t, bool>> calls;  // macro argument close, keyword before
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& t = tokens[i];
-            t.immutable.syntax.opens_struct_body = kind_is(t, TK::OpenBrace) && keyword;
+            if (kind_is(t, TK::OpenBrace) && keyword)
+                t.immutable.syntax.bracket = BracketKind::StructBody;
             if (!is_code_token(t))
                 continue;
             if (!calls.empty() && i == calls.back().first) {
@@ -3523,6 +3685,10 @@ class SyntaxPass final {
 
 public:
     void run(TokenStream& tokens) {
+        for (Tok& t : tokens) {
+            t.immutable.syntax.bracket = BracketKind::None;
+            t.immutable.syntax.role = TokenRole::None;
+        }
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
         // Paren/bracket depth at each open brace, so a `;` nested inside
@@ -3535,11 +3701,6 @@ public:
         // Braces open at a covergroup's `function`: a cross body holds
         // function declarations, so its `{` is still open at `endfunction`.
         size_t covergroup_function_braces = 0;
-        // Read by opens_indent_scope_at() in the walk below.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            tokens[i].immutable.topology.is_prototype = is_prototype_at(tokens, i);
-            tokens[i].immutable.topology.opens_design_unit = opens_design_unit_at(tokens, i);
-        }
         // Brace depth at each open `randsequence`, innermost last: a
         // production's `{ ... }` code block holds statements again.
         std::vector<int> production_brace_depths;
@@ -3561,7 +3722,12 @@ public:
         };
         auto in_macro_arguments = [&] { return in_arguments_of({TK::MacroUsage}); };
         auto in_property = [&] {
-            return in_arguments_of({TK::PropertyKeyword, TK::SequenceKeyword, TK::ExpectKeyword});
+            for (size_t j : parens) {
+                const size_t p = prev_code(tokens, j);
+                if (p != npos && has_trait(tokens[p].lex.kind, PropertyArguments))
+                    return true;
+            }
+            return false;
         };
         // Every `(` / `[` opened inside the innermost open brace (or at all,
         // outside any brace).  The depths always equal the stack sizes.
@@ -3572,10 +3738,14 @@ public:
             pd = static_cast<int>(parens.size());
             bd = static_cast<int>(brackets.size());
         };
-        auto recover = [&](const Tok& t) {
+        auto recover = [&](size_t i) {
+            const Tok& t = tokens[i];
             if (!is_code_token(t) || (parens.empty() && brackets.empty() && braces.empty()))
                 return;
-            const bool unit_level = is_unit_level_sync_keyword(t.lex.kind);
+            // A deferred assertion's `final` (`assert final (c);`) is no
+            // procedural block: a randsequence code block's brace holds it.
+            const bool unit_level =
+                is_unit_level_sync_keyword(t.lex.kind) && !is_deferred_assertion_final(tokens, i);
             if (unit_level || is_statement_sync_keyword(t.lex.kind)) {
                 if (in_macro_arguments() || (kind_is(t, TK::AlwaysKeyword) && in_property()))
                     return;
@@ -3589,7 +3759,7 @@ public:
                     // `assign c = {a, b;` -- its `;` made the brace a
                     // block; an unclosed one indents nothing.
                     for (size_t j = kept; j < braces.size(); ++j)
-                        tokens[braces[j]].immutable.topology.opens_brace_block = false;
+                        tokens[braces[j]].immutable.syntax.bracket = BracketKind::None;
                     braces.resize(kept);
                     brace_ctx.resize(kept);
                     brd = static_cast<int>(kept);
@@ -3615,7 +3785,7 @@ public:
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
-            recover(t);
+            recover(i);
             if (kind_is(t, TK::EndClockingKeyword))
                 in_clocking_block = false;
             t.immutable.syntax.paren_depth = pd;
@@ -3630,13 +3800,11 @@ public:
                 !production_brace_depths.empty() && brd == production_brace_depths.back();
             if (kind_is(t, TK::RandSequenceKeyword))
                 production_brace_depths.push_back(brd);
-            t.immutable.topology.opens_indent_scope = opens_indent_scope_at(tokens, i) || t.immutable.topology.opens_design_unit;
-            t.immutable.topology.closes_indent_scope = is_close_block(t.lex.kind) || is_outer_close(t.lex.kind);
 
             if (kind_is(t, TK::OpenParenthesis)) {
                 size_t prev_i = prev_code(tokens, i);
                 const Tok* prev = prev_i == npos ? nullptr : &tokens[prev_i];
-                t.immutable.topology.starts_parameter_list = prev && kind_is(*prev, TK::Hash);
+                const bool parameter_list = prev && kind_is(*prev, TK::Hash);
                 // An attribute's own `(` opens no argument list, and one
                 // before a list is no part of the callee: `(* a *) (* b *)`
                 // is two attributes, `f (* a *) (b)` calls f.
@@ -3659,19 +3827,43 @@ public:
                     const size_t before = prev_open == npos ? npos : prev_code(tokens, prev_open);
                     if (before != npos &&
                         (kind_is(tokens[before], TK::IffKeyword) || kind_is(tokens[before], TK::DoubleHash) ||
-                         (closes_control_header(tokens, callee_i) && !kind_is(tokens[before], TK::Hash))))
+                         tokens[prev_open].immutable.syntax.bracket == BracketKind::EventList ||
+                         tokens[prev_open].immutable.syntax.bracket == BracketKind::ControlHeader))
                         after_callee_paren = false;
                 }
                 // `super.new(name)`, `c = new(a, b)` -- a constructor call.
-                t.immutable.topology.starts_argument_list = callee &&
+                const bool argument_list = callee &&
                     (kind_is(*callee, TK::Identifier) || kind_is(*callee, TK::SystemIdentifier) ||
                      kind_is(*callee, TK::MacroUsage) || kind_is(*callee, TK::NewKeyword) || after_callee_paren);
-                t.immutable.topology.starts_port_list =
-                    pd == 0 &&
-                    find_header_keyword_before(tokens, i) != npos &&
-                    !(prev && kind_is(*prev, TK::Hash));
+                // `module m (` is call-shaped too: the port list wins.
+                // mark_subroutine_formals() turns a declaration's formals
+                // into SubroutineFormals; finish_bracket_kinds() makes any
+                // other `(` a Grouping.
+                const bool port_list = !parameter_list && pd == 0 && find_header_keyword_before(tokens, i) != npos;
+                // `@(e)` holds an event list; `if (c)`, `case (s)`, `wait (e)`
+                // a control header.  So does an intra-assignment `repeat (n)`
+                // until the walk below finds it.
+                const bool event_list = prev && kind_is(*prev, TK::At);
+                const bool control_header =
+                    prev && !kind_is(*prev, TK::Hash) && has_trait(prev->lex.kind, ClosesHeaderOwner);
+                // A modport item's own parentheses: its name follows
+                // `modport` or, in `modport a (...), b (...);`, a comma at
+                // the keyword's depth.  A port expression `.a(addr)` and a
+                // prototype `import task send(...)` inside the item are not.
+                const size_t before_name =
+                    prev && kind_is(*prev, TK::Identifier) ? prev_code(tokens, prev_i) : npos;
+                const bool modport_ports =
+                    before_name != npos &&
+                    (kind_is(tokens[before_name], TK::ModPortKeyword) ||
+                     (kind_is(tokens[before_name], TK::Comma) && t.immutable.syntax.in_modport && pd == 0));
+                t.immutable.syntax.bracket = parameter_list ? BracketKind::ParamList
+                                             : port_list    ? BracketKind::PortList
+                                             : modport_ports ? BracketKind::ModportPorts
+                                             : argument_list ? BracketKind::ArgList
+                                             : event_list ? BracketKind::EventList
+                                             : control_header ? BracketKind::ControlHeader
+                                                             : BracketKind::None;
             }
-            // ends_argument_list is set later when matching token is known (see below)
 
             if (t.lex.comment_kind != CommentLexemeKind::None) {
                 bool comma_interstitial_block = false;
@@ -3714,10 +3906,10 @@ public:
             if (kind_is(t, TK::CoverGroupKeyword)) in_covergroup = true;
             if (kind_is(t, TK::FunctionKeyword)) covergroup_function_braces = braces.size();
             if (kind_is(t, TK::ModPortKeyword)) in_modport = true;
-            if (kind_is(t, TK::ClockingKeyword) && t.immutable.topology.opens_indent_scope)
+            if (declares_clocking_block(tokens, i))
                 in_clocking_block = true;
             if (kind_is(t, TK::OpenParenthesis)) { parens.push_back(i); ++pd; }
-            else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; t.immutable.topology.ends_argument_list = tokens[j].immutable.topology.starts_argument_list; } pd = std::max(0, pd - 1); }
+            else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } pd = std::max(0, pd - 1); }
             else if (kind_is(t, TK::OpenBracket)) { brackets.push_back(i); ++bd; }
             else if (kind_is(t, TK::CloseBracket)) { if (!brackets.empty()) { auto j = brackets.back(); brackets.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } bd = std::max(0, bd - 1); }
             // ApostropheOpenBrace (`'{`) is a single token but it opens a brace
@@ -3726,11 +3918,18 @@ public:
             // leaving matching_token unset -- and left brace_depth short by one
             // for the rest of the file.
             else if (kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) {
+                // `{` is overloaded in SystemVerilog: it opens a constraint
+                // or coverage body, but also a concatenation, a set-membership
+                // list, an assignment pattern and a streaming expression.
+                // Only a statement block holds a `;` at its own depth, so that
+                // is what makes a brace a BraceBlock -- a TokenKind fact, not
+                // a lookbehind enumerating `constraint`, `coverpoint`,
+                // `cross`, `dist` and every `foreach`/`if` inside them.
                 // `constraint c {`, and inside one `foreach (q[i]) {`,
                 // `if (a) {`, `else {`: a constraint block, whatever it
                 // holds (`` { `A(q[i]) } `` has no `;` to say so).
                 if (kind_is(t, TK::OpenBrace) && opens_constraint_block(tokens, i, braces))
-                    t.immutable.topology.opens_brace_block = true;
+                    t.immutable.syntax.bracket = BracketKind::BraceBlock;
                 braces.push_back(i); brace_ctx.emplace_back(pd, bd); ++brd;
             }
             else if (kind_is(t, TK::CloseBrace)) {
@@ -3740,18 +3939,22 @@ public:
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
                     // `;` of its own, and no expression brace holds a block.
-                    if (tokens[j].immutable.topology.opens_brace_block && !braces.empty() &&
+                    if (tokens[j].immutable.syntax.bracket == BracketKind::BraceBlock && !braces.empty() &&
                         brace_ctx.back() == std::pair<int, int>(pd, bd))
-                        tokens[braces.back()].immutable.topology.opens_brace_block = true;
+                        tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
                 }
                 brd = std::max(0, brd - 1);
             }
             if (kind_is(t, TK::Semicolon)) {
                 // A `;` at the brace's own depth makes the brace a statement
                 // block.  No expression brace can hold one.
+                // Any other `;` inside parentheses separates a `for` header's
+                // clauses (or sits in a macro argument or a property).
                 if (!braces.empty() && brace_ctx.back() == std::pair<int, int>(pd, bd)) {
-                    tokens[braces.back()].immutable.topology.opens_brace_block = true;
-                    t.immutable.topology.separates_brace_block_items = true;
+                    tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
+                    t.immutable.syntax.role = TokenRole::BlockItemSemicolon;
+                } else if (pd > 0) {
+                    t.immutable.syntax.role = TokenRole::ForHeaderSemicolon;
                 }
                 in_modport = false;
             }
@@ -3764,7 +3967,6 @@ public:
         mark_named_items(tokens);
         mark_use_clause_colons(tokens);
         mark_enclosing_opens(tokens);
-        mark_struct_bodies(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             // `bins t = (1 [->2] => 0);` -- a transition list repeats a value the
             // way a sequence repeats an expression, and sits in parentheses.
@@ -3773,10 +3975,12 @@ public:
             if (!kind_is(tokens[i], TK::OpenBracket) ||
                 !(tokens[i].immutable.syntax.in_property_expr || in_transition))
                 continue;
+            // `[*n]`, `[+]`, `[->n]`, `[=n]`: the operator is not the
+            // implication or assignment it spells.
             const size_t op = next_code(tokens, i + 1, tokens.size());
-            tokens[i].immutable.topology.is_repetition_bracket =
-                op != npos && (kind_is(tokens[op], TK::Star) || kind_is(tokens[op], TK::Plus) ||
-                               kind_is(tokens[op], TK::MinusArrow) || kind_is(tokens[op], TK::Equals));
+            if (op != npos && (kind_is(tokens[op], TK::Star) || kind_is(tokens[op], TK::Plus) ||
+                               kind_is(tokens[op], TK::MinusArrow) || kind_is(tokens[op], TK::Equals)))
+                tokens[i].immutable.syntax.bracket = BracketKind::Repetition;
         }
 
         size_t stmt_start = 0;
@@ -3805,7 +4009,7 @@ public:
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
-            if (!kind_is(t, TK::OpenBrace) || t.immutable.topology.opens_brace_block ||
+            if (!kind_is(t, TK::OpenBrace) || t.immutable.syntax.bracket == BracketKind::BraceBlock ||
                 t.immutable.syntax.paren_depth > 0 || t.immutable.syntax.matching_token == npos ||
                 !holds_only_macros(i, t.immutable.syntax.matching_token))
                 continue;
@@ -3816,32 +4020,27 @@ public:
                 if (kind_is(h, TK::Semicolon) || kind_is(h, TK::OpenBrace) || kind_is(h, TK::CloseBrace))
                     break;
                 if (kind_is(h, TK::CoverPointKeyword) || kind_is(h, TK::ConstraintKeyword)) {
-                    t.immutable.topology.opens_brace_block =
-                        kind_is(h, TK::ConstraintKeyword) || follows_coverpoint_expression(tokens, n - 1, i);
+                    if (kind_is(h, TK::ConstraintKeyword) || follows_coverpoint_expression(tokens, n - 1, i))
+                        t.immutable.syntax.bracket = BracketKind::BraceBlock;
                     break;
                 }
             }
         }
 
-        // Indent scopes for braces can only be settled once every brace has been
-        // classified and matched, which is why this is a second pass rather than
-        // part of the walk above.  An expression brace opens no scope, and its
-        // closing brace must close none either, or the indent level drifts for
-        // the rest of the file.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            auto& t = tokens[i];
-            if (is_property_operator_keyword(t)) {
-                t.immutable.topology.opens_indent_scope = false;
-                t.immutable.topology.closes_indent_scope = false;
-            } else if (kind_is(t, TK::OpenBrace)) {
-                t.immutable.topology.opens_indent_scope = t.immutable.topology.opens_brace_block;
-            } else if (kind_is(t, TK::CloseBrace)) {
-                const size_t open = t.immutable.syntax.matching_token;
-                t.immutable.topology.closes_indent_scope =
-                    open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-                    tokens[open].immutable.topology.opens_brace_block;
-            }
-        }
+        // Keyword roles and the scopes of braces.  A brace's scope can only be
+        // settled once every brace has been classified and matched, and a
+        // property operator once the property expressions are marked, which
+        // is why this is a second pass rather than part of the walk above.  An
+        // expression brace opens no scope, and its closing brace must close
+        // none either, or the indent level drifts for the rest of the file.
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (const TokenRole r = keyword_role(tokens, i); r != TokenRole::None)
+                tokens[i].immutable.syntax.role = r;
+        // A struct or union body is a block when a `;` says so (above);
+        // mark_struct_bodies() then makes it a StructBody.  From here on a
+        // `{` opens a statement block -- a BraceBlock, or a StructBody that
+        // holds a `;` -- exactly when it is a ScopeOpen.
+        mark_struct_bodies(tokens);
 
         // `end : blk`, `begin : blk`, `endmodule : m` -- a colon that names
         // the block its keyword opens or closes.  Only keywords take a label;
@@ -3854,9 +4053,24 @@ public:
             if (p == npos)
                 continue;
             const TK k = tokens[p].lex.kind;
-            tokens[i].immutable.topology.is_block_name_colon =
-                k == TK::BeginKeyword || is_fork_block_open(tokens, p) ||
-                (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k);
+            if (k == TK::BeginKeyword || tokens[p].immutable.syntax.role == TokenRole::ForkBlock ||
+                (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k))
+                tokens[i].immutable.syntax.role = TokenRole::BlockNameColon;
+        }
+
+        // `{<<8{x}}` -- the `<<` of a stream concatenation, not the shift it
+        // is spelled like, and the `{` it opens.  A shift can never directly
+        // follow `{`, because a concatenation element cannot begin with one,
+        // so the position alone separates them without any lookahead.
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!kind_is(tokens[i], TK::LeftShift) && !kind_is(tokens[i], TK::RightShift))
+                continue;
+            const size_t open = prev_code(tokens, i);
+            if (open == npos || !kind_is(tokens[open], TK::OpenBrace))
+                continue;
+            tokens[i].immutable.syntax.role = TokenRole::StreamOperator;
+            if (tokens[open].immutable.syntax.bracket == BracketKind::None)
+                tokens[open].immutable.syntax.bracket = BracketKind::Stream;
         }
 
         // `{4{a}}`, `{(N){a}}`, `{2'd2{a}}`, `{W - 1{a}}`, `{{N}{a}}` --
@@ -3868,7 +4082,7 @@ public:
         // `<<` of a stream (`{<<8{x}}`) -- means the brace is no replication's.
         // A multiplier ends in an operand: `{e & {f}}` and `{c ? {x} : {y}}`
         // hold braces that are operands themselves.
-        auto ends_operand = [](TK k) {
+        auto ends_multiplier = [](TK k) {
             return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
                    k == TK::RealLiteral || k == TK::UnbasedUnsizedLiteral ||
                    k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
@@ -3882,10 +4096,10 @@ public:
                    is_unary_op(k);
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_brace_block)
+            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.syntax.role == TokenRole::ScopeOpen)
                 continue;
             size_t k = prev_code(tokens, i);
-            if (k == npos || !ends_operand(tokens[k].lex.kind))
+            if (k == npos || !ends_multiplier(tokens[k].lex.kind))
                 continue;
             bool operand = false;
             while (k != npos) {
@@ -3893,7 +4107,7 @@ public:
                 if (kind == TK::CloseParenthesis || kind == TK::CloseBracket ||
                     kind == TK::CloseBrace) {
                     k = tokens[k].immutable.syntax.matching_token;
-                } else if (!in_multiplier(kind) || is_stream_operator_at(tokens, k)) {
+                } else if (!in_multiplier(kind) || tokens[k].immutable.syntax.role == TokenRole::StreamOperator) {
                     break;
                 }
                 if (k == npos)
@@ -3901,11 +4115,10 @@ public:
                 operand = true;
                 k = prev_code(tokens, k);
             }
-            tokens[i].immutable.topology.is_replication_brace =
-                operand && k != npos &&
-                ((kind_is(tokens[k], TK::OpenBrace) &&
-                  !tokens[k].immutable.topology.opens_brace_block) ||
-                 kind_is(tokens[k], TK::ApostropheOpenBrace));
+            if (operand && k != npos &&
+                ((kind_is(tokens[k], TK::OpenBrace) && tokens[k].immutable.syntax.role != TokenRole::ScopeOpen) ||
+                 kind_is(tokens[k], TK::ApostropheOpenBrace)))
+                tokens[i].immutable.syntax.bracket = BracketKind::Replication;
         }
 
         // `q <= repeat (n) @(e) d;` -- a `repeat` right after an assignment
@@ -3914,23 +4127,30 @@ public:
             if (!kind_is(tokens[i], TK::RepeatKeyword) || !is_code_token(tokens[i]))
                 continue;
             const size_t op = prev_code(tokens, i);
-            tokens[i].immutable.topology.is_intra_assignment_repeat =
-                op != npos && (kind_is(tokens[op], TK::Equals) || kind_is(tokens[op], TK::LessThanEquals));
+            if (op == npos || !(kind_is(tokens[op], TK::Equals) || kind_is(tokens[op], TK::LessThanEquals)))
+                continue;
+            tokens[i].immutable.syntax.role = TokenRole::IntraAssignRepeat;
+            // Its `(` heads no control: the walk took it for one.
+            const size_t open = next_code(tokens, i + 1, tokens.size());
+            if (open != npos && tokens[open].immutable.syntax.bracket == BracketKind::ControlHeader)
+                tokens[open].immutable.syntax.bracket = BracketKind::None;
         }
 
         mark_min_typ_max_colons(tokens);
         mark_pattern_key_colons(tokens);
         mark_case_items_and_macro_statements(tokens);
 
-        // The `while` after a `do`'s body.  Needs the macro-statement ends
-        // frozen just above.
+        // The `while` after a `do`'s body.  The walk reads no pass's output:
+        // MacroPass has not decided yet, and on the merged branch-run stream
+        // its decisions from the runs are still on the tokens.  As on every
+        // first run, a macro body ends at the next `;`.
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::DoKeyword) || !is_code_token(tokens[i]))
                 continue;
-            const size_t end = simple_statement_end_from(tokens, next_code(tokens, i + 1, tokens.size()));
+            const size_t end = statement_end_before_macro_pass(tokens, next_code(tokens, i + 1, tokens.size()));
             const size_t w = end == npos ? npos : next_code(tokens, end + 1, tokens.size());
             if (w != npos && kind_is(tokens[w], TK::WhileKeyword))
-                tokens[w].immutable.topology.ends_do_while = true;
+                tokens[w].immutable.syntax.role = TokenRole::DoWhileWhile;
         }
 
         // `lbl: stmt` -- an identifier where a statement or item starts,
@@ -3939,16 +4159,20 @@ public:
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::Colon) || !is_code_token(tokens[i]))
                 continue;
-            if (tokens[i].immutable.topology.is_case_item_colon ||
-                tokens[i].immutable.topology.is_block_name_colon)
+            if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon ||
+                tokens[i].immutable.syntax.role == TokenRole::BlockNameColon)
                 continue;
             const size_t name = prev_code(tokens, i);
             if (name != npos && kind_is(tokens[name], TK::Identifier) &&
                 tokens[i].immutable.syntax.paren_depth == 0 &&
                 tokens[i].immutable.syntax.bracket_depth == 0 &&
                 at_statement_start(tokens, name))
-                tokens[i].immutable.topology.is_item_label_colon = true;
+                tokens[i].immutable.syntax.role = TokenRole::LabelColon;
         }
+        finish_roles(tokens);
+        mark_list_bodies(tokens);
+        finish_bracket_kinds(tokens);
+        mark_header_owners(tokens);
     }
 
 private:
@@ -3971,8 +4195,8 @@ private:
                 start = a;
                 continue;
             }
-            if (kind_is(pt, TK::Colon) && !pt.immutable.topology.is_case_item_colon &&
-                !pt.immutable.topology.is_block_name_colon && pt.immutable.syntax.paren_depth == 0 &&
+            if (kind_is(pt, TK::Colon) && pt.immutable.syntax.role != TokenRole::CaseItemColon &&
+                pt.immutable.syntax.role != TokenRole::BlockNameColon && pt.immutable.syntax.paren_depth == 0 &&
                 pt.immutable.syntax.bracket_depth == 0) {
                 const size_t name = prev_code(tokens, p);
                 if (name != npos && kind_is(tokens[name], TK::Identifier) && at_statement_start(tokens, name))
@@ -4042,18 +4266,18 @@ private:
         const TK k = pt.lex.kind;
         if (k == TK::Semicolon || k == TK::BeginKeyword || k == TK::ElseKeyword ||
             k == TK::DoKeyword || k == TK::ForeverKeyword || k == TK::GenerateKeyword ||
-            is_outer_close(k) || is_procedural_block_at(tokens, p))
+            is_outer_close(k) || pt.immutable.syntax.role == TokenRole::Process)
             return true;
         if (k == TK::ForkKeyword)
-            return is_fork_block_open(tokens, p);
+            return pt.immutable.syntax.role == TokenRole::ForkBlock;
         if (is_close_block(k))
-            return k != TK::CloseBrace || pt.immutable.topology.closes_indent_scope;
-        if (pt.immutable.topology.is_case_item_colon || pt.immutable.topology.may_end_macro_statement)
+            return k != TK::CloseBrace || pt.immutable.syntax.role == TokenRole::ScopeClose;
+        if (pt.immutable.syntax.role == TokenRole::CaseItemColon || pt.immutable.topology.may_end_macro_statement)
             return true;
         // `begin : name`, `end : name` -- the label is part of its keyword,
         // whatever the name lexes as.
         if (const size_t colon = prev_code(tokens, p);
-            colon != npos && tokens[colon].immutable.topology.is_block_name_colon)
+            colon != npos && tokens[colon].immutable.syntax.role == TokenRole::BlockNameColon)
             return true;
         // `#10 stmt` and `#(T) stmt` -- a delay control prefixes a statement.
         if (k == TK::IntegerLiteral || k == TK::RealLiteral || k == TK::TimeLiteral ||
@@ -4067,13 +4291,11 @@ private:
             const size_t owner = prev_code(tokens, pt.immutable.syntax.matching_token);
             if (owner == npos)
                 return false;
-            if (tokens[owner].immutable.topology.is_intra_assignment_repeat)
+            if (tokens[owner].immutable.syntax.role == TokenRole::IntraAssignRepeat)
                 return false;
             const TK o = tokens[owner].lex.kind;
             // A randsequence header is followed by its first production.
-            return o == TK::IfKeyword || o == TK::ForKeyword || o == TK::ForeachKeyword ||
-                   o == TK::WhileKeyword || o == TK::RepeatKeyword || o == TK::WaitKeyword ||
-                   o == TK::At || o == TK::Hash || o == TK::RandSequenceKeyword;
+            return has_trait(o, StatementHeaderOwner);
         }
         return false;
     }
@@ -4094,10 +4316,7 @@ private:
     // SyntaxFacts::in_property_expr.  Needs matching_token, so it runs after
     // the delimiter walk.
     static void mark_property_expressions(TokenStream& tokens) {
-        auto is_assertion = [](TK k) {
-            return k == TK::AssertKeyword || k == TK::AssumeKeyword || k == TK::CoverKeyword ||
-                   k == TK::RestrictKeyword || k == TK::ExpectKeyword;
-        };
+        auto is_assertion = [](TK k) { return has_trait(k, Assertion); };
         auto mark = [&](size_t first, size_t last) {
             for (size_t k = first; k <= last && k < tokens.size(); ++k)
                 tokens[k].immutable.syntax.in_property_expr = true;
@@ -4172,18 +4391,22 @@ private:
             else if (kind_is(t, TK::Comma)) o.questions = 0;
             else if (kind_is(t, TK::Colon)) {
                 if (o.questions > 0) --o.questions;
-                else t.immutable.topology.is_min_typ_max_colon = o.mintypmax;
+                else if (o.mintypmax && t.immutable.syntax.role == TokenRole::None)
+                    t.immutable.syntax.role = TokenRole::MinTypMaxColon;
             }
         }
     }
 
     // The `:` after a key directly inside `'{...}`, and not the one that
-    // answers a `?` there.
+    // answers a `?` there; that one, and a `?` of a conditional, take the
+    // ternary roles.
     static void mark_pattern_key_colons(TokenStream& tokens) {
         // A format-off region's hidden directives are not applied here (merged stream; the region prints
         // verbatim), so a hidden `else inside '{...} does not restore `opens` -- accepted as rare.
         struct Open { bool pattern; int questions; };
-        std::vector<Open> opens;
+        // The first entry stands for the code outside every bracket; a
+        // statement's `;` ends what it holds.  It is never popped.
+        std::vector<Open> opens{{false, 0}};
         // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
         // the first did, and the code after `endif continues from the last.
         std::vector<std::vector<Open>> branches;
@@ -4215,22 +4438,33 @@ private:
             case TK::CloseBrace:
             case TK::CloseParenthesis:
             case TK::CloseBracket:
-                if (!opens.empty()) opens.pop_back();
+                if (opens.size() > 1) opens.pop_back();
                 break;
             case TK::Semicolon:
                 // No pattern holds a `;`: this one was never closed.
-                while (!opens.empty() && opens.back().pattern) opens.pop_back();
+                while (opens.size() > 1 && opens.back().pattern) opens.pop_back();
+                // The base entry's count resets only here and at `,` (not at a
+                // block keyword or a case label).
+                if (opens.size() == 1) opens.back().questions = 0;
                 break;
             case TK::Comma:
-                if (!opens.empty()) opens.back().questions = 0;
+                opens.back().questions = 0;
                 break;
             case TK::Question:
-                if (!opens.empty() && !t.lex.continues_vector_literal) ++opens.back().questions;
+                // `4'b1?0` -- those `?` are digits.
+                if (!t.lex.continues_vector_literal) {
+                    ++opens.back().questions;
+                    t.immutable.syntax.role = TokenRole::TernaryQuestion;
+                }
                 break;
             case TK::Colon:
-                if (opens.empty()) break;
-                if (opens.back().questions > 0) --opens.back().questions;
-                else t.immutable.topology.is_pattern_key_colon = opens.back().pattern;
+                if (opens.back().questions > 0) {
+                    --opens.back().questions;
+                    if (t.immutable.syntax.role == TokenRole::None)
+                        t.immutable.syntax.role = TokenRole::TernaryColon;
+                } else if (opens.back().pattern && t.immutable.syntax.role == TokenRole::None) {
+                    t.immutable.syntax.role = TokenRole::PatternKeyColon;
+                }
                 break;
             default:
                 break;
@@ -4274,10 +4508,14 @@ private:
                 const size_t start = prefixed_item_start(tokens, i);
                 const bool statement_start = at_statement_start(tokens, start);
                 const size_t before = prev_code(tokens, start);
+                // A BraceBlock here still covers a constraint's, a `dist`
+                // list's and a coverpoint's braces: mark_list_bodies() makes
+                // them ConstraintBrace only later.  Not opens_brace_body(),
+                // which reads the finished kinds.
                 const bool after_block_brace =
                     before != npos && kind_is(tokens[before], TK::OpenBrace) &&
-                    (tokens[before].immutable.topology.opens_brace_block ||
-                     is_struct_or_union_body_brace(tokens, before));
+                    (tokens[before].immutable.syntax.bracket == BracketKind::BraceBlock ||
+                     tokens[before].immutable.syntax.bracket == BracketKind::StructBody);
                 const bool item_start = statement_start || after_block_brace ||
                                         (before != npos && kind_is(tokens[before], TK::Comma)) ||
                                         after_timing_control(tokens, start);
@@ -4358,55 +4596,14 @@ private:
                     continue;
                 }
                 // `end : blk` names the block that just closed.
-                if (t.immutable.topology.is_block_name_colon)
+                if (t.immutable.syntax.role == TokenRole::BlockNameColon)
                     continue;
-                t.immutable.topology.is_case_item_colon = true;
+                t.immutable.syntax.role = TokenRole::CaseItemColon;
                 c.seeking = false;
             }
         }
     }
 };
-
-// The keyword that owns a `#(` in a class header: `class` for the class's own
-// parameter port list (`class base #(type T = int)`), `extends`/`implements`
-// for a specialization of another class (`extends p #(T)`).  npos when the
-// `#(` is not in a class header.
-inline size_t class_header_parameter_list_owner(const TokenStream& tokens, size_t open) {
-    size_t hash = prev_code(tokens, open);
-    if (hash == npos || !kind_is(tokens[hash], TK::Hash))
-        return npos;
-    for (size_t n = hash; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon))
-            break;
-        if (kind_is(tokens[i], TK::ExtendsKeyword) || kind_is(tokens[i], TK::ImplementsKeyword) ||
-            kind_is(tokens[i], TK::ClassKeyword))
-            return i;
-    }
-    return npos;
-}
-
-// `class base #(type T = int, int W = 8)` -- the class's own parameter ports.
-inline bool is_class_header_parameter_list(const TokenStream& tokens, size_t open) {
-    const size_t owner = class_header_parameter_list_owner(tokens, open);
-    return owner != npos && kind_is(tokens[owner], TK::ClassKeyword);
-}
-
-// Reads the classification SyntaxPass already froze.  The previous version
-// tested only the token before the brace for `=`, `'` or `[`, which recognised
-// an assignment pattern but missed `inside {...}`, `{<<8{...}}`, and every
-// concatenation reached through an operator or a comma -- their closing braces
-// were pushed onto their own line as if they were an `end`.
-inline bool is_expression_brace(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size())
-        return false;
-    // `'{` only ever opens an assignment pattern.
-    if (kind_is(tokens[brace], TK::ApostropheOpenBrace))
-        return true;
-    return kind_is(tokens[brace], TK::OpenBrace) &&
-           !tokens[brace].immutable.topology.opens_brace_block;
-}
 
 // `{}` with nothing between the braces, not even a comment.
 inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
@@ -4431,7 +4628,7 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (!e.immutable.topology.opens_brace_block || e.immutable.syntax.paren_depth == 0)
+        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0)
             return false;
         const size_t close = e.immutable.syntax.matching_token;
         for (size_t k = n; close != npos && k < close; ++k)
@@ -4443,112 +4640,6 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     }
     return false;
 }
-
-inline bool is_multiline_brace_construct(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size() || !kind_is(tokens[brace], TK::OpenBrace))
-        return false;
-    // A `dist` list inside an inline constraint stays with it; expanding the
-    // list alone tore the condition apart.
-    if (is_in_inline_brace_block(tokens, brace))
-        return false;
-    for (size_t n = brace; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
-            break;
-        if (kind_is(tokens[i], TK::CoverPointKeyword))
-            return follows_coverpoint_expression(tokens, i, brace);
-        if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
-            return true;
-    }
-    return false;
-}
-
-
-// MacroClassifier + MacroRole — used by MacroPass to categorise macro tokens.
-enum class MacroRole { ObjectLikeExpr, FunctionLikeExpr, StatementLike, DeclarationLike, ControlFlowLike, BlockBeginLike, BlockEndLike, StatementTerminatorLike };
-
-struct MacroClassifier {
-    std::unordered_set<std::string> object_like_expr;
-    std::unordered_set<std::string> function_like_expr;
-    std::unordered_set<std::string> statement_like;
-    std::unordered_set<std::string> declaration_like;
-    std::unordered_set<std::string> control_flow_like;
-    std::unordered_set<std::string> statement_terminator_like;
-    std::unordered_set<std::string> block_begin_like;
-    std::unordered_set<std::string> block_end_like;
-    std::unordered_set<std::string> whitespace_sensitive;
-
-    explicit MacroClassifier(const MacroOptions& m) {
-        auto add = [](std::unordered_set<std::string>& dst, const std::vector<std::string>& src) {
-            for (const auto& n : src) {
-                std::string s = n;
-                if (!s.empty() && s[0] == '`') s = s.substr(1);
-                dst.insert(s);
-            }
-        };
-        add(object_like_expr,  m.object_like_expr);
-        add(function_like_expr, m.function_like_expr);
-        add(statement_like,    m.statement_like);
-        add(declaration_like,  m.declaration_like);
-        add(control_flow_like, m.control_flow_like);
-        add(statement_terminator_like, m.statement_terminator_like);
-        add(block_begin_like,  m.block_begin_like);
-        add(block_end_like,    m.block_end_like);
-        add(whitespace_sensitive, m.whitespace_sensitive);
-    }
-
-    static std::string extract_name(const std::string& raw_text) {
-        std::string name = raw_text;
-        if (!name.empty() && name[0] == '`') name = name.substr(1);
-        size_t end = 0;
-        while (end < name.size() && (std::isalnum((unsigned char)name[end]) || name[end] == '_' || name[end] == '$'))
-            ++end;
-        return name.substr(0, end);
-    }
-
-    MacroRole classify(const std::string& raw_text) const {
-        std::string name = extract_name(raw_text);
-        if (function_like_expr.count(name)) return MacroRole::FunctionLikeExpr;
-        if (object_like_expr.count(name))   return MacroRole::ObjectLikeExpr;
-        if (block_end_like.count(name))    return MacroRole::BlockEndLike;
-        if (block_begin_like.count(name))  return MacroRole::BlockBeginLike;
-        if (control_flow_like.count(name)) return MacroRole::ControlFlowLike;
-        if (statement_terminator_like.count(name)) return MacroRole::StatementTerminatorLike;
-        if (declaration_like.count(name))  return MacroRole::DeclarationLike;
-        if (statement_like.count(name))    return MacroRole::StatementLike;
-
-        // Unknown macros are safest as expression-like leaves.  That default
-        // keeps the formatter conservative: it avoids inventing statement,
-        // declaration, or block-boundary structure for a macro whose expansion
-        // is not known to the lexer.  Users can opt into stronger roles with
-        // [format.macros] when a project macro intentionally behaves like a
-        // block opener/closer, declaration, statement, or control-flow token.
-        return MacroRole::ObjectLikeExpr;
-    }
-
-    bool is_whitespace_sensitive(const std::string& raw_text) const {
-        return whitespace_sensitive.count(extract_name(raw_text)) > 0;
-    }
-
-    // Has [format.macros] given this macro any role?
-    bool is_configured(const std::string& raw_text) const {
-        const std::string name = extract_name(raw_text);
-        for (const auto* set : {&object_like_expr, &function_like_expr, &statement_like, &declaration_like,
-                                &control_flow_like, &statement_terminator_like, &block_begin_like,
-                                &block_end_like})
-            if (set->count(name))
-                return true;
-        return false;
-    }
-
-    // classify() defaults an unknown macro to ObjectLikeExpr; this is only
-    // true when the user said so.
-    bool is_configured_expression(const std::string& raw_text) const {
-        const std::string name = extract_name(raw_text);
-        return object_like_expr.count(name) > 0 || function_like_expr.count(name) > 0;
-    }
-};
 
 inline std::string extract_define_name(const std::string& raw_text) {
     constexpr std::string_view define_keyword = "define";
@@ -4614,9 +4705,9 @@ public:
                 // role is about where the invocation sits among statements.
                 // They are independent -- a multi-line `define used as a
                 // declaration_like item helper is both -- so freezing the
-                // arguments must not skip the role below.
+                // arguments leaves its role (LexemeFacts::macro_role) alone.
                 if (whitespace_sensitive) {
-                    size_t open = next_code(tokens, &t - tokens.data() + 1, tokens.size());
+                    size_t open = layout_next(tokens, &t - tokens.data() + 1, tokens.size());
                     if (open != npos && kind_is(tokens[open], TK::OpenParenthesis)) {
                         size_t close = tokens[open].immutable.syntax.matching_token;
                         if (close != npos) {
@@ -4627,19 +4718,9 @@ public:
                         }
                     }
                 }
-                {
-                    MacroRole role = mc.classify(t.lex.text);
-                    if (role == MacroRole::BlockBeginLike)
-                        t.mutable_.macro.opens_indent_scope = true;
-                    if (role == MacroRole::BlockEndLike)
-                        t.mutable_.macro.closes_indent_scope = true;
-                    if (role == MacroRole::StatementLike || role == MacroRole::DeclarationLike ||
-                        role == MacroRole::BlockBeginLike || role == MacroRole::BlockEndLike)
-                        t.mutable_.macro.force_line_break = true;
-                }
             }
         }
-        mark_statement_ends(tokens, mc);
+        mark_statement_ends(tokens);
     }
 private:
     // Settle where semicolonless macro statements end.  SyntaxPass found the
@@ -4648,14 +4729,14 @@ private:
     // follows), a configured terminator (`` `define SEMI ; ``) always ends
     // the statement it closes, and a configured expression or control-flow
     // macro never does.
-    static void mark_statement_ends(TokenStream& tokens, const MacroClassifier& mc) {
+    static void mark_statement_ends(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             const Tok& t = tokens[i];
             if (!kind_is(t, TK::MacroUsage) || !is_code_token(t))
                 continue;
             const size_t end = macro_invocation_end(tokens, i);
             bool ends = tokens[end].immutable.topology.may_end_macro_statement;
-            const MacroRole role = mc.classify(t.lex.text);
+            const MacroRole role = t.lex.macro_role;
             // `` x = 3 `SEMI `` / `` `FOO(a, b) `` / `if (a) ...` -- SyntaxPass
             // decides whether a macro sits where a statement can start from
             // the token before it, and cannot know that a macro there ends a
@@ -4682,15 +4763,15 @@ private:
             // macro (see simple_statement_end_from), exactly like `begin`.
             if (role == MacroRole::StatementTerminatorLike) {
                 ends = true;
-            } else if (mc.is_configured_expression(t.lex.text) || role == MacroRole::ControlFlowLike ||
-                       role == MacroRole::BlockBeginLike) {
+            } else if (role == MacroRole::ObjectLikeExpr || role == MacroRole::FunctionLikeExpr ||
+                       role == MacroRole::ControlFlowLike || role == MacroRole::BlockBeginLike) {
                 ends = false;
-            } else if (t.mutable_.macro.force_line_break) {
+            } else if (forces_line_break(role)) {
                 const size_t next = next_code(tokens, end + 1, tokens.size());
                 ends = next == npos || !kind_is(tokens[next], TK::Semicolon);
             }
             tokens[end].mutable_.macro.ends_statement = ends;
-            tokens[end].mutable_.macro.keeps_line_break = keeps_break && !ends && !mc.is_configured(t.lex.text);
+            tokens[end].mutable_.macro.keeps_line_break = keeps_break && !ends && role == MacroRole::None;
         }
     }
 
@@ -4712,7 +4793,7 @@ public:
         // must_break_after handling further down already places the correct
         // line break after it.
         auto next_is_source_semicolon = [&](size_t after) {
-            size_t next = next_code(tokens, after + 1, tokens.size());
+            size_t next = layout_next(tokens, after + 1, tokens.size());
             return next != npos && kind_is(tokens[next], TK::Semicolon);
         };
 
@@ -4737,7 +4818,7 @@ public:
                 t.mutable_.wrap.must_break_before = true;
                 t.mutable_.wrap.must_break_after = true;
             }
-            if (module_header_import_owner(tokens, i) != npos) {
+            if (kind_is(t, TK::ImportKeyword) && t.immutable.topology.header_keyword != npos) {
                 // Header imports are visually separate clauses in the module
                 // declaration, not ordinary same-line statements.  Break
                 // before the `import` keyword so the semicolon cannot be read
@@ -4748,7 +4829,7 @@ public:
             // Force line break after statement-/declaration-/block-like macro invocations.
             // If the macro is followed by '(args)', break after the matching ')'; otherwise
             // break after the macro token itself.
-            if (kind_is(t, TK::MacroUsage) && t.mutable_.macro.force_line_break) {
+            if (forces_line_break(t.lex.macro_role)) {
                 const size_t break_at = macro_invocation_end(tokens, i);
                 if (!next_is_source_semicolon(break_at))
                     tokens[break_at].mutable_.wrap.must_break_after = true;
@@ -4772,7 +4853,8 @@ public:
             // `parameter type t = struct packed { logic a; logic b; }`.
             if (kind_is(t, TK::Semicolon) &&
                 (t.immutable.syntax.paren_depth == 0 ||
-                 is_struct_or_union_body_brace(tokens, innermost_open(tokens, i)))) {
+                 (innermost_open(tokens, i) != npos &&
+                  tokens[innermost_open(tokens, i)].immutable.syntax.bracket == BracketKind::StructBody))) {
                 // Every statement-ending `;` ends its line -- including one
                 // before a delay (`@(posedge clk); #1 x = y;`), which used to
                 // be exempt.  The module-header `import p::*; #(...)` that
@@ -4794,24 +4876,18 @@ public:
                 }
             }
             if (kind_is(t, TK::Semicolon)) {
-                size_t p = prev_code(tokens, i);
+                size_t p = layout_prev(tokens, i);
                 size_t open = (p != npos && kind_is(tokens[p], TK::CloseParenthesis))
                     ? tokens[p].immutable.syntax.matching_token : npos;
-                size_t control = open == npos ? npos : prev_code(tokens, open);
-                if (control != npos && tokens[control].immutable.topology.ends_do_while)
+                size_t control = open == npos ? npos : bracket_owner(tokens, open);
+                if (control != npos && tokens[control].immutable.syntax.role == TokenRole::DoWhileWhile)
                     t.mutable_.wrap.must_break_before = false;
             }
             if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token != npos) {
-                size_t before_open = prev_code(tokens, t.immutable.syntax.matching_token);
-                if (before_open != npos && !is_property_operator_keyword(tokens[before_open]) &&
-                    tokens[before_open].immutable.syntax.paren_depth == 0 &&
-                    (kind_is(tokens[before_open], TK::CaseKeyword) ||
-                     kind_is(tokens[before_open], TK::CaseXKeyword) ||
-                     kind_is(tokens[before_open], TK::CaseZKeyword) ||
-                     kind_is(tokens[before_open], TK::RandSequenceKeyword))) {
+                if (tokens[t.immutable.syntax.matching_token].immutable.syntax.role == TokenRole::CaseHeaderOpen) {
                     // `case (x) inside` / `case (x) matches` -- the header
                     // runs through the keyword.
-                    const size_t after = next_code(tokens, i + 1, tokens.size());
+                    const size_t after = layout_next(tokens, i + 1, tokens.size());
                     if (after != npos && (kind_is(tokens[after], TK::InsideKeyword) ||
                                           kind_is(tokens[after], TK::MatchesKeyword)))
                         tokens[after].mutable_.wrap.must_break_after = true;
@@ -4832,7 +4908,8 @@ public:
                 t.mutable_.wrap.must_break_after = true;
             // Close-block keywords always start a new line; CloseBrace only when
             // not inside a parenthesised expression (e.g. `inside {A, B}`).
-            const bool property_keyword = is_property_operator_keyword(t);
+            const bool property_keyword = t.immutable.syntax.role == TokenRole::PropertyOperator;
+            const bool fork_block = t.immutable.syntax.role == TokenRole::ForkBlock;
             // `` `FOO(begin x = 1; end) `` -- a block keyword inside
             // parentheses is text in a macro argument; no block of the
             // language sits there.  The `;` beside it already stays on the
@@ -4841,7 +4918,7 @@ public:
             // line of its own.  A `}` has its own rules below.
             const bool block_keyword_in_argument =
                 t.immutable.syntax.paren_depth > 0 && !property_keyword &&
-                (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || is_fork_block_open(tokens, i) ||
+                (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || fork_block ||
                  (is_close_block(t.lex.kind) && !kind_is(t, TK::CloseBrace)));
             if (is_outer_close(t.lex.kind) ||
                 (is_close_block(t.lex.kind) && !property_keyword && !block_keyword_in_argument &&
@@ -4849,11 +4926,11 @@ public:
                    (t.immutable.syntax.paren_depth > 0 ||
                     is_empty_brace_pair(tokens, t.immutable.syntax.matching_token) ||
                     (t.immutable.syntax.matching_token != npos &&
-                     is_expression_brace(tokens, t.immutable.syntax.matching_token))))))
+                     t.immutable.syntax.role != TokenRole::ScopeClose)))))
                 t.mutable_.wrap.must_break_before = true;
-            size_t next_i = next_code(tokens, i + 1, tokens.size());
+            size_t next_i = layout_next(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
-                next_i != npos && tokens[next_i].immutable.topology.is_block_name_colon;
+                next_i != npos && tokens[next_i].immutable.syntax.role == TokenRole::BlockNameColon;
             // `} name;`, and `} [1:0] name;` -- a packed dimension after a
             // struct, union or enum body belongs to the declaration the `}`
             // is in the middle of.  A statement block's `}` is in the middle
@@ -4861,8 +4938,7 @@ public:
             // `cx: cross a, b { ... } cy: cross a, b;`, starts a new item.
             const size_t close_opener = kind_is(t, TK::CloseBrace) ? t.immutable.syntax.matching_token : npos;
             const bool closes_statement_block =
-                close_opener != npos && tokens[close_opener].immutable.topology.opens_brace_block &&
-                !is_struct_or_union_body_brace(tokens, close_opener);
+                close_opener != npos && opens_statement_block(tokens[close_opener]);
             bool close_brace_before_decl_name =
                 kind_is(t, TK::CloseBrace) && !closes_statement_block && next_i != npos &&
                 (kind_is(tokens[next_i], TK::Identifier) || kind_is(tokens[next_i], TK::SystemIdentifier) ||
@@ -4883,11 +4959,12 @@ public:
                 (t.immutable.syntax.in_property_expr || t.immutable.syntax.in_production) && next_i != npos &&
                 kind_is(tokens[next_i], TK::Semicolon);
             bool end_before_do_while =
-                kind_is(t, TK::EndKeyword) && next_i != npos && tokens[next_i].immutable.topology.ends_do_while;
+                kind_is(t, TK::EndKeyword) && next_i != npos &&
+                tokens[next_i].immutable.syntax.role == TokenRole::DoWhileWhile;
             if (block_keyword_in_argument) {
                 // stays on the argument's line
             } else if ((kind_is(t, TK::BeginKeyword) && !followed_by_label_colon) ||
-                (is_fork_block_open(tokens, i) && !followed_by_label_colon) ||
+                (fork_block && !followed_by_label_colon) ||
                 (is_outer_close(t.lex.kind) && !followed_by_label_colon) ||
                 (is_close_block(t.lex.kind) && !followed_by_label_colon && !property_keyword &&
                  !end_before_do_while &&
@@ -4898,24 +4975,27 @@ public:
                  !(kind_is(t, TK::CloseBrace) &&
                    (t.immutable.syntax.paren_depth > 0 ||
                     (t.immutable.syntax.matching_token != npos &&
-                     is_expression_brace(tokens, t.immutable.syntax.matching_token)))))) {
+                     t.immutable.syntax.role != TokenRole::ScopeClose))))) {
                 t.mutable_.wrap.must_break_after = true;
             }
             // The name after `begin :` / `end :` ends the line its keyword
             // would have ended -- whatever it lexes as (`endfunction : new`).
             if (is_code_token(t)) {
-                size_t p = prev_code(tokens, i);
-                if (p != npos && tokens[p].immutable.topology.is_block_name_colon &&
+                size_t p = layout_prev(tokens, i);
+                if (p != npos && tokens[p].immutable.syntax.role == TokenRole::BlockNameColon &&
                     t.immutable.syntax.paren_depth == 0)
                     t.mutable_.wrap.must_break_after = true;
             }
             if (opts_.statement.begin_newline && !block_keyword_in_argument &&
                 (kind_is(t, TK::BeginKeyword) ||
-                 is_fork_block_open(tokens, i) ||
-                 (kind_is(t, TK::OpenBrace) && !is_expression_brace(tokens, i) &&
+                 fork_block ||
+                 (kind_is(t, TK::OpenBrace) && t.immutable.syntax.role == TokenRole::ScopeOpen &&
                   !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
                 t.mutable_.wrap.must_break_before = true;
-            if (kind_is(t, TK::OpenBrace) && is_multiline_brace_construct(tokens, i)) {
+            // A `dist` list inside an inline constraint stays with it;
+            // expanding the list alone tore the condition apart.
+            if (kind_is(t, TK::OpenBrace) && t.immutable.syntax.bracket == BracketKind::ConstraintBrace &&
+                !is_in_inline_brace_block(tokens, i)) {
                 const bool empty = is_empty_brace_pair(tokens, i);
                 if (opts_.statement.begin_newline && !empty)
                     t.mutable_.wrap.must_break_before = true;
@@ -4923,7 +5003,7 @@ public:
                 if (t.immutable.syntax.matching_token != npos) {
                     size_t close = t.immutable.syntax.matching_token;
                     tokens[close].mutable_.wrap.must_break_before = !empty;
-                    size_t after_close = next_code(tokens, close + 1, tokens.size());
+                    size_t after_close = layout_next(tokens, close + 1, tokens.size());
                     tokens[close].mutable_.wrap.must_break_after =
                         !(after_close != npos && kind_is(tokens[after_close], TK::Semicolon));
                 }
@@ -4948,8 +5028,8 @@ public:
                 };
                 if (is_empty_brace_pair(tokens, i)) {
                     // `constraint c {}` -- nothing to put on a line of its own.
-                } else if (is_struct_or_union_body_brace(tokens, i) ||
-                    (t.immutable.topology.opens_brace_block &&
+                } else if (t.immutable.syntax.bracket == BracketKind::StructBody ||
+                    (opens_statement_block(t) &&
                      (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment())))
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -4957,7 +5037,7 @@ public:
             // member with no `;` of its own (`` `FIELD(b) }``) inside
             // parentheses, where a macro does not end a statement's line.
             if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token < i &&
-                is_struct_or_union_body_brace(tokens, t.immutable.syntax.matching_token) &&
+                t.immutable.syntax.bracket == BracketKind::StructBody &&
                 !is_empty_brace_pair(tokens, t.immutable.syntax.matching_token))
                 t.mutable_.wrap.must_break_before = true;
             if (opts_.statement.wrap_end_else_clauses && !block_keyword_in_argument && kind_is(t, TK::ElseKeyword) && i > 0 && (kind_is(tokens[i - 1], TK::EndKeyword) || kind_is(tokens[i - 1], TK::CloseBrace))) t.mutable_.wrap.must_break_before = true;
@@ -5057,8 +5137,7 @@ public:
             // A statement block (`cp: coverpoint a { bins t = (1 => 2), (4 => 5); }`)
             // is `;`-separated: its statements break at their own `;`, and a
             // top-level comma belongs to the statement it sits in.
-            const bool statement_block = kind == WrapListKind::BraceBlock &&
-                                         tokens[open].immutable.topology.opens_brace_block;
+            const bool statement_block = kind == WrapListKind::BraceBlock && opens_statement_block(tokens[open]);
             for (size_t n = 0; n < items.size(); ++n) {
                 if (statement_block && n > 0)
                     break;
@@ -5086,7 +5165,7 @@ public:
                     tokens[leading_block_comment].mutable_.wrap.list_open = open;
                     tokens[leading_block_comment].mutable_.wrap.must_break_before = true;
                     tokens[item.first].mutable_.wrap.must_break_before = false;
-                } else if (n > 0 && leading_comma(prev_code(tokens, item.first)))
+                } else if (n > 0 && leading_comma(layout_prev(tokens, item.first)))
                     tokens[item.first].mutable_.wrap.must_break_before = false;
                 else if (break_first_item || n > 0)
                     tokens[item.first].mutable_.wrap.must_break_before = true;
@@ -5144,18 +5223,16 @@ public:
                 // `interface g` / `interface.mp g` -- a generic interface port.
                 if (is_declaration_keyword(tokens[first].lex.kind) || kind_is(tokens[first], TK::InterfaceKeyword))
                     return true;
-                int pd = 0, bd = 0, brd = 0;
+                // A group is one step, read as its closer: `my_t [3:0] v`.
                 size_t prev = npos;
                 for (size_t k = first; k <= last; ++k) {
                     if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                    else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                    else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                    else if (kind_is(tokens[k], TK::OpenBrace)) ++brd;
-                    else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                    if (pd != 0 || bd != 0 || brd != 0)
-                        continue;
+                    if (kind_is(tokens[k], TK::OpenParenthesis) || kind_is(tokens[k], TK::OpenBracket) ||
+                        kind_is(tokens[k], TK::OpenBrace)) {
+                        k = group_close_before(tokens, k, last + 1);
+                        if (k == npos)
+                            break;
+                    }
                     if (prev != npos && is_identifier_like(tokens[k]) &&
                         (is_identifier_like(tokens[prev]) || kind_is(tokens[prev], TK::CloseBracket)))
                         return true;
@@ -5223,19 +5300,19 @@ public:
                     // A modport port expression `.d(data)` continues the
                     // direction before it the same way a name does.
                     if (kind == WrapListKind::ModportBody && kind_is(tokens[item.first], TK::Dot)) {
-                        const size_t name = next_code(tokens, item.first + 1, item.last + 1);
-                        const size_t open = name == npos ? npos : next_code(tokens, name + 1, item.last + 1);
+                        const size_t name = layout_next(tokens, item.first + 1, item.last + 1);
+                        const size_t open = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
                         return open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
                                tokens[open].immutable.syntax.matching_token != npos &&
-                               next_code(tokens, tokens[open].immutable.syntax.matching_token + 1,
+                               layout_next(tokens, tokens[open].immutable.syntax.matching_token + 1,
                                          item.last + 1) == npos;
                     }
                     if (!kind_is(tokens[item.first], TK::Identifier))
                         return false;
-                    size_t k = next_code(tokens, item.first + 1, item.last + 1);
+                    size_t k = layout_next(tokens, item.first + 1, item.last + 1);
                     while (k != npos && kind_is(tokens[k], TK::OpenBracket) &&
                            tokens[k].immutable.syntax.matching_token != npos)
-                        k = next_code(tokens, tokens[k].immutable.syntax.matching_token + 1, item.last + 1);
+                        k = layout_next(tokens, tokens[k].immutable.syntax.matching_token + 1, item.last + 1);
                     return k == npos || kind_is(tokens[k], TK::Equals);
                 };
                 auto comma_carries_line_comment = [&](size_t comma) {
@@ -5296,12 +5373,11 @@ public:
                 // initializer is a statement's call, as in a typedef.
                 for (size_t o = tokens[i].immutable.syntax.enclosing_open;
                      nested && o != npos && o > argument_stack.back(); o = tokens[o].immutable.syntax.enclosing_open)
-                    nested = !is_struct_or_union_body_brace(tokens, o);
+                    nested = tokens[o].immutable.syntax.bracket != BracketKind::StructBody;
                 nested_argument_open[i] = nested || tokens[i].immutable.syntax.bracket_depth > 0;
                 // A `#(...)` list is a list of values too: the paren of a
                 // named override `.W(16)` inside it is an operand, not a call.
-                if (tokens[i].immutable.topology.starts_argument_list ||
-                    tokens[i].immutable.topology.starts_parameter_list)
+                if (is_paren_list(tokens[i].immutable.syntax.bracket))
                     argument_stack.push_back(i);
             } else if (kind_is(tokens[i], TK::CloseParenthesis) &&
                        tokens[i].immutable.syntax.matching_token != npos) {
@@ -5361,32 +5437,18 @@ public:
             }
 
             if (kind_is(tokens[open], TK::OpenBrace)) {
-                bool enum_body = false;
-                for (size_t j = open; j > 0; --j) {
-                    size_t k = j - 1;
-                    if (!is_code_token(tokens[k])) continue;
-                    // `enum {A = {2'b0, 2'b1}}` -- a member value's braces sit
-                    // one level inside the body and follow its `=`.
-                    if (kind_is(tokens[k], TK::EnumKeyword)) {
-                        enum_body = tokens[k].immutable.syntax.brace_depth ==
-                                    tokens[open].immutable.syntax.brace_depth;
-                        break;
-                    }
-                    if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind)) break;
-                }
-                if (enum_body) {
+                const BracketKind brace = tokens[open].immutable.syntax.bracket;
+                if (brace == BracketKind::EnumBody) {
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
-                } else if (is_multiline_brace_construct(tokens, open)) {
+                } else if (brace == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                } else if (!tokens[open].immutable.topology.opens_brace_block &&
-                           !is_struct_or_union_body_brace(tokens, open) &&
-                           comment_splits_list(open, close)) {
+                } else if (!opens_brace_body(tokens[open]) && comment_splits_list(open, close)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_parameter_list) {
+            if (is_parameter_list(tokens[open].immutable.syntax.bracket)) {
                 // Any `#(` that is not a parameter port list -- a
                 // specialization (`extends p #(T)`), an instance's override
                 // list, a parameterized type -- is a list of values: it stays
@@ -5397,7 +5459,7 @@ public:
                 // statement.  The declaration gate below -- one parameter
                 // per line -- is for parameter port lists.
                 const bool declaration = find_header_keyword_before(tokens, open) != npos ||
-                                         is_class_header_parameter_list(tokens, open);
+                                         tokens[open].immutable.syntax.bracket == BracketKind::ClassParameterPorts;
                 auto items = top_level_list_items(tokens, open + 1, close);
                 if (items.empty())
                     return;
@@ -5430,7 +5492,7 @@ public:
                 // the item (assign_list_indents()).
                 bool has_body = false;
                 for (size_t k = open + 1; k < close && !has_body; ++k)
-                    has_body = is_struct_or_union_body_brace(tokens, k);
+                    has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                 bool expand = declaration
                     ? block || items.size() > 1 || directive || has_body ||
                       one_line > opts_.line_limit()
@@ -5454,32 +5516,17 @@ public:
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_port_list) {
+            if (tokens[open].immutable.syntax.bracket == BracketKind::PortList) {
                 apply_list(open, WrapListKind::ModulePorts, true, true, true);
                 return;
             }
 
-            size_t prev = prev_code(tokens, open);
-            if (prev != npos && kind_is(tokens[prev], TK::Identifier)) {
-                // Only a modport item's own parentheses: its name follows
-                // `modport` or, in `modport a (...), b (...);`, a comma at
-                // the keyword's depth.  A port expression `.a(addr)` and a
-                // prototype `import task send(...)` inside the item are not.
-                size_t before_name = prev_code(tokens, prev);
-                const bool modport_item =
-                    before_name != npos &&
-                    (kind_is(tokens[before_name], TK::ModPortKeyword) ||
-                     (kind_is(tokens[before_name], TK::Comma) &&
-                      tokens[open].immutable.syntax.in_modport &&
-                      tokens[open].immutable.syntax.paren_depth == 0));
-                if (modport_item) {
-                    apply_list(open, WrapListKind::ModportBody, true, true, true);
-                    size_t close = tokens[open].immutable.syntax.matching_token;
-                    size_t comma = close == npos ? npos : next_code(tokens, close + 1, tokens.size());
-                    if (comma != npos && kind_is(tokens[comma], TK::Comma))
-                        tokens[comma].mutable_.wrap.must_break_after = true;
-                    return;
-                }
+            if (tokens[open].immutable.syntax.bracket == BracketKind::ModportPorts) {
+                apply_list(open, WrapListKind::ModportBody, true, true, true);
+                size_t comma = layout_next(tokens, close + 1, tokens.size());
+                if (comma != npos && kind_is(tokens[comma], TK::Comma))
+                    tokens[comma].mutable_.wrap.must_break_after = true;
+                return;
             }
 
             if (is_instance_port_open(tokens, open)) {
@@ -5491,20 +5538,13 @@ public:
             if (is_gate_terminal_open(tokens, open))
                 return;
 
-            bool is_decl = tokens[open].immutable.topology.after_subroutine_keyword;
+            // A declaration's formals -- a function's or task's, and
             // `sequence s(a, b)`, `property p(...)`, `let max(a, b)`,
-            // `covergroup cg(int lo, int hi)`, `checker chk(logic clk)` --
-            // the formals of a declaration, laid out like a function's.
-            if (const size_t name = prev_code(tokens, open);
-                !is_decl && name != npos && kind_is(tokens[name], TK::Identifier)) {
-                const size_t kw = prev_code(tokens, name);
-                is_decl = kw != npos && (kind_is(tokens[kw], TK::SequenceKeyword) ||
-                                         kind_is(tokens[kw], TK::PropertyKeyword) ||
-                                         kind_is(tokens[kw], TK::LetKeyword) ||
-                                         kind_is(tokens[kw], TK::CoverGroupKeyword) ||
-                                         kind_is(tokens[kw], TK::CheckerKeyword));
-            }
-            if (is_decl) {
+            // `covergroup cg(int lo, int hi)`, `checker chk(logic clk)`,
+            // laid out like a function's -- and any `(` after a
+            // `function`/`task` keyword in its header.
+            if (tokens[open].immutable.topology.after_subroutine_keyword ||
+                tokens[open].immutable.syntax.bracket == BracketKind::SubroutineFormals) {
                 int approx = geo.one_line_list_width(open, close, opts_.line_limit());
                 // `function int f( // why` -- a comment right after the `(`
                 // ends that line, so the arguments cannot hang from it: the
@@ -5542,7 +5582,7 @@ public:
                 // formal (assign_list_indents()), as in a parameter list.
                 bool has_body = false;
                 for (size_t k = open + 1; k < close && !has_body; ++k)
-                    has_body = is_struct_or_union_body_brace(tokens, k);
+                    has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                 // A directive among the formals ends its lines as a comment
                 // does, and one on the list's first or last line leaves
                 // nothing to hang from or close on, as in a parameter list.
@@ -5565,7 +5605,8 @@ public:
                 return;
             }
 
-            if (tokens[open].immutable.topology.starts_argument_list) {
+            if (tokens[open].immutable.syntax.bracket == BracketKind::ArgList ||
+                tokens[open].immutable.syntax.bracket == BracketKind::SubroutineFormals) {
                 if (open < nested_argument_open.size() && nested_argument_open[open])
                     return;
                 // `` `X(a) `X(b) `X(c) `` -- macro calls side by side supply
@@ -5576,7 +5617,7 @@ public:
                 if (opts_.function_call.break_policy == "auto" && opts_.line_limit() > 0 && open > 0 &&
                     kind_is(tokens[open - 1], TK::MacroUsage) && !tokens[open - 1].lex.in_attribute_instance) {
                     const size_t callee = open - 1;
-                    const size_t before = prev_code(tokens, callee);
+                    const size_t before = layout_prev(tokens, callee);
                     const bool after_macro = before != npos && before + 1 == callee &&
                                              !tokens[before].mutable_.wrap.must_break_after &&
                                              macro_row_in_expression(tokens, callee);
@@ -5775,7 +5816,7 @@ private:
 
     static void apply_procedural_block_wrap(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!is_procedural_block_at(tokens, i))
+            if (tokens[i].immutable.syntax.role != TokenRole::Process)
                 continue;
             size_t body = procedural_body_start(tokens, i);
             if (body == npos || body >= tokens.size())
@@ -5794,20 +5835,15 @@ private:
 
     static void apply_single_statement_control_wrap(TokenStream& tokens) {
         bool ctrl_expr_pending = false;
-        int ctrl_paren_open = 0;
+        // The `)` closing the pending control's header.
+        size_t ctrl_close = npos;
         bool single_stmt_pending = false;
-        int paren_depth = 0;
         bool ctrl_just_closed = false;
 
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
             if (is_passthrough(t))
                 continue;
-
-            if (kind_is(t, TK::OpenParenthesis))
-                ++paren_depth;
-            else if (kind_is(t, TK::CloseParenthesis) && paren_depth > 0)
-                --paren_depth;
 
             // A control's body starts its own line -- including a body that
             // is itself a `forever`/`do` (`if (c) do ... while (d);`).
@@ -5817,10 +5853,10 @@ private:
                     return;
                 single_stmt_pending = false;
                 const bool is_block = kind_is(b, TK::BeginKeyword) ||
-                                      is_fork_block_open(tokens, at) ||
+                                      b.immutable.syntax.role == TokenRole::ForkBlock ||
                                       kind_is(b, TK::OpenBrace);
                 const bool closes = is_close_block(b.lex.kind) || is_outer_close(b.lex.kind) ||
-                                    b.mutable_.macro.closes_indent_scope;
+                                    b.lex.macro_role == MacroRole::BlockEndLike;
                 if (!is_block && !closes)
                     b.mutable_.wrap.must_break_before = true;
             };
@@ -5832,7 +5868,7 @@ private:
 
             if (!in_argument && (kind_is(t, TK::ForeverKeyword) || kind_is(t, TK::DoKeyword))) {
                 break_pending_body(i);
-                size_t body = next_code(tokens, i + 1, tokens.size());
+                size_t body = layout_next(tokens, i + 1, tokens.size());
                 if (body != npos &&
                     !kind_is(tokens[body], TK::BeginKeyword) &&
                     !kind_is(tokens[body], TK::ForkKeyword) &&
@@ -5841,8 +5877,9 @@ private:
                 continue;
             }
 
-            if (!in_argument && kind_is(t, TK::ElseKeyword) && !is_property_operator_keyword(t)) {
-                size_t body = next_code(tokens, i + 1, tokens.size());
+            if (!in_argument && kind_is(t, TK::ElseKeyword) &&
+                t.immutable.syntax.role != TokenRole::PropertyOperator) {
+                size_t body = layout_next(tokens, i + 1, tokens.size());
                 if (body != npos &&
                     !kind_is(tokens[body], TK::BeginKeyword) &&
                     !kind_is(tokens[body], TK::ForkKeyword) &&
@@ -5852,21 +5889,20 @@ private:
                 continue;
             }
 
-            if (!in_argument && is_single_stmt_control(t) && !is_property_operator_keyword(t))
+            if (!in_argument && is_single_stmt_control(t) && t.immutable.syntax.role != TokenRole::PropertyOperator)
                 ctrl_expr_pending = true;
             if (ctrl_expr_pending && kind_is(t, TK::OpenParenthesis)) {
                 ctrl_expr_pending = false;
-                ctrl_paren_open = paren_depth;
+                ctrl_close = t.immutable.syntax.matching_token;
             }
 
-            if (kind_is(t, TK::CloseParenthesis) &&
-                ctrl_paren_open > 0 &&
-                paren_depth == ctrl_paren_open - 1) {
-                ctrl_paren_open = 0;
+            if (kind_is(t, TK::CloseParenthesis) && i == ctrl_close) {
+                ctrl_close = npos;
                 bool do_while_tail = false;
                 if (t.immutable.syntax.matching_token != npos) {
-                    size_t control = prev_code(tokens, t.immutable.syntax.matching_token);
-                    do_while_tail = control != npos && tokens[control].immutable.topology.ends_do_while;
+                    size_t control = bracket_owner(tokens, t.immutable.syntax.matching_token);
+                    do_while_tail =
+                        control != npos && tokens[control].immutable.syntax.role == TokenRole::DoWhileWhile;
                 }
                 single_stmt_pending = !do_while_tail;
                 ctrl_just_closed = true;
@@ -5912,10 +5948,10 @@ private:
             }
             // An attribute on a design unit has a line of its own, as do the
             // others stacked with it: `(* keep_hierarchy *)` above `module`.
-            size_t n = next_code(tokens, end + 1, tokens.size());
+            size_t n = layout_next(tokens, end + 1, tokens.size());
             while (n != npos && tokens[n].lex.in_attribute_instance)
-                n = next_code(tokens, n + 1, tokens.size());
-            if (n != npos && tokens[n].immutable.topology.opens_design_unit)
+                n = layout_next(tokens, n + 1, tokens.size());
+            if (n != npos && tokens[n].immutable.syntax.role == TokenRole::DesignUnitOpen)
                 tokens[end].mutable_.wrap.must_break_after = true;
             i = end;
         }
@@ -5950,7 +5986,7 @@ inline size_t extend_over_conditional_branches(const TokenStream& tokens, size_t
     };
     // Conditionals opened between the control and its body.
     int depth = 0;
-    const size_t before = prev_code(tokens, body);
+    const size_t before = layout_prev(tokens, body);
     for (size_t i = before == npos ? 0 : before + 1; i < body; ++i) {
         if (opens(i))
             ++depth;
@@ -6006,11 +6042,11 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         if (end == npos || end < body)
             return;
         const Tok& b = tokens[stmt];
-        if (kind_is(b, TK::BeginKeyword) || is_fork_block_open(tokens, body) ||
+        if (kind_is(b, TK::BeginKeyword) || tokens[body].immutable.syntax.role == TokenRole::ForkBlock ||
             kind_is(b, TK::OpenBrace))
             return;
-        if (closes_indent_scope_at(tokens, body) || is_outer_close(b.lex.kind) ||
-            b.mutable_.macro.closes_indent_scope)
+        if (tokens[body].immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(b.lex.kind) ||
+            b.lex.macro_role == MacroRole::BlockEndLike)
             return;
         // `always_comb` / format-off `begin` / format-on -- the body is the
         // block the region opened, which indents its own contents.
@@ -6029,10 +6065,10 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         out[start].push_back(extent_end);
     };
     for (size_t i = 0; i < tokens.size(); ++i) {
-        if (!is_code_token(tokens[i]) || is_property_operator_keyword(tokens[i]))
+        if (!is_code_token(tokens[i]) || tokens[i].immutable.syntax.role == TokenRole::PropertyOperator)
             continue;
         const TK k = tokens[i].lex.kind;
-        if (is_procedural_block_at(tokens, i)) {
+        if (tokens[i].immutable.syntax.role == TokenRole::Process) {
             const size_t body = procedural_body_start(tokens, i);
             if (body == npos)
                 continue;
@@ -6050,7 +6086,7 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         } else if (k == TK::DoKeyword) {
             const size_t body = next_code(tokens, i + 1, tokens.size());
             add(body, simple_statement_end_from(tokens, body));
-        } else if (tokens[i].immutable.topology.is_case_item_colon &&
+        } else if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon &&
                    !tokens[i].immutable.syntax.in_property_expr) {
             // A case item's statement sits one level inside its label, as
             // the contents of `A: begin ... end` do: `A:` / `// c` / `x = 1;`
@@ -6061,7 +6097,7 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
                 add(body, simple_statement_end_from(tokens, body));
         } else if (is_single_stmt_control(tokens[i])) {
             // The `while` closing a do-while controls nothing.
-            if (tokens[i].immutable.topology.ends_do_while)
+            if (tokens[i].immutable.syntax.role == TokenRole::DoWhileWhile)
                 continue;
             const size_t body = single_statement_control_body_start(tokens, i);
             if (body != npos)
@@ -6111,12 +6147,7 @@ inline bool closer_matches(TK closer, TK opener) {
 
 // A `begin` never encloses these, so an `end` that would have to reach past
 // one to find its `begin` is an extra `end`.
-inline bool is_declaration_scope(TK opener) {
-    return opener == TK::FunctionKeyword || opener == TK::TaskKeyword || opener == TK::GenerateKeyword ||
-           opener == TK::CoverGroupKeyword || opener == TK::PropertyKeyword || opener == TK::SequenceKeyword ||
-           opener == TK::ClockingKeyword || opener == TK::SpecifyKeyword || opener == TK::TableKeyword ||
-           opener == TK::ClassKeyword;
-}
+inline bool is_declaration_scope(TK opener) { return has_trait(opener, DeclarationScope); }
 
 // How many of the open scopes above `floor` the closer `t` closes: its own
 // opener and every scope left open inside it, or none when no open scope is
@@ -6127,8 +6158,7 @@ inline size_t scopes_closed_by(const std::vector<IndentScope>& scopes, size_t fl
     if (kind_is(t, TK::MacroUsage) || scopes.back().macro)
         return 1;
     const TK k = t.lex.kind;
-    const bool generic = k == TK::EndKeyword || k == TK::JoinKeyword || k == TK::JoinAnyKeyword ||
-                         k == TK::JoinNoneKeyword || k == TK::CloseBrace || k == TK::EndCaseKeyword;
+    const bool generic = has_trait(k, GenericCloser);
     for (size_t n = scopes.size(); n > floor; --n) {
         const IndentScope& s = scopes[n - 1];
         if (closer_matches(k, s.opener))
@@ -6148,8 +6178,7 @@ public:
     void run_blocks(TokenStream& tokens) {
         int level = 0;
         // Prototypes (`extern`/`pure virtual`/DPI `function`, `typedef class`)
-        // open no scope: opens_indent_scope_at() reads
-        // TopologyFacts::is_prototype.
+        // open no scope: their role is Prototype, not ScopeOpen.
 
         // Every non-block body of a control -- `always`/`initial`/`final`,
         // `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever` -- is one
@@ -6212,8 +6241,8 @@ public:
             }
 
             // Compute indent — close tokens first so they dedent before assignment
-            bool closes = closes_indent_scope_at(tokens, i) || is_outer_close(t.lex.kind) ||
-                          t.mutable_.macro.closes_indent_scope;
+            bool closes = t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
+                          t.lex.macro_role == MacroRole::BlockEndLike;
             if (closes) {
                 // A unit's end restores the unit's level below, whatever
                 // was left open inside it.
@@ -6239,24 +6268,28 @@ public:
             }
 
             t.mutable_.indent.base_indent = level * opts_.indent_size;
-            if (size_t hdr = module_header_import_owner(tokens, i); hdr != npos)
+            // A header `import` indents one level from its header keyword; the
+            // `#` of the header's parameter ports sits with it.
+            if (const size_t hdr = t.immutable.topology.header_keyword;
+                hdr != npos && kind_is(t, TK::ImportKeyword))
                 t.mutable_.indent.base_indent =
                     tokens[hdr].mutable_.indent.base_indent + opts_.indent_size;
-            if (size_t hdr = module_header_parameter_hash_owner(tokens, i); hdr != npos)
+            if (const size_t hdr = t.immutable.topology.header_keyword; hdr != npos && kind_is(t, TK::Hash))
                 t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
             // The port list's `(` -- on a line of its own after a header
             // `import` -- sits with its header, as a `#(` there does.
-            if (t.immutable.topology.starts_port_list)
+            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList)
                 if (size_t hdr = find_header_keyword_before(tokens, i); hdr != npos)
                     t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
-            const bool nested_unit = t.immutable.topology.opens_design_unit && !outer_units.empty();
+            const bool design_unit = t.immutable.syntax.role == TokenRole::DesignUnitOpen;
+            const bool nested_unit = design_unit && !outer_units.empty();
             // A unit a format-off region opened has no indent of its own:
             // its level is the one just restored.
             if (closes_design_unit(t.lex.kind))
                 t.mutable_.indent.base_indent = closed_unit_opener == npos ? 0
                     : is_passthrough(tokens[closed_unit_opener]) ? level * opts_.indent_size
                     : tokens[closed_unit_opener].mutable_.indent.base_indent;
-            else if (t.immutable.topology.opens_design_unit && !nested_unit &&
+            else if (design_unit && !nested_unit &&
                      opts_.default_indent_level_inside_outmost_block == 0)
                 t.mutable_.indent.base_indent = 0; // OuterOpen itself is at outer level
             if (is_conditional_preprocessor_directive(t))
@@ -6265,15 +6298,14 @@ public:
             // Open scope after assigning indent to the opener token.
             // Suppress for function/task used as qualifiers in import/extern
             // declarations, and for class used in typedef forward declarations.
-            const bool design_unit = t.immutable.topology.opens_design_unit;
             if (design_unit)
                 outer_units.push_back({level, open_bodies.size(), i, scopes.size()});
             if (!closes) {
                 // default_indent_level_inside_outmost_block is about the
                 // outermost unit; a nested one always indents its items.
-                if (opens_indent_scope_at(tokens, i) ||
+                if (opens_scope(t) ||
                     (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
-                    t.mutable_.macro.opens_indent_scope) {
+                    t.lex.macro_role == MacroRole::BlockBeginLike) {
                     ++level;
                     if (!design_unit)
                         scopes.push_back({t.lex.kind, kind_is(t, TK::MacroUsage)});
@@ -6303,6 +6335,34 @@ public:
     }
 private: const FormatOptions& opts_;
 };
+
+// A line from `first` (before `end`) that a declaration keyword or qualifier
+// starts: `const int c = 1;`, `automatic int e = 1;`, `rand`, `static`,
+// `var`, `local`, `protected` -- but not `local::x = 1;`, which assigns.
+// Whether a line is a declaration is the item parser's to say (part 3).
+inline bool starts_qualified_declaration(const TokenStream& tokens, size_t first, size_t end) {
+    if (first == npos)
+        return false;
+    const TK k = tokens[first].lex.kind;
+    if (is_var_decl_leading_keyword(k) || k == TK::VarKeyword)
+        return true;
+    if (k != TK::LocalKeyword && k != TK::ProtectedKeyword)
+        return false;
+    const size_t next = next_code(tokens, first + 1, end);
+    return !kind_is(tokens[next == npos ? first : next], TK::DoubleColon);
+}
+
+// An identifier at `k` on the left of an assignment that names a variable:
+// not a member (`cb.data`) or a timing control's operand (`#dly`, `@e`,
+// `##n`) -- `from` is where the left side starts.  Which names a line
+// declares is the item parser's to say (part 3).
+inline bool counts_as_declared_name(const TokenStream& tokens, size_t k, size_t from) {
+    const size_t before = prev_code(tokens, k);
+    if (before == npos || before < from)
+        return true;
+    const TK b = tokens[before].lex.kind;
+    return b != TK::Dot && b != TK::Hash && b != TK::At && b != TK::DoubleHash;
+}
 
 // AlignPass owns AlignMetadata.  Groups consecutive lines with assignment
 // operators at the same indent level and aligns them.
@@ -6396,16 +6456,10 @@ public:
             inside_control_begin[i] = control_begin_depth > 0;
             if (kind_is(tokens[i], TK::BeginKeyword)) {
                 bool control_owned = false;
-                size_t close_paren = prev_code(tokens, i);
+                size_t close_paren = layout_prev(tokens, i);
                 size_t open_paren = close_paren == npos ? npos : tokens[close_paren].immutable.syntax.matching_token;
-                size_t control = open_paren == npos ? npos : prev_code(tokens, open_paren);
-                if (control != npos &&
-                    (kind_is(tokens[control], TK::ForKeyword) ||
-                     kind_is(tokens[control], TK::ForeachKeyword) ||
-                     kind_is(tokens[control], TK::WhileKeyword) ||
-                     kind_is(tokens[control], TK::RepeatKeyword))) {
+                if (open_paren != npos && tokens[open_paren].immutable.syntax.role == TokenRole::LoopHeaderOpen)
                     control_owned = true;
-                }
                 begin_stack.push_back(control_owned);
                 if (control_owned)
                     ++control_begin_depth;
@@ -6427,16 +6481,7 @@ public:
             // qualified forms (`const int c = 1;`, `automatic int e = 1;`,
             // `rand`, `static`, `var`, `local`, `protected`) included --
             // but not `local::x = 1;`, which assigns.
-            const bool qualified_declaration =
-                cur_first != npos &&
-                (is_var_decl_leading_keyword(tokens[cur_first].lex.kind) ||
-                 kind_is(tokens[cur_first], TK::VarKeyword) ||
-                 ((kind_is(tokens[cur_first], TK::LocalKeyword) ||
-                   kind_is(tokens[cur_first], TK::ProtectedKeyword)) &&
-                  !kind_is(tokens[next_code(tokens, cur_first + 1, end_idx) == npos
-                                      ? cur_first
-                                      : next_code(tokens, cur_first + 1, end_idx)],
-                           TK::DoubleColon)));
+            const bool qualified_declaration = starts_qualified_declaration(tokens, cur_first, end_idx);
             if (cur_first != npos &&
                 (qualified_declaration ||
                  is_port_direction(tokens[cur_first].lex.kind) ||
@@ -6473,10 +6518,9 @@ public:
                     ln.disabled = true;
             }
             // Find assignment op at depth 0
-            int pd = 0, bd = 0, brd = 0;
             size_t scan_start = (cur_first != npos ? cur_first : cur_start);
             if (scan_start < end_idx && kind_is(tokens[scan_start], TK::AssignKeyword)) {
-                size_t after_assign = next_code(tokens, scan_start + 1, end_idx);
+                size_t after_assign = layout_next(tokens, scan_start + 1, end_idx);
                 if (after_assign != npos) {
                     // Continuous assignments have a fixed `assign ` prefix.
                     // Align the net LHS after that prefix to the same
@@ -6495,8 +6539,8 @@ public:
             for (size_t k = scan_start; k < end_idx; ++k) {
                 if (!is_code_token(tokens[k]))
                     continue;
-                if (tokens[k].immutable.topology.is_case_item_colon) {
-                    const size_t after_label = next_code(tokens, k + 1, end_idx);
+                if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon) {
+                    const size_t after_label = layout_next(tokens, k + 1, end_idx);
                     if (after_label != npos) {
                         ln.lhs_prefix_width = rendered_width(tokens, scan_start, after_label) + 1;
                         scan_start = after_label;
@@ -6509,23 +6553,26 @@ public:
             ln.lhs_first = scan_start;
             for (size_t k = scan_start; k < end_idx; ++k) {
                 auto& tok = tokens[k];
-                if (is_passthrough(tok)) { ln.disabled = true; continue; }
-                if (tok.lex.comment_kind != CommentLexemeKind::None) continue;
-                if (kind_is(tok, TK::OpenParenthesis))  ++pd;
-                else if (kind_is(tok, TK::CloseParenthesis) && pd > 0)  --pd;
-                else if (kind_is(tok, TK::OpenBracket))   ++bd;
-                else if (kind_is(tok, TK::CloseBracket)  && bd > 0)   --bd;
-                else if (kind_is(tok, TK::OpenBrace))    ++brd;
-                else if (kind_is(tok, TK::CloseBrace)   && brd > 0)   --brd;
+                if (is_passthrough(tok) || tok.lex.comment_kind != CommentLexemeKind::None) continue;
+                if (kind_is(tok, TK::OpenParenthesis) || kind_is(tok, TK::OpenBracket) ||
+                    kind_is(tok, TK::OpenBrace)) {
+                    k = group_close_before(tokens, k, end_idx);
+                    if (k == npos)
+                        break;
+                    continue;
+                }
                 // A constraint's `size <= 8` compares: SpacingPass spaces it
                 // as the binary operator it is, so it is no `=` column.
-                if (pd == 0 && bd == 0 && brd == 0 &&
-                    !tok.mutable_.macro.suppress_alignment &&
+                if (!tok.mutable_.macro.suppress_alignment &&
                     is_assignment_op(tok.lex.kind) && !is_relational_less_equal(tokens, k)) {
                     ln.assign_idx = k;
                     break;
                 }
             }
+            // Verbatim text before the operator (or on the line) keeps it out.
+            for (size_t k = scan_start; k < (ln.assign_idx == npos ? end_idx : ln.assign_idx); ++k)
+                if (is_passthrough(tokens[k]))
+                    ln.disabled = true;
             // Compute LHS width
             if (ln.assign_idx != npos) {
                 ln.lhs_width = rendered_width(tokens, scan_start, ln.assign_idx);
@@ -6547,25 +6594,18 @@ public:
                 // A concatenation is one target however many names it
                 // holds: `{p, q} = r` aligns like `x = r`.
                 int identifiers_before_assign = 0;
-                int ident_bd = 0, ident_pd = 0, ident_brd = 0;
                 for (size_t k = scan_start; k < ln.assign_idx; ++k) {
-                    if (is_passthrough(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenBracket)) ++ident_bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && ident_bd > 0) --ident_bd;
-                    else if (kind_is(tokens[k], TK::OpenParenthesis)) ++ident_pd;
-                    else if (kind_is(tokens[k], TK::CloseParenthesis) && ident_pd > 0) --ident_pd;
-                    else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++ident_brd;
-                    else if (kind_is(tokens[k], TK::CloseBrace) && ident_brd > 0) --ident_brd;
-                    if (ident_bd == 0 && ident_pd == 0 && ident_brd == 0 && is_code_token(tokens[k]) &&
-                        is_identifier_like(tokens[k])) {
-                        const size_t before = prev_code(tokens, k);
-                        const bool member = before != npos && before >= scan_start && kind_is(tokens[before], TK::Dot);
-                        const bool control = before != npos && before >= scan_start &&
-                                             (kind_is(tokens[before], TK::Hash) || kind_is(tokens[before], TK::At) ||
-                                              kind_is(tokens[before], TK::DoubleHash));
-                        if (!member && !control)
-                            ++identifiers_before_assign;
+                    if (is_passthrough(tokens[k]) || !is_code_token(tokens[k]))
+                        continue;
+                    if (kind_is(tokens[k], TK::OpenBracket) || kind_is(tokens[k], TK::OpenParenthesis) ||
+                        kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) {
+                        k = group_close_before(tokens, k, ln.assign_idx);
+                        if (k == npos)
+                            break;
+                        continue;
                     }
+                    if (is_identifier_like(tokens[k]) && counts_as_declared_name(tokens, k, scan_start))
+                        ++identifiers_before_assign;
                 }
                 // `localparam my_t B = 2;` holds two names as well, but its
                 // keyword already says what it is, and `localparam int B`
@@ -6808,35 +6848,6 @@ public:
                 int name_width{0};
             };
 
-            auto previous_port_declarator_name = [&](size_t begin, size_t end) {
-                int local_pd = 0, local_brd = 0;
-                for (size_t n = end; n > begin; --n) {
-                    size_t k = n - 1;
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::CloseParenthesis)) ++local_pd;
-                    else if (kind_is(tokens[k], TK::OpenParenthesis) && local_pd > 0) --local_pd;
-                    else if (kind_is(tokens[k], TK::CloseBrace)) ++local_brd;
-                    else if ((kind_is(tokens[k], TK::OpenBrace) ||
-                              kind_is(tokens[k], TK::ApostropheOpenBrace)) && local_brd > 0) --local_brd;
-                    if (local_pd != 0 || local_brd != 0)
-                        continue;
-
-                    // Skip unpacked dimensions that belong to the declarator
-                    // name rather than the type.  This lets `i_clk [1:0]` be
-                    // parsed with `i_clk` as section 4 and `[1:0]` as section
-                    // 5 instead of accidentally selecting an identifier inside
-                    // an expression-sized dimension.
-                    if (kind_is(tokens[k], TK::CloseBracket)) {
-                        size_t open = tokens[k].immutable.syntax.matching_token;
-                        if (open != npos && open > begin && open < k)
-                            n = open + 1;
-                        continue;
-                    }
-                    if (is_identifier_like(tokens[k]))
-                        return k;
-                }
-                return npos;
-            };
 
             auto parse_non_ansi_port_line = [&](size_t line_index) {
                 NonAnsiPortDecl out;
@@ -6847,41 +6858,18 @@ public:
                     tokens[ln.first].immutable.syntax.in_clocking_block)
                     return out;
 
-                size_t semi = npos;
-                int pd = 0, bd = 0, brd = 0;
-                for (size_t k = ln.first + 1; k < ln.end; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenParenthesis)) ++pd;
-                    else if (kind_is(tokens[k], TK::CloseParenthesis) && pd > 0) --pd;
-                    else if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                    else if (kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) ++brd;
-                    else if (kind_is(tokens[k], TK::CloseBrace) && brd > 0) --brd;
-                    if (pd == 0 && bd == 0 && brd == 0 && kind_is(tokens[k], TK::Semicolon)) {
-                        semi = k;
-                        break;
-                    }
-                }
+                size_t eq_unused = npos;
+                const size_t semi = var_decl_semicolon(tokens, ln.first + 1, ln.end, eq_unused);
                 if (semi == npos)
                     return out;
 
-                size_t first_delim = semi;
-                bd = 0;
-                for (size_t k = ln.first + 1; k < semi; ++k) {
-                    if (!is_code_token(tokens[k])) continue;
-                    if (kind_is(tokens[k], TK::OpenBracket)) ++bd;
-                    else if (kind_is(tokens[k], TK::CloseBracket) && bd > 0) --bd;
-                    else if (bd == 0 && kind_is(tokens[k], TK::Comma)) {
-                        first_delim = k;
-                        break;
-                    }
-                }
+                const size_t first_delim = first_comma_outside_brackets(tokens, ln.first + 1, semi);
 
-                size_t first_name = previous_port_declarator_name(ln.first + 1, first_delim);
+                size_t first_name = previous_decl_name(tokens, ln.first + 1, first_delim);
                 if (first_name == npos)
                     return out;
 
-                size_t type_first = next_code(tokens, ln.first + 1, first_name);
+                size_t type_first = layout_next(tokens, ln.first + 1, first_name);
                 size_t packed_dim = npos;
                 for (size_t k = ln.first + 1; k < first_name; ++k) {
                     if (kind_is(tokens[k], TK::OpenBracket)) {
@@ -7080,18 +7068,8 @@ public:
                     size_t delim = pl.first_delim;
                     size_t item_begin = delim + 1;
                     while (delim != pl.semi) {
-                        size_t next_delim = pl.semi;
-                        int bd2 = 0;
-                        for (size_t k = item_begin; k < pl.semi; ++k) {
-                            if (!is_code_token(tokens[k])) continue;
-                            if (kind_is(tokens[k], TK::OpenBracket)) ++bd2;
-                            else if (kind_is(tokens[k], TK::CloseBracket) && bd2 > 0) --bd2;
-                            else if (bd2 == 0 && kind_is(tokens[k], TK::Comma)) {
-                                next_delim = k;
-                                break;
-                            }
-                        }
-                        size_t name = previous_port_declarator_name(item_begin, next_delim);
+                        const size_t next_delim = first_comma_outside_brackets(tokens, item_begin, pl.semi);
+                        size_t name = previous_decl_name(tokens, item_begin, next_delim);
                         if (name != npos) {
                             tokens[name].mutable_.align.enabled = true;
                             tokens[name].mutable_.align.target_column = next_name_col;
@@ -7117,7 +7095,7 @@ public:
                 // Module ports only: a hanging function or task argument list
                 // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
                 // direction-led lines too, and its layout places them.
-                const size_t list_delim = prev_code(tokens, ln.first);
+                const size_t list_delim = layout_prev(tokens, ln.first);
                 if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
                     continue;
                 size_t dim = npos;
@@ -7132,7 +7110,7 @@ public:
                 }
                 if (dim == npos)
                     continue;
-                size_t type_first = next_code(tokens, ln.first + 1, dim);
+                size_t type_first = layout_next(tokens, ln.first + 1, dim);
                 if (type_first == npos || type_first >= dim)
                     continue;
                 int base = tokens[ln.first].mutable_.indent.base_indent;
@@ -7211,7 +7189,7 @@ public:
                     for (size_t k = item.last; k-- > item.first;) {
                         if (!tokens[k].mutable_.macro.ends_statement)
                             continue;
-                        const size_t rest = next_code(tokens, k + 1, item.last + 1);
+                        const size_t rest = layout_next(tokens, k + 1, item.last + 1);
                         if (rest == npos)
                             break;
                         // A trailing comment may sit between the macro and
@@ -7239,7 +7217,7 @@ public:
                     // port lines fits them, so the port is left as written.
                     bool has_body = false;
                     for (size_t k = item.first; k <= item.last && !has_body; ++k)
-                        has_body = is_struct_or_union_body_brace(tokens, k);
+                        has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                     if (has_body)
                         continue;
                     // A port that spans lines (`input logic [` / `` `ifdef W ``
@@ -7263,7 +7241,7 @@ public:
                     // `)` it is the name field; read as a declaration, the `.`
                     // was the type and a `[` inside the expression an
                     // unpacked dimension, padded apart from what it indexes.
-                    if (const size_t dot = next_code(tokens, item.first + 1, item.last + 1);
+                    if (const size_t dot = layout_next(tokens, item.first + 1, item.last + 1);
                         directed && dot != npos && kind_is(tokens[dot], TK::Dot)) {
                         decls.push_back({item.first, npos, npos, dot, npos, row_comma,
                                          rendered_width(tokens, dot, row_last + 1), 0,
@@ -7281,19 +7259,22 @@ public:
                             break;
                         }
                     }
+                    // The last name outside any group: a group is one step
+                    // back, to its opener; one opened before the item hides
+                    // every name.
                     size_t name = npos;
-                    int pd = 0, bd = 0, brd = 0;
                     for (size_t n = name_end; n > item.first + 1; --n) {
                         size_t k = n - 1;
                         if (!is_code_token(tokens[k])) continue;
-                        if (kind_is(tokens[k], TK::CloseParenthesis)) ++pd;
-                        else if (kind_is(tokens[k], TK::OpenParenthesis) && pd > 0) --pd;
-                        else if (kind_is(tokens[k], TK::CloseBracket)) ++bd;
-                        else if (kind_is(tokens[k], TK::OpenBracket) && bd > 0) --bd;
-                        else if (kind_is(tokens[k], TK::CloseBrace)) ++brd;
-                        else if ((kind_is(tokens[k], TK::OpenBrace) ||
-                                  kind_is(tokens[k], TK::ApostropheOpenBrace)) && brd > 0) --brd;
-                        if (pd == 0 && bd == 0 && brd == 0 && is_identifier_like(tokens[k])) {
+                        if (kind_is(tokens[k], TK::CloseParenthesis) || kind_is(tokens[k], TK::CloseBracket) ||
+                            kind_is(tokens[k], TK::CloseBrace)) {
+                            const size_t open = group_open_from(tokens, k, item.first + 1);
+                            if (open == npos)
+                                break;
+                            n = open + 1;
+                            continue;
+                        }
+                        if (is_identifier_like(tokens[k])) {
                             name = k;
                             break;
                         }
@@ -7312,10 +7293,10 @@ public:
                         decls.push_back({item.first, npos, npos, name, has_run ? npos : unpacked_dim, row_comma,
                                          name_field_through_end ? rendered_width(tokens, name, row_last + 1)
                                                                 : token_width(tokens[name]),
-                                         0, row_width_through(item.first, prev_code(tokens, name)), false});
+                                         0, row_width_through(item.first, layout_prev(tokens, name)), false});
                         continue;
                     }
-                    size_t type_first = next_code(tokens, item.first + 1, name);
+                    size_t type_first = layout_next(tokens, item.first + 1, name);
                     size_t packed_dim = npos;
                     for (size_t k = item.first + 1; k < name; ++k) {
                         if (kind_is(tokens[k], TK::OpenBracket)) {
@@ -7520,7 +7501,7 @@ public:
                         // where it would sit after one, in line with the comments
                         // of the items above.
                         if (d.comma == npos && s5 > 0) {
-                            const size_t last = prev_code(tokens, close);
+                            const size_t last = layout_prev(tokens, close);
                             const size_t c = last == npos ? npos : last + 1;
                             if (c != npos && c < close && last >= d.name &&
                                 tokens[c].lex.comment_kind != CommentLexemeKind::None &&
@@ -7561,8 +7542,8 @@ public:
             std::vector<Conn> conns;
             for (const auto& item : items) {
                 size_t dot = item.first;
-                size_t name = next_code(tokens, dot + 1, item.last + 1);
-                size_t op = name == npos ? npos : next_code(tokens, name + 1, item.last + 1);
+                size_t name = layout_next(tokens, dot + 1, item.last + 1);
+                size_t op = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
                 if (name == npos || op == npos || !kind_is(tokens[dot], TK::Dot) ||
                     !kind_is(tokens[op], TK::OpenParenthesis))
                     continue;
@@ -7581,7 +7562,7 @@ public:
                 while (row > open + 1 && !starts_row(row) &&
                        tokens[row - 1].lex.comment_kind != CommentLexemeKind::None)
                     --row;
-                const size_t lead = prev_code(tokens, dot);
+                const size_t lead = layout_prev(tokens, dot);
                 const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
                                          !starts_row(row);
                 // `, /* a */ .P1(1)` -- with the comments after that comma,
@@ -7638,7 +7619,7 @@ public:
                     sig_field.add(c.sigw);
             }
             for (const auto& c : conns) {
-                int item_indent = tokens[prev_code(tokens, c.name)].mutable_.indent.base_indent + c.shift;
+                int item_indent = tokens[layout_prev(tokens, c.name)].mutable_.indent.base_indent + c.shift;
                 const int sig_width = sig_field.width(c.sigw);
                 tokens[c.op].mutable_.align.enabled = true;
                 // The field runs from `.` to `(`: the dot, the name and at
@@ -7692,7 +7673,7 @@ public:
                 };
                 int eq_gap = 1, value_gap = 1;
                 for (const auto& e : es) {
-                    const size_t value = e.eq == npos ? npos : next_code(tokens, e.eq + 1, e.last + 1);
+                    const size_t value = e.eq == npos ? npos : layout_next(tokens, e.eq + 1, e.last + 1);
                     if (value != npos) {
                         eq_gap = gap_before(e.eq);
                         value_gap = gap_before(value);
@@ -7754,7 +7735,7 @@ public:
                 struct M { size_t dir, sig, comma; int dirw, sigw; bool column; };
                 std::vector<M> ms;
                 for (const auto& item : items) {
-                    size_t sig = next_code(tokens, item.first + 1, item.last + 1);
+                    size_t sig = layout_next(tokens, item.first + 1, item.last + 1);
                     if (sig == npos) continue;
                     int dw = token_width(tokens[item.first]);
                     int sw = rendered_width(tokens, sig, item.last + 1);
@@ -7940,10 +7921,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     auto is_macro_size = [&]() {
         if (kind_is(L, TK::MacroUsage))
             return true;
-        if (!kind_is(L, TK::CloseParenthesis) || L.immutable.syntax.matching_token == npos)
-            return false;
-        const size_t callee = prev_code(tokens, L.immutable.syntax.matching_token);
-        return callee != npos && kind_is(tokens[callee], TK::MacroUsage);
+        return kind_is(L, TK::CloseParenthesis) && L.immutable.syntax.matching_token != npos &&
+               tokens[L.immutable.syntax.matching_token].immutable.syntax.role == TokenRole::MacroArguments;
     };
     if ((kind_is(t, TK::IntegerBase) && (kind_is(L, TK::IntegerLiteral) || is_macro_size())) ||
         t.lex.continues_vector_literal) {
@@ -7954,29 +7933,24 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // not a dimension: everything inside its brackets binds, and the
     // dimension options (padding, range-colon spacing) do not apply.
     {
-        const size_t li = prev_code(tokens, i);
-        const size_t lli = li == npos ? npos : prev_code(tokens, li);
+        const size_t li = layout_prev(tokens, i);
+        const size_t lli = li == npos ? npos : layout_prev(tokens, li);
         size_t enclosing = npos;
         if (kind_is(t, TK::CloseBracket)) {
             enclosing = t.immutable.syntax.matching_token;
         } else if (t.immutable.syntax.bracket_depth > 0) {
-            for (size_t n = i; n > 0; --n) {
-                const Tok& b = tokens[n - 1];
-                if (kind_is(b, TK::CloseBracket) && b.immutable.syntax.matching_token != npos &&
-                    b.immutable.syntax.matching_token < n - 1) {
-                    n = b.immutable.syntax.matching_token + 1;
-                    continue;
-                }
-                if (kind_is(b, TK::OpenBracket)) {
-                    enclosing = n - 1;
-                    break;
-                }
-            }
+            // The innermost `[` around it.
+            for (size_t o = t.immutable.syntax.enclosing_open; o != npos && enclosing == npos;
+                 o = tokens[o].immutable.syntax.enclosing_open)
+                if (kind_is(tokens[o], TK::OpenBracket))
+                    enclosing = o;
         }
         if ((enclosing != npos && enclosing < tokens.size() && is_code_token(t) &&
-             tokens[enclosing].immutable.topology.is_repetition_bracket) ||
-            (li != npos && tokens[li].immutable.topology.is_repetition_bracket) ||
-            (lli != npos && tokens[lli].immutable.topology.is_repetition_bracket)) {
+             tokens[enclosing].immutable.syntax.bracket == BracketKind::Repetition) ||
+            (li != npos && kind_is(tokens[li], TK::OpenBracket) &&
+             tokens[li].immutable.syntax.bracket == BracketKind::Repetition) ||
+            (lli != npos && kind_is(tokens[lli], TK::OpenBracket) &&
+             tokens[lli].immutable.syntax.bracket == BracketKind::Repetition)) {
             return 0;
         }
     }
@@ -7995,13 +7969,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (t.lex.comment_kind != CommentLexemeKind::None && kind_is(L, TK::OpenParenthesis)) {
         const bool sole_content = t.lex.comment_kind == CommentLexemeKind::Block &&
             L.immutable.syntax.matching_token != npos &&
-            next_code(tokens, i + 1, tokens.size()) == L.immutable.syntax.matching_token;
+            layout_next(tokens, i + 1, tokens.size()) == L.immutable.syntax.matching_token;
         if (!sole_content) spaces = 1;
     }
     // `typedef enum { // open` -- a comment after a `{` keeps its
     // space too, as it does after a block brace.
     if (t.lex.comment_kind != CommentLexemeKind::None && kind_is(L, TK::OpenBrace) &&
-        next_code(tokens, i + 1, tokens.size()) != L.immutable.syntax.matching_token)
+        layout_next(tokens, i + 1, tokens.size()) != L.immutable.syntax.matching_token)
         spaces = 1;
     // Empty positional argument: `, ,` — keep one space so the slot is visible
     if (kind_is(t, TK::Comma) && kind_is(L, TK::Comma)) spaces = 1;
@@ -8014,7 +7988,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // Which tokens are unary depends on position: `-a`, `&c` and
     // prefix `++x` bind to their operand, while binary `b ^~ c` and
     // postfix `x++ > 3` space like any binary operator.
-    const size_t li = prev_code(tokens, i);
+    const size_t li = layout_prev(tokens, i);
     const bool L_prefix = li != npos && li == i - 1 && in_prefix_position(tokens, li);
     const bool L_unary =
         (is_unary_op(L.lex.kind) || is_sign_or_reduction_op(L.lex.kind)) &&
@@ -8030,11 +8004,9 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(L, TK::Dot) || kind_is(L, TK::DoubleColon)) {
         return 0;
     }
-    // function_call.space_inside_paren pads an argument list, and
-    // instance.space_inside_paren an instance's `.port(x)`.  `new` is
-    // a keyword, so its `(` is not marked as one for the wrapping
-    // passes -- a constructor call is not broken like a call -- but it
-    // is one to this option, as it already is to space_before_paren.
+    // function_call.space_inside_paren pads an argument list (a
+    // constructor's `new(` is one), and instance.space_inside_paren an
+    // instance's `.port(x)`.
     auto pads_call_open = [&](size_t at) {
         if (!(opts.function_call.space_inside_paren || opts.instance.space_inside_paren) ||
             !kind_is(tokens[at], TK::OpenParenthesis))
@@ -8047,13 +8019,12 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         // call nothing either.
         const size_t list = tokens[at].immutable.topology.named_item_list;
         if ((list != npos &&
-             (tokens[list].immutable.topology.starts_port_list || tokens[at].immutable.syntax.in_modport)) ||
+             (tokens[list].immutable.syntax.bracket == BracketKind::PortList || tokens[at].immutable.syntax.in_modport)) ||
             is_gate_terminal_open(tokens, at))
             return false;
-        if (tokens[at].immutable.topology.starts_argument_list)
-            return true;
-        const size_t callee = prev_code(tokens, at);
-        return callee != npos && kind_is(tokens[callee], TK::NewKeyword);
+        const BracketKind list_kind = tokens[at].immutable.syntax.bracket;
+        return list_kind == BracketKind::ArgList || list_kind == BracketKind::PortList ||
+               list_kind == BracketKind::SubroutineFormals || list_kind == BracketKind::ModportPorts;
     };
     auto pads_call_close = [&](size_t at) {
         if (!kind_is(tokens[at], TK::CloseParenthesis))
@@ -8070,8 +8041,12 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // side, before the connection it annotates as before anything else.
     const bool after_attribute = kind_is(L, TK::CloseParenthesis) &&
                                  L.lex.in_attribute_instance;
+    // A named item's `.` right after its `(` takes the paren's spacing.
+    const size_t dot_prev = kind_is(t, TK::Dot) ? layout_prev(tokens, i) : npos;
     const bool dot_spaced = kind_is(t, TK::Dot) &&
-        (dot_keeps_space_after(tokens, i) || padded_open || after_attribute);
+        ((t.immutable.syntax.role == TokenRole::NamedItemDot &&
+          !(dot_prev != npos && kind_is(tokens[dot_prev], TK::OpenParenthesis))) ||
+         padded_open || after_attribute);
     if (dot_spaced) {
         spaces = 1;
     } else if (kind_is(t, TK::Dot) || kind_is(t, TK::DoubleColon)) {
@@ -8093,12 +8068,12 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
          // `{b, c}[3:0]` -- a select on a concatenation.  A `}` that
          // closes a block or a struct body ends no expression.
          (kind_is(L, TK::CloseBrace) && L.immutable.syntax.matching_token != npos &&
-          !tokens[L.immutable.syntax.matching_token].immutable.topology.opens_brace_block)) &&
-        !closes_strength(tokens, i - 1))
+          L.immutable.syntax.role != TokenRole::ScopeClose)) &&
+        L.immutable.syntax.bracket != BracketKind::Strength)
         spaces = 0;
     if (kind_is(t, TK::OpenBracket) && is_identifier_like(L) &&
         t.immutable.syntax.matching_token != npos) {
-        size_t after_dim = next_code(tokens, t.immutable.syntax.matching_token + 1, tokens.size());
+        size_t after_dim = layout_next(tokens, t.immutable.syntax.matching_token + 1, tokens.size());
         if (after_dim != npos && is_identifier_like(tokens[after_dim]))
             spaces = 1;
         else if (is_var_declaration_trailing_dimension_open(tokens, i))
@@ -8114,14 +8089,17 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // is recognised by its shape here.
     const bool empty_instance_ports =
         kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.matching_token != npos &&
-        next_code(tokens, i + 1, tokens.size()) == t.immutable.syntax.matching_token &&
+        layout_next(tokens, i + 1, tokens.size()) == t.immutable.syntax.matching_token &&
         is_instance_port_open(tokens, i);
     // WrapPass measures this gap before it has decided the port list, so the
     // instance's shape decides, as for an empty one.
     const bool instance_ports =
         kind_is(t, TK::OpenParenthesis) &&
         (t.mutable_.wrap.list_kind == WrapListKind::InstancePorts || is_instance_port_open(tokens, i));
-    if (kind_is(t, TK::OpenParenthesis) && is_function_task_declaration_open(tokens, i))
+    // A function's or task's formals -- a sequence's or property's take the
+    // call spacing below.
+    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::SubroutineFormals &&
+        t.immutable.topology.after_subroutine_keyword)
         spaces = opts.function_declaration.space_before_paren ? 1 : 0;
     // Function/task call spacing.  `new` lexes as its own keyword rather
     // than an identifier, but `new(...)` is a constructor call and must
@@ -8138,8 +8116,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // list, so it spaces like `new(...)`.
     else if (kind_is(t, TK::OpenParenthesis) && kind_is(L, TK::CloseBracket) &&
              L.immutable.syntax.matching_token != npos) {
-        const size_t before_dim = prev_code(tokens, L.immutable.syntax.matching_token);
-        if (before_dim != npos && kind_is(tokens[before_dim], TK::NewKeyword))
+        if (t.immutable.syntax.role == TokenRole::ArrayNewInit)
             spaces = opts.function_call.space_before_paren ? 1 : 0;
         // `u_arr[3:0](...)` -- an instance array's connections space
         // like the plain instance's `u_one(...)`.
@@ -8149,19 +8126,15 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
     // `rand join (0.5) a b` -- the lexer hands a production's `join`
     // over as a plain word; it is still a keyword and calls nothing.
-    if (kind_is(t, TK::OpenParenthesis) && kind_is(L, TK::Identifier)) {
-        const size_t word = prev_code(tokens, i);
-        const size_t before = word == npos ? npos : prev_code(tokens, word);
-        if (before != npos && kind_is(tokens[before], TK::RandKeyword))
-            spaces = 1;
-    }
+    if (kind_is(t, TK::OpenParenthesis) && L.immutable.syntax.role == TokenRole::RandJoin)
+        spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && opts.instance.align &&
         (instance_ports || is_gate_terminal_open(tokens, i) ||
          empty_instance_ports))
         spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && t.mutable_.wrap.list_kind == WrapListKind::ModportBody)
         spaces = 1;
-    if (kind_is(t, TK::OpenParenthesis) && t.immutable.topology.starts_port_list &&
+    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList &&
         kind_is(L, TK::CloseParenthesis))
         spaces = 0;
     if (kind_is(t, TK::OpenParenthesis) && is_control_keyword(L.lex.kind))
@@ -8177,15 +8150,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // that closes a statement block takes this; an expression brace's
     // `}` spaces like any other closing token, so a nested
     // concatenation renders `{f, {g, h}}` rather than `{f, {g, h} }`.
-    if (kind_is(L, TK::CloseBrace) && closes_indent_scope_at(tokens, i - 1) &&
+    if (kind_is(L, TK::CloseBrace) && L.immutable.syntax.role == TokenRole::ScopeClose &&
         !kind_is(t, TK::Semicolon) && !kind_is(t, TK::Comma)) spaces = 1;
     // A statement block kept on one line, `with { a < 5; b == 3; }`,
     // is padded inside its braces like `begin ... end`.
-    if (kind_is(L, TK::OpenBrace) && L.immutable.topology.opens_brace_block)
+    if (L.immutable.syntax.role == TokenRole::ScopeOpen && kind_is(L, TK::OpenBrace))
         spaces = 1;
-    if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token != npos &&
-        kind_is(tokens[t.immutable.syntax.matching_token], TK::OpenBrace) &&
-        tokens[t.immutable.syntax.matching_token].immutable.topology.opens_brace_block)
+    if (t.immutable.syntax.role == TokenRole::ScopeClose && kind_is(t, TK::CloseBrace))
         spaces = 1;
     // An empty block has nothing to pad: `constraint c {}`.
     if (kind_is(t, TK::CloseBrace) && is_empty_brace_pair(tokens, i - 1))
@@ -8214,11 +8185,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // `tagged Pair '{.a, .b}` -- the name is a union member's tag and
     // the pattern its value, as in `tagged Valid .n`; it is not the
     // cast `Pair'{...}`.
-    if (kind_is(t, TK::ApostropheOpenBrace) && kind_is(L, TK::Identifier)) {
-        const size_t tag_kw = prev_code(tokens, i - 1);
-        if (tag_kw != npos && kind_is(tokens[tag_kw], TK::TaggedKeyword))
-            spaces = 1;
-    }
+    if (kind_is(t, TK::ApostropheOpenBrace) && L.immutable.syntax.role == TokenRole::TaggedMember)
+        spaces = 1;
 
     // Postfix ++ / --: no space before when attached to an identifier, ], or )
     if ((kind_is(t, TK::DoublePlus) || kind_is(t, TK::DoubleMinus)) &&
@@ -8269,21 +8237,21 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
     // `@(*)` -- the `*` is the implicit event list, not a multiplication,
     // so the `(` before it spaces like the one before any first token.
-    if (kind_is(t, TK::Star) && kind_is(L, TK::OpenParenthesis)) {
-        const size_t before_open = prev_code(tokens, i - 1);
-        if (before_open != npos && kind_is(tokens[before_open], TK::At))
-            spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
-    }
+    if (kind_is(t, TK::Star) && kind_is(L, TK::OpenParenthesis) &&
+        L.immutable.syntax.bracket == BracketKind::EventList)
+        spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
     // `inside` is a keyword operator — always needs spaces regardless of bop_mode
     if (kind_is(t, TK::InsideKeyword)) spaces = 1;
     if (kind_is(L, TK::InsideKeyword)) spaces = 1;
 
     // Range/part-select
-    // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range.
-    // A pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
+    // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range, and
+    // so is a conditional's `:` inside brackets (`a[c ? 1 : 0]`).  A
+    // pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
     auto range_colon = [&](const Tok& tok) {
-        return kind_is(tok, TK::Colon) && !tok.immutable.topology.is_pattern_key_colon &&
-               (in_dim || tok.immutable.topology.is_min_typ_max_colon);
+        const TokenRole r = tok.immutable.syntax.role;
+        return r == TokenRole::RangeColon || r == TokenRole::MinTypMaxColon ||
+               (r == TokenRole::TernaryColon && tok.immutable.syntax.bracket_depth > 0);
     };
     const bool t_range_colon = range_colon(t);
     const bool L_range_colon = range_colon(L);
@@ -8320,28 +8288,32 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         // or delay is always separated from the `@` after it
         // (`wait (a) @(e) x = 1;`, `#5 @(e) x = 1;`,
         // `q <= repeat (2) @(e) d;`).
-        const size_t before_L = prev_code(tokens, i - 1);
+        const size_t before_L = layout_prev(tokens, i - 1);
         const size_t L_open = kind_is(L, TK::CloseParenthesis) ? L.immutable.syntax.matching_token : npos;
-        const size_t L_owner = L_open == npos ? npos : prev_code(tokens, L_open);
+        const size_t L_owner = L_open == npos ? npos : bracket_owner(tokens, L_open);
         if (L_assign)
             spaces = wants_after(opts.spacing.assignment_operator_spacing) ? 1 : 0;
-        else if (closes_control_header(tokens, i - 1) ||
-                 (before_L != npos && kind_is(tokens[before_L], TK::Hash)) ||
-                 (L_owner != npos && tokens[L_owner].immutable.topology.is_intra_assignment_repeat))
+        else if (closes_control_header(L) ||
+                 (before_L != npos && tokens[before_L].immutable.syntax.role == TokenRole::DelayHash) ||
+                 (L_owner != npos && tokens[L_owner].immutable.syntax.role == TokenRole::IntraAssignRepeat))
             spaces = 1;
         // `clocking cb @(e);`, `covergroup cg @(e);` -- the event
         // follows the name being declared, not a keyword, and a name
         // is separated from what comes after it.
-        else if (is_covergroup_event_at(tokens, i) || is_named_clocking_event_at(tokens, i))
+        else if (t.immutable.syntax.role == TokenRole::SamplingEvent)
             spaces = 1;
         // `A: @(e) x = 1;`, `lbl: @(e);` -- nor is a label a keyword.
-        else if (L.immutable.topology.is_case_item_colon || L.immutable.topology.is_item_label_colon)
+        else if (L.immutable.syntax.role == TokenRole::CaseItemColon ||
+                 L.immutable.syntax.role == TokenRole::LabelColon)
             spaces = 1;
     }
-    if (kind_is(L, TK::At)) {
-        const bool covergroup_event = is_covergroup_event_at(tokens, i - 1);
-        spaces = (!covergroup_event && wants_after(opts.spacing.procedural_event_control_at_spacing)) ? 1 : 0;
-    }
+    // A covergroup's sampling event keeps no space after its `@`; a clocking
+    // block's spaces as an event control's does.
+    auto covergroup_event = [](const Tok& at) {
+        return at.immutable.syntax.role == TokenRole::SamplingEvent && at.immutable.syntax.in_covergroup;
+    };
+    if (kind_is(L, TK::At))
+        spaces = (!covergroup_event(L) && wants_after(opts.spacing.procedural_event_control_at_spacing)) ? 1 : 0;
     // `@@(begin f)` -- a covergroup's block event, spaced as its `@(e)` is.
     if (kind_is(t, TK::DoubleAt))
         spaces = 1;
@@ -8350,15 +8322,14 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // space_inside_event_control_parens: add space inside ( ) of procedural event control.
     // Only applies when ( directly follows @ which is not a standalone delay control.
     if (opts.spacing.space_inside_event_control_parens) {
-        if (kind_is(L, TK::OpenParenthesis) && i >= 2 && kind_is(tokens[i-2], TK::At)) {
-            if (!is_covergroup_event_at(tokens, i - 2)) spaces = 1;
+        // Only where the `(` stands right after its `@`.
+        if (L.immutable.syntax.bracket == BracketKind::EventList && kind_is(L, TK::OpenParenthesis) &&
+            layout_prev(tokens, i - 1) == i - 2) {
+            if (!covergroup_event(tokens[i - 2])) spaces = 1;
         }
-        if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token != npos) {
-            size_t j = t.immutable.syntax.matching_token;
-            if (j >= 1 && j < tokens.size() && kind_is(tokens[j], TK::OpenParenthesis) &&
-                j >= 1 && kind_is(tokens[j-1], TK::At)) {
-                if (!is_covergroup_event_at(tokens, j - 1)) spaces = 1;
-            }
+        if (t.immutable.syntax.bracket == BracketKind::EventList && kind_is(t, TK::CloseParenthesis)) {
+            const size_t j = t.immutable.syntax.matching_token;
+            if (layout_prev(tokens, j) == j - 1 && !covergroup_event(tokens[j - 1])) spaces = 1;
         }
     }
 
@@ -8400,37 +8371,35 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
 
     // End-label colon: `endclass: Foo`, `endfunction: bar`, etc. — no space before `:`
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_block_name_colon)
+    if (t.immutable.syntax.role == TokenRole::BlockNameColon)
         spaces = 0;
     // Case item labels are `label: stmt` whatever the label ends in.
     // Deciding from the left token alone gave `8'b0111:` but
     // `4'hc4 :`, `` `OP :`` and `default :` -- and closed up the
     // conditional in `c ? 4'd1 : 4'd2`, whose colon also follows a
     // number.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_case_item_colon)
+    if (t.immutable.syntax.role == TokenRole::CaseItemColon)
         spaces = 0;
     // `a_x: assert property ...`, `cp: coverpoint x;`, `g: if (P)`
     // -- a label names the statement or item that follows it.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_item_label_colon)
+    if (t.immutable.syntax.role == TokenRole::LabelColon)
         spaces = 0;
     // `'{default: 0}`, `'{hi: a, lo: b}` -- a pattern's key names the value
     // that follows it.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_pattern_key_colon)
+    if (t.immutable.syntax.role == TokenRole::PatternKeyColon)
         spaces = 0;
     // `instance top.a use lib.cell:cfg;` -- in a config's `use` clause
     // the colon joins a cell to the configuration that binds it.  It is
     // part of the name, not a conditional's or a label's.  `use` is a
     // keyword of config blocks and nothing else.
-    if (t.immutable.topology.is_use_clause_colon || L.immutable.topology.is_use_clause_colon)
+    if (t.immutable.syntax.role == TokenRole::UseClauseColon || L.immutable.syntax.role == TokenRole::UseClauseColon)
         spaces = 0;
 
-    // semicolon_spacing: controls space before/after `;` inside for-loop headers
-    // (paren_depth > 0 identifies the for(;;) context vs statement-ending `;`)
-    // A brace block's own `;` inside parentheses (`with { a; b; }`)
-    // ends a statement, not a header clause.
+    // semicolon_spacing: controls space before/after `;` inside for-loop headers.
+    // A brace block's own `;` inside parentheses (`with { a; b; }`) ends a
+    // statement, not a header clause: it is a BlockItemSemicolon.
     auto header_semicolon = [](const Tok& tok) {
-        return kind_is(tok, TK::Semicolon) && tok.immutable.syntax.paren_depth > 0 &&
-               !tok.immutable.topology.separates_brace_block_items;
+        return tok.immutable.syntax.role == TokenRole::ForHeaderSemicolon;
     };
     if (header_semicolon(t))
         spaces = wants_before(opts.spacing.semicolon_spacing) ? 1 : 0;
@@ -8451,28 +8420,21 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         !opts.spacing.space_inside_parens &&
         !(pads_call_close(i))) {
         bool event_control_close = false;
-        if (opts.spacing.space_inside_event_control_parens &&
-            t.immutable.syntax.matching_token != npos) {
-            size_t open = t.immutable.syntax.matching_token;
-            size_t before_open = prev_code(tokens, open);
-            event_control_close = before_open != npos && kind_is(tokens[before_open], TK::At);
-        }
+        if (opts.spacing.space_inside_event_control_parens)
+            event_control_close = t.immutable.syntax.bracket == BracketKind::EventList;
         if (!event_control_close)
         spaces = 0;
     }
     // ... and the `)` after the implicit event list mirrors that `(`.
     if (kind_is(t, TK::CloseParenthesis) && kind_is(L, TK::Star) &&
-        t.immutable.syntax.matching_token == i - 2) {
-        const size_t before_open = prev_code(tokens, i - 2);
-        if (before_open != npos && kind_is(tokens[before_open], TK::At))
-            spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
-    }
+        t.immutable.syntax.matching_token == i - 2 && t.immutable.syntax.bracket == BracketKind::EventList)
+        spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
     // Empty parens have nothing to pad: `f()`, `new()`, `sub u();`.
     if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token == i - 1)
         spaces = 0;
 
     // `{4{a}}` -- the multiplier binds to its replicated braces.
-    if (kind_is(t, TK::OpenBrace) && t.immutable.topology.is_replication_brace)
+    if (kind_is(t, TK::OpenBrace) && t.immutable.syntax.bracket == BracketKind::Replication)
         spaces = 0;
 
     // Stream concatenation header: `{`, the stream operator, an optional
@@ -8480,12 +8442,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // This runs last because the operator-spacing rules above would
     // otherwise re-separate `<<` as the binary shift it is spelled like.
     {
-        const size_t pc = prev_code(tokens, i);
-        const size_t ppc = pc == npos ? npos : prev_code(tokens, pc);
-        if (is_stream_operator_at(tokens, i) ||
-            (pc != npos && is_stream_operator_at(tokens, pc)) ||
-            ((kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) &&
-             ppc != npos && is_stream_operator_at(tokens, ppc)))
+        auto stream_operator = [&](size_t k) {
+            return k != npos && tokens[k].immutable.syntax.role == TokenRole::StreamOperator;
+        };
+        const size_t pc = layout_prev(tokens, i);
+        const size_t ppc = pc == npos ? npos : layout_prev(tokens, pc);
+        if (stream_operator(i) || stream_operator(pc) ||
+            ((kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) && stream_operator(ppc)))
             spaces = 0;
     }
 

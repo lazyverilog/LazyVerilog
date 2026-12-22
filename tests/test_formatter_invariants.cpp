@@ -22,6 +22,13 @@
 #include "formatter_corpus.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <regex>
+#include <set>
 #include <functional>
 #include <map>
 #include <cstdlib>
@@ -284,6 +291,18 @@ int gap_before(const Rendered& r, size_t i) {
     return static_cast<int>(at - k);
 }
 
+// A call-shaped `(` (an argument, port, formals or modport list) and a `#(`.
+bool opens_call_list(const svfmt::Tok& t) {
+    const svfmt::BracketKind k = t.immutable.syntax.bracket;
+    return t.lex.kind == svfmt::TK::OpenParenthesis &&
+           (k == svfmt::BracketKind::ArgList || k == svfmt::BracketKind::PortList ||
+            k == svfmt::BracketKind::SubroutineFormals || k == svfmt::BracketKind::ModportPorts);
+}
+
+bool opens_parameter_list(const svfmt::Tok& t) {
+    return t.lex.kind == svfmt::TK::OpenParenthesis && svfmt::is_parameter_list(t.immutable.syntax.bracket);
+}
+
 bool visible(const Rendered& r, size_t i) {
     return r.trace.line[i] >= 0 && !svfmt::is_passthrough(r.tokens[i]);
 }
@@ -532,7 +551,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
             continue;
         if (t.lex.kind == svfmt::TK::OpenParenthesis) {
             nested[i] = !lists.empty() || t.immutable.syntax.bracket_depth > 0;
-            if (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list)
+            if (opens_call_list(t) || opens_parameter_list(t))
                 lists.push_back(i);
         } else if (t.lex.kind == svfmt::TK::CloseParenthesis && !lists.empty() &&
                    lists.back() == t.immutable.syntax.matching_token) {
@@ -541,7 +560,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
     }
     for (size_t open = 0; open < r.tokens.size(); ++open) {
         const svfmt::Tok& t = r.tokens[open];
-        if (!t.immutable.topology.starts_argument_list || !visible(r, open))
+        if (!opens_call_list(t) || !visible(r, open))
             continue;
         const size_t close = t.immutable.syntax.matching_token;
         if (close == svfmt::npos || close >= r.tokens.size() || !visible(r, close) ||
@@ -613,17 +632,17 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
         lists_open[i] = depth;
         if (!svfmt::is_code_token(t))
             continue;
-        if (t.immutable.topology.starts_argument_list || t.immutable.topology.starts_parameter_list)
+        if (opens_call_list(t) || opens_parameter_list(t))
             ++depth;
         else if (t.lex.kind == svfmt::TK::CloseParenthesis && t.immutable.syntax.matching_token != svfmt::npos &&
-                 (r.tokens[t.immutable.syntax.matching_token].immutable.topology.starts_argument_list ||
-                  r.tokens[t.immutable.syntax.matching_token].immutable.topology.starts_parameter_list))
+                 (opens_call_list(r.tokens[t.immutable.syntax.matching_token]) ||
+                  opens_parameter_list(r.tokens[t.immutable.syntax.matching_token])))
             --depth;
     }
     for (size_t open = 0; open < r.tokens.size(); ++open) {
         const svfmt::Tok& t = r.tokens[open];
         // A call inside another list or a bracket is never measured alone.
-        if (!t.immutable.topology.starts_argument_list || !visible(r, open) || lists_open[open] > 0 ||
+        if (!opens_call_list(t) || !visible(r, open) || lists_open[open] > 0 ||
             t.immutable.syntax.bracket_depth > 0 || svfmt::is_gate_terminal_open(r.tokens, open))
             continue;
         const size_t close = t.immutable.syntax.matching_token;
@@ -663,7 +682,7 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
             if (kind == svfmt::TK::Semicolon || kind == svfmt::TK::OpenBrace ||
                 kind == svfmt::TK::ApostropheOpenBrace ||
                 (kind == svfmt::TK::OpenParenthesis &&
-                 (n.immutable.topology.starts_argument_list || n.immutable.topology.starts_parameter_list)))
+                 (opens_call_list(n) || opens_parameter_list(n))))
                 break;
         }
         int padding = 0;
@@ -1262,3 +1281,411 @@ TEST_CASE("every option changes only the aspects it owns", "[formatter][contract
     CHECK(rep.items.empty());
 }
 
+
+// ---------------------------------------------------------------------------
+// Consumers do not classify tokens.  What a token is -- its role, its
+// bracket's kind, its keyword traits -- is decided once, by SyntaxPass, and
+// the passes after it read those facts.  This reads formatter_passes.hpp and
+// fails on a classification written inside a consumer: a raw walk to a
+// neighbour (`prev_code(` / `next_code(`; a consumer that needs a neighbour
+// for layout says so with layout_prev() / layout_next() / bracket_owner()),
+// or a call to a predicate whose answer is now a fact.  It reads the consumer
+// classes and every free function of that file they reach.  It is a lexical
+// check, not a proof: a neighbour's kind read through a variable passes.
+//
+// The ITEM allowlist names the predicates that ask where an item or a
+// statement starts or ends.  The item parser (spec part 3) replaces them;
+// until then calls to them are allowed, their bodies are not checked, and
+// the test prints how many calls are left.
+
+namespace consumer_guard {
+
+// The text with every comment and string or character literal blanked out
+// (newlines kept), so a name in either is never read as a call.
+std::string strip_comments_and_literals(const std::string& s) {
+    std::string out = s;
+    size_t i = 0;
+    auto blank = [&](size_t from, size_t to) {
+        for (size_t k = from; k < to && k < out.size(); ++k)
+            if (out[k] != '\n' && out[k] != '\r')
+                out[k] = ' ';
+    };
+    while (i < s.size()) {
+        if (s.compare(i, 2, "//") == 0) {
+            size_t e = s.find('\n', i);
+            if (e == std::string::npos) e = s.size();
+            blank(i, e);
+            i = e;
+        } else if (s.compare(i, 2, "/*") == 0) {
+            size_t e = s.find("*/", i + 2);
+            e = e == std::string::npos ? s.size() : e + 2;
+            blank(i, e);
+            i = e;
+        } else if (s[i] == '"' || (s[i] == '\'' && i + 2 < s.size() && (s[i + 1] == '\\' || s[i + 2] == '\''))) {
+            const char q = s[i];
+            size_t e = i + 1;
+            while (e < s.size() && s[e] != q && s[e] != '\n')
+                e += s[e] == '\\' ? 2 : 1;
+            blank(i + 1, e);
+            i = e + 1;
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
+size_t matching(const std::string& s, size_t open, char o, char c) {
+    int depth = 0;
+    for (size_t k = open; k < s.size(); ++k) {
+        if (s[k] == o) ++depth;
+        else if (s[k] == c && --depth == 0) return k;
+    }
+    return std::string::npos;
+}
+
+bool word_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+struct Span {
+    std::string name;
+    size_t begin; // the body's `{`
+    size_t end;   // its `}`
+    size_t name_pos{std::string::npos}; // where its name starts
+};
+
+// Every function body in the text: a name, its parameter list, optional
+// qualifiers, then `{`.  Calls, declarations and control statements are not.
+std::vector<Span> function_bodies(const std::string& s) {
+    static const std::set<std::string> not_functions = {"if", "for", "while", "switch", "catch", "return",
+                                                        "sizeof", "decltype", "alignof", "static_assert"};
+    std::vector<Span> out;
+    for (size_t p = s.find('('); p != std::string::npos; p = s.find('(', p + 1)) {
+        size_t e = p;
+        while (e > 0 && s[e - 1] == ' ') --e;
+        size_t b = e;
+        while (b > 0 && word_char(s[b - 1])) --b;
+        if (b == e || not_functions.count(s.substr(b, e - b)))
+            continue;
+        const size_t close = matching(s, p, '(', ')');
+        if (close == std::string::npos)
+            continue;
+        size_t k = close + 1;
+        for (;;) {
+            while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+            bool qualifier = false;
+            for (const char* q : {"const", "noexcept", "override"}) {
+                const size_t n = std::strlen(q);
+                if (s.compare(k, n, q) == 0 && (k + n >= s.size() || !word_char(s[k + n]))) {
+                    k += n;
+                    qualifier = true;
+                }
+            }
+            if (!qualifier) break;
+        }
+        if (k < s.size() && s[k] == '{') {
+            const size_t end = matching(s, k, '{', '}');
+            if (end != std::string::npos)
+                out.push_back({s.substr(b, e - b), k, end, b});
+        }
+    }
+    return out;
+}
+
+std::optional<Span> class_body(const std::string& s, const std::string& name) {
+    const std::regex re("\\bclass\\s+" + name + "\\b[^;{]*\\{");
+    std::smatch m;
+    if (!std::regex_search(s, m, re))
+        return std::nullopt;
+    const size_t open = static_cast<size_t>(m.position(0) + m.length(0)) - 1;
+    const size_t end = matching(s, open, '{', '}');
+    if (end == std::string::npos)
+        return std::nullopt;
+    return Span{name, open, end};
+}
+
+size_t line_of(const std::string& s, size_t pos) {
+    return 1 + static_cast<size_t>(std::count(s.begin(), s.begin() + static_cast<std::ptrdiff_t>(pos), '\n'));
+}
+
+std::string source_line(const std::string& s, size_t pos) {
+    size_t b = s.rfind('\n', pos);
+    b = b == std::string::npos ? 0 : b + 1;
+    size_t e = s.find('\n', pos);
+    if (e == std::string::npos) e = s.size();
+    std::string line = s.substr(b, e - b);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    const size_t first = line.find_first_not_of(' ');
+    return first == std::string::npos ? line : line.substr(first);
+}
+
+} // namespace consumer_guard
+
+TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
+    using namespace consumer_guard;
+    const std::string path = std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_passes.hpp";
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE(in.good());
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const std::string original = buf.str();
+    const std::string text = strip_comments_and_literals(original);
+
+    // The passes after SyntaxPass.
+    const std::vector<std::string> consumer_classes = {
+        "MacroPass", "IndentPass", "WrapPass", "CommentPass", "SpacingPass", "AlignPass", "BlankLinePass",
+        "LineGeometry",
+    };
+    // The free functions checked are not listed by hand: every one a
+    // consumer class calls is checked, and so is every one those call, so a
+    // new helper cannot slip in unchecked.  A helper SyntaxPass calls too is
+    // checked the same way unless it is listed here, which exempts its body;
+    // each needs the reason it is geometry -- where a token stands -- and
+    // not a classification.  The test fails on an entry SyntaxPass no longer
+    // reaches (then it is a consumer helper and gets checked) or no consumer
+    // calls (stale).
+    const std::vector<std::string> shared_with_syntax_pass = {
+        // The name token before a port list, `u_x` / `u_x[3:0]`: list_indent_rule()
+        // asks it of a list WrapPass already knows is an InstancePorts list,
+        // for the column its ports indent from.
+        "instance_name_before",
+        // The last token of a macro call (its arguments' `)`, or the macro):
+        // an extent, for a macro whose role is already known.
+        "macro_invocation_end",
+    };
+    // The sanctioned walks to a neighbour: their bodies are the raw walk.
+    const std::vector<std::string> layout_walks = {"layout_prev", "layout_next", "bracket_owner"};
+    // Predicates whose answer is a SyntaxPass fact now: SyntaxPass may call
+    // the ones that still exist, a consumer reads the fact.  The deleted ones
+    // stay listed so they do not come back in a consumer.
+    const std::vector<std::string> retired = {
+        // BracketKind
+        "is_struct_or_union_body_brace", "is_expression_brace", "is_statement_block_list",
+        "is_function_task_declaration_open", "is_multiline_brace_construct", "follows_coverpoint_expression",
+        "class_header_parameter_list_owner", "is_class_header_parameter_list",
+        // TokenRole
+        "is_covergroup_event_at", "is_named_clocking_event_at", "dot_keeps_space_after", "closes_strength",
+        "is_stream_operator_at", "opens_indent_scope_at", "closes_indent_scope_at", "is_fork_block_open",
+        "is_procedural_block_at", "is_property_operator_keyword", "is_prototype_at", "opens_design_unit_at",
+        "declares_clocking_block",
+        // TopologyFacts::header_keyword
+        "module_header_import_owner", "module_header_parameter_hash_owner", "is_module_header_import_semicolon",
+    };
+    // Part 3 (the item parser) replaces these: they ask where an item or a
+    // statement starts or ends.  The list is closed: never add a name to it
+    // (a new question a consumer needs answered is a SyntaxPass fact); only
+    // part 3 removes entries, as it deletes the predicates.
+    const std::vector<std::string> item_allowlist = {
+        "at_statement_start", "follows_module_item_boundary", "is_instance_port_open", "is_gate_terminal_open",
+        "is_instance_parameter_open", "is_instance_connection_open", "is_relational_less_equal",
+        "in_prefix_position", "is_var_declaration_trailing_dimension_open", "starts_new_statement_keyword",
+        "macro_statement_end", "continues_after_macro_line", "continues_from_prev", "line_continues",
+        "macro_row_in_expression", "macro_in_expression", "procedural_body_start", "controlled_body_extents",
+        "single_statement_control_body_start", "simple_statement_end_from", "starts_variable_declaration",
+        "is_var_decl_line", "var_decl_item", "is_modport_typed_declarator", "mark_statement_ends",
+        "starts_qualified_declaration", "counts_as_declared_name",
+    };
+
+    // Only part 3 shrinks the allowlist; a new entry fails here.
+    CHECK(item_allowlist.size() <= 27);
+
+    const std::vector<Span> bodies = function_bodies(text);
+    auto listed = [](const std::vector<std::string>& names, const std::string& n) {
+        return std::find(names.begin(), names.end(), n) != names.end();
+    };
+    std::vector<Span> exempt;
+    for (const Span& b : bodies)
+        if (listed(item_allowlist, b.name) || listed(shared_with_syntax_pass, b.name) ||
+            listed(layout_walks, b.name))
+            exempt.push_back(b);
+    // A definition's own name is no call; an exempt body is not read.
+    auto skipped = [&](size_t pos) {
+        return std::any_of(exempt.begin(), exempt.end(), [&](const Span& e) { return pos > e.begin && pos < e.end; }) ||
+               std::any_of(bodies.begin(), bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
+    };
+
+    // Free functions: bodies outside every class or struct.
+    std::vector<std::pair<size_t, size_t>> class_spans;
+    {
+        const std::regex cls("\\b(class|struct)\\s+\\w+[^;{()]*\\{");
+        for (std::sregex_iterator it(text.begin(), text.end(), cls), end; it != end; ++it) {
+            const size_t open = static_cast<size_t>(it->position(0) + it->length(0)) - 1;
+            const size_t close = matching(text, open, '{', '}');
+            if (close != std::string::npos)
+                class_spans.emplace_back(open, close);
+        }
+    }
+    std::set<std::string> free_names;
+    for (const Span& b : bodies)
+        if (std::none_of(class_spans.begin(), class_spans.end(),
+                         [&](const auto& c) { return b.begin > c.first && b.begin < c.second; }))
+            free_names.insert(b.name);
+    // The free functions called in [begin, end).  Calls inside a shared
+    // helper or a layout walk are not followed (those bodies are
+    // SyntaxPass's); calls inside an allowlisted predicate only when
+    // `through_allowlist`.
+    auto inside = [&](size_t pos, const std::vector<std::string>& names) {
+        return std::any_of(bodies.begin(), bodies.end(), [&](const Span& b) {
+            return pos > b.begin && pos < b.end && listed(names, b.name);
+        });
+    };
+    const std::regex call("\\b(\\w+)\\s*\\(");
+    auto calls_in = [&](size_t begin, size_t end, bool through_allowlist) {
+        std::set<std::string> out;
+        for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(begin),
+                                     text.begin() + static_cast<std::ptrdiff_t>(end), call), e; it != e; ++it) {
+            const size_t pos = begin + static_cast<size_t>(it->position(0));
+            const std::string n = (*it)[1].str();
+            if (free_names.count(n) && !inside(pos, shared_with_syntax_pass) && !inside(pos, layout_walks) &&
+                (through_allowlist || !inside(pos, item_allowlist)) &&
+                std::none_of(bodies.begin(), bodies.end(), [&](const Span& d) { return d.name_pos == pos; }))
+                out.insert(n);
+        }
+        return out;
+    };
+    // Every free function reached from `roots`, following calls.
+    auto reach = [&](std::vector<std::pair<size_t, size_t>> roots, bool through_allowlist) {
+        std::set<std::string> seen;
+        while (!roots.empty()) {
+            const auto [b, e] = roots.back();
+            roots.pop_back();
+            for (const std::string& n : calls_in(b, e, through_allowlist))
+                if (seen.insert(n).second)
+                    for (const Span& s : bodies)
+                        if (s.name == n)
+                            roots.emplace_back(s.begin, s.end);
+        }
+        return seen;
+    };
+
+    std::vector<Span> regions;
+    std::vector<std::string> missing;
+    std::vector<std::pair<size_t, size_t>> consumer_roots;
+    for (const std::string& c : consumer_classes) {
+        if (auto span = class_body(text, c)) {
+            regions.push_back(*span);
+            consumer_roots.emplace_back(span->begin, span->end);
+        } else {
+            missing.push_back("class " + c);
+        }
+    }
+    std::set<std::string> syntax_reach;
+    if (auto span = class_body(text, "SyntaxPass"))
+        syntax_reach = reach({{span->begin, span->end}}, true);
+    else
+        missing.push_back("class SyntaxPass");
+    // What consumers call, and what that calls.  A helper reached only
+    // through an allowlisted predicate is checked too, unless SyntaxPass
+    // reaches it: then it is the item parser's to replace with the predicate
+    // (spec part 3).
+    std::set<std::string> consumer_reach = reach(consumer_roots, false);
+    for (const std::string& n : reach(consumer_roots, true))
+        if (!syntax_reach.count(n))
+            consumer_reach.insert(n);
+    std::vector<std::string> bad_shared;
+    for (const std::string& n : shared_with_syntax_pass)
+        if (!syntax_reach.count(n) || !consumer_reach.count(n))
+            bad_shared.push_back(n);
+    size_t guarded_functions = 0;
+    for (const std::string& n : consumer_reach) {
+        if (listed(item_allowlist, n) || listed(shared_with_syntax_pass, n) || listed(layout_walks, n))
+            continue;
+        ++guarded_functions;
+        for (const Span& b : bodies)
+            if (b.name == n)
+                regions.push_back(b);
+    }
+    // The innermost function around `pos` inside a region, for the message.
+    auto where = [&](const Span& region, size_t pos) {
+        const Span* inner = nullptr;
+        for (const Span& b : bodies)
+            if (b.begin > region.begin && pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
+                inner = &b;
+        return inner && inner->name != region.name ? region.name + "::" + inner->name : region.name;
+    };
+
+    auto alternation = [](std::vector<std::string> names) {
+        std::string out;
+        for (const std::string& n : names) out += (out.empty() ? "" : "|") + n;
+        return out;
+    };
+    std::vector<std::string> banned_names = {"prev_code", "next_code"};
+    banned_names.insert(banned_names.end(), retired.begin(), retired.end());
+    const std::regex banned("\\b(" + alternation(banned_names) + ")\\s*\\(");
+    const std::regex allowed("\\b(" + alternation(item_allowlist) + ")\\s*\\(");
+    // A layout neighbour's role and facts may be read, never its kind or its
+    // keyword traits: that would be the classification the helpers' names
+    // hide.  (Only the inline form: a neighbour first stored in a variable
+    // is not caught -- spec part 3's checklist.)
+    const std::regex neighbour_kind("\\b(kind_is|has_trait)\\s*\\(\\s*tokens\\s*\\[\\s*(layout_prev|layout_next|"
+                                    "bracket_owner)\\s*\\(");
+
+    std::vector<std::string> offenders;
+    std::map<std::string, int> offenders_by_function;
+    std::map<std::string, int> item_calls;
+    int item_total = 0;
+    // Not checked, counted (spec part 3's checklist): a kind or trait read
+    // through a variable, and those of them whose variable a layout walk set
+    // somewhere in the same region (by name, so approximate).
+    const std::regex indirect("\\b(kind_is|has_trait)\\s*\\(\\s*tokens\\s*\\[\\s*(\\w+)\\s*\\]");
+    const std::regex walked("\\b(\\w+)\\s*=[^;=]*\\b(layout_prev|layout_next|bracket_owner)\\s*\\(");
+    int indirect_total = 0, indirect_walked = 0;
+    for (const Span& r : regions) {
+        const auto first = text.begin() + static_cast<std::ptrdiff_t>(r.begin);
+        const auto last = text.begin() + static_cast<std::ptrdiff_t>(r.end);
+        std::set<std::string> walked_vars;
+        for (std::sregex_iterator it(first, last, walked), end; it != end; ++it)
+            walked_vars.insert((*it)[1].str());
+        for (std::sregex_iterator it(first, last, indirect), end; it != end; ++it) {
+            if (skipped(r.begin + static_cast<size_t>(it->position(0))))
+                continue;
+            ++indirect_total;
+            indirect_walked += walked_vars.count((*it)[2].str()) ? 1 : 0;
+        }
+        for (std::sregex_iterator it(first, last, banned), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            const std::string fn = where(r, pos);
+            ++offenders_by_function[fn];
+            offenders.push_back(fn + ": " + (*it)[1].str() + "( -- line " + std::to_string(line_of(text, pos)) +
+                                ": " + source_line(original, pos));
+        }
+        for (std::sregex_iterator it(first, last, neighbour_kind), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            const std::string fn = where(r, pos);
+            ++offenders_by_function[fn];
+            offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- line " +
+                                std::to_string(line_of(text, pos)) + ": " + source_line(original, pos));
+        }
+        for (std::sregex_iterator it(first, last, allowed), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            ++item_calls[(*it)[1].str()];
+            ++item_total;
+        }
+    }
+
+    std::cout << "[consumer guard] free functions checked (reached from consumers): " << guarded_functions << "\n";
+    std::cout << "[consumer guard] kind/trait reads through a variable (not checked): " << indirect_total
+              << ", of a variable a layout walk set: " << indirect_walked << "\n";
+    std::cout << "[consumer guard] ITEM allowlist calls still in consumers (part 3 removes them): " << item_total
+              << "\n";
+    for (const auto& [name, n] : item_calls)
+        std::cout << "    " << name << ": " << n << "\n";
+
+    std::string report;
+    for (const auto& [fn, n] : offenders_by_function)
+        report += "  " + fn + ": " + std::to_string(n) + "\n";
+    for (const std::string& o : offenders)
+        report += o + "\n";
+    INFO("guarded code not found (renamed? update the lists): " << alternation(missing));
+    CHECK(missing.empty());
+    INFO("shared_with_syntax_pass entries SyntaxPass does not reach or no consumer calls: "
+         << alternation(bad_shared));
+    CHECK(bad_shared.empty());
+    INFO(offenders.size() << " classification call(s) in consumers:\n" << report);
+    CHECK(offenders.empty());
+}
