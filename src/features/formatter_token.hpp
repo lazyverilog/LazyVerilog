@@ -3,6 +3,7 @@
 #include "../config.hpp"
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -496,5 +497,150 @@ struct Tok {
 };
 
 using TokenStream = std::vector<Tok>;
+
+using TK = slang::parsing::TokenKind;
+
+// One bit per keyword set the formatter passes used to spell out for
+// themselves.  Written here once; SyntaxPass hands the table out.
+enum KeywordTrait : uint32_t {
+    ControlWithHeader = 1u << 0,
+    SingleStatementControl = 1u << 1,
+    OpensBlock = 1u << 2,
+    ClosesBlock = 1u << 3,
+    OuterOpen = 1u << 4,
+    OuterClose = 1u << 5,
+    BlockDesignUnitOpen = 1u << 6,
+    ClosesDesignUnit = 1u << 7,
+    UnitLevelSync = 1u << 8,
+    ProceduralBlock = 1u << 9,
+    TypeKeyword = 1u << 10,
+    NetType = 1u << 11,
+    DeclarationLeading = 1u << 12,
+    DeclarationScope = 1u << 13,
+    StatementHeaderOwner = 1u << 14,
+    ClosesHeaderOwner = 1u << 15,
+    GenerateControl = 1u << 16,
+    LoopWithHeader = 1u << 17,
+    OpensCase = 1u << 18,
+    CaseHeaderBreak = 1u << 19,
+    QualifiedStatement = 1u << 20,
+    ConstraintControl = 1u << 21,
+    Assertion = 1u << 22,
+    FinalHostAssertion = 1u << 23,
+    OpensUnconditionally = 1u << 24,
+};
+
+constexpr uint32_t keyword_traits(TK k) {
+    using enum KeywordTrait;
+    switch (k) {
+    case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | QualifiedStatement | ConstraintControl;
+    case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | LoopWithHeader;
+    case TK::ForeachKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader | ConstraintControl;
+    case TK::WhileKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
+    case TK::CaseKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::CaseXKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::CaseZKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
+    case TK::RepeatKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
+    case TK::ForeverKeyword: return SingleStatementControl | ClosesHeaderOwner;
+    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally;
+    case TK::ClassKeyword: return OpensBlock | BlockDesignUnitOpen | DeclarationScope;
+    case TK::FunctionKeyword: return OpensBlock | DeclarationScope;
+    case TK::TaskKeyword: return OpensBlock | DeclarationScope;
+    case TK::OpenBrace: return OpensBlock;
+    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::CoverGroupKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::PropertyKeyword: return OpensBlock | DeclarationScope;
+    case TK::SequenceKeyword: return OpensBlock | DeclarationScope;
+    case TK::CheckerKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::ClockingKeyword: return OpensBlock | DeclarationScope;
+    case TK::ConfigKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::PrimitiveKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
+    case TK::SpecifyKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::TableKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::ForkKeyword: return OpensBlock;
+    case TK::RandCaseKeyword: return OpensBlock | OpensCase | OpensUnconditionally;
+    case TK::RandSequenceKeyword: return OpensBlock | StatementHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
+    case TK::EndKeyword: return ClosesBlock;
+    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync;
+    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync;
+    case TK::EndCaseKeyword: return ClosesBlock;
+    case TK::CloseBrace: return ClosesBlock;
+    case TK::EndGenerateKeyword: return ClosesBlock;
+    case TK::EndGroupKeyword: return ClosesBlock;
+    case TK::EndPropertyKeyword: return ClosesBlock;
+    case TK::EndSequenceKeyword: return ClosesBlock;
+    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndClockingKeyword: return ClosesBlock;
+    case TK::EndConfigKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndPrimitiveKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndSpecifyKeyword: return ClosesBlock;
+    case TK::EndTableKeyword: return ClosesBlock;
+    case TK::JoinKeyword: return ClosesBlock;
+    case TK::JoinAnyKeyword: return ClosesBlock;
+    case TK::JoinNoneKeyword: return ClosesBlock;
+    case TK::ModuleKeyword: return OuterOpen | UnitLevelSync;
+    case TK::InterfaceKeyword: return OuterOpen;
+    case TK::PackageKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally;
+    case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync;
+    case TK::ProgramKeyword: return OuterOpen | OpensUnconditionally;
+    case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndPackageKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::EndProgramKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
+    case TK::AlwaysKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysCombKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysFFKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::AlwaysLatchKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::InitialKeyword: return UnitLevelSync | ProceduralBlock;
+    case TK::FinalKeyword: return ProceduralBlock;
+    case TK::LogicKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::WireKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RegKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::BitKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ByteKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ShortIntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::IntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::LongIntKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::IntegerKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RealKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::RealTimeKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::ShortRealKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::TimeKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::StringKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::CHandleKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::EventKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::VoidKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::SignedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::UnsignedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::PackedKeyword: return TypeKeyword | DeclarationLeading;
+    case TK::TriKeyword: return NetType;
+    case TK::Tri0Keyword: return NetType;
+    case TK::Tri1Keyword: return NetType;
+    case TK::TriAndKeyword: return NetType;
+    case TK::TriOrKeyword: return NetType;
+    case TK::TriRegKeyword: return NetType;
+    case TK::WAndKeyword: return NetType;
+    case TK::WOrKeyword: return NetType;
+    case TK::UWireKeyword: return NetType;
+    case TK::Supply0Keyword: return NetType;
+    case TK::Supply1Keyword: return NetType;
+    case TK::AutomaticKeyword: return DeclarationLeading;
+    case TK::StaticKeyword: return DeclarationLeading;
+    case TK::ConstKeyword: return DeclarationLeading;
+    case TK::RandKeyword: return DeclarationLeading;
+    case TK::RandCKeyword: return DeclarationLeading;
+    case TK::WaitKeyword: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::At: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::Hash: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::AssertKeyword: return Assertion | FinalHostAssertion;
+    case TK::AssumeKeyword: return Assertion | FinalHostAssertion;
+    case TK::CoverKeyword: return Assertion | FinalHostAssertion;
+    case TK::RestrictKeyword: return Assertion;
+    case TK::ExpectKeyword: return Assertion;
+    default: return 0;
+    }
+}
+constexpr bool has_trait(TK k, KeywordTrait t) { return (keyword_traits(k) & t) != 0; }
 
 } // namespace svfmt

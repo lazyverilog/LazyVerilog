@@ -1037,12 +1037,6 @@ private:
         auto opens = [&](size_t i, bool prototype) {
             const TKind p = i > 0 ? ks[i - 1] : TKind::Unknown;
             switch (ks[i]) {
-            case TKind::BeginKeyword: case TKind::CaseKeyword: case TKind::CaseXKeyword:
-            case TKind::CaseZKeyword: case TKind::RandCaseKeyword: case TKind::RandSequenceKeyword:
-            case TKind::GenerateKeyword: case TKind::CoverGroupKeyword: case TKind::SpecifyKeyword:
-            case TKind::TableKeyword: case TKind::CheckerKeyword: case TKind::ConfigKeyword:
-            case TKind::PrimitiveKeyword: case TKind::PackageKeyword: case TKind::ProgramKeyword:
-                return true;
             // `disable fork;` / `wait fork;` name the forks.
             case TKind::ForkKeyword: return p != TKind::DisableKeyword && p != TKind::WaitKeyword;
             // `covergroup cg with function sample(...)` has no body.
@@ -1051,8 +1045,7 @@ private:
                 return p != TKind::TypedefKeyword &&
                        !(p == TKind::InterfaceKeyword && i > 1 && ks[i - 2] == TKind::TypedefKeyword);
             case TKind::PropertyKeyword: case TKind::SequenceKeyword:
-                return p != TKind::AssertKeyword && p != TKind::AssumeKeyword && p != TKind::CoverKeyword &&
-                       p != TKind::RestrictKeyword && p != TKind::ExpectKeyword;
+                return !has_trait(p, Assertion);
             case TKind::ClockingKeyword:
                 return at(i + 1) == TKind::At || (at(i + 1) == TKind::Identifier && at(i + 2) == TKind::At);
             case TKind::ModuleKeyword: case TKind::MacromoduleKeyword: return p != TKind::ExternKeyword;
@@ -1060,21 +1053,14 @@ private:
                 return p != TKind::ExternKeyword && p != TKind::VirtualKeyword &&
                        p != TKind::OpenParenthesis && p != TKind::Comma && at(i + 1) != TKind::ClassKeyword &&
                        at(i + 1) != TKind::Dot;
-            default: return false;
+            default: return has_trait(ks[i], OpensUnconditionally);
             }
         };
         // A plain `end` never reaches past one of these to find its `begin`
         // (is_declaration_scope()), nor past a design unit.
         auto walls_generic_closer = [](TKind opener) {
-            return opener == TKind::FunctionKeyword || opener == TKind::TaskKeyword ||
-                   opener == TKind::GenerateKeyword || opener == TKind::CoverGroupKeyword ||
-                   opener == TKind::PropertyKeyword || opener == TKind::SequenceKeyword ||
-                   opener == TKind::ClockingKeyword || opener == TKind::SpecifyKeyword ||
-                   opener == TKind::TableKeyword || opener == TKind::ClassKeyword ||
-                   opener == TKind::ModuleKeyword || opener == TKind::MacromoduleKeyword ||
-                   opener == TKind::InterfaceKeyword || opener == TKind::PackageKeyword ||
-                   opener == TKind::ProgramKeyword || opener == TKind::CheckerKeyword ||
-                   opener == TKind::ConfigKeyword || opener == TKind::PrimitiveKeyword;
+            return has_trait(opener, DeclarationScope) || has_trait(opener, OuterOpen) ||
+                   has_trait(opener, BlockDesignUnitOpen);
         };
         // The keywords left unmatched, in order.  A pair closed inside the
         // body drops out (IndentPass would undo it), so `open` holds the

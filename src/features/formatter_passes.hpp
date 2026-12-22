@@ -61,60 +61,19 @@ inline int token_width(const Tok& t) {
     return t.lex.columns;
 }
 
-inline bool is_control_keyword(TK k) {
-    return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword ||
-           k == TK::WhileKeyword || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword || k == TK::RepeatKeyword;
-}
-inline bool is_open_block(TK k) {
-    return k == TK::BeginKeyword || k == TK::ClassKeyword || k == TK::FunctionKeyword ||
-           k == TK::TaskKeyword || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword || k == TK::OpenBrace ||
-           k == TK::GenerateKeyword || k == TK::CoverGroupKeyword ||
-           k == TK::PropertyKeyword || k == TK::SequenceKeyword || k == TK::CheckerKeyword ||
-           k == TK::ClockingKeyword || k == TK::ConfigKeyword || k == TK::PrimitiveKeyword ||
-           k == TK::SpecifyKeyword || k == TK::TableKeyword || k == TK::ForkKeyword ||
-           // Closed by `endcase` / `endsequence` like their plain forms.
-           k == TK::RandCaseKeyword || k == TK::RandSequenceKeyword;
-}
-inline bool is_outer_open(TK k) {
-    return k == TK::ModuleKeyword || k == TK::InterfaceKeyword || k == TK::PackageKeyword ||
-           k == TK::MacromoduleKeyword || k == TK::ProgramKeyword;
-}
-inline bool is_close_block(TK k) {
-    return k == TK::EndKeyword || k == TK::EndClassKeyword || k == TK::EndFunctionKeyword ||
-           k == TK::EndTaskKeyword || k == TK::EndCaseKeyword || k == TK::CloseBrace ||
-           k == TK::EndGenerateKeyword || k == TK::EndGroupKeyword || k == TK::EndPropertyKeyword ||
-           k == TK::EndSequenceKeyword || k == TK::EndCheckerKeyword || k == TK::EndClockingKeyword ||
-           k == TK::EndConfigKeyword || k == TK::EndPrimitiveKeyword || k == TK::EndSpecifyKeyword ||
-           k == TK::EndTableKeyword || k == TK::JoinKeyword || k == TK::JoinAnyKeyword ||
-           k == TK::JoinNoneKeyword;
-}
-inline bool is_outer_close(TK k) {
-    return k == TK::EndModuleKeyword || k == TK::EndInterfaceKeyword || k == TK::EndPackageKeyword ||
-           k == TK::EndProgramKeyword;
-}
+inline bool is_control_keyword(TK k) { return has_trait(k, ControlWithHeader); }
+inline bool is_open_block(TK k) { return has_trait(k, OpensBlock); }
+inline bool is_outer_open(TK k) { return has_trait(k, OuterOpen); }
+inline bool is_close_block(TK k) { return has_trait(k, ClosesBlock); }
+inline bool is_outer_close(TK k) { return has_trait(k, OuterClose); }
 // Design units that are also ordinary blocks elsewhere in the passes:
 // `default_indent_level_inside_outmost_block` treats them as units.
-inline bool is_block_design_unit_open(TK k) {
-    return k == TK::ClassKeyword || k == TK::CheckerKeyword || k == TK::PrimitiveKeyword ||
-           k == TK::ConfigKeyword;
-}
-inline bool closes_design_unit(TK k) {
-    return is_outer_close(k) || k == TK::EndClassKeyword || k == TK::EndCheckerKeyword ||
-           k == TK::EndPrimitiveKeyword || k == TK::EndConfigKeyword;
-}
+inline bool is_block_design_unit_open(TK k) { return has_trait(k, BlockDesignUnitOpen); }
+inline bool closes_design_unit(TK k) { return has_trait(k, ClosesDesignUnit); }
 // Keywords that never stand inside a paren, bracket or brace: SyntaxPass
 // drops any group still open there (broken code).  `interface` and
 // `function`/`task` are left out -- they appear in port lists and modports.
-inline bool is_unit_level_sync_keyword(TK k) {
-    return k == TK::ModuleKeyword || k == TK::MacromoduleKeyword || k == TK::PackageKeyword ||
-           k == TK::EndModuleKeyword || k == TK::EndInterfaceKeyword || k == TK::EndPackageKeyword ||
-           k == TK::EndProgramKeyword || k == TK::EndClassKeyword || k == TK::EndCheckerKeyword ||
-           k == TK::EndPrimitiveKeyword || k == TK::EndConfigKeyword || k == TK::EndFunctionKeyword ||
-           k == TK::EndTaskKeyword || k == TK::AlwaysKeyword || k == TK::AlwaysCombKeyword ||
-           k == TK::AlwaysFFKeyword || k == TK::AlwaysLatchKeyword || k == TK::InitialKeyword;
-}
+inline bool is_unit_level_sync_keyword(TK k) { return has_trait(k, UnitLevelSync); }
 // Never inside a paren or bracket, but a brace may hold them.
 inline bool is_statement_sync_keyword(TK k) {
     return k == TK::AssignKeyword || k == TK::BeginKeyword || k == TK::EndKeyword ||
@@ -153,20 +112,13 @@ inline bool no_space_after(TK k) {
 inline bool wants_before(const std::string& mode) { return mode == "before" || mode == "both"; }
 inline bool wants_after(const std::string& mode) { return mode == "after" || mode == "both"; }
 
-inline bool is_single_stmt_control(TK k) {
-    return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword ||
-           k == TK::WhileKeyword || k == TK::RepeatKeyword || k == TK::ForeverKeyword;
-}
+inline bool is_single_stmt_control(TK k) { return has_trait(k, SingleStatementControl); }
 // The token form also turns away an intra-assignment `repeat`, which
 // controls no statement.
 inline bool is_single_stmt_control(const Tok& t) {
     return is_single_stmt_control(t.lex.kind) && !t.immutable.topology.is_intra_assignment_repeat;
 }
-inline bool is_procedural_block_keyword(TK k) {
-    return k == TK::InitialKeyword || k == TK::FinalKeyword ||
-           k == TK::AlwaysKeyword || k == TK::AlwaysCombKeyword ||
-           k == TK::AlwaysFFKeyword || k == TK::AlwaysLatchKeyword;
-}
+inline bool is_procedural_block_keyword(TK k) { return has_trait(k, ProceduralBlock); }
 inline bool is_unary_op(TK k) {
     return k == TK::Tilde || k == TK::Exclamation ||
            k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
@@ -210,27 +162,11 @@ inline bool can_begin_unary_expression(TK k) {
            k == TK::TildeXor || k == TK::XorTilde ||
            k == TK::DoublePlus || k == TK::DoubleMinus;
 }
-inline bool is_type_keyword(TK k) {
-    return k == TK::LogicKeyword || k == TK::WireKeyword || k == TK::RegKeyword ||
-           k == TK::BitKeyword || k == TK::ByteKeyword || k == TK::ShortIntKeyword ||
-           k == TK::IntKeyword || k == TK::LongIntKeyword || k == TK::IntegerKeyword ||
-           k == TK::RealKeyword || k == TK::RealTimeKeyword || k == TK::ShortRealKeyword ||
-           k == TK::TimeKeyword || k == TK::StringKeyword || k == TK::CHandleKeyword ||
-           k == TK::EventKeyword || k == TK::VoidKeyword ||
-           k == TK::SignedKeyword || k == TK::UnsignedKeyword || k == TK::PackedKeyword;
-}
+inline bool is_type_keyword(TK k) { return has_trait(k, TypeKeyword); }
 // `rand`/`randc` qualify a class property the way `static` does.
-inline bool is_var_decl_leading_keyword(TK k) {
-    return is_type_keyword(k) || k == TK::AutomaticKeyword || k == TK::StaticKeyword ||
-           k == TK::ConstKeyword || k == TK::RandKeyword || k == TK::RandCKeyword;
-}
+inline bool is_var_decl_leading_keyword(TK k) { return has_trait(k, DeclarationLeading); }
 // The net types `wire` is not: `tri0 t;`, `supply0 gnd;`, `wand w;`.
-inline bool is_net_type_keyword(TK k) {
-    return k == TK::TriKeyword || k == TK::Tri0Keyword || k == TK::Tri1Keyword ||
-           k == TK::TriAndKeyword || k == TK::TriOrKeyword || k == TK::TriRegKeyword ||
-           k == TK::WAndKeyword || k == TK::WOrKeyword || k == TK::UWireKeyword ||
-           k == TK::Supply0Keyword || k == TK::Supply1Keyword;
-}
+inline bool is_net_type_keyword(TK k) { return has_trait(k, NetType); }
 inline bool is_port_direction(TK k) {
     return k == TK::InputKeyword || k == TK::OutputKeyword ||
            k == TK::InOutKeyword || k == TK::RefKeyword;
@@ -365,8 +301,7 @@ inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     if (!kind_is(tokens[idx], TK::FinalKeyword))
         return true;
     const size_t p = prev_code(tokens, idx);
-    return !(p != npos && (kind_is(tokens[p], TK::AssertKeyword) || kind_is(tokens[p], TK::AssumeKeyword) ||
-                           kind_is(tokens[p], TK::CoverKeyword)));
+    return !(p != npos && has_trait(tokens[p].lex.kind, FinalHostAssertion));
 }
 
 // Operators whose spelling is also a unary operator.
@@ -538,8 +473,7 @@ inline bool opens_indent_scope_at(const TokenStream& tokens, size_t idx) {
     if (kind_is(tokens[idx], TK::PropertyKeyword) || kind_is(tokens[idx], TK::SequenceKeyword)) {
         const size_t p = prev_code(tokens, idx);
         const TK pk = p == npos ? TK::Unknown : tokens[p].lex.kind;
-        return pk != TK::AssertKeyword && pk != TK::AssumeKeyword && pk != TK::CoverKeyword &&
-               pk != TK::RestrictKeyword && pk != TK::ExpectKeyword;
+        return !has_trait(pk, Assertion);
     }
     // A clocking declaration names its event: `[default|global] clocking
     // [cb] @(...)`.  `default clocking cb;` and a modport's `clocking cb`
@@ -733,18 +667,14 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
     if ((kind_is(tokens[body], TK::UniqueKeyword) || kind_is(tokens[body], TK::Unique0Keyword) ||
          kind_is(tokens[body], TK::PriorityKeyword))) {
         const size_t qualified = next_code(tokens, body + 1, tokens.size());
-        if (qualified != npos &&
-            (kind_is(tokens[qualified], TK::IfKeyword) || kind_is(tokens[qualified], TK::CaseKeyword) ||
-             kind_is(tokens[qualified], TK::CaseXKeyword) || kind_is(tokens[qualified], TK::CaseZKeyword)))
+        if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
             return simple_statement_end_from(tokens, qualified);
     }
 
     // `initial case (s) ... endcase` -- a case statement ends at its own
     // `endcase`, not at the `;` of its first item.
     auto opens_case = [&](size_t k) {
-        return (kind_is(tokens[k], TK::CaseKeyword) || kind_is(tokens[k], TK::CaseXKeyword) ||
-                kind_is(tokens[k], TK::CaseZKeyword) || kind_is(tokens[k], TK::RandCaseKeyword)) &&
-               !is_property_operator_keyword(tokens[k]);
+        return has_trait(tokens[k].lex.kind, OpensCase) && !is_property_operator_keyword(tokens[k]);
     };
     if (opens_case(body)) {
         int depth = 0;
@@ -1024,7 +954,7 @@ inline bool opens_constraint_block(const TokenStream& tokens, size_t brace, cons
         return false;
     const size_t o = tokens[p].immutable.syntax.matching_token;
     const size_t kw = o == npos ? npos : prev_code(tokens, o);
-    return kw != npos && (kind_is(tokens[kw], TK::ForeachKeyword) || kind_is(tokens[kw], TK::IfKeyword));
+    return kw != npos && has_trait(tokens[kw].lex.kind, ConstraintControl);
 }
 
 // `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and that
@@ -2733,9 +2663,7 @@ inline bool closes_control_header(const TokenStream& tokens, size_t close) {
     if (tokens[before].immutable.topology.is_intra_assignment_repeat)
         return false;
     const TK k = tokens[before].lex.kind;
-    return is_single_stmt_control(k) || is_control_keyword(k) || k == TK::WaitKeyword ||
-           k == TK::At || k == TK::Hash || k == TK::CaseKeyword || k == TK::CaseXKeyword ||
-           k == TK::CaseZKeyword;
+    return has_trait(k, ClosesHeaderOwner);
 }
 
 // A `<=` is a nonblocking assignment only as a statement's first assignment
@@ -3177,8 +3105,7 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
         if (!kind_is(tokens[prev], TK::CloseParenthesis) || tokens[prev].immutable.syntax.matching_token == npos)
             return false;
         const size_t control = prev_code(tokens, tokens[prev].immutable.syntax.matching_token);
-        return control != npos &&
-               (kind_is(tokens[control], TK::IfKeyword) || kind_is(tokens[control], TK::ForKeyword));
+        return control != npos && has_trait(tokens[control].lex.kind, GenerateControl);
     };
 
     auto follows_sv_item_boundary = [&](size_t prev) {
@@ -4071,9 +3998,7 @@ private:
                 return false;
             const TK o = tokens[owner].lex.kind;
             // A randsequence header is followed by its first production.
-            return o == TK::IfKeyword || o == TK::ForKeyword || o == TK::ForeachKeyword ||
-                   o == TK::WhileKeyword || o == TK::RepeatKeyword || o == TK::WaitKeyword ||
-                   o == TK::At || o == TK::Hash || o == TK::RandSequenceKeyword;
+            return has_trait(o, StatementHeaderOwner);
         }
         return false;
     }
@@ -4094,10 +4019,7 @@ private:
     // SyntaxFacts::in_property_expr.  Needs matching_token, so it runs after
     // the delimiter walk.
     static void mark_property_expressions(TokenStream& tokens) {
-        auto is_assertion = [](TK k) {
-            return k == TK::AssertKeyword || k == TK::AssumeKeyword || k == TK::CoverKeyword ||
-                   k == TK::RestrictKeyword || k == TK::ExpectKeyword;
-        };
+        auto is_assertion = [](TK k) { return has_trait(k, Assertion); };
         auto mark = [&](size_t first, size_t last) {
             for (size_t k = first; k <= last && k < tokens.size(); ++k)
                 tokens[k].immutable.syntax.in_property_expr = true;
@@ -4805,10 +4727,7 @@ public:
                 size_t before_open = prev_code(tokens, t.immutable.syntax.matching_token);
                 if (before_open != npos && !is_property_operator_keyword(tokens[before_open]) &&
                     tokens[before_open].immutable.syntax.paren_depth == 0 &&
-                    (kind_is(tokens[before_open], TK::CaseKeyword) ||
-                     kind_is(tokens[before_open], TK::CaseXKeyword) ||
-                     kind_is(tokens[before_open], TK::CaseZKeyword) ||
-                     kind_is(tokens[before_open], TK::RandSequenceKeyword))) {
+                    has_trait(tokens[before_open].lex.kind, CaseHeaderBreak)) {
                     // `case (x) inside` / `case (x) matches` -- the header
                     // runs through the keyword.
                     const size_t after = next_code(tokens, i + 1, tokens.size());
@@ -6111,12 +6030,7 @@ inline bool closer_matches(TK closer, TK opener) {
 
 // A `begin` never encloses these, so an `end` that would have to reach past
 // one to find its `begin` is an extra `end`.
-inline bool is_declaration_scope(TK opener) {
-    return opener == TK::FunctionKeyword || opener == TK::TaskKeyword || opener == TK::GenerateKeyword ||
-           opener == TK::CoverGroupKeyword || opener == TK::PropertyKeyword || opener == TK::SequenceKeyword ||
-           opener == TK::ClockingKeyword || opener == TK::SpecifyKeyword || opener == TK::TableKeyword ||
-           opener == TK::ClassKeyword;
-}
+inline bool is_declaration_scope(TK opener) { return has_trait(opener, DeclarationScope); }
 
 // How many of the open scopes above `floor` the closer `t` closes: its own
 // opener and every scope left open inside it, or none when no open scope is
@@ -6399,13 +6313,8 @@ public:
                 size_t close_paren = prev_code(tokens, i);
                 size_t open_paren = close_paren == npos ? npos : tokens[close_paren].immutable.syntax.matching_token;
                 size_t control = open_paren == npos ? npos : prev_code(tokens, open_paren);
-                if (control != npos &&
-                    (kind_is(tokens[control], TK::ForKeyword) ||
-                     kind_is(tokens[control], TK::ForeachKeyword) ||
-                     kind_is(tokens[control], TK::WhileKeyword) ||
-                     kind_is(tokens[control], TK::RepeatKeyword))) {
+                if (control != npos && has_trait(tokens[control].lex.kind, LoopWithHeader))
                     control_owned = true;
-                }
                 begin_stack.push_back(control_owned);
                 if (control_owned)
                     ++control_begin_depth;
