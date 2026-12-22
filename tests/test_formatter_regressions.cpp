@@ -9526,9 +9526,10 @@ TEST_CASE("formatter regression: an instance after join or a nested unit's end i
     }
 }
 
-TEST_CASE("formatter regression: final and program end an unclosed group as initial and module do",
+TEST_CASE("formatter regression: error recovery -- final and program end an illegal unclosed `(` as initial and module do",
           "[formatter][regression]") {
-    // A `(` left open before a `final` block or a `program` header was
+    // Illegal on purpose (error recovery): a `(` left open before a
+    // `final` block or a `program` header was
     // still open inside it: the `if` body stayed on the `if` line and the
     // program's ports were laid out as an expression, unlike after
     // `initial` and `module`.

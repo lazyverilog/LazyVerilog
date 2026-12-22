@@ -285,9 +285,17 @@ inline bool unary_pair_merges(TK l, TK t) {
     }
 }
 
-// `initial`/`always*`/`final` opening a procedural block.  A deferred
-// assertion's `final` (`assert final (c);`, also `assume`/`cover`) is not
-// one: it has no body, only the assertion's condition.
+// A deferred assertion's `final` (`assert final (c);`, also `assume`/
+// `cover`): it has no body, only the assertion's condition.
+inline bool is_deferred_assertion_final(const TokenStream& tokens, size_t idx) {
+    if (idx >= tokens.size() || !kind_is(tokens[idx], TK::FinalKeyword))
+        return false;
+    const size_t p = prev_code(tokens, idx);
+    return p != npos && has_trait(tokens[p].lex.kind, FinalHostAssertion);
+}
+
+// `initial`/`always*`/`final` opening a procedural block; a deferred
+// assertion's `final` is not one.
 inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size() || !is_procedural_block_keyword(tokens[idx].lex.kind))
         return false;
@@ -295,10 +303,7 @@ inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     // property `always` is an operator (IEEE 1800 16.12.11), not a process.
     if (kind_is(tokens[idx], TK::AlwaysKeyword) && tokens[idx].immutable.syntax.in_property_expr)
         return false;
-    if (!kind_is(tokens[idx], TK::FinalKeyword))
-        return true;
-    const size_t p = prev_code(tokens, idx);
-    return !(p != npos && has_trait(tokens[p].lex.kind, FinalHostAssertion));
+    return !is_deferred_assertion_final(tokens, idx);
 }
 
 // Operators whose spelling is also a unary operator.
@@ -3484,12 +3489,8 @@ public:
                 return;
             // A deferred assertion's `final` (`assert final (c);`) is no
             // procedural block: a randsequence code block's brace holds it.
-            auto deferred_final = [&] {
-                const size_t before = prev_code(tokens, i);
-                return before != npos && has_trait(tokens[before].lex.kind, FinalHostAssertion);
-            };
-            const bool unit_level = is_unit_level_sync_keyword(t.lex.kind) &&
-                                    !(kind_is(t, TK::FinalKeyword) && deferred_final());
+            const bool unit_level =
+                is_unit_level_sync_keyword(t.lex.kind) && !is_deferred_assertion_final(tokens, i);
             if (unit_level || is_statement_sync_keyword(t.lex.kind)) {
                 if (in_macro_arguments() || (kind_is(t, TK::AlwaysKeyword) && in_property()))
                     return;
