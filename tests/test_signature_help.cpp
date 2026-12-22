@@ -10,6 +10,7 @@
 // the call as written, and with the rest of its statement deleted, which is what
 // the buffer holds while the call is being typed.
 #include "analyzer.hpp"
+#include "features/rename.hpp"
 #include "features/signature_help.hpp"
 #include "string_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -18,6 +19,9 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <set>
+#include <tuple>
 
 namespace {
 
@@ -122,6 +126,91 @@ void check_with(const std::vector<std::pair<std::string, std::string>>& files,
     analyzer.set_extra_files(closed.paths);
     analyzer.wait_for_background_index_idle();
     check_open(analyzer, marked, uri_from_path((closed.dir / "tb.sv").string()));
+}
+
+/// Go-to-definition and rename over @p files, of which all but the ones named in
+/// @p closed are open.  A marker stands in front of the name it is about:
+///
+///   /*D*/   the declaration
+///   /*d*/   a use: its definition is D, and renaming it renames D and every d
+///
+/// Uses are asked about in open files only.
+void check_navigation(const Files& files, const std::set<std::string>& closed = {}) {
+    using Place = std::tuple<std::string, int, int>;
+    Files texts;
+    std::vector<std::vector<size_t>> offsets(files.size());
+    std::vector<size_t> declaration(files.size(), std::string::npos);
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& marked = files[i].second;
+        std::string text;
+        for (size_t at = 0; at < marked.size();) {
+            if (marked.compare(at, 5, "/*D*/") == 0 || marked.compare(at, 5, "/*d*/") == 0) {
+                (marked[at + 2] == 'D' ? declaration[i] : offsets[i].emplace_back()) = text.size();
+                at += 5;
+            } else {
+                text += marked[at++];
+            }
+        }
+        texts.emplace_back(files[i].first, std::move(text));
+    }
+
+    const ClosedFiles on_disk(texts);
+    std::vector<std::string> uris;
+    for (const auto& path : on_disk.paths)
+        uris.push_back(uri_from_path(path));
+    const auto place = [&](size_t file, size_t offset) {
+        const auto& text = texts[file].second;
+        const size_t start = text.rfind('\n', offset) + 1; // npos + 1 is 0
+        return Place{uris[file],
+                     (int)std::count(text.begin(), text.begin() + (long)offset, '\n'),
+                     (int)(offset - start)};
+    };
+    std::optional<Place> declared;
+    std::set<Place> everywhere;
+    std::vector<Place> uses;
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (declaration[i] != std::string::npos)
+            everywhere.insert(declared.emplace(place(i, declaration[i])));
+        for (const size_t offset : offsets[i]) {
+            everywhere.insert(place(i, offset));
+            if (!closed.contains(files[i].first))
+                uses.push_back(place(i, offset));
+        }
+    }
+    REQUIRE(declared.has_value());
+    REQUIRE(!uses.empty());
+
+    Analyzer analyzer;
+    analyzer.set_extra_files(on_disk.paths);
+    analyzer.wait_for_background_index_idle();
+    for (size_t i = 0; i < files.size(); ++i)
+        if (!closed.contains(files[i].first))
+            analyzer.open(uris[i], texts[i].second);
+
+    const auto shown = [](const Place& p) {
+        return std::get<0>(p).substr(std::get<0>(p).rfind('/') + 1) + ":" +
+               std::to_string(std::get<1>(p)) + ":" + std::to_string(std::get<2>(p));
+    };
+    for (const auto& use : uses) {
+        const auto& [uri, line, col] = use;
+        INFO("asked at " << shown(use) << " in\n" << texts.back().second);
+        const auto found = analyzer.definition_of(uri, line, col);
+        CHECK((found ? shown({found->uri, found->line, found->col}) : "none") == shown(*declared));
+
+        TextDocumentRename::Params params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position = lsPosition(line, col);
+        params.newName = "renamed";
+        std::set<std::string> renamed, wanted;
+        const auto edit = provide_rename(analyzer, params);
+        if (edit.changes)
+            for (const auto& [edited, edits] : *edit.changes)
+                for (const auto& e : edits)
+                    renamed.insert(shown({edited, e.range.start.line, e.range.start.character}));
+        for (const auto& p : everywhere)
+            wanted.insert(shown(p));
+        CHECK(renamed == wanted);
+    }
 }
 
 } // namespace
@@ -1032,4 +1121,231 @@ TEST_CASE("definition: a local handle resolves to its own subroutine's declarati
     const auto b = analyzer.definition_of(uri, 6, 3);
     REQUIRE(b.has_value());
     CHECK(b->line == 1);
+}
+
+// ── A class extending the same-named class of another package ────────────────
+
+namespace {
+
+const std::string kVendor = R"(package vend;
+class cfg_c;
+  bit active;
+  function void load(string cfg_path); endfunction
+endclass
+class seqr_c; function void start(int prio); endfunction endclass
+class comp_c; seqr_c root_sqr; function void report(int comp_id); endfunction endclass
+class agent extends comp_c;
+  cfg_c cfg;
+  seqr_c sqrs[4];
+  function new(string vend_name, int vend_id); endfunction
+  virtual function void build(int vend_phase); endfunction
+endclass
+endpackage
+)";
+
+/// Nothing here is the vendor's but the base, and the decoys have its names.
+const std::string kMine = R"(package mine;
+class decoy_c;
+  bit active;
+  function void start(int decoy_prio); endfunction
+  function void load(int decoy_path); endfunction
+endclass
+class agent extends vend::agent;
+  bit active;
+  function new(string name);
+    super.new(/*@0|new(string vend_name, int vend_id)*/name, 1);
+  endfunction
+  virtual function void build(int my_phase);
+    super.build(/*@0|function void build(int vend_phase)*/1);
+    cfg = new(/*@none*/);
+    cfg.load(/*@0|function void load(string cfg_path)*/"a");
+    this.cfg.load(/*@0|function void load(string cfg_path)*/"a");
+    sqrs[0].start(/*@0|function void start(int prio)*/1);
+    root_sqr.start(/*@0|function void start(int prio)*/1);
+    this.report(/*@0|function void report(int comp_id)*/1);
+  endfunction
+endclass
+class sub_agent extends agent;
+  function new(string name);
+    super.new(/*@0|new(string name)*/name);
+  endfunction
+  virtual function void build(int sub_phase);
+    super.build(/*@0|function void build(int my_phase)*/1);
+    cfg.load(/*@0|function void load(string cfg_path)*/"a");
+    root_sqr.start(/*@0|function void start(int prio)*/1);
+  endfunction
+endclass
+endpackage
+)";
+
+} // namespace
+
+TEST_CASE("signature help: a class extending another package's class of its own name",
+          "[signature]") {
+    SECTION("both packages in one file") {
+        check(kVendor + kMine);
+    }
+    SECTION("the base's file closed") {
+        check_with({{"vend.sv", kVendor}}, kMine);
+    }
+    SECTION("the base's file open") {
+        Analyzer analyzer;
+        analyzer.open("file:///tmp/lv_sighelp/vend.sv", kVendor);
+        check_open(analyzer, kMine);
+    }
+    SECTION("a third package has the name too") {
+        check_with({{"a_other.sv", "package other;\nclass agent;\n"
+                                   "  function void report(int other_id); endfunction\n"
+                                   "  function void build(int other_phase); endfunction\n"
+                                   "endclass\nendpackage\n"},
+                    {"vend.sv", kVendor}},
+                   kMine);
+    }
+}
+
+TEST_CASE("signature help: an inherited field's type is the one of the base's package",
+          "[signature]") {
+    // `mine` wraps both classes of `vend`; the base's `cfg` is still vend's.
+    const std::string vendor = "package vend;\n"
+                               "class cfg_c; function void load(int vend_arg); endfunction endclass\n"
+                               "class agent; cfg_c cfg; endclass\n"
+                               "endpackage\n";
+    const std::string mine = R"(package mine;
+class cfg_c extends vend::cfg_c; function void load(int my_arg); endfunction endclass
+class agent extends vend::agent;
+  cfg_c own;
+  function void f();
+    cfg.load(/*@0|function void load(int vend_arg)*/1);
+    own.load(/*@0|function void load(int my_arg)*/1);
+  endfunction
+endclass
+endpackage
+)";
+    SECTION("one file") {
+        check(vendor + mine);
+    }
+    SECTION("two files") {
+        check_with({{"vend.sv", vendor}}, mine);
+    }
+}
+
+TEST_CASE("definition, rename: a field inherited from another package's class of the same name",
+          "[definition][rename]") {
+    const std::string vendor = "package vend;\n"
+                               "class cfg_c; bit /*D*/active; endclass\n"
+                               "class agent; cfg_c cfg; endclass\n"
+                               "endpackage\n";
+    // `active` of the class itself is another variable, and stays.
+    const std::string mine = "package mine;\n"
+                             "class agent extends vend::agent;\n"
+                             "  bit active;\n"
+                             "  task t(); if (cfg./*d*/active) active = 1; endtask\n"
+                             "  task u(); this.cfg./*d*/active = 0; endtask\n"
+                             "endclass\n"
+                             "class sub_agent extends agent;\n"
+                             "  task v(); if (cfg./*d*/active) active = 1; endtask\n"
+                             "endclass\n"
+                             "endpackage\n";
+    SECTION("both packages in one file") {
+        check_navigation({{"both.sv", vendor + mine}});
+    }
+    SECTION("the base's file open") {
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}});
+    }
+    SECTION("the base's file closed") {
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}}, {"vend.sv"});
+    }
+}
+
+TEST_CASE("definition, rename: a virtual interface inherited from a class of the same name",
+          "[definition][rename]") {
+    const std::string vendor = "interface bus_if; logic /*D*/valid; endinterface\n"
+                               "package vend;\n"
+                               "class driver; virtual bus_if vif; endclass\n"
+                               "endpackage\n";
+    const std::string mine = "package mine;\n"
+                             "class driver extends vend::driver;\n"
+                             "  bit valid;\n"
+                             "  task t(); vif./*d*/valid = 1; valid = 0; endtask\n"
+                             "endclass\n"
+                             "endpackage\n";
+    SECTION("both in one file") {
+        check_navigation({{"both.sv", vendor + mine}});
+    }
+    SECTION("the base's file open") {
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}});
+    }
+    SECTION("the base's file closed") {
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}}, {"vend.sv"});
+    }
+}
+
+TEST_CASE("definition, signature help: an inheritance cycle through same-named classes ends",
+          "[definition][signature]") {
+    const std::string text = R"(package pa;
+class agent extends pb::agent; function void f(); super.go(/*@none*/1); gone.go(/*@none*/1); endfunction endclass
+endpackage
+package pb;
+class agent extends pa::agent; function void g(); this.go(/*@none*/1); endfunction endclass
+class self extends pb::self; function void h(); super.go(/*@none*/1); gone.go(/*@none*/1); endfunction endclass
+endpackage
+)";
+    check(text);
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lv_sighelp/cycle.sv";
+    const auto fixture = parse_fixture(text);
+    analyzer.open(uri, fixture.text);
+    for (const auto& probe : fixture.probes) {
+        const size_t start = fixture.text.rfind('\n', probe.offset) + 1;
+        const int line = (int)std::count(fixture.text.begin(),
+                                         fixture.text.begin() + (long)probe.offset, '\n');
+        CHECK(!analyzer.definition_of(uri, line, (int)(probe.offset - start) - 3).has_value());
+    }
+}
+
+// ── The rest of what review of #66 found ─────────────────────────────────────
+
+TEST_CASE("signature help: new() of a covergroup shows nothing though a base has its name",
+          "[signature]") {
+    check(R"(
+class base_c; base_c cg; function new(string base_arg); endfunction endclass
+class cov_c extends base_c;
+    covergroup cg (int width); endgroup
+    function new();
+        super.new(/*@0|new(string base_arg)*/"");
+        cg = new(/*@none*/3);
+        this.cg = new(/*@none*/3);
+    endfunction
+endclass
+)");
+}
+
+TEST_CASE("definition, rename: a member of an element of an array of handles",
+          "[definition][rename]") {
+    // The block's own `lock` is what the bare name finds.
+    const std::string lib = "class sub_c; int /*D*/depth; endclass\n"
+                            "class mem_c; sub_c sub; sub_c subs[$]; endclass\n";
+    const std::string use = "class block_c;\n"
+                            "  sub_c direct[4]; mem_c mems[string];\n"
+                            "  int depth;\n"
+                            "  extern function void g();\n"
+                            "  function void f();\n"
+                            "    direct[0]./*d*/depth = depth;\n"
+                            "    this.direct[1]./*d*/depth = 1;\n"
+                            "    foreach (mems[i]) mems[i].sub./*d*/depth = 1;\n"
+                            "    foreach (mems[i]) mems[i].subs[0]./*d*/depth = 1;\n"
+                            "  endfunction\n"
+                            "endclass\n"
+                            "function void block_c::g();\n"
+                            "  foreach (direct[i]) direct[i]./*d*/depth = 1;\n"
+                            "endfunction\n";
+    SECTION("one file") {
+        check_navigation({{"both.sv", lib + use}});
+    }
+    SECTION("the class's file open") {
+        check_navigation({{"lib.sv", lib}, {"use.sv", use}});
+    }
+    SECTION("the class's file closed") {
+        check_navigation({{"lib.sv", lib}, {"use.sv", use}}, {"lib.sv"});
+    }
 }
