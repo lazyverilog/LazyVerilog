@@ -269,9 +269,10 @@ struct LexemeFacts {
     bool continues_vector_literal{false};
 
     // No code follows the token on its source line, only comments at most.
-    // Read for one thing: an unknown macro that ends its line where a
-    // statement can start is an item of its own (macro_statement_end()), as a
-    // comment is own-line or trailing by where it was written.
+    // Read for one thing: an unknown macro that ends its line where an item
+    // can start is an item of its own (StructureParser::decide(),
+    // formatter_items.hpp), as a comment is own-line or trailing by where it
+    // was written.
     bool ends_source_line{false};
 
     // The role `[format.macros]` gives a macro invocation (a code
@@ -439,6 +440,13 @@ enum class TokenRole : uint8_t {
                          // assigns.  Read with the token's kind: only a unary-capable kind
                          // binds to its operand.
     TrailingDimensionOpen,  // the `[` of a declarator's unpacked dimension: `logic m [4];`
+    MacroItemEnd,        // the last token of a macro invocation (the macro, or its arguments'
+                         // `)`) that ends its item with no `;` of its own: `` `uvm_info(...) ``,
+                         // `` `NOP `` -- and, in a list, the element it is (`.a(a),` / `` `PORTS `` /
+                         // `.c(c)`).  What follows starts a new item (or element).
+    MacroLineBreak,      // the last token of an unconfigured macro the user ended a line after,
+                         // before a line that continues its item (`` assign y = `A `` / `+ b;`):
+                         // the break stands
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
@@ -532,21 +540,6 @@ struct TopologyFacts {
     // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
-
-    // Set on the last token of a macro invocation -- the bare macro, or the
-    // `)` closing its arguments -- that stands as a whole statement or item
-    // with no `;` of its own (`` `uvm_info(...) ``, `` `ASSERT(...) ``,
-    // `` `NOP ``).  Decided from TokenKinds alone: the macro sits where a
-    // statement or item can start, and the next token can only begin a new
-    // one.  MacroPass refines it with [format.macros] into
-    // MacroMetadata::ends_statement, which is what formatting passes read.
-    bool may_end_macro_statement{false};
-
-    // Set on the last token of a macro invocation that ends its source line
-    // before a line that continues the expression (an operator first):
-    // the user's line break stands.  MacroPass keeps it for a macro
-    // [format.macros] gives no role (MacroMetadata::keeps_line_break).
-    bool macro_line_continues{false};
 };
 
 // 4. InputTriviaFacts: observation of original whitespace.  These are facts
@@ -630,11 +623,10 @@ struct AlignMetadata { bool enabled{false}; int target_column{-1}; int indent_sh
 struct SpaceMetadata { int spaces_before{1}; };
 struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
-// ends_statement: this token ends a semicolonless macro statement or item.
-// Every consumer that asks "where does this statement end" treats it like the
-// statement's `;` (see TopologyFacts::may_end_macro_statement).  A macro's
-// configured role is a lexeme fact (LexemeFacts::macro_role), not here.
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
+// Where a macro ends its item is a role (TokenRole::MacroItemEnd, the item
+// parser's), and a macro's configured role a lexeme fact
+// (LexemeFacts::macro_role); neither is here.
+struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; };
 
 struct MutableData {
     WrapMetadata wrap;

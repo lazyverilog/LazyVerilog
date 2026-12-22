@@ -132,6 +132,8 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::RelationalLessEqual: return "RelationalLessEqual";
     case TokenRole::PrefixOperator: return "PrefixOperator";
     case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
+    case TokenRole::MacroItemEnd: return "MacroItemEnd";
+    case TokenRole::MacroLineBreak: return "MacroLineBreak";
     }
     return "<unknown-token-role>";
 }

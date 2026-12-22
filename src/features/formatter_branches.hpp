@@ -240,7 +240,6 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         ItemKind item_kind;
         uint16_t item_level;
         bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
-        bool may_end_macro_statement, macro_line_continues;
     };
     std::vector<RunFacts> facts(tokens.size());
     for (size_t r = 0; r < runs.size(); ++r) {
@@ -282,11 +281,9 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             m.indent.anchor_token = remap(m.indent.anchor_token);
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
-            const TopologyFacts& topo = run[k].immutable.topology;
             facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
                         s.item_level, s.starts_item, s.in_clocking_block, s.in_property_expr, s.in_production,
-                        s.in_covergroup, s.in_modport, topo.may_end_macro_statement,
-                        topo.macro_line_continues};
+                        s.in_covergroup, s.in_modport};
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
@@ -343,8 +340,6 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.in_production = f.in_production;
         s.in_covergroup = f.in_covergroup;
         s.in_modport = f.in_modport;
-        tokens[i].immutable.topology.may_end_macro_statement = f.may_end_macro_statement;
-        tokens[i].immutable.topology.macro_line_continues = f.macro_line_continues;
         if (f.starts_item)
             item_first = i;
         s.item_first = item_first;

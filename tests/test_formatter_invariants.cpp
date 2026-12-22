@@ -1445,11 +1445,9 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     // not a classification.  The test fails on an entry SyntaxPass no longer
     // reaches (then it is a consumer helper and gets checked) or no consumer
     // calls (stale).
-    const std::vector<std::string> shared_with_syntax_pass = {
-        // The last token of a macro call (its arguments' `)`, or the macro):
-        // an extent, for a macro whose role is already known.
-        "macro_invocation_end",
-    };
+    // (None now: macro_invocation_end(), an extent the passes share with the
+    // item parser, lives in formatter_items.hpp.)
+    const std::vector<std::string> shared_with_syntax_pass = {};
     // The sanctioned walks to a neighbour: their bodies are the raw walk.
     const std::vector<std::string> layout_walks = {"layout_prev", "layout_next", "bracket_owner"};
     // Predicates whose answer is a SyntaxPass fact now: SyntaxPass may call
@@ -1471,21 +1469,25 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "is_instance_port_open", "is_gate_terminal_open", "is_instance_parameter_open", "is_instance_connection_open",
         "follows_module_item_boundary", "is_relational_less_equal", "in_prefix_position",
         "is_var_declaration_trailing_dimension_open", "is_modport_typed_declarator",
+        // Macro item ends (part 3): StructureParser's decision, TokenRole::MacroItemEnd
+        // and MacroLineBreak.
+        "macro_statement_end", "continues_after_macro_line", "at_statement_start", "starts_new_statement_keyword",
+        "mark_statement_ends", "mark_case_items_and_macro_statements", "prefixed_item_start", "after_timing_control",
+        "owns_line_break_after_macro", "continues_operand", "carries_on_item", "starts_declaration_keyword",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
     // (a new question a consumer needs answered is a SyntaxPass fact); only
     // part 3 removes entries, as it deletes the predicates.
     const std::vector<std::string> item_allowlist = {
-        "at_statement_start", "starts_new_statement_keyword", "macro_statement_end", "continues_after_macro_line",
         "continues_from_prev", "line_continues", "macro_row_in_expression", "macro_in_expression",
         "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
         "simple_statement_end_from", "starts_variable_declaration", "is_var_decl_line", "var_decl_item",
-        "mark_statement_ends", "starts_qualified_declaration", "counts_as_declared_name",
+        "starts_qualified_declaration", "counts_as_declared_name",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 18);
+    CHECK(item_allowlist.size() <= 13);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {

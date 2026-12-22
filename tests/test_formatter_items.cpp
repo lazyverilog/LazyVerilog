@@ -32,8 +32,7 @@ struct ItemFacts {
 };
 
 // collect + SyntaxPass, then each token's item facts.
-std::vector<ItemFacts> items(const std::string& src) {
-    FormatOptions opts;
+std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
     svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
     svfmt::SyntaxPass{}.run(tokens);
     std::vector<ItemFacts> out;
@@ -352,7 +351,7 @@ TEST_CASE("items: blocks, else-if chains, assertions and macros", "[formatter][i
     check_start(tok(v, "$error"), ItemKind::Statement, 2, "else");
     check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
 
-    // A macro statement end (may_end_macro_statement) ends its item.
+    // A macro statement end (MacroItemEnd) ends its item.
     v = items(in_module("initial begin\n`uvm_info(\"a\", \"b\", UVM_LOW)\nx = 1;\nend"));
     check_start(tok(v, "`uvm_info"), ItemKind::MacroItem, 2, "initial");
     check_start(tok(v, "x"), ItemKind::Statement, 2, "initial");
@@ -480,4 +479,68 @@ TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
     v = items(in_module("initial x = cls#(8)::f();"));
     CHECK(tok(v, "#").role == TokenRole::ParameterHash);
     CHECK(tok(v, "(", 0).bracket == BracketKind::ParamList);
+}
+
+// Review Focus 2: an unconfigured macro on its own line keeps the item
+// boundary today's output puts after it (each shape's output checked with the
+// binary before the parser decided macro ends).  The decision is a role on the
+// invocation's last token: MacroItemEnd where the macro ends its item -- the
+// next token starts one, or the next list element -- and MacroLineBreak where
+// the line after it continues the item.
+TEST_CASE("items: unknown macro boundaries", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // (a) Inside an `assign`'s right-hand side the next line continues it.
+    auto v = items(in_module("assign y = `M(x)\n  + b;\nassign v = {`M(x)\n  , b};"));
+    CHECK_FALSE(tok(v, "`M").starts);
+    CHECK_FALSE(tok(v, "+").starts);
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
+    // A `,` after it is the formatter's to place.
+    CHECK(tok(v, ")", 1).role == TokenRole::None);
+    CHECK_FALSE(tok(v, ",").starts);
+
+    // (b) Between module items it is an item of its own.
+    v = items(in_module("wire a;\n`M(x)\nwire b;\n`N\nassign c = d;"));
+    check_start(tok(v, "`M"), ItemKind::MacroItem, 1, "module");
+    CHECK(tok(v, ")").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "wire", 1), ItemKind::Declaration, 1, "module");
+    check_start(tok(v, "`N"), ItemKind::MacroItem, 1, "module");
+    CHECK(tok(v, "`N").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+
+    // (c) In a port list it ends its list element; the list stays one item.
+    v = items("module m (\n  input a,\n  `M(x)\n  input b\n);\nsub u (.a(a),\n  `CONN\n  .c(c));\nendmodule\n");
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroItemEnd);
+    CHECK_FALSE(tok(v, "input", 1).starts);
+    CHECK(tok(v, "input", 1).first == tok(v, "module").index);
+    CHECK(tok(v, "`CONN").role == TokenRole::MacroItemEnd);
+    CHECK_FALSE(tok(v, ".", 1).starts);
+
+    // (d) As a case item's body it ends the case item; so does one standing
+    // where labels would (`` `INCLUDE_ITEMS(f) `` / `default:`).
+    v = items(in_module("always_comb case (s)\n  1: `M(x)\n  2: y = 0;\n  `INC(f)\n  default: y = 1;\nendcase"));
+    const auto& one = tok(v, "1");
+    check_start(tok(v, "`M"), ItemKind::MacroItem, one.level + 1, "1");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "2"), ItemKind::CaseItem, one.level, "case");
+    check_start(tok(v, "`INC"), ItemKind::MacroItem, one.level, "case");
+    CHECK(tok(v, ")", 2).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "default"), ItemKind::CaseItem, one.level, "case");
+    CHECK(tok(v, ":", 2).role == TokenRole::CaseItemColon);
+
+    // (e) Before an `else` it is the `if`'s whole body.
+    v = items(in_module("initial if (c) `M(x)\nelse y = 0;"));
+    const auto& i = tok(v, "if");
+    check_start(tok(v, "`M"), ItemKind::MacroItem, i.level + 1, "if");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "else"), ItemKind::BlockHeader, i.level, "initial");
+
+    // A macro after one its configured role ends stands where an item
+    // starts (the `y` line is no continuation).
+    FormatOptions opts;
+    opts.macros.statement_like = {"MY_STMT"};
+    v = items(in_module("initial begin\nx = 1 `MY_STMT(a) `M(b)\ny = 2;\nend"), opts);
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "`M"), ItemKind::MacroItem, tok(v, "x").level, "initial");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "y"), ItemKind::Statement, tok(v, "x").level, "initial");
 }

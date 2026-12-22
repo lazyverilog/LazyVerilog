@@ -429,8 +429,6 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.topology.header_keyword == y.topology.header_keyword);
         CHECK(x.topology.after_subroutine_keyword == y.topology.after_subroutine_keyword);
         CHECK(x.topology.named_item_list == y.topology.named_item_list);
-        CHECK(x.topology.may_end_macro_statement == y.topology.may_end_macro_statement);
-        CHECK(x.topology.macro_line_continues == y.topology.macro_line_continues);
         CHECK(x.comment.role == y.comment.role);
         CHECK(x.comment.ends_line == y.comment.ends_line);
         CHECK(x.comment.source_column == y.comment.source_column);
@@ -461,7 +459,7 @@ TEST_CASE("annotator: facts never read what a later pass wrote", "[formatter][an
         svfmt::TokenStream filled = svfmt::TokenCollector(src, opts).collect();
         for (auto& t : filled) {
             auto& m = t.mutable_.macro;
-            m.suppress_alignment = m.suppress_wrapping = m.ends_statement = m.keeps_line_break = true;
+            m.suppress_alignment = m.suppress_wrapping = true;
         }
         svfmt::SyntaxPass{}.run(filled);
         check_same_facts(fresh, filled);

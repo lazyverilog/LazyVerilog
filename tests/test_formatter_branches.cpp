@@ -535,8 +535,6 @@ TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][b
             CHECK(ms.paren_depth == os.paren_depth);
             CHECK(ms.bracket_depth == os.bracket_depth);
             CHECK(ms.brace_depth == os.brace_depth);
-            CHECK(m.immutable.topology.may_end_macro_statement == o.immutable.topology.may_end_macro_statement);
-            CHECK(m.immutable.topology.macro_line_continues == o.immutable.topology.macro_line_continues);
             // item_first follows from the copied starts; no merged consumer
             // reads item_parent.
             if (ms.starts_item)
