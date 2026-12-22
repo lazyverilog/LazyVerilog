@@ -17,7 +17,6 @@ class Token;
 }
 namespace syntax {
 class SyntaxTree;
-struct MemberSyntax;
 }
 }
 
