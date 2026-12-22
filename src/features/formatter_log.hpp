@@ -86,6 +86,9 @@ inline const char* bracket_kind_name(BracketKind kind) {
     case BracketKind::EnumBody: return "EnumBody";
     case BracketKind::ModportPorts: return "ModportPorts";
     case BracketKind::ConstraintBrace: return "ConstraintBrace";
+    case BracketKind::InstancePorts: return "InstancePorts";
+    case BracketKind::GateTerminals: return "GateTerminals";
+    case BracketKind::InstanceParams: return "InstanceParams";
     }
     return "<unknown-bracket-kind>";
 }
@@ -125,6 +128,10 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::CaseHeaderOpen: return "CaseHeaderOpen";
     case TokenRole::RandJoin: return "RandJoin";
     case TokenRole::TaggedMember: return "TaggedMember";
+    case TokenRole::NonblockingAssign: return "NonblockingAssign";
+    case TokenRole::RelationalLessEqual: return "RelationalLessEqual";
+    case TokenRole::UnaryOperator: return "UnaryOperator";
+    case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
     }
     return "<unknown-token-role>";
 }

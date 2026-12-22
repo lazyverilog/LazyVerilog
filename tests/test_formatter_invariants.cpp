@@ -291,12 +291,14 @@ int gap_before(const Rendered& r, size_t i) {
     return static_cast<int>(at - k);
 }
 
-// A call-shaped `(` (an argument, port, formals or modport list) and a `#(`.
+// A call-shaped `(` (an argument, port, formals or modport list, an
+// instance's connections, a gate's terminals) and a `#(`.
 bool opens_call_list(const svfmt::Tok& t) {
     const svfmt::BracketKind k = t.immutable.syntax.bracket;
     return t.lex.kind == svfmt::TK::OpenParenthesis &&
            (k == svfmt::BracketKind::ArgList || k == svfmt::BracketKind::PortList ||
-            k == svfmt::BracketKind::SubroutineFormals || k == svfmt::BracketKind::ModportPorts);
+            k == svfmt::BracketKind::SubroutineFormals || k == svfmt::BracketKind::ModportPorts ||
+            k == svfmt::BracketKind::InstancePorts || k == svfmt::BracketKind::GateTerminals);
 }
 
 bool opens_parameter_list(const svfmt::Tok& t) {
@@ -569,7 +571,7 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
         // shortcut: WrapPass lays these out by their own rules (a gate's
         // terminals stay put, a declaration's formals follow
         // [format.function_declaration]); mirrored here, not shared.
-        if (svfmt::is_gate_terminal_open(r.tokens, open) || nested[open])
+        if (t.immutable.syntax.bracket == svfmt::BracketKind::GateTerminals || nested[open])
             continue;
         bool is_decl = false;
         for (size_t k = open; k-- > 0;) {
@@ -643,7 +645,7 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
         const svfmt::Tok& t = r.tokens[open];
         // A call inside another list or a bracket is never measured alone.
         if (!opens_call_list(t) || !visible(r, open) || lists_open[open] > 0 ||
-            t.immutable.syntax.bracket_depth > 0 || svfmt::is_gate_terminal_open(r.tokens, open))
+            t.immutable.syntax.bracket_depth > 0 || t.immutable.syntax.bracket == svfmt::BracketKind::GateTerminals)
             continue;
         const size_t close = t.immutable.syntax.matching_token;
         const int line = r.trace.line[open];
@@ -1444,10 +1446,6 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     // reaches (then it is a consumer helper and gets checked) or no consumer
     // calls (stale).
     const std::vector<std::string> shared_with_syntax_pass = {
-        // The name token before a port list, `u_x` / `u_x[3:0]`: list_indent_rule()
-        // asks it of a list WrapPass already knows is an InstancePorts list,
-        // for the column its ports indent from.
-        "instance_name_before",
         // The last token of a macro call (its arguments' `)`, or the macro):
         // an extent, for a macro whose role is already known.
         "macro_invocation_end",
@@ -1469,24 +1467,25 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "declares_clocking_block",
         // TopologyFacts::header_keyword
         "module_header_import_owner", "module_header_parameter_hash_owner", "is_module_header_import_semicolon",
+        // Item parser roles and bracket kinds (part 3)
+        "is_instance_port_open", "is_gate_terminal_open", "is_instance_parameter_open", "is_instance_connection_open",
+        "follows_module_item_boundary", "is_relational_less_equal", "in_prefix_position",
+        "is_var_declaration_trailing_dimension_open", "is_modport_typed_declarator",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
     // (a new question a consumer needs answered is a SyntaxPass fact); only
     // part 3 removes entries, as it deletes the predicates.
     const std::vector<std::string> item_allowlist = {
-        "at_statement_start", "follows_module_item_boundary", "is_instance_port_open", "is_gate_terminal_open",
-        "is_instance_parameter_open", "is_instance_connection_open", "is_relational_less_equal",
-        "in_prefix_position", "is_var_declaration_trailing_dimension_open", "starts_new_statement_keyword",
-        "macro_statement_end", "continues_after_macro_line", "continues_from_prev", "line_continues",
-        "macro_row_in_expression", "macro_in_expression", "procedural_body_start", "controlled_body_extents",
-        "single_statement_control_body_start", "simple_statement_end_from", "starts_variable_declaration",
-        "is_var_decl_line", "var_decl_item", "is_modport_typed_declarator", "mark_statement_ends",
-        "starts_qualified_declaration", "counts_as_declared_name",
+        "at_statement_start", "starts_new_statement_keyword", "macro_statement_end", "continues_after_macro_line",
+        "continues_from_prev", "line_continues", "macro_row_in_expression", "macro_in_expression",
+        "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
+        "simple_statement_end_from", "starts_variable_declaration", "is_var_decl_line", "var_decl_item",
+        "mark_statement_ends", "starts_qualified_declaration", "counts_as_declared_name",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 27);
+    CHECK(item_allowlist.size() <= 18);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {

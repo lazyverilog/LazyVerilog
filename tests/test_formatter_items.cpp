@@ -24,6 +24,7 @@ struct ItemFacts {
     bool starts = false;
     ItemKind kind = ItemKind::None;
     svfmt::TokenRole role = svfmt::TokenRole::None;
+    svfmt::BracketKind bracket = svfmt::BracketKind::None;
     int level = 0;
     std::string parent;
     size_t first = svfmt::npos;
@@ -44,6 +45,7 @@ std::vector<ItemFacts> items(const std::string& src) {
         f.starts = s.starts_item;
         f.kind = s.item_kind;
         f.role = s.role;
+        f.bracket = s.bracket;
         f.level = s.item_level;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
         f.first = s.item_first;
@@ -374,4 +376,77 @@ TEST_CASE("items: blocks, else-if chains, assertions and macros", "[formatter][i
     CHECK_FALSE(tok(v, "function").starts);
     check_start(tok(v, "endfunction"), ItemKind::BlockFooter, 1, "class");
     check_start(tok(v, "endclass"), ItemKind::BlockFooter, 0);
+}
+
+TEST_CASE("items: operator roles", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A `<=` is a nonblocking assignment only as its item's assignment.
+    auto v = items(in_module("always_ff @(posedge c) a <= b;"));
+    CHECK(tok(v, "<=").role == TokenRole::NonblockingAssign);
+    v = items(in_module("always_comb if (a <= b) x = 1;"));
+    CHECK(tok(v, "<=").role == TokenRole::RelationalLessEqual);
+    v = items(in_module("always_comb x = a <= b;"));
+    CHECK(tok(v, "<=").role == TokenRole::RelationalLessEqual);
+    v = items(in_module("always_ff @(posedge c) begin q <= a <= b; r <= 1; end"));
+    CHECK(tok(v, "<=", 0).role == TokenRole::NonblockingAssign);
+    CHECK(tok(v, "<=", 1).role == TokenRole::RelationalLessEqual);
+    CHECK(tok(v, "<=", 2).role == TokenRole::NonblockingAssign);
+
+    // An operator in prefix position is unary.
+    v = items(in_module("assign y = -a;"));
+    CHECK(tok(v, "-").role == TokenRole::UnaryOperator);
+    v = items(in_module("assign y = a - -b;"));
+    CHECK(tok(v, "-", 0).role == TokenRole::None);
+    CHECK(tok(v, "-", 1).role == TokenRole::UnaryOperator);
+    v = items(in_module("assign y = ~^x;"));
+    CHECK(tok(v, "~^").role == TokenRole::UnaryOperator);
+    v = items(in_module("always_comb y = x++ - a;"));
+    CHECK(tok(v, "++").role == TokenRole::None);
+    CHECK(tok(v, "-").role == TokenRole::None);
+
+    // A declaration's unpacked dimension.
+    v = items(in_module("logic [7:0] m [4];"));
+    CHECK(tok(v, "[", 0).role == TokenRole::None);
+    CHECK(tok(v, "[", 1).role == TokenRole::TrailingDimensionOpen);
+    v = items(in_module("assign y = m[4];"));
+    CHECK(tok(v, "[").role == TokenRole::None);
+}
+
+TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
+    using svfmt::BracketKind;
+    using svfmt::TokenRole;
+    auto v = items(in_module("sub #(.W(8)) u (.a(a));"));
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, ")", 1).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 1).bracket != BracketKind::InstanceParams);  // .W(
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+    CHECK(tok(v, "(", 3).bracket != BracketKind::InstancePorts);  // .a(
+    CHECK(tok(v, "#").role == TokenRole::ParameterHash);
+
+    v = items(in_module("sub #(2) u2 (a), u3 (b);"));
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 1).bracket == BracketKind::InstancePorts);
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+
+    v = items(in_module("and g1 (y, a, b);"));
+    CHECK(tok(v, "(").bracket == BracketKind::GateTerminals);
+    CHECK(tok(v, ")").bracket == BracketKind::GateTerminals);
+
+    v = items("bind fifo chk #(.D(4)) u_chk (.clk(clk));\n");
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+
+    // A call is no instance.
+    v = items(in_module("initial foo(a);"));
+    CHECK(tok(v, "(").bracket != BracketKind::InstancePorts);
+
+    // A delay's `#(`.
+    v = items(in_module("initial #(d) x = 1;"));
+    CHECK(tok(v, "#").role == TokenRole::DelayHash);
+    CHECK(tok(v, "(").bracket == BracketKind::Grouping);
+    CHECK(tok(v, ")").bracket == BracketKind::Grouping);
+    // A type's parameters in a statement stay a parameter list.
+    v = items(in_module("initial x = cls#(8)::f();"));
+    CHECK(tok(v, "#").role == TokenRole::ParameterHash);
+    CHECK(tok(v, "(", 0).bracket == BracketKind::ParamList);
 }

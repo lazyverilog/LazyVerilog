@@ -349,18 +349,25 @@ enum class BracketKind : uint8_t {
                         // (ScopeOpen), a `dist` list is not
     ClassParameterPorts,  // a class's own parameter ports: `class c #(type T = int)` -- not
                           // `extends p #(T)`, which is a ParamList
+    InstancePorts,      // an instance's connections: `sub u (.a(a))`, `sub u2 (a), u3 (b)`,
+                        // `u_arr[3:0] (...)`, a `bind`'s instance
+    GateTerminals,      // a named gate primitive's terminals: `and g1 (y, a, b)`
+    InstanceParams,     // an instance's parameter overrides: `sub #(.W(8)) u (...)`
 };
 
-// A `#(`: any ParamList, or a class's own parameter ports.
+// A `#(`: any ParamList, a class's own parameter ports, an instance's
+// overrides.
 constexpr bool is_parameter_list(BracketKind k) {
-    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts;
+    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts || k == BracketKind::InstanceParams;
 }
 
 // A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
-// subroutine's formals, a modport item's ports -- rather than a grouping, an
-// event list, a control header or a strength.
+// subroutine's formals, a modport item's ports, an instance's connections, a
+// gate's terminals -- rather than a grouping, an event list, a control header
+// or a strength.
 constexpr bool is_paren_list(BracketKind k) {
     return k == BracketKind::ArgList || k == BracketKind::PortList || is_parameter_list(k) ||
+           k == BracketKind::InstancePorts || k == BracketKind::GateTerminals ||
            k == BracketKind::SubroutineFormals || k == BracketKind::ModportPorts;
 }
 
@@ -377,8 +384,10 @@ enum class TokenRole : uint8_t {
     TernaryQuestion,     // a conditional's `?` -- not a digit of `4'b1?0`
     TernaryColon,        // the `:` answering a `?`, inside `[...]` too (`a[c ? 1 : 0]`)
     RangeColon,          // any other `:` inside `[...]`: `[7:0]`
-    DelayHash,           // a `#` not before `(`: `#5`, `#d`, `` #`DLY ``
-    ParameterHash,       // a `#` before `(`: `sub #(8) u`, and as yet a delay `#(d)` too
+    DelayHash,           // a delay's `#`: `#5`, `#d`, `` #`DLY ``, and before `(` in a
+                         // statement (`#(d) x = 1;`, `x = #(d) y;`, `assign #(1) a = b;`),
+                         // whose `(` is then a Grouping
+    ParameterHash,       // any other `#` before `(`: `sub #(8) u`, `cls#(8)::f()`, `wire #(1) w`
     EventControl,        // any `@` but a sampling event's
     SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
     NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
@@ -419,6 +428,12 @@ enum class TokenRole : uint8_t {
     RandJoin,            // a production's `join` (lexed as a word): the word after `rand`
                          // before `(`, `rand join (0.5) a b`
     TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
+    NonblockingAssign,   // a `<=` that is its item's assignment: `q <= d;` -- not one inside
+                         // a delimiter or after another assignment operator
+    RelationalLessEqual, // any other `<=`: `if (a <= b)`, `x = a <= b;`
+    UnaryOperator,       // an operator in prefix position, after nothing that can end an
+                         // operand: `-a`, `a - -b`, `~^x`, `++i` (and `@*`'s `*`)
+    TrailingDimensionOpen,  // the `[` of a declarator's unpacked dimension: `logic m [4];`
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
@@ -509,13 +524,6 @@ struct TopologyFacts {
     // last `;` before this `(`.
     size_t header_keyword{npos};
     bool after_subroutine_keyword{false};
-    // instance_chain_head / gate_chain_head: on the `(` of a later instance
-    // in `sub u1 (...), u2 (...);` (`and g1 (...), g2 (...);`), the first
-    // instance's `(`, or npos when the chain breaks; on any other `(`,
-    // itself.  is_instance_port_open() / is_gate_terminal_open() ask the
-    // first instance once rather than each instance before in turn.
-    size_t instance_chain_head{npos};
-    size_t gate_chain_head{npos};
     // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
@@ -825,5 +833,68 @@ constexpr uint32_t keyword_traits(TK k) {
     }
 }
 constexpr bool has_trait(TK k, KeywordTrait t) { return (keyword_traits(k) & t) != 0; }
+
+// Token-kind predicates the passes and the item parser share.
+inline bool is_assignment_op(TK k) {
+    return k == TK::Equals || k == TK::LessThanEquals ||
+           k == TK::PlusEqual || k == TK::MinusEqual ||
+           k == TK::StarEqual || k == TK::SlashEqual || k == TK::PercentEqual ||
+           k == TK::AndEqual || k == TK::OrEqual || k == TK::XorEqual ||
+           k == TK::LeftShiftEqual || k == TK::RightShiftEqual ||
+           k == TK::TripleLeftShiftEqual || k == TK::TripleRightShiftEqual;
+}
+inline bool is_binary_op(TK k) {
+    return k == TK::Plus || k == TK::Minus || k == TK::Star || k == TK::Slash || k == TK::Percent ||
+           k == TK::DoubleEquals || k == TK::ExclamationEquals || k == TK::LessThan || k == TK::GreaterThan ||
+           k == TK::TripleEquals || k == TK::ExclamationDoubleEquals ||
+           k == TK::DoubleEqualsQuestion || k == TK::ExclamationEqualsQuestion ||
+           k == TK::DoubleStar || k == TK::LessThanMinusArrow ||
+           k == TK::LessThanEquals || k == TK::GreaterThanEquals || k == TK::DoubleAnd || k == TK::DoubleOr ||
+           k == TK::And || k == TK::Or || k == TK::Xor || k == TK::LeftShift || k == TK::RightShift ||
+           k == TK::TripleLeftShift || k == TK::TripleRightShift ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
+           k == TK::InsideKeyword;
+}
+inline bool is_unary_op(TK k) {
+    return k == TK::Tilde || k == TK::Exclamation ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
+           k == TK::DoublePlus || k == TK::DoubleMinus;
+}
+inline bool is_port_direction(TK k) {
+    return k == TK::InputKeyword || k == TK::OutputKeyword ||
+           k == TK::InOutKeyword || k == TK::RefKeyword;
+}
+inline bool is_identifier_like(const Tok& t) {
+    return t.lex.kind == TK::Identifier || t.lex.kind == TK::SystemIdentifier ||
+           t.lex.kind == TK::MacroUsage;
+}
+// Operators whose spelling is also a unary operator.
+inline bool is_sign_or_reduction_op(TK k) {
+    return k == TK::Plus || k == TK::Minus || k == TK::And || k == TK::Or || k == TK::Xor ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde;
+}
+// An operator that joins or negates operands.  A declaration's prefix holds
+// only keywords, names, `::`, `#(...)` and dimensions, so one of these at the
+// statement's own depth makes it an expression: `a |-> b[0];`,
+// `!gnt ##1 d[0];`, `data[0] < data[1];`.
+inline bool is_expression_operator(TK k) {
+    return is_binary_op(k) || k == TK::OrMinusArrow || k == TK::OrEqualsArrow ||
+           k == TK::DoubleHash || k == TK::MinusArrow || k == TK::Question ||
+           k == TK::Exclamation || k == TK::Tilde;
+}
+inline bool is_gate_keyword(TK k) {
+    switch (k) {
+    case TK::AndKeyword: case TK::NandKeyword: case TK::OrKeyword: case TK::NorKeyword:
+    case TK::XorKeyword: case TK::XnorKeyword: case TK::BufKeyword: case TK::NotKeyword:
+    case TK::BufIf0Keyword: case TK::BufIf1Keyword: case TK::NotIf0Keyword: case TK::NotIf1Keyword:
+    case TK::NmosKeyword: case TK::PmosKeyword: case TK::RnmosKeyword: case TK::RpmosKeyword:
+    case TK::CmosKeyword: case TK::RcmosKeyword: case TK::TranKeyword: case TK::RtranKeyword:
+    case TK::TranIf0Keyword: case TK::TranIf1Keyword: case TK::RtranIf0Keyword: case TK::RtranIf1Keyword:
+    case TK::PullUpKeyword: case TK::PullDownKeyword:
+        return true;
+    default:
+        return false;
+    }
+}
 
 } // namespace svfmt

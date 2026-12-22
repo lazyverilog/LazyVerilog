@@ -166,7 +166,8 @@ const std::vector<Fact>& facts() {
          },
          [](const Owner& o) { return o.kind == TokenKind::OpenParenthesis && o.owner == SyntaxKind::ArgumentList; },
          true},
-        // `#(` also opens a delay, which the formatter lays out the same way.
+        // An instance's `#(` is an InstanceParams; a delay's `#(` is a Grouping
+        // (laid out as a `#(...)` list all the same, opens_delay()).
         {"starts_parameter_list",
          [](const svfmt::Tok& t) {
              return t.lex.kind == TokenKind::OpenParenthesis && svfmt::is_parameter_list(t.immutable.syntax.bracket);

@@ -8327,8 +8327,8 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
 }
 
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
-    // `sub u1 (...), u2 (...), ...;` -- is_instance_port_open() and
-    // is_gate_terminal_open() asked each instance about the one before it,
+    // `sub u1 (...), u2 (...), ...;` -- the instance and gate predicates
+    // (now the item parser's) asked each instance about the one before it,
     // all the way back to the first, and spacing_gap() walked back from
     // every `:` (`u1[1:0]`) looking for a config's `use`: O(n^2) in one
     // statement's instances.  Ratio against the same statement eight times

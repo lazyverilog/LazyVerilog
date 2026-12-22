@@ -12,7 +12,10 @@
 // is made at the first token of an item, looking ahead only.  It writes the
 // item fields of SyntaxFacts, and the roles that need to know where an item
 // starts: a case item's CaseItemColon, a statement label's LabelColon and a
-// do-while's DoWhileWhile.
+// do-while's DoWhileWhile.  Once the items are known, a second walk
+// (item_roles()) writes the roles and bracket kinds that read them: a `<=`'s,
+// an operator's position, a declarator's unpacked dimension, an instance's
+// and a gate's brackets, a delay's `#(`.
 //
 // The nesting is an explicit stack (no recursion), so a deep nest costs no
 // call stack, and every token is visited a bounded number of times: one
@@ -41,9 +44,11 @@ public:
         no_label_ = npos;
         entered_.assign(t_.size(), 0);
         size_t i = 0;
+        delay_.assign(t_.size(), 0);
         while (i < t_.size())
             i = step(i);
         loose_cases();
+        item_roles();
     }
 
 private:
@@ -97,6 +102,11 @@ private:
     // (`always @e l: x = 1;`, see control_admits_label()), after an
     // assertion (`assert (c) l: x = 1;`) and inside a statement block's `{`.
     size_t no_label_ = npos;
+    // The `#`s the walk crossed as an item's timing control: `#(d) x = 1;`,
+    // `always #(5) begin`.
+    std::vector<char> delay_;
+    // A macro invocation's last token, when the macro ends its item.
+    std::vector<char> macro_end_;
 
     // ---- token facts -------------------------------------------------------
 
@@ -326,6 +336,402 @@ private:
         return t_[end].immutable.topology.may_end_macro_statement;
     }
 
+    // ---- roles that read items ------------------------------------------------
+
+    void item_roles() {
+        macro_end_.assign(size(), 0);
+        for (size_t i = 0; i < size(); ++i) {
+            if (!code(t_[i]) || kind(i) != TK::MacroUsage)
+                continue;
+            const size_t e = invocation_end(i);
+            if (macro_ends_item(i, e))
+                macro_end_[e] = 1;
+        }
+        delays();
+        operators();
+        for (size_t i = 0; i < size(); ++i)
+            if (t_[i].immutable.syntax.starts_item && code(t_[i]))
+                instance(i);
+        for (size_t i = 0; i < size(); ++i)
+            if (kind(i) == TK::OpenBracket && code(t_[i]) && trailing_dimension(i))
+                set_role(i, TokenRole::TrailingDimensionOpen);
+    }
+
+    ItemKind item_kind(size_t i) const { return t_[i].immutable.syntax.item_kind; }
+    BracketKind bracket(size_t i) const { return t_[i].immutable.syntax.bracket; }
+    void set_bracket(size_t open, BracketKind k) {
+        t_[open].immutable.syntax.bracket = k;
+        const size_t close = match(open);
+        if (close != npos && close > open)
+            t_[close].immutable.syntax.bracket = k;
+    }
+    // The code token before `i`, npos at the start.
+    size_t prev_code(size_t i) const {
+        while (i-- > 0)
+            if (code(t_[i]))
+                return i;
+        return npos;
+    }
+    // The first code token at or after `i` and before `end`, npos if none.
+    size_t next_code_before(size_t i, size_t end) const {
+        const size_t n = next_code(i);
+        return n < end ? n : npos;
+    }
+    bool depth0(size_t i) const {
+        const SyntaxFacts& s = t_[i].immutable.syntax;
+        return s.paren_depth == 0 && s.bracket_depth == 0 && s.brace_depth == 0;
+    }
+
+    // `#(d) x = 1;`, `x = #(d) y;`, `assign #(1) a = b;`, `always #(5)` --
+    // a `#(` that times a statement is a delay: a DelayHash, its `(` a
+    // Grouping.  One after a name passes a type's parameters (`cls#(8)::f()`)
+    // and stays a ParameterHash; so does every one in a declaration or an
+    // instance (`wire #(1) w;`, `and #(1) g (...)`).
+    void delays() {
+        size_t prev = npos;
+        for (size_t i = 0; i < size(); ++i) {
+            if (!code(t_[i]))
+                continue;
+            if (kind(i) == TK::Hash && role(i) == TokenRole::ParameterHash) {
+                const bool after_name = prev != npos && (kind(prev) == TK::Identifier || kind(prev) == TK::MacroUsage);
+                const size_t open = next_code(i + 1);
+                if (open != npos && (delay_[i] || (item_kind(i) == ItemKind::Statement && !after_name))) {
+                    set_role(i, TokenRole::DelayHash);
+                    set_bracket(open, BracketKind::Grouping);
+                }
+            }
+            prev = i;
+        }
+    }
+
+    // The `)` closing a control header or a timing control: `if (c)`,
+    // `@(e)`, a delay's `#(d)`, and any `#(...)` list.
+    bool closes_header(size_t i) const {
+        if (kind(i) != TK::CloseParenthesis)
+            return false;
+        const BracketKind k = bracket(i);
+        if (k == BracketKind::ControlHeader || k == BracketKind::EventList || is_parameter_list(k))
+            return true;
+        const size_t open = match(i);
+        const size_t hash = open == npos || open >= i ? npos : prev_code(open);
+        return k == BracketKind::Grouping && hash != npos && role(hash) == TokenRole::DelayHash;
+    }
+    // Can the code token `p` end an operand?  A name, a literal, a closer,
+    // a postfix `++`; not a macro that ends its item.
+    bool ends_operand(size_t p) const {
+        if (macro_end_[p])
+            return false;
+        const TK k = kind(p);
+        if (k == TK::DoublePlus || k == TK::DoubleMinus)
+            return role(p) != TokenRole::UnaryOperator;
+        return is_identifier_like(t_[p]) || t_[p].lex.continues_vector_literal || k == TK::IntegerLiteral ||
+               k == TK::RealLiteral || k == TK::TimeLiteral || k == TK::UnbasedUnsizedLiteral ||
+               k == TK::StringLiteral || k == TK::Dollar || k == TK::CloseParenthesis || k == TK::CloseBracket ||
+               k == TK::CloseBrace || k == TK::ThisKeyword || k == TK::SuperKeyword || k == TK::NullKeyword;
+    }
+    // A `<=` is a NonblockingAssign as its item's first assignment operator
+    // outside every delimiter -- after a timing control or a control
+    // header, an item's statement starts again (`@(e) q <= d;`).  Inside
+    // one (`if (a <= b)`, `{a <= b}`) or after another (`y = a <= b;`,
+    // `q <= a <= b;`) it compares.
+    //
+    // An operator after nothing that can end an operand (`=`, `(`, `,`,
+    // `?`, another operator, a keyword, a macro that ends its item) is in
+    // prefix position: an UnaryOperator -- `-a`, `&c`, `~^x`, `++i`, and a
+    // binary-only one with no left operand (`@*`).  After an operand `-`,
+    // `&`, ... are binary and `++`/`--` postfix.  A `<=` has a role of its
+    // own, and so has a stream's `<<`.
+    void operators() {
+        bool assigned = false;
+        size_t prev = npos;
+        for (size_t i = 0; i < size(); ++i) {
+            const TK k = kind(i);
+            if (k == TK::LessThanEquals) {
+                const SyntaxFacts& s = t_[i].immutable.syntax;
+                const bool nested = s.paren_depth > 0 || s.bracket_depth > 0 || s.brace_depth > 0;
+                set_role(i, nested || assigned ? TokenRole::RelationalLessEqual : TokenRole::NonblockingAssign);
+            } else if ((is_unary_op(k) || is_sign_or_reduction_op(k) || is_binary_op(k)) &&
+                       role(i) == TokenRole::None && (prev == npos || !ends_operand(prev))) {
+                set_role(i, TokenRole::UnaryOperator);
+            }
+            if (!code(t_[i]))
+                continue;
+            if (t_[i].immutable.syntax.starts_item || k == TK::Semicolon || k == TK::BeginKeyword ||
+                has_trait(k, ClosesBlock) || role(i) == TokenRole::CaseItemColon)
+                assigned = false;
+            if (macro_end_[i] || closes_header(i))
+                assigned = false;
+            else if (depth0(i) && is_assignment_op(k))
+                assigned = true;
+            prev = i;
+        }
+    }
+
+    // An instance's or a named gate's brackets, read from the item starting
+    // at `i`: its first token past attributes and a label, or the one after
+    // a macro call that leads it (`` `ALERT() dma #(...) dut (...); ``), or
+    // the instantiated module of a `bind`.
+    void instance(size_t i) {
+        size_t ms = i;
+        while (ms != npos && (item_kind(ms) == ItemKind::Attribute || item_kind(ms) == ItemKind::Label))
+            ms = next_code(ms + 1);
+        if (ms == npos || t_[ms].immutable.syntax.item_first != i)
+            return;
+        if (gate(ms) || module_instance(ms))
+            return;
+        if (kind(ms) == TK::MacroUsage) {
+            const size_t h = next_code(invocation_end(ms) + 1);
+            if (h != npos && t_[h].immutable.syntax.item_first == i && (gate(h) || module_instance(h)))
+                return;
+        }
+        // `bind fifo chk u_chk (...)`, `bind top.u_a: u_b chk u_chk (...)`
+        // -- the target runs from `bind` to the instantiated module.
+        if (kind(ms) == TK::BindKeyword)
+            for (size_t h = next_code(ms + 1); h != npos && bind_target(h); h = next_code(h + 1))
+                if (module_instance(h))
+                    return;
+    }
+    bool bind_target(size_t h) const {
+        const TK k = kind(h);
+        return is_identifier_like(t_[h]) || k == TK::Dot || k == TK::Colon || k == TK::Comma ||
+               k == TK::OpenBracket || k == TK::CloseBracket || k == TK::IntegerLiteral;
+    }
+    // Past one `[...]` at `x`, if it is one: the code token after it.
+    size_t past_dimension(size_t x) const {
+        return x != npos && kind(x) == TK::OpenBracket && past_group(x) != x ? next_code(past_group(x) + 1) : x;
+    }
+    size_t past_attributes(size_t x) const {
+        while (x != npos && t_[x].lex.in_attribute_instance)
+            x = next_code(x + 1);
+        return x;
+    }
+    // `sub u (...)`, `sub #(.W(8)) u (...)`, `sub u_arr[3:0] (...)`,
+    // `sub (* keep *) u (...)`, `sub u1 (...), u2 (...)`, a name at `h`: the
+    // module, `[#(...)] [dim] name [dim] (`.  Its `(`s are InstancePorts,
+    // its `#(` InstanceParams when the name follows it directly.
+    bool module_instance(size_t h) {
+        if (!is_identifier_like(t_[h]))
+            return false;
+        size_t x = next_code(h + 1);
+        size_t params = npos;
+        if (x != npos && kind(x) == TK::Hash) {
+            const size_t open = next_code(x + 1);
+            if (open == npos || kind(open) != TK::OpenParenthesis || past_group(open) == open)
+                return false;
+            params = open;
+            x = next_code(past_group(open) + 1);
+        }
+        const size_t before_dim = x;
+        x = past_attributes(past_dimension(x));
+        if (x == npos || kind(x) != TK::Identifier)
+            return false;
+        const size_t ports = past_dimension(next_code(x + 1));
+        if (ports == npos || kind(ports) != TK::OpenParenthesis)
+            return false;
+        set_bracket(ports, BracketKind::InstancePorts);
+        if (params != npos && past_dimension(before_dim) == before_dim)
+            set_bracket(params, BracketKind::InstanceParams);
+        // `, u2 (...)` -- a later instance of the same item.
+        for (size_t open = ports; past_group(open) != open;) {
+            const size_t comma = next_code(past_group(open) + 1);
+            if (comma == npos || kind(comma) != TK::Comma)
+                break;
+            const size_t name = past_attributes(next_code(comma + 1));
+            if (name == npos || kind(name) != TK::Identifier)
+                break;
+            open = past_dimension(next_code(name + 1));
+            if (open == npos || kind(open) != TK::OpenParenthesis || t_[open].immutable.syntax.paren_depth != 0)
+                break;
+            set_bracket(open, BracketKind::InstancePorts);
+        }
+        return true;
+    }
+    // `and g1 (y, a, b), g2 (...)`, `and #1 g (...)`, `bufif0 (strong0,
+    // weak1) #(1:2:3) b1 (...)` -- a named gate at `h`: `[(strength)]
+    // [#delay] name [dim] (`.  Its `(`s are GateTerminals.  In a property
+    // `not s1(a)` instantiates a sequence.
+    bool gate(size_t h) {
+        if (!is_gate_keyword(kind(h)) || t_[h].immutable.syntax.in_property_expr)
+            return false;
+        size_t x = next_code(h + 1);
+        if (x != npos && kind(x) == TK::OpenParenthesis)
+            x = next_code(past_group(x) + 1);
+        if (x != npos && kind(x) == TK::Hash) {
+            const size_t d = next_code(x + 1);
+            x = d == npos ? npos : next_code(past_group(d) + 1);
+        }
+        if (x == npos || kind(x) != TK::Identifier)
+            return false;
+        size_t open = past_dimension(next_code(x + 1));
+        if (open == npos || kind(open) != TK::OpenParenthesis)
+            return false;
+        set_bracket(open, BracketKind::GateTerminals);
+        while (past_group(open) != open) {
+            const size_t comma = next_code(past_group(open) + 1);
+            if (comma == npos || kind(comma) != TK::Comma)
+                break;
+            const size_t name = next_code(comma + 1);
+            if (name == npos || kind(name) != TK::Identifier)
+                break;
+            open = past_dimension(next_code(name + 1));
+            if (open == npos || kind(open) != TK::OpenParenthesis)
+                break;
+            set_bracket(open, BracketKind::GateTerminals);
+        }
+        return true;
+    }
+
+    // `logic m [4];`, `input logic [7:0] d [2]`, `my_t m [4] = '{...};`,
+    // `int a[], b[$];` -- the `[` at `open` starts a declarator's unpacked
+    // dimension: it follows the declared name and, past the declarator's
+    // dimensions, a `;`, a `,`, an assignment or a port list's `)` comes;
+    // and the list element it is in -- back to the `;` or `,` at its depth,
+    // the `(`/`{` around it, a colon, a control header or timing control,
+    // a block keyword, an `else`, but not before its item -- declares.
+    bool trailing_dimension(size_t open) const {
+        if (open == 0 || !is_identifier_like(t_[open - 1]))
+            return false;
+        const SyntaxFacts& sx = t_[open].immutable.syntax;
+        // `a ##1 d [=3];` -- an SVA repetition, not a declarator's dimension.
+        if (sx.in_covergroup || sx.bracket == BracketKind::Repetition)
+            return false;
+        const size_t close = match(open);
+        if (close == npos)
+            return false;
+        // `logic b [2][3];` -- the declarator's later dimensions come first.
+        size_t after = next_code(close + 1);
+        while (after != npos && kind(after) == TK::OpenBracket && match(after) != npos)
+            after = next_code(match(after) + 1);
+        if (after == npos)
+            return false;
+        const TK ak = kind(after);
+        // The last ANSI port or function argument is followed by the list's `)`.
+        const bool ends_port_list =
+            ak == TK::CloseParenthesis && match(after) != npos &&
+            (bracket(after) == BracketKind::PortList ||
+             (bracket(after) == BracketKind::SubroutineFormals &&
+              t_[match(after)].immutable.topology.after_subroutine_keyword));
+        if (!(ak == TK::Semicolon || ak == TK::Comma || is_assignment_op(ak) || ends_port_list))
+            return false;
+        const size_t elem = element_start(open, true);
+        if (elem == npos || elem >= open)
+            return false;
+        // A declarator's dimensions come before its initializer: `assign y =
+        // arr[3:0];` is an expression however it began.
+        for (size_t i = elem; i < open; ++i)
+            if (is_assignment_op(kind(i)))
+                return false;
+        // `` `MACRO m[0] = 1; `` -- more often a statement macro before an
+        // assignment than a macro-named type.
+        if (kind(elem) == TK::MacroUsage && is_assignment_op(ak))
+            return false;
+        if (declares(open, elem, open))
+            return true;
+        // A later declarator of a multi-name declaration is only a name
+        // (`int da[], q[$];`); it declares when the declaration it
+        // continues does.
+        const size_t first = element_start(open, false);
+        if (elem != open - 1 || first == npos || first >= elem)
+            return false;
+        size_t first_end = first;
+        while (first_end < elem &&
+               !(kind(first_end) == TK::Comma && t_[first_end].immutable.syntax.paren_depth == sx.paren_depth &&
+                 t_[first_end].immutable.syntax.brace_depth == sx.brace_depth))
+            ++first_end;
+        return declares(open, first, first_end);
+    }
+    // Where the list element holding the `[` at `open` starts (with
+    // `stop_at_comma` false, the whole declaration: `int a[], b[$];`).  A
+    // declaration never nests in an expression's braces or parentheses, so
+    // `{mem[g], ...}` and `` `CHECK(m[k], 0) `` index.  Nor does a declarator
+    // follow a control header or timing control (`foreach (m[i]) m[i] = 0;`,
+    // `@(posedge clk) m[0] <= x;`), a colon at its depth (a case item, a
+    // label, a pattern key `'{hi: a[3:0]}`), a block's opener or closer, an
+    // `else`, a block name, or a macro that ends its item.  A `#(...)` after
+    // a type name overrides its parameters (`mailbox #(int) mb [2];`).
+    size_t element_start(size_t open, bool stop_at_comma) const {
+        const SyntaxFacts& at = t_[open].immutable.syntax;
+        const size_t item = at.item_first;
+        size_t begin = npos;
+        for (size_t i = prev_code(open); i != npos && (item == npos || i >= item); i = prev_code(i)) {
+            const SyntaxFacts& s = t_[i].immutable.syntax;
+            const TK k = kind(i);
+            const bool here = s.paren_depth == at.paren_depth && s.brace_depth == at.brace_depth;
+            if (s.paren_depth < at.paren_depth || s.brace_depth < at.brace_depth)
+                break;
+            if (here && (k == TK::Semicolon || (stop_at_comma && k == TK::Comma)))
+                break;
+            if (here && s.bracket_depth == at.bracket_depth && k == TK::Colon)
+                break;
+            if ((closes_header(i) && !closes_parameter_override(i)) || macro_end_[i])
+                break;
+            // `struct { ... } s [2];` is one element: a `}` ends none.
+            if ((has_trait(k, ClosesBlock) && k != TK::CloseBrace) || has_trait(k, OuterClose) ||
+                k == TK::BeginKeyword || k == TK::ForkKeyword || k == TK::GenerateKeyword || k == TK::ElseKeyword)
+                break;
+            const size_t before = prev_code(i);
+            if (before != npos && role(before) == TokenRole::BlockNameColon)
+                break;
+            begin = i;
+        }
+        // `(* ram_style = "block" *) reg [7:0] mem [256];` -- the
+        // declaration starts after its attribute.
+        while (begin != npos && begin < open && t_[begin].lex.in_attribute_instance)
+            begin = next_code_before(begin + 1, open);
+        return begin;
+    }
+    bool closes_parameter_override(size_t close) const {
+        const size_t po = match(close);
+        const size_t hash = po == npos ? npos : prev_code(po);
+        const size_t type = hash == npos || kind(hash) != TK::Hash ? npos : prev_code(hash);
+        return type != npos && kind(type) == TK::Identifier;
+    }
+    // Does the element from `first` up to `last` declare?  A declaring
+    // keyword leads it, an interface modport names its type, or two names
+    // stand in it at the `[`'s depth with no member select and no operator
+    // between (a user-defined type and the declarator).
+    bool declares(size_t open, size_t first, size_t last) const {
+        const TK k = kind(first);
+        if (has_trait(k, DeclarationLeading) || is_port_direction(k) || has_trait(k, NetType) ||
+            k == TK::ParameterKeyword || k == TK::LocalParamKeyword || k == TK::TypedefKeyword ||
+            k == TK::VarKeyword || k == TK::InterconnectKeyword || k == TK::LocalKeyword ||
+            k == TK::ProtectedKeyword || k == TK::StructKeyword || k == TK::UnionKeyword || k == TK::EnumKeyword)
+            return true;
+        // `my_if.mp ifa [2];`
+        if (modport_typed_declarator(first, last))
+            return true;
+        const SyntaxFacts& at = t_[open].immutable.syntax;
+        int names = 0;
+        for (size_t i = first; i < last; ++i) {
+            if (!code(t_[i]))
+                continue;
+            if (kind(i) == TK::Dot)
+                return false;
+            const SyntaxFacts& s = t_[i].immutable.syntax;
+            const bool own_depth = s.paren_depth == at.paren_depth && s.bracket_depth == at.bracket_depth &&
+                                   s.brace_depth == at.brace_depth;
+            if (own_depth && is_expression_operator(kind(i)))
+                return false;
+            // `pkg::arr[i]` names one thing, and so does `w[i][j]`.
+            const size_t before = prev_code(i);
+            if (own_depth && is_identifier_like(t_[i]) &&
+                !(before != npos && before >= first && kind(before) == TK::DoubleColon))
+                ++names;
+        }
+        return names >= 2;
+    }
+    // `my_if.mp name`: exactly a name, a `.`, a name and the declarator,
+    // from `first` up to (not including) `last`.
+    bool modport_typed_declarator(size_t first, size_t last) const {
+        size_t at = first;
+        for (const TK want : {TK::Identifier, TK::Dot, TK::Identifier, TK::Identifier}) {
+            if (at == npos || at >= last || kind(at) != want)
+                return false;
+            at = next_code(at + 1);
+        }
+        return at != npos && at >= last;
+    }
+
     // ---- writing ----------------------------------------------------------
 
     Place inner() const {
@@ -537,6 +943,8 @@ private:
         // A timing control leads the statement it controls: `#5 y = 1;`,
         // `@(posedge c) begin`.
         while (timing_control(k)) {
+            if (kind(k) == TK::Hash)
+                delay_[k] = 1;
             const size_t e = control_end(k);
             const size_t x = next_code(e + 1);
             if (x == npos)
@@ -580,6 +988,8 @@ private:
             size_t h = k;
             const size_t x = next_code(k + 1);
             if (x != npos && (kind(x) == TK::At || kind(x) == TK::Hash)) {
+                if (kind(x) == TK::Hash)
+                    delay_[x] = 1;
                 h = control_end(x);
                 if (!control_admits_label(x, h))
                     no_label_ = next_code(h + 1);

@@ -258,7 +258,9 @@ TEST_CASE("annotator: class parameter ports and header owners", "[formatter][ann
     CHECK(kind_at(cls, "(", 1) == BracketKind::ParamList);
     CHECK(kind_at(cls, "(", 2) == BracketKind::ParamList);
     CHECK(svfmt::is_parameter_list(BracketKind::ClassParameterPorts));
-    CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::ParamList);
+    // An instance's overrides are an InstanceParams, a parameter list too.
+    CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::InstanceParams);
+    CHECK(svfmt::is_parameter_list(BracketKind::InstanceParams));
 
     // A header `import` and the header's `#` know their header keyword.
     const auto hdr = facts("module m import p::*; #(parameter W = 1) (input a);\nimport q::*;\nendmodule\n");
@@ -426,8 +428,6 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.syntax.in_production == y.syntax.in_production);
         CHECK(x.topology.header_keyword == y.topology.header_keyword);
         CHECK(x.topology.after_subroutine_keyword == y.topology.after_subroutine_keyword);
-        CHECK(x.topology.instance_chain_head == y.topology.instance_chain_head);
-        CHECK(x.topology.gate_chain_head == y.topology.gate_chain_head);
         CHECK(x.topology.named_item_list == y.topology.named_item_list);
         CHECK(x.topology.may_end_macro_statement == y.topology.may_end_macro_statement);
         CHECK(x.topology.macro_line_continues == y.topology.macro_line_continues);
