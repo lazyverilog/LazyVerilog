@@ -587,6 +587,15 @@ TEST_CASE("autoinst positional: closed files answer from the index",
         "cond.sv", "module sub (input b\n`ifdef X\n, input a\n`endif\n);\nendmodule\n");
     CHECK(run_project(tree, {cond}).refusal.find("`ifdef (cond.sv)") != std::string::npos);
 
+    // A file of one module: slang's root is the module, not a file around it.
+    for (const std::string directive : {"`ifdef", "`ifndef"}) {
+        const auto twins = tree.write(
+            "twins.sv", directive + " FPGA\nmodule sub (input a, input b);\nendmodule\n`else\n"
+                                    "module sub (input b, input a);\nendmodule\n`endif\n");
+        CHECK(run_project(tree, {twins}).refusal.find("selects between declarations of it "
+                                                      "(twins.sv)") != std::string::npos);
+    }
+
     tree.write("ports.svh", "input b, input a\n");
     const auto inc = tree.write("inc.sv", "module sub (\n`include \"ports.svh\"\n);\nendmodule\n");
     CHECK(run_project(tree, {inc}).refusal.find("includes another file (inc.sv)") !=

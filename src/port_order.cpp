@@ -120,21 +120,25 @@ std::vector<SourceLocation> parse_error_locations(const SyntaxTree& tree) {
 PortOrderReader::PortOrderReader(const SyntaxTree& tree)
     : sm_(tree.sourceManager()), errors_(parse_error_locations(tree)) {
     if (const auto* unit = tree.root().as_if<CompilationUnitSyntax>()) {
-        note_disabled_modules(unit->members);
+        for (const auto* member : unit->members)
+            note_disabled_modules(*member);
         note_disabled_modules(unit->endOfFile);
+    } else if (const auto* member = tree.root().as_if<MemberSyntax>()) {
+        // A file of one member has that as its root, and its end only here.
+        note_disabled_modules(*member);
+        note_disabled_modules(tree.getMetadata().eofToken);
     }
 }
 
-void PortOrderReader::note_disabled_modules(const SyntaxList<MemberSyntax>& members) {
+void PortOrderReader::note_disabled_modules(const MemberSyntax& member) {
     // A skipped branch is trivia of the token after it: the first one of a
     // member, or the one that ends the scope.  A body's first token also has
     // the branches that hold headers only.
-    for (const auto* member : members) {
-        note_disabled_modules(member->getFirstToken());
-        if (const auto* module = member->as_if<ModuleDeclarationSyntax>()) {
-            note_disabled_modules(module->members);
-            note_disabled_modules(module->endmodule);
-        }
+    note_disabled_modules(member.getFirstToken());
+    if (const auto* module = member.as_if<ModuleDeclarationSyntax>()) {
+        for (const auto* inner : module->members)
+            note_disabled_modules(*inner);
+        note_disabled_modules(module->endmodule);
     }
 }
 
