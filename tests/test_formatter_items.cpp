@@ -23,6 +23,7 @@ struct ItemFacts {
     bool code = false;
     bool starts = false;
     ItemKind kind = ItemKind::None;
+    svfmt::TokenRole role = svfmt::TokenRole::None;
     int level = 0;
     std::string parent;
     size_t first = svfmt::npos;
@@ -42,6 +43,7 @@ std::vector<ItemFacts> items(const std::string& src) {
         f.code = svfmt::is_code_token(tokens[i]);
         f.starts = s.starts_item;
         f.kind = s.item_kind;
+        f.role = s.role;
         f.level = s.item_level;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
         f.first = s.item_first;
@@ -150,7 +152,49 @@ TEST_CASE("items: do-while", "[formatter][items]") {
     check_start(d, ItemKind::BlockHeader, 2, "initial");
     check_start(tok(v, "x"), ItemKind::Statement, 3, "do");
     check_start(tok(v, "while"), ItemKind::Statement, d.level, d.parent);
+    CHECK(tok(v, "while").role == svfmt::TokenRole::DoWhileWhile);
     CHECK_FALSE(tok(v, "c").starts);
+}
+
+TEST_CASE("items: colon roles", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("initial begin\n"
+                                   "  case (s)\n"
+                                   "    A: x = 1;\n"
+                                   "    c ? 1 : 2: x = 0;\n"
+                                   "    default ;\n"
+                                   "  endcase\n"
+                                   "  case (s) inside\n"
+                                   "    [1:2]: x = 2;\n"
+                                   "  endcase\n"
+                                   "  l1: y = 1;\n"
+                                   "  begin : b\n"
+                                   "  end\n"
+                                   "end"));
+    CHECK(tok(v, ":", 0).role == TokenRole::CaseItemColon);  // A:
+    CHECK(tok(v, ":", 1).role == TokenRole::TernaryColon);   // c ? 1 :
+    CHECK(tok(v, ":", 2).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(v, ":", 3).role == TokenRole::RangeColon);     // [1:2]
+    CHECK(tok(v, ":", 4).role == TokenRole::CaseItemColon);  // ]:
+    CHECK(tok(v, ":", 5).role == TokenRole::LabelColon);     // l1:
+    CHECK(tok(v, ":", 6).role == TokenRole::BlockNameColon); // begin : b
+    // `default ;` -- a default item whose body is the null statement.
+    const auto& d = tok(v, "default");
+    check_start(d, ItemKind::CaseItem, tok(v, "A").level, "case");
+    check_start(tok(v, ";", 3), ItemKind::Statement, d.level + 1, "default");
+    // A case inside an assertion's property: its labels' colons too.
+    const auto p = items(in_module("a: assert property (@(posedge c) case (s) 1: a; default: b; endcase);"));
+    CHECK(tok(p, ":", 0).role == TokenRole::LabelColon);
+    CHECK(tok(p, ":", 1).role == TokenRole::CaseItemColon);
+    CHECK(tok(p, ":", 2).role == TokenRole::CaseItemColon);
+}
+
+TEST_CASE("items: a do-while whose body is a macro", "[formatter][items]") {
+    const auto v = items(in_module("initial begin do `STEP(i) while (i < 4); x = 1; end"));
+    const auto& d = tok(v, "do");
+    check_start(tok(v, "`STEP"), ItemKind::MacroItem, d.level + 1, "do");
+    check_start(tok(v, "while"), ItemKind::Statement, d.level, d.parent);
+    CHECK(tok(v, "while").role == svfmt::TokenRole::DoWhileWhile);
 }
 
 TEST_CASE("items: directive inside an item does not split it", "[formatter][items]") {

@@ -9628,3 +9628,38 @@ TEST_CASE("formatter regression: error recovery -- final and program end an ille
                                  "endmodule\n";
     CHECK(format_stable(deferred) == deferred);
 }
+
+TEST_CASE("formatter regression: a do-while whose body is a macro closes with its while", "[formatter][regression]") {
+    // The `while` after a macro body is the `do`'s, as after `x++;`: no
+    // loop header whose body is the `;`.
+    const std::string plain = "module m;\n"
+                              "  initial begin\n"
+                              "    do\n"
+                              "      x++;\n"
+                              "    while (c);\n"
+                              "  end\n"
+                              "endmodule\n";
+    CHECK(format_stable("module m;\ninitial begin\ndo x++; while (c);\nend\nendmodule\n") == plain);
+    const std::string step = "module m;\n"
+                             "  initial begin\n"
+                             "    do\n"
+                             "      `STEP(i)\n"
+                             "    while (i < 4);\n"
+                             "    x = 1;\n"
+                             "  end\n"
+                             "endmodule\n";
+    CHECK(format_stable("module m;\ninitial begin\ndo `STEP(i) while (i < 4);\nx = 1;\nend\nendmodule\n") == step);
+    const std::string input = "module m;\ninitial begin\ndo `MY_STMT(x) while (c);\nx = 1;\nend\nendmodule\n";
+    const std::string my_stmt = "module m;\n"
+                                "  initial begin\n"
+                                "    do\n"
+                                "      `MY_STMT(x)\n"
+                                "    while (c);\n"
+                                "    x = 1;\n"
+                                "  end\n"
+                                "endmodule\n";
+    CHECK(format_stable(input) == my_stmt);
+    FormatOptions opts;
+    opts.macros.statement_like.push_back("MY_STMT");
+    CHECK(format_stable(input, opts) == my_stmt);
+}

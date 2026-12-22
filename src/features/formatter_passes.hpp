@@ -560,49 +560,28 @@ inline size_t begin_end_statement_end_from(const TokenStream& tokens, size_t beg
     return npos;
 }
 
-inline size_t skip_leading_timing_control(const TokenStream& tokens, size_t first) {
-    size_t cur = first;
-    while (cur != npos && cur < tokens.size() &&
-           (kind_is(tokens[cur], TK::Hash) || kind_is(tokens[cur], TK::At))) {
-        size_t arg = next_code(tokens, cur + 1, tokens.size());
-        if (arg == npos)
-            return npos;
-        if ((kind_is(tokens[arg], TK::OpenParenthesis) ||
-             kind_is(tokens[arg], TK::OpenBrace)) &&
-            tokens[arg].immutable.syntax.matching_token != npos) {
-            cur = next_code(tokens, tokens[arg].immutable.syntax.matching_token + 1,
-                            tokens.size());
-        } else {
-            cur = next_code(tokens, arg + 1, tokens.size());
-        }
-    }
-    return cur;
-}
-
-// Where the statement starting at `body` ends, from its structure.  What
-// macros do there comes from `macros`, which answers opens_block(i),
-// closes_block(i) and ends_statement(i): SyntaxPass, which runs before
-// MacroPass, walks with StatementMacrosBeforeMacroPass
-// (statement_end_before_macro_pass()); the passes after MacroPass with its
-// decisions (simple_statement_end_from()).
-template <class Macros>
-inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const Macros& macros) {
+// Where the statement starting at `body` ends, from its structure, for the
+// passes after MacroPass: configured block macros (LexemeFacts::macro_role)
+// and the semicolonless macro statements MacroPass decided.
+inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
     if (body == npos || body >= tokens.size())
         return npos;
+    auto opens_block = [&](size_t i) { return tokens[i].lex.macro_role == MacroRole::BlockBeginLike; };
+    auto closes_block = [&](size_t i) { return tokens[i].lex.macro_role == MacroRole::BlockEndLike; };
 
     if (kind_is(tokens[body], TK::BeginKeyword))
         return begin_end_statement_end_from(tokens, body);
 
     // A block macro is a `begin`: the statement runs to the invocation of
     // its matching closing macro.
-    if (macros.opens_block(body)) {
+    if (opens_block(body)) {
         int depth = 0;
         for (size_t i = body; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::MacroUsage) || !is_code_token(tokens[i]))
                 continue;
-            if (macros.opens_block(i))
+            if (opens_block(i))
                 ++depth;
-            else if (macros.closes_block(i) && --depth == 0) {
+            else if (closes_block(i) && --depth == 0) {
                 size_t end = i;
                 size_t open = next_code(tokens, i + 1, tokens.size());
                 if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
@@ -631,7 +610,7 @@ inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const M
 
     // `do stmt while (c);` is one statement ending at the `;` after `while`.
     if (kind_is(tokens[body], TK::DoKeyword)) {
-        const size_t inner_end = statement_end_walk(tokens, next_code(tokens, body + 1, tokens.size()), macros);
+        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()));
         const size_t w = inner_end == npos ? npos : next_code(tokens, inner_end + 1, tokens.size());
         if (w == npos || !kind_is(tokens[w], TK::WhileKeyword))
             return inner_end;
@@ -649,7 +628,7 @@ inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const M
          kind_is(tokens[body], TK::PriorityKeyword))) {
         const size_t qualified = next_code(tokens, body + 1, tokens.size());
         if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
-            return statement_end_walk(tokens, qualified, macros);
+            return simple_statement_end_from(tokens, qualified);
     }
 
     // `initial case (s) ... endcase` -- a case statement ends at its own
@@ -680,13 +659,13 @@ inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const M
             return npos;
         size_t then_body = next_code(tokens, tokens[cond_open].immutable.syntax.matching_token + 1,
                                      tokens.size());
-        size_t then_end = statement_end_walk(tokens, then_body, macros);
+        size_t then_end = simple_statement_end_from(tokens, then_body);
         if (then_end == npos)
             return npos;
         size_t maybe_else = next_code(tokens, then_end + 1, tokens.size());
         if (maybe_else != npos && kind_is(tokens[maybe_else], TK::ElseKeyword)) {
             size_t else_body = next_code(tokens, maybe_else + 1, tokens.size());
-            size_t else_end = statement_end_walk(tokens, else_body, macros);
+            size_t else_end = simple_statement_end_from(tokens, else_body);
             return else_end == npos ? then_end : else_end;
         }
         return then_end;
@@ -704,9 +683,19 @@ inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const M
         //   else for (...) begin a = b; end    ends at the matching `end`
         //   initial if (a) b = c; else d = e;  ends after the else body
         size_t nested = single_statement_control_body_start(tokens, body);
-        if (kind_is(tokens[body], TK::ForeverKeyword))
-            nested = skip_leading_timing_control(tokens, nested);
-        return nested == npos ? npos : statement_end_walk(tokens, nested, macros);
+        // `forever #5 clk = ~clk;` -- past the body's timing controls.
+        while (kind_is(tokens[body], TK::ForeverKeyword) && nested != npos && nested < tokens.size() &&
+               (kind_is(tokens[nested], TK::Hash) || kind_is(tokens[nested], TK::At))) {
+            const size_t arg = next_code(tokens, nested + 1, tokens.size());
+            if (arg == npos)
+                return npos;
+            if ((kind_is(tokens[arg], TK::OpenParenthesis) || kind_is(tokens[arg], TK::OpenBrace)) &&
+                tokens[arg].immutable.syntax.matching_token != npos)
+                nested = next_code(tokens, tokens[arg].immutable.syntax.matching_token + 1, tokens.size());
+            else
+                nested = next_code(tokens, arg + 1, tokens.size());
+        }
+        return nested == npos ? npos : simple_statement_end_from(tokens, nested);
     }
 
     int pd = 0, bd = 0, brd = 0;
@@ -721,35 +710,10 @@ inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const M
         else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
         // A semicolonless macro statement ends where its `;` would be.
         if (pd == 0 && bd == 0 && brd == 0 &&
-            (kind_is(tokens[i], TK::Semicolon) || macros.ends_statement(i)))
+            (kind_is(tokens[i], TK::Semicolon) || tokens[i].mutable_.macro.ends_statement))
             return i;
     }
     return npos;
-}
-
-// Before MacroPass: no macro opens a block or ends a statement, as on every
-// first run.  Built from facts only, so SyntaxPass reads no pass's output.
-struct StatementMacrosBeforeMacroPass {
-    bool opens_block(size_t) const { return false; }
-    bool closes_block(size_t) const { return false; }
-    bool ends_statement(size_t) const { return false; }
-};
-
-inline size_t statement_end_before_macro_pass(const TokenStream& tokens, size_t body) {
-    return statement_end_walk(tokens, body, StatementMacrosBeforeMacroPass{});
-}
-
-// After MacroPass: configured block macros (LexemeFacts::macro_role) and the
-// semicolonless macro statements MacroPass decided.
-struct StatementMacrosAfterMacroPass {
-    const TokenStream& tokens;
-    bool opens_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockBeginLike; }
-    bool closes_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockEndLike; }
-    bool ends_statement(size_t i) const { return tokens[i].mutable_.macro.ends_statement; }
-};
-
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
-    return statement_end_walk(tokens, body, StatementMacrosAfterMacroPass{tokens});
 }
 
 inline bool is_declaration_keyword(TK k) {
@@ -4151,52 +4115,28 @@ public:
         mark_min_typ_max_colons(tokens);
         mark_pattern_key_colons(tokens);
         mark_case_items_and_macro_statements(tokens);
-
-        // The `while` after a `do`'s body.  The walk reads no pass's output:
-        // MacroPass has not decided yet, and on the merged branch-run stream
-        // its decisions from the runs are still on the tokens.  As on every
-        // first run, a macro body ends at the next `;`.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::DoKeyword) || !is_code_token(tokens[i]))
-                continue;
-            const size_t end = statement_end_before_macro_pass(tokens, next_code(tokens, i + 1, tokens.size()));
-            const size_t w = end == npos ? npos : next_code(tokens, end + 1, tokens.size());
-            if (w != npos && kind_is(tokens[w], TK::WhileKeyword))
-                tokens[w].immutable.syntax.role = TokenRole::DoWhileWhile;
-        }
-
-        // `lbl: stmt` -- an identifier where a statement or item starts,
-        // followed by `:`.  Runs after the case walk, whose colons it must
-        // see as statement starts (`ST_A: lbl: assert ...`).
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::Colon) || !is_code_token(tokens[i]))
-                continue;
-            if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon ||
-                tokens[i].immutable.syntax.role == TokenRole::BlockNameColon)
-                continue;
-            const size_t name = prev_code(tokens, i);
-            if (name != npos && kind_is(tokens[name], TK::Identifier) &&
-                tokens[i].immutable.syntax.paren_depth == 0 &&
-                tokens[i].immutable.syntax.bracket_depth == 0 &&
-                at_statement_start(tokens, name))
-                tokens[i].immutable.syntax.role = TokenRole::LabelColon;
-        }
         finish_roles(tokens);
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
         mark_header_owners(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
-        // No pass reads them yet.
+        // It also writes the roles that need an item start: CaseItemColon,
+        // LabelColon and DoWhileWhile.
         if (items == Items::Parse)
             StructureParser(tokens).run();
     }
 
 private:
+    // The case item colons the macro walk has found so far, by token: the
+    // walk runs before the item parser, which writes CaseItemColon, and the
+    // two decide each other (see mark_case_items_and_macro_statements()).
+    using CaseColons = std::vector<char>;
+
     // Where the item holding `idx` starts when only a statement label or
     // attributes stand before it: `lbl: `M` and `(* keep *) `M` start at
     // `lbl` and `(*`.  A case item's colon is not a label: the item's
     // statement starts after it, as at_statement_start() already says.
-    static size_t prefixed_item_start(const TokenStream& tokens, size_t idx) {
+    static size_t prefixed_item_start(const TokenStream& tokens, const CaseColons& case_colons, size_t idx) {
         size_t start = idx;
         for (;;) {
             const size_t p = prev_code(tokens, start);
@@ -4211,11 +4151,12 @@ private:
                 start = a;
                 continue;
             }
-            if (kind_is(pt, TK::Colon) && pt.immutable.syntax.role != TokenRole::CaseItemColon &&
+            if (kind_is(pt, TK::Colon) && !case_colons[p] &&
                 pt.immutable.syntax.role != TokenRole::BlockNameColon && pt.immutable.syntax.paren_depth == 0 &&
                 pt.immutable.syntax.bracket_depth == 0) {
                 const size_t name = prev_code(tokens, p);
-                if (name != npos && kind_is(tokens[name], TK::Identifier) && at_statement_start(tokens, name))
+                if (name != npos && kind_is(tokens[name], TK::Identifier) &&
+                    at_statement_start(tokens, case_colons, name))
                     return name;
             }
             return start;
@@ -4225,7 +4166,7 @@ private:
     // `@ev `M`, `@ev.triggered `M`, `##1 `M`, `` #`DLY `M `` -- a statement
     // after a timing control that itself stands where a statement starts.
     // (`@(...)` and `#5` at_statement_start() already reads.)
-    static bool after_timing_control(const TokenStream& tokens, size_t idx) {
+    static bool after_timing_control(const TokenStream& tokens, const CaseColons& case_colons, size_t idx) {
         size_t q = prev_code(tokens, idx);
         if (q == npos)
             return false;
@@ -4247,7 +4188,7 @@ private:
             !(kind_is(tokens[control], TK::At) || kind_is(tokens[control], TK::Hash) ||
               kind_is(tokens[control], TK::DoubleHash)))
             return false;
-        return at_statement_start(tokens, prefixed_item_start(tokens, control));
+        return at_statement_start(tokens, case_colons, prefixed_item_start(tokens, case_colons, control));
     }
 
     // Whatever the macro at `macro` expands to, the line break after it is
@@ -4274,7 +4215,7 @@ private:
     // Can a statement or item begin at `idx`?  Read from the facts already
     // frozen for the tokens before it, so a macro that ends a statement makes
     // the next macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
-    static bool at_statement_start(const TokenStream& tokens, size_t idx) {
+    static bool at_statement_start(const TokenStream& tokens, const CaseColons& case_colons, size_t idx) {
         const size_t p = prev_code(tokens, idx);
         if (p == npos)
             return true;
@@ -4288,7 +4229,7 @@ private:
             return pt.immutable.syntax.role == TokenRole::ForkBlock;
         if (is_close_block(k))
             return k != TK::CloseBrace || pt.immutable.syntax.role == TokenRole::ScopeClose;
-        if (pt.immutable.syntax.role == TokenRole::CaseItemColon || pt.immutable.topology.may_end_macro_statement)
+        if (case_colons[p] || pt.immutable.topology.may_end_macro_statement)
             return true;
         // `begin : name`, `end : name` -- the label is part of its keyword,
         // whatever the name lexes as.
@@ -4316,19 +4257,6 @@ private:
         return false;
     }
 
-    // A case item is `<labels> : <statement>`, and the labels are arbitrary
-    // expressions, so the item's colon is found by position rather than by the
-    // token in front of it: the first `:` at the case body's own depth after a
-    // point where an item can start -- the header's `)`, a `;`, an `end`/`join`
-    // back at that depth, or a nested `endcase`.  Once found, the rest of the
-    // item is a statement and its colons (statement labels, `begin : blk`,
-    // ternaries, assignment-pattern keys) are not labels.  A `?` seen while
-    // looking owns the next `:`, so a ternary inside a label is not cut short.
-    //
-    // The same walk freezes TopologyFacts::may_end_macro_statement, because the
-    // two depend on each other: a semicolonless macro statement ends a case
-    // item just as a `;` does (`` 2'd0: `NOP 2'd1: ... ``), and a case item's
-    // colon is where a macro statement can start.
     // SyntaxFacts::in_property_expr.  Needs matching_token, so it runs after
     // the delimiter walk.
     static void mark_property_expressions(TokenStream& tokens) {
@@ -4488,7 +4416,21 @@ private:
         }
     }
 
+    // TopologyFacts::may_end_macro_statement, in one forward walk that also
+    // follows case bodies, because the two depend on each other: a
+    // semicolonless macro statement ends a case item just as a `;` does
+    // (`` 2'd0: `NOP 2'd1: ... ``), and a case item's colon is where a macro
+    // statement can start.  The colons it finds are its own (CaseColons);
+    // the item parser, which runs after it, writes the CaseItemColon role.
+    //
+    // A case item is `<labels> : <statement>`, and the labels are arbitrary
+    // expressions, so the item's colon is found by position rather than by the
+    // token in front of it: the first `:` at the case body's own depth after a
+    // point where an item can start -- the header's `)`, a `;`, an `end`/`join`
+    // back at that depth, or a nested `endcase`.  A `?` seen while looking
+    // owns the next `:`, so a ternary inside a label is not cut short.
     static void mark_case_items_and_macro_statements(TokenStream& tokens) {
+        CaseColons case_colons(tokens.size(), 0);
         struct CaseBody {
             int pd, bd, brd, block_depth;
             size_t header_end;
@@ -4521,8 +4463,8 @@ private:
                 // Where an item starts: after what can end one, past a
                 // statement label or attributes (`lbl: `M`, `(* keep *) `M`),
                 // after a block's `{`, or after a list's `,`.
-                const size_t start = prefixed_item_start(tokens, i);
-                const bool statement_start = at_statement_start(tokens, start);
+                const size_t start = prefixed_item_start(tokens, case_colons, i);
+                const bool statement_start = at_statement_start(tokens, case_colons, start);
                 const size_t before = prev_code(tokens, start);
                 // A BraceBlock here still covers a constraint's, a `dist`
                 // list's and a coverpoint's braces: mark_list_bodies() makes
@@ -4534,7 +4476,7 @@ private:
                      tokens[before].immutable.syntax.bracket == BracketKind::StructBody);
                 const bool item_start = statement_start || after_block_brace ||
                                         (before != npos && kind_is(tokens[before], TK::Comma)) ||
-                                        after_timing_control(tokens, start);
+                                        after_timing_control(tokens, case_colons, start);
                 size_t end = npos;
                 if (tokens[inv_end].lex.ends_source_line && next != npos) {
                     // What the macro expands to is unknown, so where the user
@@ -4614,7 +4556,7 @@ private:
                 // `end : blk` names the block that just closed.
                 if (t.immutable.syntax.role == TokenRole::BlockNameColon)
                     continue;
-                t.immutable.syntax.role = TokenRole::CaseItemColon;
+                case_colons[i] = 1;
                 c.seeking = false;
             }
         }

@@ -10,7 +10,9 @@
 // wrote before it (matching_token, role, bracket, keyword traits,
 // macro_role, may_end_macro_statement) and never scans backward: a decision
 // is made at the first token of an item, looking ahead only.  It writes the
-// item fields of SyntaxFacts and nothing else.
+// item fields of SyntaxFacts, and the roles that need to know where an item
+// starts: a case item's CaseItemColon, a statement label's LabelColon and a
+// do-while's DoWhileWhile.
 //
 // The nesting is an explicit stack (no recursion), so a deep nest costs no
 // call stack, and every token is visited a bounded number of times: one
@@ -36,9 +38,12 @@ public:
         frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0});
         pending_ = Follow::None;
         last_noncomment_ = npos;
+        no_label_ = npos;
+        entered_.assign(t_.size(), 0);
         size_t i = 0;
         while (i < t_.size())
             i = step(i);
+        loose_cases();
     }
 
 private:
@@ -84,6 +89,13 @@ private:
     // continues.
     Follow pending_ = Follow::None;
     Place pending_place_{0, npos};
+    // The case keywords whose items are known: the walk entered them as a
+    // Case frame, or loose_cases() did.
+    std::vector<char> entered_;
+    // The first token of a process's body when the process's timing control
+    // takes no label after it (`always @e l: x = 1;`, see
+    // control_admits_label()).
+    size_t no_label_ = npos;
 
     // ---- token facts -------------------------------------------------------
 
@@ -132,6 +144,10 @@ private:
         return i;
     }
     bool is_else(size_t i) const { return kind(i) == TK::ElseKeyword && role(i) != TokenRole::PropertyOperator; }
+    void set_role(size_t i, TokenRole r) { t_[i].immutable.syntax.role = r; }
+    // A `?` of a conditional, which owns the next `:` (`4'b1???` holds
+    // digits).
+    bool is_question(size_t i) const { return kind(i) == TK::Question && !t_[i].lex.continues_vector_literal; }
     static bool is_case_keyword(TK k) {
         return k == TK::CaseKeyword || k == TK::CaseXKeyword || k == TK::CaseZKeyword || k == TK::RandCaseKeyword;
     }
@@ -451,8 +467,10 @@ private:
         if (closer(i))
             return footer(i);
         open(i, place);
-        if (pending == Follow::While)
+        if (pending == Follow::While) {
+            set_role(i, TokenRole::DoWhileWhile);
             return statement(i);
+        }
         if (pending == Follow::None && frames_.back().scope == Scope::Case)
             return case_item(i);
         const size_t k = prefixes(i);
@@ -473,8 +491,9 @@ private:
                 for (size_t x = next_code(k + 1); x != npos && t_[x].lex.in_attribute_instance; x = next_code(x + 1))
                     last = x;
                 kind = ItemKind::Attribute;
-            } else if (kind_is_label(k)) {
-                last = next_code(k + 1);
+            } else if (k == first_ && k != no_label_ && label_colon(k) != npos) {
+                last = label_colon(k);
+                set_role(last, TokenRole::LabelColon);
                 kind = ItemKind::Label;
             } else {
                 return k;
@@ -487,11 +506,27 @@ private:
             k = next;
         }
     }
-    bool kind_is_label(size_t i) const {
+    // `lbl:` -- a name and a colon where a statement or item starts: the
+    // colon, or npos.  Not a block name's colon, and not one inside
+    // parentheses or brackets.
+    size_t label_colon(size_t i) const {
         if (kind(i) != TK::Identifier)
-            return false;
+            return npos;
         const size_t colon = next_code(i + 1);
-        return colon != npos && role(colon) == TokenRole::LabelColon;
+        if (colon == npos || kind(colon) != TK::Colon || role(colon) == TokenRole::BlockNameColon)
+            return npos;
+        const SyntaxFacts& s = t_[colon].immutable.syntax;
+        return s.paren_depth == 0 && s.bracket_depth == 0 ? colon : npos;
+    }
+    // Does a statement label stand after the timing control from `start` to
+    // `end`?  As before items decided labels: after `@(e)`, `#(d)`,
+    // `wait (c)`, `#5` and `#d`; not after `@e`, `@*`, `##1` or `#a.b`.
+    bool control_admits_label(size_t start, size_t end) const {
+        const TK e = kind(end);
+        if (e == TK::CloseParenthesis)
+            return kind(start) != TK::DoubleHash;
+        return kind(start) == TK::Hash && end == next_code(start + 1) &&
+               (e == TK::IntegerLiteral || e == TK::RealLiteral || e == TK::TimeLiteral || e == TK::Identifier);
     }
 
     // The item's main part, from `ms` (after its prefixes).
@@ -507,6 +542,11 @@ private:
                 return finish(e, ItemKind::Unknown);
             if (kind(x) == TK::Semicolon)
                 return finish(x, ItemKind::Statement);
+            // `#5 lbl: x = 1;` -- the statement a timing control leads may
+            // have a label of its own.
+            const size_t colon = control_admits_label(k, e) ? label_colon(x) : npos;
+            if (colon != npos)
+                set_role(colon, TokenRole::LabelColon);
             prev = e;
             k = x;
         }
@@ -536,8 +576,11 @@ private:
         if (r == TokenRole::Process) {
             size_t h = k;
             const size_t x = next_code(k + 1);
-            if (x != npos && (kind(x) == TK::At || kind(x) == TK::Hash))
+            if (x != npos && (kind(x) == TK::At || kind(x) == TK::Hash)) {
                 h = control_end(x);
+                if (!control_admits_label(x, h))
+                    no_label_ = next_code(h + 1);
+            }
             return header(h, Follow::None, ItemKind::Statement);
         }
         if (is_case_keyword(kk) && r == TokenRole::ScopeOpen) {
@@ -550,6 +593,7 @@ private:
                 h = x;
             mark_through(h, ItemKind::BlockHeader);
             push(Scope::Case, Follow::None, kk);
+            entered_[k] = 1;
             return h + 1;
         }
         if (kk == TK::IfKeyword && r != TokenRole::PropertyOperator)
@@ -684,27 +728,108 @@ private:
         return header(h, Follow::Else, ItemKind::BlockHeader);
     }
 
-    // A case item: its labels through the CaseItemColon (`default` may have
-    // none), a header whose body is the next item.  No colon before a `;`
-    // or a block keyword: an Unknown item.
+    // A case item: its labels through its colon, the CaseItemColon, a
+    // header whose body is the next item.  The labels are expressions, so
+    // the colon is the first `:` among them that no `?` owns (`c ? 1 : 2:`).
+    // `default` may have none (`default ;`, `default x = 0;`).  Any other
+    // item with no colon before a `;` or a block keyword is Unknown.
     size_t case_item(size_t i) {
+        const bool is_default = kind(i) == TK::DefaultKeyword;
+        int questions = 0;
         size_t last = npos;
         for (size_t x = i; x != npos; x = next_code(x + 1)) {
             if (x > i && stops_item(x))
                 break;
-            if (role(x) == TokenRole::CaseItemColon)
-                return header(x, Follow::None, ItemKind::CaseItem);
-            if (kind(x) == TK::Semicolon)
-                return finish(x, ItemKind::Unknown);
-            if (kind(x) == TK::MacroUsage)
+            const TK k = kind(x);
+            if (is_question(x)) {
+                ++questions;
+            } else if (k == TK::Colon && role(x) != TokenRole::BlockNameColon) {
+                if (questions == 0) {
+                    set_role(x, TokenRole::CaseItemColon);
+                    return header(x, Follow::None, ItemKind::CaseItem);
+                }
+                --questions;
+            } else if (k == TK::Semicolon) {
+                return is_default ? header(i, Follow::None, ItemKind::CaseItem) : finish(x, ItemKind::Unknown);
+            }
+            if (k == TK::MacroUsage)
                 x = invocation_end(x);
             else
                 x = past_group(x);
             last = x;
         }
-        if (kind(i) == TK::DefaultKeyword)
+        if (is_default)
             return header(i, Follow::None, ItemKind::CaseItem);
         return finish(last, ItemKind::Unknown);
+    }
+
+    // The cases the walk crossed without entering: inside a group (an
+    // assertion's property, `assert property (case (s) 1: a; endcase);`) or
+    // a macro's arguments.  Their items are no items of the file, but their
+    // labels end in a CaseItemColon all the same: each item's labels run to
+    // the first `:` no `?` owns, its body to a `;`, to a macro statement's
+    // end or to a nested case's `endcase`.  One forward walk per outermost
+    // case, nested ones on a stack; a case left open ends with the group
+    // around it.
+    struct LooseCase {
+        bool labels;  // looking for the item's colon
+        int questions;
+    };
+    void loose_cases() {
+        std::vector<LooseCase> cases;
+        for (size_t i = 0; i < size(); ++i) {
+            if (!code(t_[i]) || !is_case_keyword(kind(i)) || entered_[i])
+                continue;
+            cases.clear();
+            for (size_t x = next_code(enter_loose(i, cases) + 1); x != npos; x = next_code(x + 1)) {
+                const TK k = kind(x);
+                if (k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace)
+                    break;
+                if (k == TK::EndCaseKeyword) {
+                    cases.pop_back();
+                    if (cases.empty())
+                        break;
+                    cases.back() = {true, 0};
+                    continue;
+                }
+                if (is_case_keyword(k)) {
+                    x = enter_loose(x, cases);
+                    continue;
+                }
+                LooseCase& c = cases.back();
+                if (k == TK::Semicolon) {
+                    c = {true, 0};
+                } else if (c.labels && is_question(x)) {
+                    ++c.questions;
+                } else if (c.labels && k == TK::Colon && role(x) != TokenRole::BlockNameColon) {
+                    if (c.questions == 0) {
+                        set_role(x, TokenRole::CaseItemColon);
+                        c.labels = false;
+                    } else {
+                        --c.questions;
+                    }
+                } else if (k == TK::MacroUsage) {
+                    x = invocation_end(x);
+                    if (!c.labels && t_[x].immutable.topology.may_end_macro_statement)
+                        c = {true, 0};
+                } else {
+                    x = past_group(x);
+                }
+            }
+        }
+    }
+    // Enter the loose case at `c`: the last token of its header.
+    size_t enter_loose(size_t c, std::vector<LooseCase>& cases) {
+        entered_[c] = 1;
+        cases.push_back({true, 0});
+        size_t h = c;
+        const size_t open = kind(c) == TK::RandCaseKeyword ? npos : next_code(c + 1);
+        if (open != npos && kind(open) == TK::OpenParenthesis)
+            h = past_group(open);
+        const size_t x = next_code(h + 1);
+        if (x != npos && (kind(x) == TK::InsideKeyword || kind(x) == TK::MatchesKeyword))
+            h = x;
+        return h;
     }
 
     // Any other item, its kind read from `k` (past its timing controls and
