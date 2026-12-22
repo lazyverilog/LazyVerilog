@@ -6236,8 +6236,7 @@ public:
             if (!closes) {
                 // default_indent_level_inside_outmost_block is about the
                 // outermost unit; a nested one always indents its items.
-                if (t.immutable.syntax.role == TokenRole::ScopeOpen ||
-                    t.immutable.syntax.role == TokenRole::ForkBlock ||
+                if (opens_scope(t) ||
                     (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
                     t.mutable_.macro.opens_indent_scope) {
                     ++level;

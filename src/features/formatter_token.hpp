@@ -298,9 +298,17 @@ enum class TokenRole : uint8_t {
                          // `begin`, `case`, a non-prototype `function`, a declaring
                          // `clocking`, a statement-block `{` (a BraceBlock, or a struct
                          // body holding a `;`).  A ForkBlock opens one too.
-    ScopeClose,          // its closer: `end`, `endcase`, `join`, `endfunction`, a
-                         // ScopeOpen `{`'s `}` -- not a design unit's end
+    ScopeClose,          // a closer of the block keywords (ClosesBlock): `end`,
+                         // `endcase`, `endfunction`, ...; `join`/`join_any`/`join_none`,
+                         // which close a ForkBlock; `endclass`, `endchecker`,
+                         // `endconfig`, `endprimitive`; a ScopeOpen `{`'s `}`.  Not
+                         // `endmodule`/`endinterface`/`endpackage`/`endprogram`
+                         // (OuterClose), nor a PropertyOperator `endcase`.
 };
+
+// A token that indents what follows until its ScopeClose: a ScopeOpen, or a
+// ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
+constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
 
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
 // delimiters, statement ranges, and syntactic containment are true independent of
@@ -492,6 +500,8 @@ struct Tok {
     ImmutableData immutable;
     MutableData mutable_;
 };
+
+inline bool opens_scope(const Tok& t) { return opens_scope(t.immutable.syntax.role); }
 
 using TokenStream = std::vector<Tok>;
 
