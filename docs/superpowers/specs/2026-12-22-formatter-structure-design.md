@@ -215,6 +215,51 @@ list when a consumer starts calling it. **(author's call)** A layout-only walk t
 neighbour uses a differently named helper (`prev_on_line()` or similar) so the
 guard stays a plain text check. **(author's call)**
 
+**As built (part ②)** (the lists above were the initial values; these are final,
+copied from `formatter_token.hpp`; builder calls, not the owner's):
+
+- `TokenRole`: None, CaseItemColon, BlockNameColon, LabelColon, PatternKeyColon,
+  UseClauseColon, MinTypMaxColon, TernaryQuestion, TernaryColon, RangeColon,
+  DelayHash, ParameterHash, EventControl, SamplingEvent, NamedItemDot,
+  StreamOperator, BlockItemSemicolon, ForHeaderSemicolon, ForkBlock, Process,
+  PropertyOperator, Prototype, DesignUnitOpen, DoWhileWhile, IntraAssignRepeat,
+  ScopeOpen, ScopeClose, MacroArguments, ArrayNewInit, RandJoin, TaggedMember.
+- `BracketKind`: None, ArgList, PortList, ParamList, SubroutineFormals, Concat,
+  Replication, Pattern, Dimension, Repetition, BraceBlock, StructBody, Grouping,
+  EventList, ControlHeader, Strength, Stream, EnumBody, ModportPorts,
+  ConstraintBrace, ClassParameterPorts.
+- `KeywordTrait` bits (30 of 32 used): ControlWithHeader, SingleStatementControl,
+  OpensBlock, ClosesBlock, OuterOpen, OuterClose, BlockDesignUnitOpen,
+  ClosesDesignUnit, UnitLevelSync, ProceduralBlock, TypeKeyword, NetType,
+  DeclarationLeading, DeclarationScope, StatementHeaderOwner, ClosesHeaderOwner,
+  GenerateControl, LoopWithHeader, OpensCase, CaseHeaderBreak, QualifiedStatement,
+  ConstraintControl, Assertion, FinalHostAssertion, OpensUnconditionally,
+  StatementSync, ModuleLikeHeader, ItemBoundary, GenericCloser, PropertyArguments.
+- `LexemeFacts::macro_role`: the lexer sets each macro's `[format.macros]` role, so
+  no fact reads MacroPass. SyntaxPass's statement-end walk reads facts only
+  (`statement_end_walk`); later passes run it with MacroPass's decision.
+- Spec changes: `StatementLabelColon`/`ItemLabelColon` are one `LabelColon`;
+  `SamplingEvent`, `NamedItemDot`, `StreamOperator`, scope and block roles, and
+  `MacroArguments`, `ArrayNewInit`, `RandJoin`, `TaggedMember` were added; the
+  four last are roles, not bracket kinds (a kind would replace the `(`'s own kind).
+  `Strength`, `Stream`, `EnumBody`, `ModportPorts`, `ConstraintBrace`,
+  `ClassParameterPorts` were added to `BracketKind`; `InstancePorts` and
+  `GateTerminals` were not (③).
+- Deferred to ③ (need an item start, which the fact stage lacks): the statement
+  label `:` and the case-item `:` where the statement start is needed;
+  `NonblockingAssign` vs `LessEqual`; the instance-port `(` (`InstancePorts`);
+  `DelayHash` vs `ParameterHash` before `(` (today every `#(` is `ParameterHash`);
+  unary vs binary operators. `ForHeaderSemicolon` covers any `;` inside parentheses.
+  Known pre-existing bug for ③ (macro statement ends): a do-while whose body is a
+  configured macro, `do \`MY_STMT(x) while (c);`, puts the `;` alone on the next line.
+- Guard `invariant: consumers do not classify tokens` has an `item_allowlist` of
+  27 predicate names, 24 calls (item-dependent predicates left to ③); ③ empties it.
+- Intended output changes (all fixes): an instance right after `endcase`,
+  `join`/`join_any`/`join_none` or a nested `endmodule`/`endinterface`/`endprogram`
+  is laid out as an instance, not a call; `final` and `program` end an unclosed
+  group like `initial`/`module`; a `'{` holding a `;` (invalid SV) indents its
+  lines as a pattern, not a block (controller's ruling).
+
 ### ③ Items
 
 The item parser is a step of the fact stage. SyntaxPass runs in three steps,
