@@ -5439,7 +5439,7 @@ static bool constructor_target(const slang::SourceManager& sm,
     if (parent->kind == SyntaxKind::EqualsValueClause && parent->parent &&
         parent->parent->kind == SyntaxKind::Declarator) {
         const DataTypeSyntax* type = nullptr;
-        if (const auto* declaration = parent->parent->parent) {
+        if (const SyntaxNode* declaration = parent->parent->parent) {
             if (const auto* data = declaration->as_if<DataDeclarationSyntax>())
                 type = data->type;
             else if (const auto* local = declaration->as_if<LocalVariableDeclarationSyntax>())

@@ -27,7 +27,7 @@ jobs:
           key: cov-${{ github.run_id }}
           restore-keys: cov-
       - run: cmake -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON
-      - run: cmake --build build-cov --parallel 4 --target lazyverilog-tests
+      - run: cmake --build build-cov --parallel 4 --target lazyverilog-tests -- -k 0
       - name: Tests the change can reach
         working-directory: build-cov
         run: ./lazyverilog-tests "[signature],[definition],[references],[rename],[completion],[hover]"
@@ -59,7 +59,7 @@ jobs:
           git worktree add base origin/main
           for d in . base; do
             cmake -S $d -B $d/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-            cmake --build $d/build --parallel 4 --target lazyverilog-lsp index-bench
+            cmake --build $d/build --parallel 4 --target lazyverilog-lsp index-bench -- -k 0
           done
           scripts/fetch-corpora.sh uvm-core
       - name: In-repo fixture
