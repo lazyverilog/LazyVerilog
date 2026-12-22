@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 
@@ -57,7 +58,7 @@ struct ClosedFiles {
     explicit ClosedFiles(const Files& files) {
         static std::atomic<int> serial{0};
         dir = fs::temp_directory_path() /
-              ("lv_sighelp_" + std::to_string(fs::file_time_type::clock::now()
+              ("lv_sighelp_" + std::to_string(std::chrono::steady_clock::now()
                                                   .time_since_epoch()
                                                   .count()) +
                "_" + std::to_string(serial++));
