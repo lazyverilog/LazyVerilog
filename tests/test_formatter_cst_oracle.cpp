@@ -122,7 +122,8 @@ const std::vector<Fact>& facts() {
              return o.kind == TokenKind::OpenParenthesis && o.grandparent != SyntaxKind::ModportItem &&
                     (o.owner == SyntaxKind::AnsiPortList || o.owner == SyntaxKind::NonAnsiPortList);
          }},
-        {"is_case_item_colon", [](const svfmt::Tok& t) { return t.immutable.topology.is_case_item_colon; },
+        {"is_case_item_colon",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::CaseItemColon; },
          [](const Owner& o) {
              return o.kind == TokenKind::Colon &&
                     (o.owner == SyntaxKind::StandardCaseItem || o.owner == SyntaxKind::DefaultCaseItem ||
@@ -142,9 +143,11 @@ const std::vector<Fact>& facts() {
              return t.lex.kind == TokenKind::OpenBrace && t.mutable_.wrap.list_kind == svfmt::WrapListKind::EnumBody;
          },
          [](const Owner& o) { return o.kind == TokenKind::OpenBrace && o.owner == SyntaxKind::EnumType; }},
-        {"is_block_name_colon", [](const svfmt::Tok& t) { return t.immutable.topology.is_block_name_colon; },
+        {"is_block_name_colon",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::BlockNameColon; },
          [](const Owner& o) { return o.kind == TokenKind::Colon && o.owner == SyntaxKind::NamedBlockClause; }},
-        {"is_pattern_key_colon", [](const svfmt::Tok& t) { return t.immutable.topology.is_pattern_key_colon; },
+        {"is_pattern_key_colon",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::PatternKeyColon; },
          [](const Owner& o) {
              return o.kind == TokenKind::Colon && (o.owner == SyntaxKind::AssignmentPatternItem ||
                                                    o.owner == SyntaxKind::NamedStructurePatternMember);

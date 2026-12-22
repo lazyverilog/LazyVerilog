@@ -244,6 +244,44 @@ enum class BracketKind : uint8_t {
     BraceBlock,         // a statement block: `constraint c { x < 4; }`
     StructBody,         // `struct packed { logic a; }`
     Grouping,           // `(a + b)`, and any `(` of no other kind
+    EventList,          // the `(` after `@`: `@(posedge clk)`, `covergroup g @(e)`
+    ControlHeader,      // `if (c)`, `for (...)`, `case (s)`, `wait (e)` -- not an
+                        // intra-assignment `repeat (n)`, which times its assignment
+    Strength,           // a drive or charge strength, `(strong0, weak1)`
+    Stream,             // the `{` of a stream concatenation, `{<<8{x}}`
+};
+
+// A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
+// subroutine's formals -- rather than a grouping, an event list, a control
+// header or a strength.
+constexpr bool is_paren_list(BracketKind k) {
+    return k == BracketKind::ArgList || k == BracketKind::PortList || k == BracketKind::ParamList ||
+           k == BracketKind::SubroutineFormals;
+}
+
+// What a token does where it stands, decided once by SyntaxPass.  Most tokens
+// have no role; each has at most one.
+enum class TokenRole : uint8_t {
+    None,
+    CaseItemColon,       // the `:` ending a case item's labels, `` `OP, 4'hc: ``, `default:`
+    BlockNameColon,      // `begin : b`, `end : b`, `fork : f`, `endmodule : m` -- never after `}`
+    LabelColon,          // after a statement or item label: `a_x: assert ...`, `cp: coverpoint x;`
+    PatternKeyColon,     // after a pattern's key: `'{default: 0}`, `matches '{a: .x}`
+    UseClauseColon,      // a config `use` clause's `lib.cell:cfg`
+    MinTypMaxColon,      // `#(1:2:3)`, a specify path delay `= (1:2:3)`, a timing check limit
+    TernaryQuestion,     // a conditional's `?` -- not a digit of `4'b1?0`
+    TernaryColon,        // the `:` answering a `?`, outside brackets
+    RangeColon,          // any other `:` inside brackets: `[7:0]`, `a[c ? 1 : 0]`
+    DelayHash,           // a `#` not before `(`: `#5`, `#d`, `` #`DLY ``
+    ParameterHash,       // a `#` before `(`: `sub #(8) u`, and as yet a delay `#(d)` too
+    EventControl,        // any `@` but a sampling event's
+    SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
+    NamedItemDot,        // a named item's `.` after `,`, a port direction, a pattern key's
+                         // `:` or `tagged Name`: `, .b(x)`, `input .a(addr)`, `tagged V .n`
+    StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`
+    BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
+    ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses
+                         // (and a macro argument's or a property's `;`)
 };
 
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
@@ -257,6 +295,8 @@ struct SyntaxFacts {
     size_t enclosing_open{npos};
     // What this bracket opens (BracketKind); None on any other token.
     BracketKind bracket{BracketKind::None};
+    // What this token does where it stands (TokenRole).
+    TokenRole role{TokenRole::None};
 
     int paren_depth{0};
     int bracket_depth{0};
@@ -304,31 +344,6 @@ struct TopologyFacts {
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
 
-    // The `:` that ends a case item's label list (`` `OP, 4'hc: ``,
-    // `default:`).  What precedes it can be any expression -- a literal, an
-    // identifier, a macro -- so spacing cannot be decided from the left token.
-    bool is_case_item_colon{false};
-
-    // The `:` naming a block after its keyword: `begin : blk`, `end : blk`,
-    // `fork : f`, `endmodule : m`.  Never after `}` -- braces take no label.
-    bool is_block_name_colon{false};
-
-    // The `:` after a statement or item label: `a_x: assert property ...`,
-    // `cp: coverpoint x;`, `x: cross a, b;`.
-    bool is_item_label_colon{false};
-
-    // The `:` after a key of an assignment pattern, `'{default: 0}`, or of a
-    // structure pattern, `matches '{a: .x}`.
-    bool is_pattern_key_colon{false};
-
-    // The `:` in a config's `use` clause, `use lib.cell:cfg;`: a `use` comes
-    // after the last `;` or block boundary before it.
-    bool is_use_clause_colon{false};
-
-    // A `:` of a min:typ:max triple -- `#(1:2:3)`, a specify path delay
-    // `= (1:2:3)`, a timing check limit -- not a ternary's.
-    bool is_min_typ_max_colon{false};
-
     // A `function`/`task` keyword that declares a prototype with no body --
     // `extern`, `import "DPI-C"`, `export "DPI-C"`, `pure virtual`, a
     // modport's `import task` -- or a `class` forward-declared by `typedef`.
@@ -347,11 +362,6 @@ struct TopologyFacts {
     // The `repeat` of an intra-assignment timing control
     // (`q <= repeat (2) @(posedge clk) d;`).  It controls no statement.
     bool is_intra_assignment_repeat{false};
-
-    // A `;` whose innermost enclosing delimiter is a statement-block brace
-    // (`with { a < 5; b == 3; }`), even when that brace sits inside
-    // parentheses.  It ends a constraint, not a `for` header clause.
-    bool separates_brace_block_items{false};
 
     // Set on the last token of a macro invocation -- the bare macro, or the
     // `)` closing its arguments -- that stands as a whole statement or item

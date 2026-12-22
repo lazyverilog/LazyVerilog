@@ -186,3 +186,77 @@ TEST_CASE("annotator: bracket kinds", "[formatter][annotator]") {
     CHECK(kind_at(facts("struct packed { logic a; } s;\n"), "{") == BracketKind::StructBody);
     CHECK(kind_at(facts("assign x = (a + b);\n"), "(") == BracketKind::Grouping);
 }
+
+namespace {
+
+using svfmt::TokenRole;
+
+// The role of the `nth` token spelled `text` (0-based).
+TokenRole role_at(const svfmt::TokenStream& t, const std::string& text, int nth = 0) {
+    for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].lex.text == text && nth-- == 0)
+            return t[i].immutable.syntax.role;
+    FAIL("no token `" << text << "`");
+    return TokenRole::None;
+}
+
+} // namespace
+
+TEST_CASE("annotator: token roles", "[formatter][annotator]") {
+    const auto case_item = facts("initial case (s) 1: x = 1; endcase\n");
+    CHECK(role_at(case_item, ":") == TokenRole::CaseItemColon);
+    CHECK(kind_at(case_item, "(") == BracketKind::ControlHeader);
+    CHECK(role_at(facts("initial begin : b end\n"), ":") == TokenRole::BlockNameColon);
+    CHECK(role_at(facts("module m;\na_x: assert property (p);\nendmodule\n"), ":") == TokenRole::LabelColon);
+    CHECK(role_at(facts("initial x = '{a: 1};\n"), ":") == TokenRole::PatternKeyColon);
+    CHECK(role_at(facts("config cfg;\ninstance top.a use lib.cell:cfg;\nendconfig\n"), ":") ==
+          TokenRole::UseClauseColon);
+    const auto min_typ_max = facts("initial #(1:2:3) x = 1;\n");
+    CHECK(role_at(min_typ_max, ":", 0) == TokenRole::MinTypMaxColon);
+    CHECK(role_at(min_typ_max, ":", 1) == TokenRole::MinTypMaxColon);
+    const auto ternary = facts("assign x = c ? a : b;\n");
+    CHECK(role_at(ternary, "?") == TokenRole::TernaryQuestion);
+    CHECK(role_at(ternary, ":") == TokenRole::TernaryColon);
+    CHECK(role_at(facts("logic [7:0] x;\n"), ":") == TokenRole::RangeColon);
+    // A conditional inside a select spaces as a range, as it always has.
+    CHECK(role_at(facts("assign x = a[c ? 1 : 0];\n"), ":") == TokenRole::RangeColon);
+
+    CHECK(role_at(facts("initial #5 x = 1;\n"), "#") == TokenRole::DelayHash);
+    CHECK(role_at(facts("module m;\nsub #(8) u();\nendmodule\n"), "#") == TokenRole::ParameterHash);
+
+    const auto event = facts("initial @(posedge clk) x = 1;\n");
+    CHECK(role_at(event, "@") == TokenRole::EventControl);
+    CHECK(kind_at(event, "(") == BracketKind::EventList);
+    CHECK(role_at(facts("covergroup g @(posedge clk);\nendgroup\n"), "@") == TokenRole::SamplingEvent);
+    CHECK(role_at(facts("module m;\nclocking cb @(posedge clk);\nendclocking\nendmodule\n"), "@") ==
+          TokenRole::SamplingEvent);
+
+    // The `.` after a `(` keeps no role: the paren's own spacing places it.
+    const auto named = facts("module m;\nsub u (.a(a), .clk(clk));\nendmodule\n");
+    CHECK(role_at(named, ".", 0) == TokenRole::None);
+    CHECK(role_at(named, ".", 1) == TokenRole::NamedItemDot);
+    CHECK(role_at(facts("modport mp (input .a(addr));\n"), ".") == TokenRole::NamedItemDot);
+    CHECK(role_at(facts("initial if (x matches tagged Valid .n) y = n;\n"), ".") == TokenRole::NamedItemDot);
+    CHECK(role_at(facts("initial if (x matches '{a: .v}) y = v;\n"), ".") == TokenRole::NamedItemDot);
+    CHECK(role_at(facts("assign x = s.f;\n"), ".") == TokenRole::None);
+
+    const auto stream = facts("assign y = {<<8{x}};\n");
+    CHECK(role_at(stream, "<<") == TokenRole::StreamOperator);
+    CHECK(kind_at(stream, "{", 0) == BracketKind::Stream);
+    CHECK(kind_at(stream, "{", 1) == BracketKind::Concat);
+    CHECK(role_at(facts("assign y = a << 2;\n"), "<<") == TokenRole::None);
+
+    const auto loop = facts("initial for (i = 0; i < 4; i++) x = 1;\n");
+    CHECK(role_at(loop, ";", 0) == TokenRole::ForHeaderSemicolon);
+    CHECK(role_at(loop, ";", 1) == TokenRole::ForHeaderSemicolon);
+    CHECK(role_at(loop, ";", 2) == TokenRole::None);
+    CHECK(kind_at(loop, "(") == BracketKind::ControlHeader);
+    const auto block = facts("class k;\nconstraint c { a; b; }\nendclass\n");
+    CHECK(role_at(block, ";", 1) == TokenRole::BlockItemSemicolon);
+    CHECK(role_at(block, ";", 2) == TokenRole::BlockItemSemicolon);
+
+    CHECK(kind_at(facts("assign (strong0, weak1) a = b;\n"), "(") == BracketKind::Strength);
+    // `q <= repeat (2) @(e) d;` -- the repeat times an assignment; its `(`
+    // is no control header.
+    CHECK(kind_at(facts("initial q <= repeat (2) @(e) d;\n"), "(", 0) == BracketKind::Grouping);
+}

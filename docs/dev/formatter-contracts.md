@@ -167,11 +167,11 @@ that owns it, and these facts are compared with the grammar:
 | `opens_design_unit` | keyword of a module/interface/program/package header, class, checker, primitive or config |
 | `is_prototype` | `function`/`task` of a body-less prototype or DPI export; `class` of `typedef class` |
 | `bracket` `PortList` | `(` of a unit header's ANSI or non-ANSI port list (not a modport's) |
-| `is_case_item_colon` | `:` of a case, pattern-case or randcase item |
+| `role` `CaseItemColon` | `:` of a case, pattern-case or randcase item |
 | `bracket` `Replication` | inner `{` of `{n{...}}` and `'{n{...}}` |
 | enum body (`WrapListKind::EnumBody`) | `{` of an enum type |
-| `is_block_name_colon` | `:` of a block name |
-| `is_pattern_key_colon` | `:` after a key of an assignment or structure pattern |
+| `role` `BlockNameColon` | `:` of a block name |
+| `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
 

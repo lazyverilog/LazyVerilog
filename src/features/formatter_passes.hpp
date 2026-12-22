@@ -201,32 +201,6 @@ inline bool is_property_operator_keyword(const Tok& t) {
     return k == TK::IfKeyword || k == TK::ElseKeyword;
 }
 
-inline bool is_covergroup_event_at(const TokenStream& tokens, size_t at) {
-    if (at >= tokens.size() || !kind_is(tokens[at], TK::At))
-        return false;
-    for (size_t n = at; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon))
-            break;
-        if (kind_is(tokens[i], TK::CoverGroupKeyword))
-            return true;
-    }
-    return false;
-}
-
-inline size_t prev_code(const TokenStream& tokens, size_t before);
-
-// `clocking cb @(posedge clk);` -- the `@` after the name a clocking block
-// declares.  `default clocking @(e);` has no name and is not one.
-inline bool is_named_clocking_event_at(const TokenStream& tokens, size_t at) {
-    if (at >= tokens.size() || !kind_is(tokens[at], TK::At))
-        return false;
-    const size_t name = prev_code(tokens, at);
-    const size_t kw = name == npos ? npos : prev_code(tokens, name);
-    return kw != npos && kind_is(tokens[name], TK::Identifier) && kind_is(tokens[kw], TK::ClockingKeyword);
-}
-
 inline size_t prev_code(const TokenStream& tokens, size_t before) {
     before = std::min(before, tokens.size());
     for (size_t n = before; n > 0; --n) {
@@ -382,20 +356,6 @@ inline bool is_covergroup_sample_function_header(const TokenStream& tokens, size
 }
 
 inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
-
-// A `.` that opens a named connection, port expression or pattern variable
-// rather than a member select keeps a space after the token before it:
-// `, .b(x)`, a modport's `input .a(addr)`, `tagged Valid .n` and `'{a: .x}`.
-inline bool dot_keeps_space_after(const TokenStream& tokens, size_t dot) {
-    const size_t p = prev_code(tokens, dot);
-    if (p == npos)
-        return false;
-    if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
-        tokens[p].immutable.topology.is_pattern_key_colon)
-        return true;
-    const size_t pp = prev_code(tokens, p);
-    return kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword);
-}
 
 // A `function`/`task` that is only a prototype, or a `typedef class`.  The
 // qualifiers that make a prototype sit between the keyword and the previous
@@ -752,19 +712,6 @@ inline bool is_declaration_keyword(TK k) {
            k == TK::LocalParamKeyword || k == TK::VarKeyword || k == TK::ConstKeyword;
 }
 
-// `{<<8{data}}` -- the `<<` of a stream concatenation, not the shift operator
-// it shares a spelling with.  A shift can never appear directly after `{`,
-// because a concatenation element cannot begin with one, so the position alone
-// separates them without any lookahead.
-inline bool is_stream_operator_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size())
-        return false;
-    if (!kind_is(tokens[idx], TK::LeftShift) && !kind_is(tokens[idx], TK::RightShift))
-        return false;
-    const size_t p = prev_code(tokens, idx);
-    return p != npos && kind_is(tokens[p], TK::OpenBrace);
-}
-
 inline bool starts_module_like_header(TK k) { return has_trait(k, ModuleLikeHeader); }
 
 // -----------------------------------------------------------------------------
@@ -853,16 +800,6 @@ inline bool is_strength_keyword(TK k) {
         default:
             return false;
     }
-}
-
-// `)` closing a drive or charge strength -- `wire (pull1, pull0) [3:0] w`.
-// What follows is a declaration's packed dimension, not a select.
-inline bool closes_strength(const TokenStream& tokens, size_t close) {
-    if (!kind_is(tokens[close], TK::CloseParenthesis)) return false;
-    const size_t open = tokens[close].immutable.syntax.matching_token;
-    if (open == npos) return false;
-    const size_t first = next_code(tokens, open + 1, close);
-    return first != npos && is_strength_keyword(tokens[first].lex.kind);
 }
 
 // The invocation's last token: the `)` closing its arguments, or the macro.
@@ -1374,7 +1311,7 @@ inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end
             // `x[0]: y = 1;` -- a case label with a select.  No
             // declaration holds a case item's colon; without this
             // `x` reads as the type and `[0]` as its dimension.
-            if (tokens[k].immutable.topology.is_case_item_colon)
+            if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon)
                 return false;
         }
     }
@@ -1891,7 +1828,7 @@ public:
             w += gap(k) + token_width(t);
             if (tk == TK::Semicolon || tk == TK::OpenBrace || tk == TK::ApostropheOpenBrace ||
                 (tk == TK::OpenParenthesis &&
-                 (t.immutable.syntax.bracket != BracketKind::Grouping || is_instance_port_open(tokens_, k))))
+                 (is_paren_list(t.immutable.syntax.bracket) || is_instance_port_open(tokens_, k))))
                 break;
         }
         return w;
@@ -2239,7 +2176,7 @@ inline ContinuationContext continuation_context(const TokenStream& tokens) {
                    !opens.empty()) {
             opens.pop_back();
             questions.pop_back();
-        } else if (k == TK::Question && !t.lex.continues_vector_literal) {
+        } else if (t.immutable.syntax.role == TokenRole::TernaryQuestion) {
             ++questions.back();
         } else if (k == TK::Colon && questions.back() > 0) {
             --questions.back();
@@ -2344,8 +2281,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     const bool leads_conditional_colon = kind_is(t, TK::Colon) && ctx.open_question[i];
     // `? ~d` -- and one led by its `?` is the first half.  A `?`
     // is never a prefix, so the condition is on the line above.
-    const bool leads_conditional_question = kind_is(t, TK::Question) &&
-                                            !t.lex.continues_vector_literal;
+    const bool leads_conditional_question = t.immutable.syntax.role == TokenRole::TernaryQuestion;
     // `` `ifdef INV ~ `endif `` / `clk;` -- an operator that is
     // only ever a prefix still has its operand to come.
     const bool prefix_only_op = pk == TK::Tilde || pk == TK::Exclamation ||
@@ -2642,19 +2578,12 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
 }
 
 // The `)` closing a control header or timing control -- `if (c)`,
-// `foreach (m[i])`, `@(posedge clk)`, `#(D)` -- ends what comes before the
-// statement it controls.
-inline bool closes_control_header(const TokenStream& tokens, size_t close) {
-    if (close >= tokens.size() || !kind_is(tokens[close], TK::CloseParenthesis))
-        return false;
-    const size_t open = tokens[close].immutable.syntax.matching_token;
-    const size_t before = open == npos ? npos : prev_code(tokens, open);
-    if (before == npos)
-        return false;
-    if (tokens[before].immutable.topology.is_intra_assignment_repeat)
-        return false;
-    const TK k = tokens[before].lex.kind;
-    return has_trait(k, ClosesHeaderOwner);
+// `foreach (m[i])`, `@(posedge clk)`, `#(D)` (any `#(...)` as yet) -- ends
+// what comes before the statement it controls.
+inline bool closes_control_header(const Tok& close) {
+    const BracketKind k = close.immutable.syntax.bracket;
+    return kind_is(close, TK::CloseParenthesis) &&
+           (k == BracketKind::ControlHeader || k == BracketKind::EventList || k == BracketKind::ParamList);
 }
 
 // A `<=` is a nonblocking assignment only as a statement's first assignment
@@ -2670,8 +2599,8 @@ inline bool is_relational_less_equal(const TokenStream& tokens, size_t idx) {
     for (size_t i = prev_code(tokens, idx); i != npos; i = prev_code(tokens, i)) {
         const Tok& t = tokens[i];
         if (kind_is(t, TK::Semicolon) || t.mutable_.macro.ends_statement ||
-            closes_control_header(tokens, i) || is_close_block(t.lex.kind) ||
-            kind_is(t, TK::BeginKeyword) || t.immutable.topology.is_case_item_colon)
+            closes_control_header(t) || is_close_block(t.lex.kind) ||
+            kind_is(t, TK::BeginKeyword) || t.immutable.syntax.role == TokenRole::CaseItemColon)
             return false;
         const auto& ts = t.immutable.syntax;
         if (ts.paren_depth == 0 && ts.bracket_depth == 0 && ts.brace_depth == 0 &&
@@ -2775,7 +2704,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
                 return type != npos && kind_is(tokens[type], TK::Identifier);
             };
             if (enclosing || separator || colon ||
-                (closes_control_header(tokens, i) && !closes_parameter_override()) ||
+                (closes_control_header(tokens[i]) && !closes_parameter_override()) ||
                 tokens[i].mutable_.macro.ends_statement)
                 break;
             // `endfunction` / `int q[$];` and `begin` / `int q[$];` -- a
@@ -2794,7 +2723,7 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
             // `begin : gen` -- the block's name belongs to its opener, not to
             // the first item after it (`begin : gen assign wl[g] = 1;`).
             const size_t before = prev_code(tokens, i);
-            if (before != npos && tokens[before].immutable.topology.is_block_name_colon)
+            if (before != npos && tokens[before].immutable.syntax.role == TokenRole::BlockNameColon)
                 break;
             begin = i;
         }
@@ -3011,7 +2940,7 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
 
         // `begin : gen_a`, `end : gen_a` -- the name ends its keyword.
         if (const size_t colon = prev_code(tokens, prev);
-            colon != npos && tokens[colon].immutable.topology.is_block_name_colon)
+            colon != npos && tokens[colon].immutable.syntax.role == TokenRole::BlockNameColon)
             return true;
 
         if (kind_is(tokens[prev], TK::Colon)) {
@@ -3070,7 +2999,7 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
     auto follows_generate_control = [&](size_t prev) {
         if (prev == npos)
             return false;
-        if (kind_is(tokens[prev], TK::ElseKeyword) || tokens[prev].immutable.topology.is_case_item_colon)
+        if (kind_is(tokens[prev], TK::ElseKeyword) || tokens[prev].immutable.syntax.role == TokenRole::CaseItemColon)
             return true;
         if (!kind_is(tokens[prev], TK::CloseParenthesis) || tokens[prev].immutable.syntax.matching_token == npos)
             return false;
@@ -3342,13 +3271,13 @@ inline bool is_instance_connection_open(const TokenStream& tokens, size_t open) 
                             is_instance_port_open(tokens, list));
 }
 
-// Sets TopologyFacts::is_use_clause_colon: what a walk back from each `:`
-// to a `use` or a boundary would find, carried forward.
+// Sets TokenRole::UseClauseColon: what a walk back from each `:` to a `use`
+// or a boundary would find, carried forward.
 inline void mark_use_clause_colons(TokenStream& tokens) {
     bool after_use = false;
     for (Tok& t : tokens) {
-        if (kind_is(t, TK::Colon))
-            t.immutable.topology.is_use_clause_colon = after_use;
+        if (kind_is(t, TK::Colon) && after_use)
+            t.immutable.syntax.role = TokenRole::UseClauseColon;
         if (!is_code_token(t))
             continue;
         if (kind_is(t, TK::UseKeyword))
@@ -3383,15 +3312,79 @@ class SyntaxPass final {
         }
     }
 
+    // The roles that read the ones before them, set once those are.  A `:`
+    // inside brackets that is no key's, label's or min:typ:max's is a
+    // range's, a conditional's included (`a[c ? 1 : 0]`).  A `#` before `(`
+    // is a ParameterHash, any other a DelayHash.  An `@` after a covergroup's
+    // keyword in its header, or after the name a clocking block declares
+    // (`default clocking @(e);` has none), is a sampling event; any other `@`
+    // an event control.  A named item's `.` follows a `,`, a port direction,
+    // a pattern key's `:` or `tagged Name`, never a member select's operand.
+    static void finish_roles(TokenStream& tokens) {
+        bool after_covergroup = false;  // a `covergroup` since the last `;`
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            if (!is_code_token(t))
+                continue;
+            TokenRole& role = t.immutable.syntax.role;
+            switch (t.lex.kind) {
+            case TK::Colon:
+                if ((role == TokenRole::None || role == TokenRole::TernaryColon) &&
+                    t.immutable.syntax.bracket_depth > 0)
+                    role = TokenRole::RangeColon;
+                break;
+            case TK::Hash: {
+                const size_t next = next_code(tokens, i + 1, tokens.size());
+                role = next != npos && kind_is(tokens[next], TK::OpenParenthesis) ? TokenRole::ParameterHash
+                                                                                 : TokenRole::DelayHash;
+                break;
+            }
+            case TK::At: {
+                const size_t name = prev_code(tokens, i);
+                const size_t kw = name == npos ? npos : prev_code(tokens, name);
+                const bool clocking = kw != npos && kind_is(tokens[name], TK::Identifier) &&
+                                      kind_is(tokens[kw], TK::ClockingKeyword);
+                role = after_covergroup || clocking ? TokenRole::SamplingEvent : TokenRole::EventControl;
+                break;
+            }
+            case TK::Dot: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                const size_t pp = prev_code(tokens, p);
+                if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
+                    tokens[p].immutable.syntax.role == TokenRole::PatternKeyColon ||
+                    (kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword)))
+                    role = TokenRole::NamedItemDot;
+                break;
+            }
+            default:
+                break;
+            }
+            if (kind_is(t, TK::CoverGroupKeyword))
+                after_covergroup = true;
+            else if (kind_is(t, TK::Semicolon))
+                after_covergroup = false;
+        }
+    }
+
     // The bracket kinds the walk left open, and the closers.  A `'{` is a
-    // Pattern; a `(`, `[` or `{` of no kind is a Grouping, a Dimension or a
-    // Concat.  Every closer takes its opener's kind.
+    // Pattern; a `(` of no kind is a Strength when a strength keyword comes
+    // first in it (`(strong0, weak1)`, `trireg (small)`), else a Grouping; a
+    // `[` or `{` of no kind is a Dimension or a Concat.  Every closer takes
+    // its opener's kind.
     static void finish_bracket_kinds(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             BracketKind& kind = tokens[i].immutable.syntax.bracket;
             switch (tokens[i].lex.kind) {
             case TK::ApostropheOpenBrace: kind = BracketKind::Pattern; break;
-            case TK::OpenParenthesis: if (kind == BracketKind::None) kind = BracketKind::Grouping; break;
+            case TK::OpenParenthesis:
+                if (kind == BracketKind::None) {
+                    const size_t first = next_code(tokens, i + 1, tokens.size());
+                    kind = first != npos && is_strength_keyword(tokens[first].lex.kind) ? BracketKind::Strength
+                                                                                        : BracketKind::Grouping;
+                }
+                break;
             case TK::OpenBracket: if (kind == BracketKind::None) kind = BracketKind::Dimension; break;
             case TK::OpenBrace: if (kind == BracketKind::None) kind = BracketKind::Concat; break;
             default: continue;
@@ -3440,8 +3433,10 @@ class SyntaxPass final {
 
 public:
     void run(TokenStream& tokens) {
-        for (Tok& t : tokens)
+        for (Tok& t : tokens) {
             t.immutable.syntax.bracket = BracketKind::None;
+            t.immutable.syntax.role = TokenRole::None;
+        }
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
         // Paren/bracket depth at each open brace, so a `;` nested inside
@@ -3587,7 +3582,8 @@ public:
                     const size_t before = prev_open == npos ? npos : prev_code(tokens, prev_open);
                     if (before != npos &&
                         (kind_is(tokens[before], TK::IffKeyword) || kind_is(tokens[before], TK::DoubleHash) ||
-                         (closes_control_header(tokens, callee_i) && !kind_is(tokens[before], TK::Hash))))
+                         tokens[prev_open].immutable.syntax.bracket == BracketKind::EventList ||
+                         tokens[prev_open].immutable.syntax.bracket == BracketKind::ControlHeader))
                         after_callee_paren = false;
                 }
                 // `super.new(name)`, `c = new(a, b)` -- a constructor call.
@@ -3599,9 +3595,17 @@ public:
                 // into SubroutineFormals; finish_bracket_kinds() makes any
                 // other `(` a Grouping.
                 const bool port_list = !parameter_list && pd == 0 && find_header_keyword_before(tokens, i) != npos;
+                // `@(e)` holds an event list; `if (c)`, `case (s)`, `wait (e)`
+                // a control header.  So does an intra-assignment `repeat (n)`
+                // until the walk below finds it.
+                const bool event_list = prev && kind_is(*prev, TK::At);
+                const bool control_header =
+                    prev && !kind_is(*prev, TK::Hash) && has_trait(prev->lex.kind, ClosesHeaderOwner);
                 t.immutable.syntax.bracket = parameter_list ? BracketKind::ParamList
                                              : port_list    ? BracketKind::PortList
                                              : argument_list ? BracketKind::ArgList
+                                             : event_list ? BracketKind::EventList
+                                             : control_header ? BracketKind::ControlHeader
                                                              : BracketKind::None;
             }
 
@@ -3688,9 +3692,13 @@ public:
             if (kind_is(t, TK::Semicolon)) {
                 // A `;` at the brace's own depth makes the brace a statement
                 // block.  No expression brace can hold one.
+                // Any other `;` inside parentheses separates a `for` header's
+                // clauses (or sits in a macro argument or a property).
                 if (!braces.empty() && brace_ctx.back() == std::pair<int, int>(pd, bd)) {
                     tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
-                    t.immutable.topology.separates_brace_block_items = true;
+                    t.immutable.syntax.role = TokenRole::BlockItemSemicolon;
+                } else if (pd > 0) {
+                    t.immutable.syntax.role = TokenRole::ForHeaderSemicolon;
                 }
                 in_modport = false;
             }
@@ -3799,9 +3807,24 @@ public:
             if (p == npos)
                 continue;
             const TK k = tokens[p].lex.kind;
-            tokens[i].immutable.topology.is_block_name_colon =
-                k == TK::BeginKeyword || is_fork_block_open(tokens, p) ||
-                (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k);
+            if (k == TK::BeginKeyword || is_fork_block_open(tokens, p) ||
+                (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k))
+                tokens[i].immutable.syntax.role = TokenRole::BlockNameColon;
+        }
+
+        // `{<<8{x}}` -- the `<<` of a stream concatenation, not the shift it
+        // is spelled like, and the `{` it opens.  A shift can never directly
+        // follow `{`, because a concatenation element cannot begin with one,
+        // so the position alone separates them without any lookahead.
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!kind_is(tokens[i], TK::LeftShift) && !kind_is(tokens[i], TK::RightShift))
+                continue;
+            const size_t open = prev_code(tokens, i);
+            if (open == npos || !kind_is(tokens[open], TK::OpenBrace))
+                continue;
+            tokens[i].immutable.syntax.role = TokenRole::StreamOperator;
+            if (tokens[open].immutable.syntax.bracket == BracketKind::None)
+                tokens[open].immutable.syntax.bracket = BracketKind::Stream;
         }
 
         // `{4{a}}`, `{(N){a}}`, `{2'd2{a}}`, `{W - 1{a}}`, `{{N}{a}}` --
@@ -3838,7 +3861,7 @@ public:
                 if (kind == TK::CloseParenthesis || kind == TK::CloseBracket ||
                     kind == TK::CloseBrace) {
                     k = tokens[k].immutable.syntax.matching_token;
-                } else if (!in_multiplier(kind) || is_stream_operator_at(tokens, k)) {
+                } else if (!in_multiplier(kind) || tokens[k].immutable.syntax.role == TokenRole::StreamOperator) {
                     break;
                 }
                 if (k == npos)
@@ -3860,6 +3883,11 @@ public:
             const size_t op = prev_code(tokens, i);
             tokens[i].immutable.topology.is_intra_assignment_repeat =
                 op != npos && (kind_is(tokens[op], TK::Equals) || kind_is(tokens[op], TK::LessThanEquals));
+            // Its `(` heads no control: the walk took it for one.
+            const size_t open = next_code(tokens, i + 1, tokens.size());
+            if (tokens[i].immutable.topology.is_intra_assignment_repeat && open != npos &&
+                tokens[open].immutable.syntax.bracket == BracketKind::ControlHeader)
+                tokens[open].immutable.syntax.bracket = BracketKind::None;
         }
 
         mark_min_typ_max_colons(tokens);
@@ -3883,16 +3911,17 @@ public:
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::Colon) || !is_code_token(tokens[i]))
                 continue;
-            if (tokens[i].immutable.topology.is_case_item_colon ||
-                tokens[i].immutable.topology.is_block_name_colon)
+            if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon ||
+                tokens[i].immutable.syntax.role == TokenRole::BlockNameColon)
                 continue;
             const size_t name = prev_code(tokens, i);
             if (name != npos && kind_is(tokens[name], TK::Identifier) &&
                 tokens[i].immutable.syntax.paren_depth == 0 &&
                 tokens[i].immutable.syntax.bracket_depth == 0 &&
                 at_statement_start(tokens, name))
-                tokens[i].immutable.topology.is_item_label_colon = true;
+                tokens[i].immutable.syntax.role = TokenRole::LabelColon;
         }
+        finish_roles(tokens);
         finish_bracket_kinds(tokens);
     }
 
@@ -3916,8 +3945,8 @@ private:
                 start = a;
                 continue;
             }
-            if (kind_is(pt, TK::Colon) && !pt.immutable.topology.is_case_item_colon &&
-                !pt.immutable.topology.is_block_name_colon && pt.immutable.syntax.paren_depth == 0 &&
+            if (kind_is(pt, TK::Colon) && pt.immutable.syntax.role != TokenRole::CaseItemColon &&
+                pt.immutable.syntax.role != TokenRole::BlockNameColon && pt.immutable.syntax.paren_depth == 0 &&
                 pt.immutable.syntax.bracket_depth == 0) {
                 const size_t name = prev_code(tokens, p);
                 if (name != npos && kind_is(tokens[name], TK::Identifier) && at_statement_start(tokens, name))
@@ -3993,12 +4022,12 @@ private:
             return is_fork_block_open(tokens, p);
         if (is_close_block(k))
             return k != TK::CloseBrace || pt.immutable.topology.closes_indent_scope;
-        if (pt.immutable.topology.is_case_item_colon || pt.immutable.topology.may_end_macro_statement)
+        if (pt.immutable.syntax.role == TokenRole::CaseItemColon || pt.immutable.topology.may_end_macro_statement)
             return true;
         // `begin : name`, `end : name` -- the label is part of its keyword,
         // whatever the name lexes as.
         if (const size_t colon = prev_code(tokens, p);
-            colon != npos && tokens[colon].immutable.topology.is_block_name_colon)
+            colon != npos && tokens[colon].immutable.syntax.role == TokenRole::BlockNameColon)
             return true;
         // `#10 stmt` and `#(T) stmt` -- a delay control prefixes a statement.
         if (k == TK::IntegerLiteral || k == TK::RealLiteral || k == TK::TimeLiteral ||
@@ -4112,18 +4141,22 @@ private:
             else if (kind_is(t, TK::Comma)) o.questions = 0;
             else if (kind_is(t, TK::Colon)) {
                 if (o.questions > 0) --o.questions;
-                else t.immutable.topology.is_min_typ_max_colon = o.mintypmax;
+                else if (o.mintypmax && t.immutable.syntax.role == TokenRole::None)
+                    t.immutable.syntax.role = TokenRole::MinTypMaxColon;
             }
         }
     }
 
     // The `:` after a key directly inside `'{...}`, and not the one that
-    // answers a `?` there.
+    // answers a `?` there; that one, and a `?` of a conditional, take the
+    // ternary roles.
     static void mark_pattern_key_colons(TokenStream& tokens) {
         // A format-off region's hidden directives are not applied here (merged stream; the region prints
         // verbatim), so a hidden `else inside '{...} does not restore `opens` -- accepted as rare.
         struct Open { bool pattern; int questions; };
-        std::vector<Open> opens;
+        // The first entry stands for the code outside every bracket; a
+        // statement's `;` ends what it holds.  It is never popped.
+        std::vector<Open> opens{{false, 0}};
         // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
         // the first did, and the code after `endif continues from the last.
         std::vector<std::vector<Open>> branches;
@@ -4155,22 +4188,31 @@ private:
             case TK::CloseBrace:
             case TK::CloseParenthesis:
             case TK::CloseBracket:
-                if (!opens.empty()) opens.pop_back();
+                if (opens.size() > 1) opens.pop_back();
                 break;
             case TK::Semicolon:
                 // No pattern holds a `;`: this one was never closed.
-                while (!opens.empty() && opens.back().pattern) opens.pop_back();
+                while (opens.size() > 1 && opens.back().pattern) opens.pop_back();
+                if (opens.size() == 1) opens.back().questions = 0;
                 break;
             case TK::Comma:
-                if (!opens.empty()) opens.back().questions = 0;
+                opens.back().questions = 0;
                 break;
             case TK::Question:
-                if (!opens.empty() && !t.lex.continues_vector_literal) ++opens.back().questions;
+                // `4'b1?0` -- those `?` are digits.
+                if (!t.lex.continues_vector_literal) {
+                    ++opens.back().questions;
+                    t.immutable.syntax.role = TokenRole::TernaryQuestion;
+                }
                 break;
             case TK::Colon:
-                if (opens.empty()) break;
-                if (opens.back().questions > 0) --opens.back().questions;
-                else t.immutable.topology.is_pattern_key_colon = opens.back().pattern;
+                if (opens.back().questions > 0) {
+                    --opens.back().questions;
+                    if (t.immutable.syntax.role == TokenRole::None)
+                        t.immutable.syntax.role = TokenRole::TernaryColon;
+                } else if (opens.back().pattern && t.immutable.syntax.role == TokenRole::None) {
+                    t.immutable.syntax.role = TokenRole::PatternKeyColon;
+                }
                 break;
             default:
                 break;
@@ -4298,9 +4340,9 @@ private:
                     continue;
                 }
                 // `end : blk` names the block that just closed.
-                if (t.immutable.topology.is_block_name_colon)
+                if (t.immutable.syntax.role == TokenRole::BlockNameColon)
                     continue;
-                t.immutable.topology.is_case_item_colon = true;
+                t.immutable.syntax.role = TokenRole::CaseItemColon;
                 c.seeking = false;
             }
         }
@@ -4776,7 +4818,7 @@ public:
                 t.mutable_.wrap.must_break_before = true;
             size_t next_i = next_code(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
-                next_i != npos && tokens[next_i].immutable.topology.is_block_name_colon;
+                next_i != npos && tokens[next_i].immutable.syntax.role == TokenRole::BlockNameColon;
             // `} name;`, and `} [1:0] name;` -- a packed dimension after a
             // struct, union or enum body belongs to the declaration the `}`
             // is in the middle of.  A statement block's `}` is in the middle
@@ -4827,7 +4869,7 @@ public:
             // would have ended -- whatever it lexes as (`endfunction : new`).
             if (is_code_token(t)) {
                 size_t p = prev_code(tokens, i);
-                if (p != npos && tokens[p].immutable.topology.is_block_name_colon &&
+                if (p != npos && tokens[p].immutable.syntax.role == TokenRole::BlockNameColon &&
                     t.immutable.syntax.paren_depth == 0)
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -5222,7 +5264,7 @@ public:
                 nested_argument_open[i] = nested || tokens[i].immutable.syntax.bracket_depth > 0;
                 // A `#(...)` list is a list of values too: the paren of a
                 // named override `.W(16)` inside it is an operand, not a call.
-                if (tokens[i].immutable.syntax.bracket != BracketKind::Grouping)
+                if (is_paren_list(tokens[i].immutable.syntax.bracket))
                     argument_stack.push_back(i);
             } else if (kind_is(tokens[i], TK::CloseParenthesis) &&
                        tokens[i].immutable.syntax.matching_token != npos) {
@@ -5972,7 +6014,7 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         } else if (k == TK::DoKeyword) {
             const size_t body = next_code(tokens, i + 1, tokens.size());
             add(body, simple_statement_end_from(tokens, body));
-        } else if (tokens[i].immutable.topology.is_case_item_colon &&
+        } else if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon &&
                    !tokens[i].immutable.syntax.in_property_expr) {
             // A case item's statement sits one level inside its label, as
             // the contents of `A: begin ... end` do: `A:` / `// c` / `x = 1;`
@@ -6406,7 +6448,7 @@ public:
             for (size_t k = scan_start; k < end_idx; ++k) {
                 if (!is_code_token(tokens[k]))
                     continue;
-                if (tokens[k].immutable.topology.is_case_item_colon) {
+                if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon) {
                     const size_t after_label = next_code(tokens, k + 1, end_idx);
                     if (after_label != npos) {
                         ln.lhs_prefix_width = rendered_width(tokens, scan_start, after_label) + 1;
@@ -7871,18 +7913,11 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         if (kind_is(t, TK::CloseBracket)) {
             enclosing = t.immutable.syntax.matching_token;
         } else if (t.immutable.syntax.bracket_depth > 0) {
-            for (size_t n = i; n > 0; --n) {
-                const Tok& b = tokens[n - 1];
-                if (kind_is(b, TK::CloseBracket) && b.immutable.syntax.matching_token != npos &&
-                    b.immutable.syntax.matching_token < n - 1) {
-                    n = b.immutable.syntax.matching_token + 1;
-                    continue;
-                }
-                if (kind_is(b, TK::OpenBracket)) {
-                    enclosing = n - 1;
-                    break;
-                }
-            }
+            // The innermost `[` around it.
+            for (size_t o = t.immutable.syntax.enclosing_open; o != npos && enclosing == npos;
+                 o = tokens[o].immutable.syntax.enclosing_open)
+                if (kind_is(tokens[o], TK::OpenBracket))
+                    enclosing = o;
         }
         if ((enclosing != npos && enclosing < tokens.size() && is_code_token(t) &&
              tokens[enclosing].immutable.syntax.bracket == BracketKind::Repetition) ||
@@ -7943,11 +7978,9 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(L, TK::Dot) || kind_is(L, TK::DoubleColon)) {
         return 0;
     }
-    // function_call.space_inside_paren pads an argument list, and
-    // instance.space_inside_paren an instance's `.port(x)`.  `new` is
-    // a keyword, so its `(` is not marked as one for the wrapping
-    // passes -- a constructor call is not broken like a call -- but it
-    // is one to this option, as it already is to space_before_paren.
+    // function_call.space_inside_paren pads an argument list (a
+    // constructor's `new(` is one), and instance.space_inside_paren an
+    // instance's `.port(x)`.
     auto pads_call_open = [&](size_t at) {
         if (!(opts.function_call.space_inside_paren || opts.instance.space_inside_paren) ||
             !kind_is(tokens[at], TK::OpenParenthesis))
@@ -7964,11 +7997,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             is_gate_terminal_open(tokens, at))
             return false;
         const BracketKind list_kind = tokens[at].immutable.syntax.bracket;
-        if (list_kind == BracketKind::ArgList || list_kind == BracketKind::PortList ||
-            list_kind == BracketKind::SubroutineFormals)
-            return true;
-        const size_t callee = prev_code(tokens, at);
-        return callee != npos && kind_is(tokens[callee], TK::NewKeyword);
+        return list_kind == BracketKind::ArgList || list_kind == BracketKind::PortList ||
+               list_kind == BracketKind::SubroutineFormals;
     };
     auto pads_call_close = [&](size_t at) {
         if (!kind_is(tokens[at], TK::CloseParenthesis))
@@ -7986,7 +8016,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     const bool after_attribute = kind_is(L, TK::CloseParenthesis) &&
                                  L.lex.in_attribute_instance;
     const bool dot_spaced = kind_is(t, TK::Dot) &&
-        (dot_keeps_space_after(tokens, i) || padded_open || after_attribute);
+        (t.immutable.syntax.role == TokenRole::NamedItemDot || padded_open || after_attribute);
     if (dot_spaced) {
         spaces = 1;
     } else if (kind_is(t, TK::Dot) || kind_is(t, TK::DoubleColon)) {
@@ -8009,7 +8039,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
          // closes a block or a struct body ends no expression.
          (kind_is(L, TK::CloseBrace) && L.immutable.syntax.matching_token != npos &&
           !tokens[L.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)) &&
-        !closes_strength(tokens, i - 1))
+        L.immutable.syntax.bracket != BracketKind::Strength)
         spaces = 0;
     if (kind_is(t, TK::OpenBracket) && is_identifier_like(L) &&
         t.immutable.syntax.matching_token != npos) {
@@ -8184,11 +8214,9 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
     // `@(*)` -- the `*` is the implicit event list, not a multiplication,
     // so the `(` before it spaces like the one before any first token.
-    if (kind_is(t, TK::Star) && kind_is(L, TK::OpenParenthesis)) {
-        const size_t before_open = prev_code(tokens, i - 1);
-        if (before_open != npos && kind_is(tokens[before_open], TK::At))
-            spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
-    }
+    if (kind_is(t, TK::Star) && kind_is(L, TK::OpenParenthesis) &&
+        L.immutable.syntax.bracket == BracketKind::EventList)
+        spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
     // `inside` is a keyword operator — always needs spaces regardless of bop_mode
     if (kind_is(t, TK::InsideKeyword)) spaces = 1;
     if (kind_is(L, TK::InsideKeyword)) spaces = 1;
@@ -8197,8 +8225,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range.
     // A pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
     auto range_colon = [&](const Tok& tok) {
-        return kind_is(tok, TK::Colon) && !tok.immutable.topology.is_pattern_key_colon &&
-               (in_dim || tok.immutable.topology.is_min_typ_max_colon);
+        return tok.immutable.syntax.role == TokenRole::RangeColon ||
+               tok.immutable.syntax.role == TokenRole::MinTypMaxColon;
     };
     const bool t_range_colon = range_colon(t);
     const bool L_range_colon = range_colon(L);
@@ -8240,23 +8268,27 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         const size_t L_owner = L_open == npos ? npos : prev_code(tokens, L_open);
         if (L_assign)
             spaces = wants_after(opts.spacing.assignment_operator_spacing) ? 1 : 0;
-        else if (closes_control_header(tokens, i - 1) ||
-                 (before_L != npos && kind_is(tokens[before_L], TK::Hash)) ||
+        else if (closes_control_header(L) ||
+                 (before_L != npos && tokens[before_L].immutable.syntax.role == TokenRole::DelayHash) ||
                  (L_owner != npos && tokens[L_owner].immutable.topology.is_intra_assignment_repeat))
             spaces = 1;
         // `clocking cb @(e);`, `covergroup cg @(e);` -- the event
         // follows the name being declared, not a keyword, and a name
         // is separated from what comes after it.
-        else if (is_covergroup_event_at(tokens, i) || is_named_clocking_event_at(tokens, i))
+        else if (t.immutable.syntax.role == TokenRole::SamplingEvent)
             spaces = 1;
         // `A: @(e) x = 1;`, `lbl: @(e);` -- nor is a label a keyword.
-        else if (L.immutable.topology.is_case_item_colon || L.immutable.topology.is_item_label_colon)
+        else if (L.immutable.syntax.role == TokenRole::CaseItemColon ||
+                 L.immutable.syntax.role == TokenRole::LabelColon)
             spaces = 1;
     }
-    if (kind_is(L, TK::At)) {
-        const bool covergroup_event = is_covergroup_event_at(tokens, i - 1);
-        spaces = (!covergroup_event && wants_after(opts.spacing.procedural_event_control_at_spacing)) ? 1 : 0;
-    }
+    // A covergroup's sampling event keeps no space after its `@`; a clocking
+    // block's spaces as an event control's does.
+    auto covergroup_event = [](const Tok& at) {
+        return at.immutable.syntax.role == TokenRole::SamplingEvent && at.immutable.syntax.in_covergroup;
+    };
+    if (kind_is(L, TK::At))
+        spaces = (!covergroup_event(L) && wants_after(opts.spacing.procedural_event_control_at_spacing)) ? 1 : 0;
     // `@@(begin f)` -- a covergroup's block event, spaced as its `@(e)` is.
     if (kind_is(t, TK::DoubleAt))
         spaces = 1;
@@ -8265,15 +8297,14 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // space_inside_event_control_parens: add space inside ( ) of procedural event control.
     // Only applies when ( directly follows @ which is not a standalone delay control.
     if (opts.spacing.space_inside_event_control_parens) {
-        if (kind_is(L, TK::OpenParenthesis) && i >= 2 && kind_is(tokens[i-2], TK::At)) {
-            if (!is_covergroup_event_at(tokens, i - 2)) spaces = 1;
+        // Only where the `(` stands right after its `@`.
+        if (L.immutable.syntax.bracket == BracketKind::EventList && kind_is(L, TK::OpenParenthesis) &&
+            prev_code(tokens, i - 1) == i - 2) {
+            if (!covergroup_event(tokens[i - 2])) spaces = 1;
         }
-        if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token != npos) {
-            size_t j = t.immutable.syntax.matching_token;
-            if (j >= 1 && j < tokens.size() && kind_is(tokens[j], TK::OpenParenthesis) &&
-                j >= 1 && kind_is(tokens[j-1], TK::At)) {
-                if (!is_covergroup_event_at(tokens, j - 1)) spaces = 1;
-            }
+        if (t.immutable.syntax.bracket == BracketKind::EventList && kind_is(t, TK::CloseParenthesis)) {
+            const size_t j = t.immutable.syntax.matching_token;
+            if (prev_code(tokens, j) == j - 1 && !covergroup_event(tokens[j - 1])) spaces = 1;
         }
     }
 
@@ -8315,37 +8346,35 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
 
     // End-label colon: `endclass: Foo`, `endfunction: bar`, etc. — no space before `:`
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_block_name_colon)
+    if (t.immutable.syntax.role == TokenRole::BlockNameColon)
         spaces = 0;
     // Case item labels are `label: stmt` whatever the label ends in.
     // Deciding from the left token alone gave `8'b0111:` but
     // `4'hc4 :`, `` `OP :`` and `default :` -- and closed up the
     // conditional in `c ? 4'd1 : 4'd2`, whose colon also follows a
     // number.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_case_item_colon)
+    if (t.immutable.syntax.role == TokenRole::CaseItemColon)
         spaces = 0;
     // `a_x: assert property ...`, `cp: coverpoint x;`, `g: if (P)`
     // -- a label names the statement or item that follows it.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_item_label_colon)
+    if (t.immutable.syntax.role == TokenRole::LabelColon)
         spaces = 0;
     // `'{default: 0}`, `'{hi: a, lo: b}` -- a pattern's key names the value
     // that follows it.
-    if (kind_is(t, TK::Colon) && t.immutable.topology.is_pattern_key_colon)
+    if (t.immutable.syntax.role == TokenRole::PatternKeyColon)
         spaces = 0;
     // `instance top.a use lib.cell:cfg;` -- in a config's `use` clause
     // the colon joins a cell to the configuration that binds it.  It is
     // part of the name, not a conditional's or a label's.  `use` is a
     // keyword of config blocks and nothing else.
-    if (t.immutable.topology.is_use_clause_colon || L.immutable.topology.is_use_clause_colon)
+    if (t.immutable.syntax.role == TokenRole::UseClauseColon || L.immutable.syntax.role == TokenRole::UseClauseColon)
         spaces = 0;
 
-    // semicolon_spacing: controls space before/after `;` inside for-loop headers
-    // (paren_depth > 0 identifies the for(;;) context vs statement-ending `;`)
-    // A brace block's own `;` inside parentheses (`with { a; b; }`)
-    // ends a statement, not a header clause.
+    // semicolon_spacing: controls space before/after `;` inside for-loop headers.
+    // A brace block's own `;` inside parentheses (`with { a; b; }`) ends a
+    // statement, not a header clause: it is a BlockItemSemicolon.
     auto header_semicolon = [](const Tok& tok) {
-        return kind_is(tok, TK::Semicolon) && tok.immutable.syntax.paren_depth > 0 &&
-               !tok.immutable.topology.separates_brace_block_items;
+        return tok.immutable.syntax.role == TokenRole::ForHeaderSemicolon;
     };
     if (header_semicolon(t))
         spaces = wants_before(opts.spacing.semicolon_spacing) ? 1 : 0;
@@ -8366,22 +8395,15 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         !opts.spacing.space_inside_parens &&
         !(pads_call_close(i))) {
         bool event_control_close = false;
-        if (opts.spacing.space_inside_event_control_parens &&
-            t.immutable.syntax.matching_token != npos) {
-            size_t open = t.immutable.syntax.matching_token;
-            size_t before_open = prev_code(tokens, open);
-            event_control_close = before_open != npos && kind_is(tokens[before_open], TK::At);
-        }
+        if (opts.spacing.space_inside_event_control_parens)
+            event_control_close = t.immutable.syntax.bracket == BracketKind::EventList;
         if (!event_control_close)
         spaces = 0;
     }
     // ... and the `)` after the implicit event list mirrors that `(`.
     if (kind_is(t, TK::CloseParenthesis) && kind_is(L, TK::Star) &&
-        t.immutable.syntax.matching_token == i - 2) {
-        const size_t before_open = prev_code(tokens, i - 2);
-        if (before_open != npos && kind_is(tokens[before_open], TK::At))
-            spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
-    }
+        t.immutable.syntax.matching_token == i - 2 && t.immutable.syntax.bracket == BracketKind::EventList)
+        spaces = (opts.spacing.space_inside_parens || opts.spacing.space_inside_event_control_parens) ? 1 : 0;
     // Empty parens have nothing to pad: `f()`, `new()`, `sub u();`.
     if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token == i - 1)
         spaces = 0;
@@ -8395,12 +8417,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // This runs last because the operator-spacing rules above would
     // otherwise re-separate `<<` as the binary shift it is spelled like.
     {
+        auto stream_operator = [&](size_t k) {
+            return k != npos && tokens[k].immutable.syntax.role == TokenRole::StreamOperator;
+        };
         const size_t pc = prev_code(tokens, i);
         const size_t ppc = pc == npos ? npos : prev_code(tokens, pc);
-        if (is_stream_operator_at(tokens, i) ||
-            (pc != npos && is_stream_operator_at(tokens, pc)) ||
-            ((kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) &&
-             ppc != npos && is_stream_operator_at(tokens, ppc)))
+        if (stream_operator(i) || stream_operator(pc) ||
+            ((kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) && stream_operator(ppc)))
             spaces = 0;
     }
 

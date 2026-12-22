@@ -78,8 +78,36 @@ inline const char* bracket_kind_name(BracketKind kind) {
     case BracketKind::BraceBlock: return "BraceBlock";
     case BracketKind::StructBody: return "StructBody";
     case BracketKind::Grouping: return "Grouping";
+    case BracketKind::EventList: return "EventList";
+    case BracketKind::ControlHeader: return "ControlHeader";
+    case BracketKind::Strength: return "Strength";
+    case BracketKind::Stream: return "Stream";
     }
     return "<unknown-bracket-kind>";
+}
+
+inline const char* token_role_name(TokenRole role) {
+    switch (role) {
+    case TokenRole::None: return "None";
+    case TokenRole::CaseItemColon: return "CaseItemColon";
+    case TokenRole::BlockNameColon: return "BlockNameColon";
+    case TokenRole::LabelColon: return "LabelColon";
+    case TokenRole::PatternKeyColon: return "PatternKeyColon";
+    case TokenRole::UseClauseColon: return "UseClauseColon";
+    case TokenRole::MinTypMaxColon: return "MinTypMaxColon";
+    case TokenRole::TernaryQuestion: return "TernaryQuestion";
+    case TokenRole::TernaryColon: return "TernaryColon";
+    case TokenRole::RangeColon: return "RangeColon";
+    case TokenRole::DelayHash: return "DelayHash";
+    case TokenRole::ParameterHash: return "ParameterHash";
+    case TokenRole::EventControl: return "EventControl";
+    case TokenRole::SamplingEvent: return "SamplingEvent";
+    case TokenRole::NamedItemDot: return "NamedItemDot";
+    case TokenRole::StreamOperator: return "StreamOperator";
+    case TokenRole::BlockItemSemicolon: return "BlockItemSemicolon";
+    case TokenRole::ForHeaderSemicolon: return "ForHeaderSemicolon";
+    }
+    return "<unknown-token-role>";
 }
 
 inline const char* comment_lexeme_kind_name(CommentLexemeKind kind) {
@@ -170,6 +198,7 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.in_covergroup: " << bool01(imm.syntax.in_covergroup) << "\n";
         out << "  immutable.syntax.in_modport: " << bool01(imm.syntax.in_modport) << "\n";
         out << "  immutable.syntax.bracket: " << bracket_kind_name(imm.syntax.bracket) << "\n";
+        out << "  immutable.syntax.role: " << token_role_name(imm.syntax.role) << "\n";
 
         // TopologyFacts: stable graph-ish labels.
         out << "  immutable.topology.opens_indent_scope: " << bool01(imm.topology.opens_indent_scope) << "\n";
