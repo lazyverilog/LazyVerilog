@@ -3784,6 +3784,9 @@ struct ObjectType {
     /// The package or outer class around that body.  Its own classes are what an
     /// unqualified name written there means before any other package's.
     std::string scope_qualifier;
+    /// The package an unqualified name was found in through the imports in
+    /// effect where it is written, empty when nobody looked.
+    std::string found_in;
 };
 
 /// @p text split at its commas outside any bracket or string.
@@ -4841,7 +4844,9 @@ static std::optional<ObjectType> class_base_type(const ClassEntry& cls,
 /// whose package its shard does not know.
 static const ClassEntry* find_class_of_type(std::span<const ClassLookupShard> shards,
                                             const ObjectType& type, bool exact) {
-    const auto& scope = type.qualifier.empty() ? type.scope_qualifier : type.qualifier;
+    const auto& scope = !type.qualifier.empty() ? type.qualifier
+                        : !type.found_in.empty() ? type.found_in
+                                                 : type.scope_qualifier;
     const ClassEntry* any = nullptr;
     for (const auto& shard : shards) {
         const auto* first = find_class_entry(*shard.index, type.name);
@@ -7419,6 +7424,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         bool visible; ///< same file, same package or imported, not just nearest
         std::optional<Location> member; ///< @p member on it or the bases it resolves
         bool own_member; ///< it declares @p member itself
+        std::string scope; ///< the package or outer class it is declared in
     };
     // The published snapshot is rebuilt in the background, so for a moment after
     // an edit it still holds the open buffer's old classes, and a position from
@@ -7563,7 +7569,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                                     node->cls->col + lsp_column_width(name)},
                            visible, std::move(found),
                            std::any_of(node->cls->methods.begin(), node->cls->methods.end(),
-                                       [&](const MethodEntry& m) { return m.name == member; })};
+                                       [&](const MethodEntry& m) { return m.name == member; }),
+                           std::string(scope)};
     };
 
     if (target.kind == DefinitionTargetKind::PackageMember) {
@@ -7797,7 +7804,13 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             text = choose({}, ObjectScope::Member);
         if (!text)
             return std::nullopt;
-        return object_type_from_text(*text, target.scope_class, enclosing_scope());
+        auto type = object_type_from_text(*text, target.scope_class, enclosing_scope());
+        // Two packages can declare the class, and the field of it asked for next
+        // is the one of the class this file sees, not of the first file's.
+        if (type.qualifier.empty())
+            if (auto seen = import_ranked_class(type.name, {}, type))
+                type.found_in = std::move(seen->scope);
+        return type;
     };
 
     // The type of the object @p path leads to.

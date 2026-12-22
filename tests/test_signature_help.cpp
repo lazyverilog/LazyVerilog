@@ -1229,6 +1229,39 @@ endpackage
     }
 }
 
+TEST_CASE("signature help, definition: a field of a class two packages declare",
+          "[signature][definition]") {
+    // The first file has the name too; the import says which `cfg` it is.
+    const std::string lib = "class xa; function new(string a_new); endfunction "
+                            "function void go(int a_go); endfunction endclass\n"
+                            "class xb; function new(int b_new); endfunction\n"
+                            "  function void /*D*/go(int b_go); endfunction\n"
+                            "endclass\n";
+    const std::string a = "package a_pkg; class cfg; xa h; endclass endpackage\n";
+    const std::string b = "package b_pkg; class cfg; xb h; endclass endpackage\n";
+    auto plain = lib;
+    plain.erase(plain.find("/*D*/"), 5);
+    check_with({{"a.sv", a}, {"b.sv", b}, {"lib.sv", plain}}, R"(
+module tb; import b_pkg::*;
+  cfg c; b_pkg::cfg d; a_pkg::cfg e;
+  initial begin
+    c.h.go(/*@0|go(int b_go)*/1);
+    c.h = new(/*@0|new(int b_new)*/1);
+    d.h.go(/*@0|go(int b_go)*/1);
+    e.h.go(/*@0|go(int a_go)*/1);
+    e.h = new(/*@0|new(string a_new)*/"");
+  end
+endmodule
+)");
+    check_navigation({{"a.sv", a},
+                      {"b.sv", b},
+                      {"lib.sv", lib},
+                      {"tb.sv", "module tb; import b_pkg::*;\n"
+                                "  cfg c; initial c.h./*d*/go(1);\n"
+                                "endmodule\n"}},
+                     {"a.sv", "b.sv", "lib.sv"});
+}
+
 TEST_CASE("definition, rename: a field inherited from another package's class of the same name",
           "[definition][rename]") {
     const std::string vendor = "package vend;\n"

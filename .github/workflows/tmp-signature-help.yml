@@ -108,6 +108,7 @@ jobs:
             python3 .review/refsweep.py bins/lsp-$b out/uvm.json out/refs-uvm-$b.json 500 "${UA[@]}" &
             python3 .review/refsweep.py bins/lsp-$b out/ot.json out/refs-ot-$b.json 500 "${OA[@]}" & wait; done
           for c in uvm ot; do for b in main prev; do echo "######## $c refs: $b -> head"; python3 .review/refscore.py $c out/refs-$c-$b.json out/refs-$c-head.json; done; done
+          python3 .review/reask3.py uvm "${UA[@]}"; python3 .review/reask3.py ot "${OA[@]}"
       - name: Edit latency, 12 runs each in alternating order
         if: ${{ !cancelled() }}
         run: |
