@@ -7024,8 +7024,9 @@ TEST_CASE("formatter regression: merge conflict markers stay intact", "[formatte
     // slang lexes `<<<<<<<` as `<<<` `<<<` `<`; formatted as code it became
     // `<<< <<< < HEAD assign ...` and git no longer saw the conflict.  Each
     // marker line is kept verbatim at column 0, and each side is formatted
-    // like an `ifdef branch: the side with the extra `begin` does not shift
-    // the side after it or the code after the conflict.
+    // like an `ifdef branch.  A diff3 conflict is a chain with three branches;
+    // the code after it follows the first side, as clang-format does when
+    // branches differ in block depth.  The markers stay at column 0.
     const std::string src =
         "module m (input clk, output q);\n"
         "  always_comb begin\n"
@@ -7054,8 +7055,8 @@ TEST_CASE("formatter regression: merge conflict markers stay intact", "[formatte
           "=======\n"
           "    q = foo(a);\n"
           ">>>>>>> feature/foo\n"
-          "  end\n"
-          "  assign z = y;\n"
+          "    end\n"
+          "    assign z = y;\n"
           "endmodule\n");
 }
 

@@ -31,9 +31,12 @@ inline bool closes_chain(const Tok& t) {
 
 // The runs a file needs: one presence mask per branch selection (mask[i]:
 // token i is in the run), in run order, duplicates dropped.  Every selection
-// gets its run, however many there are.  Empty when the file takes one run:
-// no conditional directive, improper nesting, or a format-off region that
-// hides a directive of a chain outside it.
+// gets its run, however many there are.  Empty when the file has no
+// conditional directive (or a format-off region hides a directive of a chain
+// outside it).  A chain still open at the end of the file is closed there,
+// as if an `endif ended it.  An `else, `elsif or `endif with no open chain is
+// a stray directive: a plain line, present wherever its code is.  A second
+// `else in a chain starts one more branch, like an `elsif.
 //
 // A format-off region is one token of the branch it sits in, laid out by
 // none of the passes, so the rest of its branch and of the file keeps its
@@ -62,7 +65,18 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
     std::vector<size_t> count; // per level: the most branches a chain there has
     std::vector<size_t> opener;  // the opening directive of each open chain
     std::vector<size_t> branches_of(tokens.size(), 0); // per opening directive
+    std::vector<bool> stray(tokens.size(), false); // a branch/close with no open chain
     bool any = false;
+    auto close_chain = [&] {
+        const size_t level = stack.size() - 1;
+        const size_t branches = stack.back().branch + 1 + (stack.back().has_else ? 0 : 1);
+        if (count.size() <= level)
+            count.resize(level + 1, 0);
+        count[level] = std::max(count[level], branches);
+        branches_of[opener.back()] = branches;
+        stack.pop_back();
+        opener.pop_back();
+    };
     for (size_t i = 0; i < tokens.size(); ++i) {
         const Tok& t = tokens[i];
         if (opens_chain(t)) {
@@ -70,27 +84,28 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
             opener.push_back(i);
             any = true;
         } else if (next_branch(t)) {
-            if (stack.empty() || stack.back().has_else)
-                return {};
+            if (stack.empty()) {
+                stray[i] = true;
+                any = true;
+                continue;
+            }
             ++stack.back().branch;
-            stack.back().has_else = t.lex.directive_kind == slang::syntax::SyntaxKind::ElseDirective;
+            if (t.lex.directive_kind == slang::syntax::SyntaxKind::ElseDirective)
+                stack.back().has_else = true;
         } else if (t.lex.disabled_region_hides_directive) {
             return {};
         } else if (closes_chain(t)) {
-            if (stack.empty())
-                return {};
-            const size_t level = stack.size() - 1;
-            const size_t branches = stack.back().branch + 1 + (stack.back().has_else ? 0 : 1);
-            if (count.size() <= level)
-                count.resize(level + 1, 0);
-            count[level] = std::max(count[level], branches);
-            branches_of[opener.back()] = branches;
-            stack.pop_back();
-            opener.pop_back();
+            if (stack.empty()) {
+                stray[i] = true;
+                any = true;
+            } else
+                close_chain();
         }
     }
-    if (!any || !stack.empty())
+    if (!any)
         return {};
+    while (!stack.empty())
+        close_chain();
 
     std::vector<std::vector<bool>> runs;
     std::set<std::vector<bool>> seen;
@@ -114,7 +129,9 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             const Tok& t = tokens[i];
-            if (opens_chain(t)) {
+            if (stray[i]) {
+                mask[i] = inside_live();
+            } else if (opens_chain(t)) {
                 const bool present = inside_live();
                 const size_t level = branch.size();
                 branch.push_back(0);

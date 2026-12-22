@@ -88,9 +88,42 @@ TEST_CASE("branch runs: every branch of a nested chain is in some run", "[format
     CHECK((saw_b && saw_c && saw_d));
 }
 
-TEST_CASE("branch runs: improper nesting takes one run", "[formatter][branch-runs]") {
-    CHECK(svfmt::branch_runs(collect("module m;\nassign a = 1;\n`endif\nendmodule\n")).empty());
-    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n")).empty());
+TEST_CASE("branch runs: a chain open at end of file is closed there", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 2);          // branch A, and the empty branch
+    CHECK(runs[0][at(t, "assign")]);
+    CHECK_FALSE(runs[1][at(t, "assign")]);
+    CHECK(runs[1][at(t, "endmodule")] == false); // inside the open chain
+}
+
+TEST_CASE("branch runs: a stray `endif is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`endif")]);
+    CHECK(runs[0][at(t, "endmodule")]);
+}
+
+TEST_CASE("branch runs: a stray `else is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`else\nassign b = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`else")]);
+    CHECK(runs[0][at(t, "b")]);
+}
+
+TEST_CASE("branch runs: a second `else starts one more branch", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\n`else\nassign b = 1;\n`else\nassign c = 1;\n"
+                           "`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 3);
+    for (const char* name : {"a", "b", "c"}) {
+        int in = 0;
+        for (const auto& r : runs)
+            in += r[at(t, name)] ? 1 : 0;
+        CHECK(in == 1);
+    }
 }
 
 TEST_CASE("branch runs: any number of selections gets a run each", "[formatter][branch-runs]") {
@@ -369,4 +402,25 @@ TEST_CASE("branch runs: a hidden `else in a nested chain leaves the outer indent
     const std::string out = format_twice(src);
     INFO(out);
     CHECK(out.find("\n    y = 2;\n  end\nendmodule\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: an `ifdef left open at the end keeps the indent before it", "[formatter][branch-runs]") {
+    const std::string src = "module m;\ninitial begin\n`ifdef X\nif (a)\n`else\nif (b)\n`endif\nq = 1;\nr = 2;\nend\n"
+                            "`ifdef Y\nendmodule\n";
+    const std::string out = format_twice(src);
+    CHECK(out.find("`ifdef X\n    if (a)\n`else\n    if (b)\n`endif\n      q = 1;\n    r = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a stray `endif leaves the rest of the file alone", "[formatter][branch-runs]") {
+    const std::string with = format_twice("module m;\n`endif\ninitial begin\nx = 1;\nend\nendmodule\n");
+    const std::string without = format_twice("module m;\ninitial begin\nx = 1;\nend\nendmodule\n");
+    CHECK(with == "module m;\n`endif\n" + without.substr(std::string("module m;\n").size()));
+}
+
+TEST_CASE("branch runs: a second `else formats every branch", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\n`ifdef A\nassign a=1;\n`else\nassign b=1;\n`else\nassign c=1;\n"
+                                         "`endif\nendmodule\n");
+    CHECK(out.find("  assign a = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign b = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign c = 1;\n") != std::string::npos);
 }
