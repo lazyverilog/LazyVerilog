@@ -270,14 +270,14 @@ enum class TokenRole : uint8_t {
     UseClauseColon,      // a config `use` clause's `lib.cell:cfg`
     MinTypMaxColon,      // `#(1:2:3)`, a specify path delay `= (1:2:3)`, a timing check limit
     TernaryQuestion,     // a conditional's `?` -- not a digit of `4'b1?0`
-    TernaryColon,        // the `:` answering a `?`, outside brackets
-    RangeColon,          // any other `:` inside brackets: `[7:0]`, `a[c ? 1 : 0]`
+    TernaryColon,        // the `:` answering a `?`, inside `[...]` too (`a[c ? 1 : 0]`)
+    RangeColon,          // any other `:` inside `[...]`: `[7:0]`
     DelayHash,           // a `#` not before `(`: `#5`, `#d`, `` #`DLY ``
     ParameterHash,       // a `#` before `(`: `sub #(8) u`, and as yet a delay `#(d)` too
     EventControl,        // any `@` but a sampling event's
     SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
-    NamedItemDot,        // a named item's `.` after `,`, a port direction, a pattern key's
-                         // `:` or `tagged Name`: `, .b(x)`, `input .a(addr)`, `tagged V .n`
+    NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
+                         // key's `:` or `tagged Name`: `(.a(x)`, `input .a(addr)`, `tagged V .n`
     StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`
     BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
     ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses

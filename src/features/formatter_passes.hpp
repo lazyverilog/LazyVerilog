@@ -3313,13 +3313,14 @@ class SyntaxPass final {
     }
 
     // The roles that read the ones before them, set once those are.  A `:`
-    // inside brackets that is no key's, label's or min:typ:max's is a
-    // range's, a conditional's included (`a[c ? 1 : 0]`).  A `#` before `(`
+    // inside brackets that has no other role (no key's, label's,
+    // min:typ:max's or conditional's) is a range's.  A `#` before `(`
     // is a ParameterHash, any other a DelayHash.  An `@` after a covergroup's
     // keyword in its header, or after the name a clocking block declares
     // (`default clocking @(e);` has none), is a sampling event; any other `@`
-    // an event control.  A named item's `.` follows a `,`, a port direction,
-    // a pattern key's `:` or `tagged Name`, never a member select's operand.
+    // an event control.  A named item's `.` follows a `(`, a `,`, a port
+    // direction, a pattern key's `:` or `tagged Name`, never a member
+    // select's operand.
     static void finish_roles(TokenStream& tokens) {
         bool after_covergroup = false;  // a `covergroup` since the last `;`
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -3329,8 +3330,7 @@ class SyntaxPass final {
             TokenRole& role = t.immutable.syntax.role;
             switch (t.lex.kind) {
             case TK::Colon:
-                if ((role == TokenRole::None || role == TokenRole::TernaryColon) &&
-                    t.immutable.syntax.bracket_depth > 0)
+                if (role == TokenRole::None && t.immutable.syntax.bracket_depth > 0)
                     role = TokenRole::RangeColon;
                 break;
             case TK::Hash: {
@@ -3352,7 +3352,8 @@ class SyntaxPass final {
                 if (p == npos)
                     break;
                 const size_t pp = prev_code(tokens, p);
-                if (kind_is(tokens[p], TK::Comma) || is_port_direction(tokens[p].lex.kind) ||
+                if (kind_is(tokens[p], TK::Comma) || kind_is(tokens[p], TK::OpenParenthesis) ||
+                    is_port_direction(tokens[p].lex.kind) ||
                     tokens[p].immutable.syntax.role == TokenRole::PatternKeyColon ||
                     (kind_is(tokens[p], TK::Identifier) && pp != npos && kind_is(tokens[pp], TK::TaggedKeyword)))
                     role = TokenRole::NamedItemDot;
@@ -4193,6 +4194,8 @@ private:
             case TK::Semicolon:
                 // No pattern holds a `;`: this one was never closed.
                 while (opens.size() > 1 && opens.back().pattern) opens.pop_back();
+                // The base entry's count resets only here and at `,` (not at a
+                // block keyword or a case label).
                 if (opens.size() == 1) opens.back().questions = 0;
                 break;
             case TK::Comma:
@@ -8015,8 +8018,12 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // side, before the connection it annotates as before anything else.
     const bool after_attribute = kind_is(L, TK::CloseParenthesis) &&
                                  L.lex.in_attribute_instance;
+    // A named item's `.` right after its `(` takes the paren's spacing.
+    const size_t dot_prev = kind_is(t, TK::Dot) ? prev_code(tokens, i) : npos;
     const bool dot_spaced = kind_is(t, TK::Dot) &&
-        (t.immutable.syntax.role == TokenRole::NamedItemDot || padded_open || after_attribute);
+        ((t.immutable.syntax.role == TokenRole::NamedItemDot &&
+          !(dot_prev != npos && kind_is(tokens[dot_prev], TK::OpenParenthesis))) ||
+         padded_open || after_attribute);
     if (dot_spaced) {
         spaces = 1;
     } else if (kind_is(t, TK::Dot) || kind_is(t, TK::DoubleColon)) {
@@ -8222,11 +8229,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(L, TK::InsideKeyword)) spaces = 1;
 
     // Range/part-select
-    // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range.
-    // A pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
+    // A min:typ:max triple (`#(1:2:3)`) is one value, spaced as a range, and
+    // so is a conditional's `:` inside brackets (`a[c ? 1 : 0]`).  A
+    // pattern's key colon in an index, `m[p_t'{x: 1}]`, is no range's.
     auto range_colon = [&](const Tok& tok) {
-        return tok.immutable.syntax.role == TokenRole::RangeColon ||
-               tok.immutable.syntax.role == TokenRole::MinTypMaxColon;
+        const TokenRole r = tok.immutable.syntax.role;
+        return r == TokenRole::RangeColon || r == TokenRole::MinTypMaxColon ||
+               (r == TokenRole::TernaryColon && tok.immutable.syntax.bracket_depth > 0);
     };
     const bool t_range_colon = range_colon(t);
     const bool L_range_colon = range_colon(L);

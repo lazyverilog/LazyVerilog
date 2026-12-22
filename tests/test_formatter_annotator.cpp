@@ -218,8 +218,9 @@ TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     CHECK(role_at(ternary, "?") == TokenRole::TernaryQuestion);
     CHECK(role_at(ternary, ":") == TokenRole::TernaryColon);
     CHECK(role_at(facts("logic [7:0] x;\n"), ":") == TokenRole::RangeColon);
-    // A conditional inside a select spaces as a range, as it always has.
-    CHECK(role_at(facts("assign x = a[c ? 1 : 0];\n"), ":") == TokenRole::RangeColon);
+    // A conditional inside a select is still a conditional (spacing_gap
+    // spaces it as a range).
+    CHECK(role_at(facts("assign x = a[c ? 1 : 0];\n"), ":") == TokenRole::TernaryColon);
 
     CHECK(role_at(facts("initial #5 x = 1;\n"), "#") == TokenRole::DelayHash);
     CHECK(role_at(facts("module m;\nsub #(8) u();\nendmodule\n"), "#") == TokenRole::ParameterHash);
@@ -231,9 +232,8 @@ TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     CHECK(role_at(facts("module m;\nclocking cb @(posedge clk);\nendclocking\nendmodule\n"), "@") ==
           TokenRole::SamplingEvent);
 
-    // The `.` after a `(` keeps no role: the paren's own spacing places it.
-    const auto named = facts("module m;\nsub u (.a(a), .clk(clk));\nendmodule\n");
-    CHECK(role_at(named, ".", 0) == TokenRole::None);
+    const auto named = facts("module m;\nsub u (.clk(clk), .a(a));\nendmodule\n");
+    CHECK(role_at(named, ".", 0) == TokenRole::NamedItemDot);
     CHECK(role_at(named, ".", 1) == TokenRole::NamedItemDot);
     CHECK(role_at(facts("modport mp (input .a(addr));\n"), ".") == TokenRole::NamedItemDot);
     CHECK(role_at(facts("initial if (x matches tagged Valid .n) y = n;\n"), ".") == TokenRole::NamedItemDot);
