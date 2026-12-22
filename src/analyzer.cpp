@@ -10694,7 +10694,15 @@ Analyzer::ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileIn
     if (ranked_extra_cache_ && ranked_extra_source_ == files && ranked_extra_from_ == from_path)
         return ranked_extra_cache_;
 
-    auto ranked = std::make_shared<std::vector<const ExtraFileInfo*>>();
+    // The answer owns the snapshot it points into: a shard replaced while a
+    // request reads the old one drops it from the cache below.
+    struct Ranking {
+        std::shared_ptr<const std::vector<ExtraFileInfo>> files;
+        std::vector<const ExtraFileInfo*> ranked;
+    };
+    auto ranking = std::make_shared<Ranking>();
+    ranking->files = files;
+    auto* const ranked = &ranking->ranked;
     if (layout != 0 && ranked_extra_layout_ == layout && ranked_extra_from_ == from_path &&
         ranked_extra_order_.size() == files->size()) {
         // A patched snapshot of the layout already ranked: same paths, same
@@ -10712,8 +10720,8 @@ Analyzer::ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileIn
     }
     ranked_extra_source_ = files;
     ranked_extra_from_.assign(from_path);
-    ranked_extra_cache_ = ranked;
-    return ranked;
+    ranked_extra_cache_ = std::shared_ptr<const std::vector<const ExtraFileInfo*>>(ranking, ranked);
+    return ranked_extra_cache_;
 }
 
 std::shared_ptr<const std::vector<ExtraIndexInfo>>

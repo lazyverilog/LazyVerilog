@@ -864,8 +864,9 @@ class Analyzer {
     /// files and 455us on 5000, against a go-to-definition that otherwise
     /// answers in single-digit microseconds.
     ///
-    /// Holding @p files keeps the pointers valid and makes its address a sound
-    /// cache key; without that a freed snapshot could be replaced by a new one
+    /// The answer holds @p files, so its pointers stay valid for as long as the
+    /// caller keeps it.  The cache holding @p files too makes the address a
+    /// sound key; without that a freed snapshot could be replaced by a new one
     /// at the same address and this would hand back pointers into it.
     ///
     /// @p layout numbers the full build @p files was patched from (the same
