@@ -696,14 +696,24 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                         "[instance] stale autoinst connection for unknown port '" + port + "'");
             }
             // A positional list names no port: one as long as the port list is
-            // complete.
+            // complete.  A blank is a position only in such a list, not after
+            // the last comma of a named one.
             size_t positional = 0;
-            for (const auto* conn : inst->connections)
-                positional += conn && (conn->kind == SyntaxKind::OrderedPortConnection ||
-                                       conn->kind == SyntaxKind::EmptyPortConnection);
-            if (positional > 0) {
+            bool named_list = false;
+            for (const auto* conn : inst->connections) {
+                const bool position = conn->kind == SyntaxKind::OrderedPortConnection ||
+                                      conn->kind == SyntaxKind::EmptyPortConnection;
+                positional += position;
+                named_list = named_list || !position;
+            }
+            if (positional > 0 && !named_list) {
                 size_t ports = 0;
                 for_each_port([&](const std::string&) { ++ports; });
+                if (positional > ports && inst->decl)
+                    push_diag(diags, sm, inst->decl->name.location(), instance_sev(),
+                        LintCode::InstanceStaleConnection,
+                        "[instance] " + std::to_string(positional) +
+                            " positional connections for " + std::to_string(ports) + " ports");
                 if (positional >= ports)
                     continue;
             }

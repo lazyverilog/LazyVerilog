@@ -116,8 +116,10 @@ enum class PortOrderStatus : uint8_t {
     Broken,            ///< not read, or the header has a syntax error or unknown macro
     Known,             ///< `slots` is the header's list
     ConditionalPorts,  ///< an `ifdef in the port list
-    ConditionalModule, ///< another `ifdef branch declares the module too
+    ConditionalModule, ///< an `ifdef branch that was not taken declares the module
     IncludedPorts,     ///< an `include in the port list
+    MacroPorts,        ///< a macro writes a port or a separator, or nothing, in the list
+    PragmaPorts,       ///< a translate_off or translate_on comment in the port list
     NotListed,         ///< the body declares a port the header does not list, or `(.*)`
     Duplicate,         ///< a name is listed twice
 };
@@ -417,6 +419,15 @@ inline std::string package_scoped_key(std::string_view package, std::string_view
 /// @p written has no package qualifier.
 std::string package_scoped_name(std::string_view written);
 
+/// A module name declared in an `ifdef branch that was not taken.  The module
+/// another file declares under that name is then one of two.
+struct SkippedModuleEntry {
+    std::string name;
+    SourceFileID file_id{kInvalidSourceFileID};
+
+    bool operator==(const SkippedModuleEntry&) const = default;
+};
+
 struct SyntaxIndex {
     // Per-index file table.  All source-backed entries store SourceFileID
     // instead of repeating URI strings.  IDs are local to this index's table.
@@ -435,6 +446,8 @@ struct SyntaxIndex {
     std::vector<ModuleEntry>   modules;
     std::vector<InstanceEntry> instances;
     std::unordered_map<std::string, size_t> module_by_name;
+
+    std::vector<SkippedModuleEntry> skipped_modules;
 
     // Names that are interfaces (subset of module_by_name keys)
     std::unordered_set<std::string> interface_names;
@@ -589,6 +602,9 @@ struct ProjectIndexSnapshot {
     /// project of thousands of modules would otherwise pay a heap allocation
     /// per name to express "there is exactly one of these".
     std::unordered_map<std::string, std::vector<ProjectIndexModuleRef>> module_duplicates;
+
+    /// The files with an `ifdef branch, not taken, that declares the name.
+    std::unordered_map<std::string, std::vector<std::string>> skipped_module_paths;
 
     /// Every class declaration by name, as (shard slot, index into its classes).
     /// Filled at publish like module_by_name: a listed file's edit republishes

@@ -37,8 +37,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 19: a macro-body declaration in an unnamed generate block has the block's identity.
 // 20: an unterminated `include name keeps its last character (slang patch).
 // 21: built by slang v12.2, with the macro argument concat loop patched.
-// 22: modules carry their header port order.
-constexpr uint32_t kFormatVersion = 22;
+// 23: modules carry their header port order, files the modules an `ifdef skips.
+constexpr uint32_t kFormatVersion = 23;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -777,6 +777,7 @@ static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kForm
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
 static_assert(sizeof(ModuleEntry) == 200, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
@@ -793,7 +794,7 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 // sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
 // hand; the assert catches a layout change, not every field change.
 static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 800, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1276,6 +1277,10 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.source_files, [&](const std::string& s) { w.str(s); });
     w.seq(index.include_dependencies, [&](const std::string& s) { w.str(s); });
     w.seq(index.modules, [&](const ModuleEntry& m) { write_module(w, m); });
+    w.seq(index.skipped_modules, [&](const SkippedModuleEntry& m) {
+        w.str(m.name);
+        w.u32(m.file_id);
+    });
     w.seq(index.instances, [&](const InstanceEntry& i) { write_instance(w, i); });
 
     w.u32(static_cast<uint32_t>(index.interface_names.size()));
@@ -1352,6 +1357,12 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     r.set_file_table_size(index.source_files.size());
     index.include_dependencies = r.seq<std::string>([&] { return std::string(r.str()); });
     index.modules = r.seq<ModuleEntry>([&] { return read_module(r); });
+    index.skipped_modules = r.seq<SkippedModuleEntry>([&] {
+        SkippedModuleEntry m;
+        m.name = r.str();
+        m.file_id = r.file_id();
+        return m;
+    });
     index.instances = r.seq<InstanceEntry>([&] { return read_instance(r); });
 
     const auto read_name_set = [&](std::unordered_set<std::string>& out) {

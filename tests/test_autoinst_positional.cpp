@@ -452,10 +452,48 @@ TEST_CASE("autoinst positional: interface and modport ports", "[autoinst][autoin
 
 TEST_CASE("autoinst positional: comments and macros in the port list",
           "[autoinst][autoinst-positional]") {
-    expands("`define CLOCKS input logic clk, input logic rst_n\n"
-            "module sub (\n    // clocks, input x,\n    `CLOCKS, /* data , */ input logic d);\n"
-            "endmodule\n",
-            "sub @@u (.d(x));", "sub u(\n      clk,\n      rst_n,\n      x\n    );");
+    // Macros for a direction, a type, a width, a dimension or a default.
+    expands("`define IN input\n`define T logic\n`define W 8\n`define SUM(a, b) (a + b)\n"
+            "`define NEST `SUM(`W, 0)\n"
+            "module sub (\n    // clocks, input x,\n    `IN logic clk,\n"
+            "    input `T rst_n, /* data , */ input logic [`W-1:0] d,\n"
+            "    output logic [`NEST-1:0] q);\nendmodule\n",
+            "sub @@u (.d(dd));", "sub u(\n      clk,\n      rst_n,\n      dd,\n      q\n    );");
+}
+
+TEST_CASE("autoinst positional: refuses ports a macro writes", "[autoinst][autoinst-positional]") {
+    const std::string why = "a macro writes part of its port list";
+    const std::string sub = "module sub (`PWR input a, input b, output q);\nendmodule\n";
+    // Power pins: this build has none, the other build two.
+    refuses("`ifdef PG\n`define PWR input vdd, input vss,\n`else\n`define PWR\n`endif\n" + sub,
+            "sub @@u (.a(x), .b(y), .q(d));", why);
+    refuses("`ifndef PG\n`define PWR input vdd, input vss,\n`else\n`define PWR\n`endif\n" + sub,
+            "sub @@u (.a(x), .b(y), .q(d));", why);
+    refuses("`ifdef R\n`define AB input b, input a\n`else\n`define AB input a, input b\n`endif\n"
+            "module sub (`AB, output q);\nendmodule\n",
+            "sub @@u (.a(x), .b(y));", why);
+    // At the end, only a separator, a whole port, through arguments, non-ANSI.
+    refuses("`define PWR\nmodule sub (input a, input b `PWR);\nendmodule\n", "sub @@u ();", why);
+    refuses("`define C ,\nmodule sub (input a `C input b);\nendmodule\n", "sub @@u ();", why);
+    refuses("`define P(n) input n\nmodule sub (`P(a), input b);\nendmodule\n", "sub @@u ();", why);
+    refuses("`define AB a, b\nmodule sub (`AB, q);\ninput a, b; output q;\nendmodule\n",
+            "sub @@u ();", why);
+    refuses("`define PORTS (input a, input b)\nmodule sub `PORTS;\nendmodule\n", "sub @@u ();",
+            why);
+}
+
+TEST_CASE("autoinst positional: refuses a port list with synthesis pragmas",
+          "[autoinst][autoinst-positional]") {
+    refuses("module sub (input a,\n// synopsys translate_off\ninput dbg,\n"
+            "// synopsys translate_on\ninput b);\nendmodule\n",
+            "sub @@u ();", "its port list has a translate_off or translate_on comment");
+    refuses("module sub (input a /* pragma translate_off */ , input b\n"
+            "/* pragma translate_on */ );\nendmodule\n",
+            "sub @@u ();", "its port list has a translate_off or translate_on comment");
+    // In the body they enclose no port.
+    expands("module sub (input a, input b);\n// synopsys translate_off\ninitial $display;\n"
+            "// synopsys translate_on\nendmodule\n",
+            "sub @@u ();", "sub u(\n      a,\n      b\n    );");
 }
 
 TEST_CASE("autoinst positional: a module nested in the file", "[autoinst][autoinst-positional]") {
@@ -539,7 +577,52 @@ TEST_CASE("autoinst positional: refuses connections it cannot place",
     refuses(kSub, "sub @@u (x, y, dd, qq, d);", "has 5 connections, the module has 4 ports");
     refuses(kSub, "sub @@u (x,\n`ifdef A\n y\n`else\n x\n`endif\n);", "`ifdef between the");
     refuses(kSub, "sub @@u (x\n`ifdef A\n , y\n`endif\n);", "`ifdef between the");
-    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "macro or directive between");
+    refuses(kSub, "sub @@u (.clk(x), (* mark *) .rst_n(y));", "a connection has an attribute");
+    const std::string pragma = "translate_off or translate_on comment between the connections";
+    refuses(kSub,
+            "sub @@u (\n.clk(x),\n// synopsys translate_off\n.q(qq),\n"
+            "// synopsys translate_on\n.d(dd),\n.rst_n(y)\n);",
+            pragma);
+    refuses(kSub, "sub @@u (x, /* synthesis synthesis_off */ y, /* synthesis synthesis_on */ dd);",
+            pragma);
+}
+
+TEST_CASE("autoinst positional: refuses when an `ifdef selects the instance's module",
+          "[autoinst][autoinst-positional]") {
+    const std::string rams = "module ram_fpga (input b, input a, output q); endmodule\n"
+                             "module ram_asic (input a, input b, output q); endmodule\n";
+    const std::string why = "an `ifdef selects the module of the instance";
+    const std::string list = "(.a(x), .b(@@y), .q(d));";
+    refuses(rams, "`ifdef FPGA\nram_fpga\n`else\nram_asic\n`endif\nu_ram " + list, why);
+    refuses(rams, "`ifndef FPGA\nram_asic\n`else\nram_fpga\n`endif\nu_ram " + list, why);
+    refuses(rams, "`ifdef FPGA\nram_fpga u_ram\n`else\nram_asic u_ram\n`endif\n" + list, why);
+    const std::string param = "module ram_fpga #(parameter W = 1) (input b, a, output q); endmodule\n"
+                              "module ram_asic #(parameter W = 1) (input a, b, output q); endmodule\n";
+    refuses(param,
+            "`ifdef FPGA\nram_fpga #(.W(2))\n`else\nram_asic #(.W(3))\n`endif\nu_ram " + list, why);
+    // With an attribute, `elsif, a branch that ends the statement, a chain
+    // around the whole start of the list.
+    refuses(rams, "(* keep *)\n`ifdef FPGA\nram_fpga\n`else\nram_asic\n`endif\nu_ram " + list, why);
+    refuses(rams, "`ifndef A\nram_asic\n`elsif B\nram_fpga\n`endif\nu_ram " + list, why);
+    refuses(rams, "ram_asic\n`ifdef A\nu_a (x, y, d); ram_fpga\n`endif\nu_ram " + list, why);
+    refuses(rams, "`ifdef FPGA\nram_fpga u_ram (\n`else\nram_asic u_ram (\n`endif\n" + list.substr(1),
+            "`ifdef between the connections");
+    refuses("`define RAM ram_asic\n" + rams, "(* keep *) `RAM u_ram " + list,
+            "a macro or include file writes part");
+
+    // Around the parameters, one parameter, the instance name or a neighbour,
+    // every branch has the same module.
+    const auto fills = [&](const std::string& instance) {
+        const auto out = run_text(param + top_with(instance));
+        INFO(instance << out.refusal);
+        CHECK(out.text.find("x,\n      y,\n      d\n") != std::string::npos);
+    };
+    fills("ram_asic\n`ifdef A\n#(.W(2))\n`endif\nu_ram " + list);
+    fills("ram_asic\n`ifndef A\n#(.W(2))\n`else\n#(.W(3))\n`endif\nu_ram " + list);
+    fills("ram_asic #(\n`ifdef A\n.W(2)\n`else\n.W(3)\n`endif\n) u_ram " + list);
+    fills("ram_asic\n`ifdef A\nu_a\n`else\nu_b\n`endif\n" + list);
+    fills("`ifdef A\nassign x = y;\n`endif\nram_asic u_ram " + list);
+    fills("`ifndef A\nram_asic u_ram " + list + "\n`else\nram_fpga u_ram (y, x, d);\n`endif");
 }
 
 TEST_CASE("autoinst positional: a default a blank or .* would change is refused",
@@ -549,6 +632,17 @@ TEST_CASE("autoinst positional: a default a blank or .* would change is refused"
     refuses(module, "sub @@u (.clk(x), .en());", "a blank position would give it its default");
     refuses(module, "sub @@u (.clk(x), .*);", "'.*' may leave port 'en' at its default");
     expands(module, "sub @@u (.en(y), .*);", "sub u(\n      clk,\n      y\n    );");
+    // The direction is the one of the port before.
+    refuses("module sub (input logic clk, en = 1'b1);\nendmodule\n", "sub @@u (.clk(x), .en());",
+            "a blank position would give it its default");
+
+    // An output's is its initial value, which no connection replaces.
+    const std::string output = "module sub (input logic clk, output reg q = 1'b0, r = 1'b1);\n"
+                               "endmodule\n";
+    expands(output, "sub @@u (.clk(x), .q(), .r(y));",
+            "sub u(\n      x,\n      ,\n      y\n    );");
+    const auto wildcard = run_text(output + top_with("sub @@u (.r(y), .*);"));
+    CHECK(wildcard.text.find("clk,\n      q,\n      y\n") != std::string::npos);
 }
 
 TEST_CASE("autoinst positional: refuses half-typed and broken instances",
@@ -571,6 +665,10 @@ TEST_CASE("autoinst positional: asks for the cursor when a line has several inst
     auto text = kSub + top_with("sub u_a (); sub u_b ();");
     text.insert(text.find("    sub u_a"), "@@");
     CHECK(run_text(text).refusal.find("put the cursor on one") != std::string::npos);
+    // None of the statement's instances is on the line of its parameters.
+    CHECK(run_text("module sub #(parameter W = 1) (input a);\nendmodule\n" +
+                   top_with("sub\n#(.W@@(2))\nu_a (),\nu_b ();"))
+              .refusal.find("several instances here, put the cursor on one") != std::string::npos);
     const auto picked = run_text(kSub + top_with("sub u_a (); sub @@u_b ();"));
     CHECK(picked.text.find("sub u_a (); sub u_b(\n      clk,") != std::string::npos);
 }
@@ -651,6 +749,73 @@ TEST_CASE("autoinst positional: refuses modules declared with different ports",
     CHECK(run_project(tree, {ba, same}).text == kFilledShort);
 }
 
+TEST_CASE("autoinst positional: refuses when an `ifdef selects between files",
+          "[autoinst][autoinst-positional]") {
+    TempTree tree("ifdef-files");
+    const auto s1 = tree.write("s1.v", "`ifdef FPGA\nmodule sub (input a, input b);\nendmodule\n"
+                                       "`endif\n");
+    const auto s2 = tree.write("s2.v", "`ifndef FPGA\nmodule sub (input b, input a);\nendmodule\n"
+                                       "`endif\n");
+    const std::string why = "an `ifdef selects between declarations of it (s1.v)";
+    CHECK(run_project(tree, {s1, s2}).refusal.find(why) != std::string::npos);
+    // The second time from the shards on disk.
+    CHECK(run_project(tree, {s1, s2}).refusal.find(why) != std::string::npos);
+    CHECK(run_project(tree, {s2, s1}).refusal.find(why) != std::string::npos);
+    // Open in the editor, where the branch may be gone already.
+    const std::string plain = "module other;\nendmodule\n";
+    CHECK(run_project(tree, {s1, s2}, "", false, {s1, "\n`ifdef FPGA\nmodule sub (a, b);\n"
+                                                      "input a, b;\nendmodule\n`endif\n"})
+              .refusal.find(why) != std::string::npos);
+    CHECK(run_project(tree, {s1, s2}, "", false, {s1, plain}).text == kFilledShort);
+
+    // In a header another file includes, among other text.
+    tree.write("twin.vh", "wire unused;\n`ifdef FPGA\nmodule sub (input a, input b);\nendmodule\n"
+                          "`endif\n");
+    const auto includer = tree.write("inc.v", "`include \"twin.vh\"\nmodule inc;\nendmodule\n");
+    CHECK(run_project(tree, {includer, s2}).refusal.find("declarations of it (twin.vh)") !=
+          std::string::npos);
+
+    // Only in a branch that is not taken: there is no such module.
+    CHECK_FALSE(run_project(tree, {s1}).offered);
+}
+
+TEST_CASE("autoinst positional: a skipped branch that is no other module",
+          "[autoinst][autoinst-positional][project-root]") {
+    TempTree tree("ifdef-harmless");
+    const std::string sub = "module sub (input b, input a);\nendmodule\n";
+    // Another project's, and a guarded file included twice.
+    tree.write("chip_a/lazyverilog.toml", "[design]\n");
+    tree.write("chip_b/lazyverilog.toml", "[design]\n");
+    const auto a = tree.write("chip_a/s1.v", "`ifdef FPGA\nmodule sub (input a, input b);\n"
+                                             "endmodule\n`endif\n");
+    const auto b = tree.write("chip_b/s2.v", sub);
+    CHECK(run_project(tree, {a, b}, "chip_b", true).text == kFilledShort);
+
+    tree.write("sub.vh", "`ifndef SUB_VH\n`define SUB_VH\n" + sub + "`endif\n");
+    const auto twice = tree.write("twice.v", "`include \"sub.vh\"\n`include \"sub.vh\"\n"
+                                             "module twice;\nendmodule\n");
+    CHECK(run_project(tree, {twice}).text == kFilledShort);
+
+    const auto uri = uri_from_path(tree.root / "top.sv");
+    Analyzer analyzer;
+    analyzer.open(uri, "`include \"sub.vh\"\n`include \"sub.vh\"\nmodule top;\n  sub u ();\n"
+                       "endmodule\n");
+    const auto open = run(analyzer, uri, 3, 6);
+    INFO(open.refusal);
+    CHECK(open.text.find("sub u(\n    b,\n    a\n  );") != std::string::npos);
+}
+
+TEST_CASE("autoinst positional: macro ports of a closed file, from an open header",
+          "[autoinst][autoinst-positional]") {
+    TempTree tree("macro-header");
+    const auto header = tree.write("p.vh", "`define AB input a, input b\n");
+    const auto sub = tree.write("sub.v", "`include \"p.vh\"\nmodule sub (`AB);\nendmodule\n");
+    const std::string why = "a macro writes part of its port list (sub.v)";
+    CHECK(run_project(tree, {sub}).refusal.find(why) != std::string::npos);
+    CHECK(run_project(tree, {sub}, "", false, {header, "`define AB input b, input a\n"})
+              .refusal.find(why) != std::string::npos);
+}
+
 TEST_CASE("autoinst positional: an open buffer replaces its file",
           "[autoinst][autoinst-positional]") {
     TempTree tree("open");
@@ -721,4 +886,18 @@ TEST_CASE("lint: a full positional instance misses no port", "[lint][autoinst-po
     // Too short: reported as it was.
     CHECK(count("sub u (x, y);") == 4);
     CHECK(count("sub u ();") == 4);
+    // Too long, once.
+    CHECK(count("sub u (x, y, dd, qq, x);") == 1);
+    CHECK(count("sub u (x, y, dd, qq, );") == 1);
+
+    // The blank after the last comma of a named list is no position.
+    const auto one_port = [&](const std::string& instance) {
+        Analyzer analyzer;
+        analyzer.open(kUri, "module sub (input a);\nendmodule\n" + top_with(instance));
+        return run_lint(*analyzer.get_state(kUri), cfg).size();
+    };
+    CHECK(one_port("sub u (.zz(x),);") == 2); // unknown zz, missing a
+    CHECK(one_port("sub u (.zz(x));") == 2);
+    CHECK(one_port("sub u (x);") == 0);
+    CHECK(one_port("sub u ();") == 1);
 }

@@ -57,7 +57,12 @@ The menu then shows `AutoInst: no positional connections for m_fifo: <reason>`; 
 whole reason in a message. That happens when:
 
 - the port list contains an `` `ifdef `` or an `` `include ``, or an `` `ifdef `` chooses between two
-  declarations of the module;
+  declarations of the module, in one file or in two files of the project;
+- an `` `ifdef `` chooses the module the instance is of;
+- a macro writes a port, a port name or a comma of the port list, or stands there and writes nothing:
+  another build may define it with other ports. Macros for directions, types and widths are fine;
+- a `translate_off` or `translate_on` comment (also `synthesis_off`, `synthesis_on`) is in the port list
+  or between the connections;
 - the module's header has a syntax error or an unknown macro, lists a port twice, or does not list every
   port (`module m();` with the ports declared in the body: run [AutoArg](../autoarg/index.md) first);
 - the module is declared in several files of the project with different ports;
@@ -66,8 +71,15 @@ whole reason in a message. That happens when:
   port twice or one the module does not have, or has more connections than ports;
 - there is an `` `ifdef ``, an attribute, or a macro that writes more than one expression, between the
   connections;
-- the port has a default value and `.port()` or `.*` would no longer mean the same: a blank position
+- an input has a default value and `.port()` or `.*` would no longer mean the same: a blank position
   takes the default, `.port()` does not.
+
+Two things to look at yourself:
+
+- An input with a default value that the instance does not mention is connected to the signal of its
+  name, as with named connections. It no longer has its default then.
+- When an `` `ifdef `` chooses between two `` `include `` lines, only the file that is included is known. If
+  the other one declares the module with another port order, AutoInst cannot tell.
 
 [AutoWire](../autowire/index.md), [Connect](../connect.md) and inlay hints read named connections
 only. Run AutoWire while the connections are still named. `[lint.instance].module_instantiation_style =

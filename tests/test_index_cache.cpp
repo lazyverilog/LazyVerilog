@@ -191,6 +191,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.port_by_name == y.port_by_name);
         CHECK(x.port_order == y.port_order);
     }
+    CHECK(a.skipped_modules == b.skipped_modules);
 
     REQUIRE(a.instances.size() == b.instances.size());
     for (size_t i = 0; i < a.instances.size(); ++i) {

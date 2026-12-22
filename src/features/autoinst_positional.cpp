@@ -104,6 +104,8 @@ std::vector<Comment> read_gap(std::string_view gap) {
             end = std::min(gap.find('\n', i), gap.size());
         else if (two == "/*" && (end = gap.find("*/", i + 2)) != std::string_view::npos)
             end += 2;
+        if (two == "(*")
+            throw Refusal{"a connection has an attribute"};
         if (end == std::string_view::npos)
             throw Refusal{"there is a macro or directive between the connections"};
         auto text = gap.substr(i, end - i);
@@ -343,19 +345,30 @@ std::vector<Declaration> find_declarations(const DocumentState& state, const std
                                            const ProjectIndexSnapshot* project_index,
                                            const ProjectOfPath& project_of) {
     std::vector<Declaration> out;
-    auto visitor = makeSyntaxVisitor(
-        [&, reader = PortOrderReader(*state.tree)](auto& self,
-                                                   const ModuleDeclarationSyntax& node) {
-            if (node.header->name.valueText() == module)
-                out.push_back({reader.read(node), state.normalized_path});
-            self.visitDefault(node);
-        });
+    bool declared = false; // and not only in a branch that was not taken
+    const auto add_order = [&](const PortOrder& order, const std::string& path) {
+        out.push_back({order, path});
+        declared = true;
+    };
+    const auto add_skipped = [&](const std::string& path) {
+        out.push_back({{PortOrderStatus::ConditionalModule, {}}, path});
+    };
+
+    const PortOrderReader reader(*state.tree);
+    auto visitor = makeSyntaxVisitor([&](auto& self, const ModuleDeclarationSyntax& node) {
+        if (node.header->name.valueText() == module)
+            add_order(reader.read(node), state.normalized_path);
+        self.visitDefault(node);
+    });
     state.tree->root().visit(visitor);
+    for (const auto& skipped : reader.skipped_modules())
+        if (skipped.name == module)
+            add_skipped(state.normalized_path);
 
     const auto add = [&](const SyntaxIndex& index, const std::string& path) {
         for (const auto& entry : index.modules)
             if (entry.name == module)
-                out.push_back({entry.port_order, path});
+                add_order(entry.port_order, path);
     };
     // An open buffer answers for its file; the file's shard may be older.
     std::unordered_set<std::string_view> open{state.normalized_path};
@@ -364,6 +377,9 @@ std::vector<Declaration> find_declarations(const DocumentState& state, const std
             continue;
         open.insert(shard.state->normalized_path);
         add(*shard.index, shard.state->normalized_path);
+        for (const auto& skipped : shard.index->skipped_modules)
+            if (skipped.name == module)
+                add_skipped(shard.state->normalized_path);
     }
     if (project_index) {
         const auto add_ref = [&](const ProjectIndexModuleRef& ref) {
@@ -379,7 +395,14 @@ std::vector<Declaration> find_declarations(const DocumentState& state, const std
                    it != project_index->module_by_name.end()) {
             add_ref(it->second);
         }
+        if (const auto it = project_index->skipped_module_paths.find(module);
+            it != project_index->skipped_module_paths.end())
+            for (const auto& path : it->second)
+                if (!open.contains(path))
+                    add_skipped(path);
     }
+    if (!declared)
+        return {};
 
     // Another project's module of the same name is another module.  As for
     // references, a file in no project may be meant, and so may every one of
@@ -413,6 +436,10 @@ const std::vector<PortSlot>& agreed_slots(const std::vector<Declaration>& declar
                 throw Refusal{"an `ifdef selects between declarations of it" + in};
             case PortOrderStatus::IncludedPorts:
                 throw Refusal{"its port list includes another file" + in};
+            case PortOrderStatus::MacroPorts:
+                throw Refusal{"a macro writes part of its port list" + in};
+            case PortOrderStatus::PragmaPorts:
+                throw Refusal{"its port list has a translate_off or translate_on comment" + in};
             case PortOrderStatus::NotListed:
                 throw Refusal{"its header does not list every port" + in};
             case PortOrderStatus::Duplicate:
@@ -501,8 +528,13 @@ void check_instance(const Document& doc, const SyntaxTree& tree, const Candidate
         if (!token || token.isMissing())
             throw Refusal{"the instance is not complete, a '(', ')' or ';' is missing"};
 
+    doc.typed(target.statement->type);
     const auto open = doc.typed(inst.openParen);
     const auto close = doc.typed(inst.closeParen);
+    if (module_name_is_conditional(*target.statement, inst.openParen))
+        throw Refusal{"an `ifdef selects the module of the instance"};
+    if (has_synthesis_pragma(doc.slice({open.begin, close.end})))
+        throw Refusal{"there is a translate_off or translate_on comment between the connections"};
     for (auto it = inst.tokens_begin(); it != inst.tokens_end(); ++it) {
         const Token token = *it;
         const auto at = token ? doc.spelled(token) : std::nullopt;
@@ -576,7 +608,7 @@ std::optional<AutoinstPositional> autoinst_positional(const DocumentState& state
         if (slots.empty())
             return std::nullopt;
         if (!target)
-            throw Refusal{"several instances are on this line, put the cursor on one"};
+            throw Refusal{"there are several instances here, put the cursor on one"};
         check_instance(doc, *state.tree, *target);
         write_instance(doc, *target, slots, result);
     } catch (Refusal& refusal) {

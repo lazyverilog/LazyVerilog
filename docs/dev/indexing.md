@@ -83,8 +83,12 @@ files should continue to participate through compact `SyntaxIndex` shards only.
 `ModuleEntry::ports` lists a module's ports for lookup; for a non-ANSI module that is the order the body
 declares them in. `ModuleEntry::port_order` is the header's order, the one positional connections go by
 (`PortOrderReader`, `src/port_order.cpp`). Its status says why there is no such order when the header
-cannot be read exactly: a conditional or `` `include `` in the list, a parse error, a port the header does
-not list. Positional AutoInst refuses then; never fall back to `ports`.
+cannot be read exactly: a conditional or `` `include `` in the list, a macro that writes ports, a parse error,
+a port the header does not list. Positional AutoInst refuses then; never fall back to `ports`.
+
+`SyntaxIndex::skipped_modules` are the module names in `` `ifdef `` branches that were not taken, published by
+name as `ProjectIndexSnapshot::skipped_module_paths`: a module another file declares under that name is one
+of two.
 
 ## Shared `include`d headers
 

@@ -1,0 +1,83 @@
+# TEMPORARY: removed before the pull request is ready.
+name: tmp autoinst coverage
+on:
+  push:
+    branches: [kjoonha/autoinst-positional]
+concurrency:
+  group: tmp-autoinst-coverage
+  cancel-in-progress: true
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-autoinst-${{ github.sha }}
+          restore-keys: ccache-autoinst-
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ccache
+          curl -sSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | sudo tar xz -C /opt
+          sudo ln -s /opt/nvim-linux-x86_64/bin/nvim /usr/local/bin/nvim
+          pipx install gcovr==8.9
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp -- -k
+      - name: Tests
+        run: build/lazyverilog-tests "[autoinst],[autoinst-positional],[index-cache],[config],[lint]"
+      - name: Smokes
+        if: ${{ !cancelled() }}
+        run: ctest --test-dir build -R "autoinst-smoke" --output-on-failure --repeat until-fail:3
+      - name: Coverage
+        if: ${{ !cancelled() }}
+        run: |
+          gcovr --root . --object-directory build --filter 'src/features/autoinst_positional' --filter src/port_order.cpp \
+            --exclude-throw-branches --exclude-unreachable-branches \
+            --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file --txt --txt-summary
+  # The new tests against the source the review was of: which fail there?
+  before:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-autoinst-before-${{ github.sha }}
+          restore-keys: |
+            ccache-autoinst-before-
+            ccache-autoinst-bench-
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache
+      - run: git checkout a4d039a -- src tests/test_index_cache.cpp CMakeLists.txt
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - run: cmake --build build --parallel 4 --target lazyverilog-tests
+      - run: build/lazyverilog-tests "[autoinst-positional]" || true
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-autoinst-bench-${{ github.sha }}
+          restore-keys: ccache-autoinst-bench-
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache && scripts/fetch-corpora.sh cva6
+      - run: git worktree add ../base $(git merge-base HEAD origin/main)
+      - name: Build
+        run: |
+          for d in . ../base; do
+            cmake -S $d -B $d/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null
+            cmake --build $d/build --parallel 4 --target index-bench
+          done
+      - name: Bench
+        run: |
+          for i in 1 2 3 4 5; do for d in ../base .; do for t in "tests/rtl/hpc60" "tests/rtl/cva6 --implicit"; do
+            set -- $t; echo "== $d $t"
+            $d/build/index-bench $1 3 --cache off $2 2>&1 | tail -4
+          done; done; done

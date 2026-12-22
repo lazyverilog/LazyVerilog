@@ -1365,6 +1365,8 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
         add_port_order(*member);
     }
 
+    add_skipped_modules(port_orders, index, resolver, sm);
+
     // Only filter the tables when collection already found something foreign to
     // drop.  If it did not, every value in the index is this file's own and
     // there is nothing the filter could remove.
@@ -1561,6 +1563,10 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         shard.module_by_name.try_emplace(copy.name, shard.modules.size());
         shard.modules.push_back(std::move(copy));
     }
+
+    for (const auto& skipped : skipped_modules)
+        if (const auto slot = slot_of(skipped.file_id); slot != kNoSlot)
+            shards[slot].skipped_modules.push_back({skipped.name, map_id(slot, skipped.file_id)});
 
     for (const auto& instance : instances) {
         const auto slot = slot_of(instance.file_id);

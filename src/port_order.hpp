@@ -7,7 +7,6 @@
 
 #include <optional>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 namespace slang {
@@ -33,8 +32,24 @@ std::optional<size_t> offset_in_buffer(const slang::SourceManager& sm,
 /// Whether @p token follows an `ifdef family directive (`ifdef .. `endif).
 bool follows_conditional_directive(const slang::parsing::Token& token);
 
+/// Whether an `ifdef picks the module @p statement instantiates: a branch that
+/// covers its name ends only after it.  Looks up to @p end, the `(` of an
+/// instance.  A chain around the parameters or the instance name is not one.
+bool module_name_is_conditional(const slang::syntax::HierarchyInstantiationSyntax& statement,
+                                const slang::parsing::Token& end);
+
+/// Whether @p text has a comment that turns synthesis off or on.  What it
+/// encloses depends on the order of the lines around it.
+bool has_synthesis_pragma(std::string_view text);
+
 /// File locations of the errors @p tree was parsed with, a macro's at its usage.
 std::vector<slang::SourceLocation> parse_error_locations(const slang::syntax::SyntaxTree& tree);
+
+/// Where a module's name is written.
+struct ModuleNameSite {
+    std::string_view name;
+    slang::SourceLocation location;
+};
 
 /// Reads the port order of the modules of one tree.  See PortOrder.
 ///
@@ -48,12 +63,16 @@ public:
 
     PortOrder read(const slang::syntax::ModuleDeclarationSyntax& module) const;
 
+    /// The modules, interfaces and programs `ifdef branches that were not taken
+    /// declare: another build may have those instead.
+    const std::vector<ModuleNameSite>& skipped_modules() const { return skipped_modules_; }
+
 private:
     void note_disabled_modules(const slang::syntax::MemberSyntax& member);
     void note_disabled_modules(const slang::parsing::Token& token);
 
     const slang::SourceManager& sm_;
     std::vector<slang::SourceLocation> errors_;
-    // Modules an `ifdef branch that was not taken declares.
-    std::unordered_set<std::string_view> disabled_modules_;
+    std::vector<ModuleNameSite> skipped_modules_;
+    std::vector<ModuleNameSite> taken_modules_;
 };
