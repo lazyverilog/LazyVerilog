@@ -215,7 +215,7 @@ package p;
 endpackage
 class other_c; task go(string other_x); endtask endclass
 class agent_c;
-    p::drv_c drv; p::drv_c lanes[4]; static p::drv_c shared;
+    p::drv_c drv; p::drv_c lanes[4]; static p::drv_c shared; static agent_c peer;
     function agent_c self(); return this; endfunction
     task go(bit agent_x); endtask
 endclass
@@ -230,6 +230,7 @@ class env_c;
         agents[i].lanes[2].go(/*@0|task go(int drv_x)*/1);
         by_name["a"].drv.go(/*@0|task go(int drv_x)*/1);
         agent_c::shared.go(/*@0|task go(int drv_x)*/1);
+        agent_c::peer.drv.go(/*@0|task go(int drv_x)*/1);
         p::pkg_drv.go(/*@0|task go(int drv_x)*/1);
         p::missing.go(/*@none*/1);
         agents[i].self().drv.go(/*@none*/1);

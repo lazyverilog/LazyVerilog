@@ -76,11 +76,21 @@ jobs:
       - name: Every call in UVM's own sources, main then this branch
         if: ${{ !cancelled() }}
         run: python3 -I .github/tmp_sweep.py $PWD/base/build/lazyverilog-lsp $PWD/build/lazyverilog-lsp demo/uvm-core/src
-      - name: Edit latency, main then this branch, twice
+      - name: Edit latency, 12 runs each in alternating order
         if: ${{ !cancelled() }}
         run: |
           printf '[design]\nvcode = "f.f"\n' > demo/uvm-core/lazyverilog.toml
           printf '+incdir+src\nsrc/uvm_pkg.sv\n' > demo/uvm-core/f.f
-          for i in 1 2; do for b in base/build build; do echo "== $b"
-            python3 -I tools/edit_latency_bench.py demo/uvm-core demo/uvm-core/src/reg/uvm_reg.svh --binary $b/lazyverilog-lsp || true
-          done; done
+          python3 -I - <<'PY'
+          import re, statistics as st, subprocess
+          got = {}
+          for i in range(12):
+              for b in (("base/build", "build") if i % 2 else ("build", "base/build")):
+                  text = subprocess.run(["python3", "-I", "tools/edit_latency_bench.py", "demo/uvm-core",
+                      "demo/uvm-core/src/reg/uvm_reg.svh", "--quiet", "3", "--keystrokes", "40",
+                      "--binary", b + "/lazyverilog-lsp"], capture_output=True, text=True, check=True).stdout
+                  for name, ms in re.findall(r"^  (\S+) +median +([\d.]+)", text, re.M):
+                      got.setdefault((name, b), []).append(float(ms))
+          for (name, b), v in sorted(got.items()):
+              print(f"{name:16} {b:10} min {min(v):.2f}  median {st.median(v):.2f}  max {max(v):.2f}  {sorted(v)}")
+          PY
