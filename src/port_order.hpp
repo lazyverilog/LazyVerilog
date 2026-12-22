@@ -33,7 +33,7 @@ std::optional<size_t> offset_in_buffer(const slang::SourceManager& sm,
 /// Whether @p token follows an `ifdef family directive (`ifdef .. `endif).
 bool follows_conditional_directive(const slang::parsing::Token& token);
 
-/// Locations of the errors @p tree was parsed with.
+/// File locations of the errors @p tree was parsed with, a macro's at its usage.
 std::vector<slang::SourceLocation> parse_error_locations(const slang::syntax::SyntaxTree& tree);
 
 /// Reads the port order of the modules of one tree.  See PortOrder.

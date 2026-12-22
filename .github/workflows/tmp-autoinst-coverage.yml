@@ -33,7 +33,7 @@ jobs:
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp
+        run: cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp -- -k
       - name: Tests
         run: build/lazyverilog-tests "[autoinst],[autoinst-positional],[index-cache],[config]"
       - name: Editor smokes
@@ -53,3 +53,28 @@ jobs:
                       b=[i for i,x in enumerate(l['branches']) if not x['count']]
                       if not l['count'] or b: print(f['file'], l['line_number'], 'MISSED' if not l['count'] else 'branch', len(b), '/', len(l['branches']))
           P
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-autoinst-bench-${{ github.sha }}
+          restore-keys: ccache-autoinst-bench-
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache && scripts/fetch-corpora.sh cva6
+      - run: git worktree add ../base $(git merge-base HEAD origin/main)
+      - name: Build
+        run: |
+          for d in . ../base; do
+            cmake -S $d -B $d/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null
+            cmake --build $d/build --parallel 4 --target index-bench
+          done
+      - name: Bench
+        run: |
+          for i in 1 2 3 4 5; do for d in ../base .; do for t in "tests/rtl/hpc60" "tests/rtl/cva6 --implicit"; do
+            set -- $t; echo "== $d $t"
+            /usr/bin/time -f "user %U s rss %M KB" $d/build/index-bench $1 3 --cache off $2 2>&1 | tail -6
+          done; done; done

@@ -238,7 +238,7 @@ struct Position {
     std::vector<Comment> after;
 };
 
-std::string quoted(std::string_view name) { return "'" + std::string(name) + "'"; }
+std::string in_quotes(std::string_view name) { return "'" + std::string(name) + "'"; }
 
 /// Connects a port the instance does not mention to the signal of its name.
 Position fill(const PortSlot& slot, size_t index) {
@@ -286,10 +286,10 @@ std::vector<Position> place_named(ConnectionList& list, const std::vector<PortSl
         }
         const auto it = slot_of.find(item.name);
         if (it == slot_of.end())
-            throw Refusal{"the module has no port " + quoted(item.name)};
+            throw Refusal{"the module has no port " + in_quotes(item.name)};
         auto& position = placed[it->second];
         if (position)
-            throw Refusal{"port " + quoted(item.name) + " is connected twice"};
+            throw Refusal{"port " + in_quotes(item.name) + " is connected twice"};
         if (item.kind == Connection::Kind::NamedOpen && slots[it->second].has_default)
             throw Refusal{"'." + item.name +
                           "()' leaves the port open, a blank position would give it its default"};
@@ -300,7 +300,7 @@ std::vector<Position> place_named(ConnectionList& list, const std::vector<PortSl
     std::vector<Position> out;
     for (size_t i = 0; i < slots.size(); ++i) {
         if (wildcard && !placed[i] && slots[i].has_default)
-            throw Refusal{"'.*' may leave port " + quoted(slots[i].name) + " at its default"};
+            throw Refusal{"'.*' may leave port " + in_quotes(slots[i].name) + " at its default"};
         out.push_back(placed[i] ? std::move(*placed[i]) : fill(slots[i], i));
     }
     return out;

@@ -89,7 +89,8 @@ bool read_header_ports(const PortListSyntax& list, std::vector<PortSlot>& slots,
 std::optional<size_t> offset_in_buffer(const SourceManager& sm, SourceLocation location,
                                        BufferID buffer) {
     while (location.valid()) {
-        location = sm.getFullyExpandedLoc(location);
+        if (location.buffer() != buffer)
+            location = sm.getFullyExpandedLoc(location);
         if (location.buffer() == buffer)
             return location.offset();
         location = sm.getIncludedFrom(location.buffer());
@@ -110,7 +111,7 @@ std::vector<SourceLocation> parse_error_locations(const SyntaxTree& tree) {
     // slang has no const accessor; this only reads.
     for (const auto& diagnostic : const_cast<SyntaxTree&>(tree).diagnostics())
         if (diagnostic.isError())
-            out.push_back(diagnostic.location);
+            out.push_back(tree.sourceManager().getFullyExpandedLoc(diagnostic.location));
     return out;
 }
 
