@@ -876,8 +876,10 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
-    /// What a definition is for: see callee_definition().
-    enum class DefinitionUse { Navigation, Callee };
+    /// What a definition is for: see callee_definition() for a callee.  A member
+    /// is what its receiver's type declares, never a same-named declaration the
+    /// receiver does not lead to; find_references() asks so of `handle.name`.
+    enum class DefinitionUse { Navigation, Callee, Member };
 
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is

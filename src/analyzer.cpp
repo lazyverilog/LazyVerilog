@@ -8051,7 +8051,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
 
     // Everything below goes by the bare name.  That is a best effort for a
     // click, but the parameters of some other `put` are wrong for this call.
-    if (callee)
+    if (use != DefinitionUse::Navigation)
         return std::nullopt;
 
     std::vector<ImportEntry> visible_imports;
@@ -9081,12 +9081,28 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
     const bool override_active = !override_member.empty();
 
+    // `receiver.name` through the receiver's type, whichever file declares it;
+    // nullopt for any other token and for a receiver of unknown type.
+    auto resolve_member = [&](const std::string& candidate_uri, int ref_line,
+                              int ref_col) -> std::optional<Location> {
+        const auto queries = tree_queries.find(candidate_uri);
+        if (queries == tree_queries.end() ||
+            queries->second->target_at(ref_line, ref_col).kind != DefinitionTargetKind::ClassMember)
+            return std::nullopt;
+        const auto& doc = queries->second->state;
+        return definition_of_state(doc, candidate_uri, ref_line, ref_col, *ranked_extra_files(doc),
+                                   &candidate_uri, queries->second.get(), DefinitionUse::Member);
+    };
     auto resolve_snapshot = [&](const std::string& candidate_uri, int ref_line,
                                 int ref_col) -> std::optional<Location> {
         if (auto it = open_state_by_uri.find(candidate_uri); it != open_state_by_uri.end()) {
             if (!it->second)
                 return std::nullopt;
             const auto queries = tree_queries.find(candidate_uri);
+            // The type of a receiver is often declared in another file, and
+            // without it `cfg.active` would settle for this file's own `active`.
+            if (auto member = resolve_member(candidate_uri, ref_line, ref_col))
+                return member;
             return definition_of_state(*it->second, candidate_uri, ref_line, ref_col, {}, nullptr,
                                        queries == tree_queries.end() ? nullptr
                                                                      : queries->second.get());
@@ -9190,6 +9206,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             // uses without widening the SymbolID match to every same-named
             // symbol in the project.
             visit_tree(*state->tree, state_uri, prefetch_snapshot, resolve_snapshot);
+        else if (!class_member_class.empty() && !target_symbol_debug.starts_with("typedef_field::"))
+            // `vif.valid` through a `vif` the class inherits: the shard cannot
+            // type it either.
+            visit_tree(*state->tree, state_uri, prefetch_snapshot, resolve_member);
     }
 
     // Closed project files are represented by compact reference-occurrence

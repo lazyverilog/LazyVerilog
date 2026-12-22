@@ -1156,13 +1156,13 @@ class agent extends vend::agent;
     super.new(/*@0|new(string vend_name, int vend_id)*/name, 1);
   endfunction
   virtual function void build(int my_phase);
-    super.build(/*@0|function void build(int vend_phase)*/1);
+    super.build(/*@0|build(int vend_phase)*/1);
     cfg = new(/*@none*/);
-    cfg.load(/*@0|function void load(string cfg_path)*/"a");
-    this.cfg.load(/*@0|function void load(string cfg_path)*/"a");
-    sqrs[0].start(/*@0|function void start(int prio)*/1);
-    root_sqr.start(/*@0|function void start(int prio)*/1);
-    this.report(/*@0|function void report(int comp_id)*/1);
+    cfg.load(/*@0|load(string cfg_path)*/"a");
+    this.cfg.load(/*@0|load(string cfg_path)*/"a");
+    sqrs[0].start(/*@0|start(int prio)*/1);
+    root_sqr.start(/*@0|start(int prio)*/1);
+    this.report(/*@0|report(int comp_id)*/1);
   endfunction
 endclass
 class sub_agent extends agent;
@@ -1170,9 +1170,9 @@ class sub_agent extends agent;
     super.new(/*@0|new(string name)*/name);
   endfunction
   virtual function void build(int sub_phase);
-    super.build(/*@0|function void build(int my_phase)*/1);
-    cfg.load(/*@0|function void load(string cfg_path)*/"a");
-    root_sqr.start(/*@0|function void start(int prio)*/1);
+    super.build(/*@0|build(int my_phase)*/1);
+    cfg.load(/*@0|load(string cfg_path)*/"a");
+    root_sqr.start(/*@0|start(int prio)*/1);
   endfunction
 endclass
 endpackage
@@ -1215,8 +1215,8 @@ class cfg_c extends vend::cfg_c; function void load(int my_arg); endfunction end
 class agent extends vend::agent;
   cfg_c own;
   function void f();
-    cfg.load(/*@0|function void load(int vend_arg)*/1);
-    own.load(/*@0|function void load(int my_arg)*/1);
+    cfg.load(/*@0|load(int vend_arg)*/1);
+    own.load(/*@0|load(int my_arg)*/1);
   endfunction
 endclass
 endpackage
@@ -1253,6 +1253,26 @@ TEST_CASE("definition, rename: a field inherited from another package's class of
         check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}});
     }
     SECTION("the base's file closed") {
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}}, {"vend.sv"});
+    }
+}
+
+TEST_CASE("rename: a class's own field leaves the same-named field of a handle alone",
+          "[rename]") {
+    const std::string vendor = "package vend;\n"
+                               "class cfg_c; bit active; endclass\n"
+                               "class agent; cfg_c cfg; endclass\n"
+                               "endpackage\n";
+    for (const std::string own : {"agent", "my_agent"}) {
+        const std::string mine = "package mine;\n"
+                                 "class " + own + " extends vend::agent;\n"
+                                 "  bit /*D*/active;\n"
+                                 "  task t(); if (cfg.active) /*d*/active = 1; endtask\n"
+                                 "  task u(); this.cfg.active = this./*d*/active; endtask\n"
+                                 "endclass\n"
+                                 "endpackage\n";
+        check_navigation({{"both.sv", vendor + mine}});
+        check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}});
         check_navigation({{"vend.sv", vendor}, {"mine.sv", mine}}, {"vend.sv"});
     }
 }
