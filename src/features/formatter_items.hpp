@@ -1269,9 +1269,14 @@ private:
         pending_place_ = {f.level, f.parent};
         return true;
     }
+    // Open the frame the item being written owns, and say on its first
+    // token what that is (ItemBody): a Body frame is a brace-less body, a
+    // Block or Case frame a block.
     void push(Scope scope, Follow follow, TK opener) {
         const uint16_t items = level_ == UINT16_MAX ? level_ : static_cast<uint16_t>(level_ + 1);
         frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false});
+        if (first_ < size())
+            t_[first_].immutable.syntax.item_body = scope == Scope::Body ? ItemBody::BraceLess : ItemBody::Block;
     }
 
     // ---- items -------------------------------------------------------------
@@ -1636,8 +1641,10 @@ private:
         // at the assertion's own level, as the formatter laid it out before
         // items -- on the assertion's line, not indented under it.  Its
         // `else` and the else's body are an `if`'s.
-        if (frames_.back().scope == Scope::Body)
+        if (frames_.back().scope == Scope::Body) {
             frames_.back().items_level = level_;
+            t_[first_].immutable.syntax.item_body = ItemBody::Action;
+        }
         return next;
     }
 
@@ -1784,6 +1791,13 @@ private:
             }
             if (x > k && stops_item(x))
                 return finish(last, ItemKind::Unknown);
+            // `` x = 3 `SEMI `FOO(a, b) if (a) y = 1; `` -- after a macro
+            // invocation that ends no item, a keyword that only starts a
+            // statement starts the next item: what the macros stand for ended
+            // this one.  The macro carries no MacroItemEnd, so its line goes
+            // on.
+            if (x > k && last != npos && invocation_of(last) != npos && starts_controlled_statement(x))
+                return finish(last, classify(k, last));
             const TK xk = kind(x);
             if (xk == TK::Semicolon)
                 return finish(x, classify(k, x));
@@ -1806,6 +1820,18 @@ private:
             x = last + 1;
         }
         return finish(last, ItemKind::Unknown);
+    }
+
+    // A keyword that can only start a statement and owns the one after it:
+    // `if`, `case`, a loop, `do` -- not a property's or a production's
+    // operator, nor an intra-assignment `repeat`.
+    bool starts_controlled_statement(size_t x) const {
+        const TK k = kind(x);
+        const TokenRole r = role(x);
+        if (r == TokenRole::PropertyOperator || r == TokenRole::IntraAssignRepeat)
+            return false;
+        return k == TK::IfKeyword || k == TK::ForKeyword || k == TK::ForeachKeyword || k == TK::WhileKeyword ||
+               k == TK::RepeatKeyword || k == TK::ForeverKeyword || k == TK::DoKeyword || is_case_keyword(k);
     }
 
     // What an item ending at `last` is, from its first token past timing

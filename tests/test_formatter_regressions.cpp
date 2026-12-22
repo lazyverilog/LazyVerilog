@@ -10258,3 +10258,245 @@ TEST_CASE("body extents: apply_single_statement_control_wrap case still formats 
         CHECK(format_stable(input) == expected);
     }
 }
+
+TEST_CASE("formatter regression: a process body after two timing controls is the whole block", "[formatter][regression][body-extents]") {
+    // `always @(e) #d begin ... end`: the body is `#d begin ... end`, every statement one level in and
+    // `end` under the `#d` line (the token walk once ended it at the first `;`).
+    {
+        const std::string input = "module m;\n"
+                                  "always @(addr_map_i) #0 begin : proc_check\n"
+                                  "check_a : assume (a < b) else $fatal(1, \"a\");\n"
+                                  "check_b : assume (c < d) else $fatal(1, \"b\");\n"
+                                  "end\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  always @(addr_map_i)\n"
+                                     "    #0 begin: proc_check\n"
+                                     "      check_a: assume (a < b)\n"
+                                     "      else\n"
+                                     "        $fatal(1, \"a\");\n"
+                                     "      check_b: assume (c < d)\n"
+                                     "      else\n"
+                                     "        $fatal(1, \"b\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+    {
+        const std::string input = "module m;\n"
+                                  "always @(a) @(b) begin x = 1; y = 2; end\n"
+                                  "wire w;\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  always @(a)\n"
+                                     "    @(b) begin\n"
+                                     "      x = 1;\n"
+                                     "      y = 2;\n"
+                                     "    end\n"
+                                     "  wire w;\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: an SVA `always` in a macro argument stays on its line", "[formatter][regression][body-extents]") {
+    // `` `ASSERT(n, always (...), ...) ``: a macro's arguments are part of its item and hold no body to
+    // break before.
+    {
+        const std::string input = "module m;\n"
+                                  "`ASSERT(TagValidChk_A, always (&ic_tag_rvalid == (|ic_tag_rvalid)), clk, rst_n)\n"
+                                  "`ASSERT(DataValidChk_A, always (|ic_data_rvalid) == (&ic_data_rvalid), clk, rst_n)\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  `ASSERT(TagValidChk_A, always (&ic_tag_rvalid == (|ic_tag_rvalid)), clk, rst_n)\n"
+                                     "  `ASSERT(DataValidChk_A, always (|ic_data_rvalid) == (&ic_data_rvalid), clk, rst_n)\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: an assertion as a body keeps its else", "[formatter][regression][body-extents]") {
+    // `if (a) assert (c) x; else y;` and `always @(clk) assert ... else ...`: the `else` is the
+    // assertion's (IEEE 1800 16.3) and stands under it, inside the body.
+    {
+        const std::string input = "module m;\n"
+                                  "initial begin\n"
+                                  "if (a) assert (c) x = 1; else y = 2;\n"
+                                  "z = 3;\n"
+                                  "end\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  initial begin\n"
+                                     "    if (a)\n"
+                                     "      assert (c) x = 1;\n"
+                                     "      else\n"
+                                     "        y = 2;\n"
+                                     "    z = 3;\n"
+                                     "  end\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+    {
+        const std::string input = "module m;\n"
+                                  "always @(posedge clk) assert (c) x = 1; else y = 2;\n"
+                                  "wire w;\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  always @(posedge clk)\n"
+                                     "    assert (c) x = 1;\n"
+                                     "    else\n"
+                                     "      y = 2;\n"
+                                     "  wire w;\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: a labelled block as a body closes at its label", "[formatter][regression][body-extents]") {
+    // `if (a) lbl: begin ... end`: the `end` lines up with `lbl:`.
+    {
+        const std::string input = "module m;\n"
+                                  "initial begin\n"
+                                  "if (a) lbl: begin\n"
+                                  "x = 1;\n"
+                                  "end\n"
+                                  "y = 2;\n"
+                                  "end\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  initial begin\n"
+                                     "    if (a)\n"
+                                     "      lbl: begin\n"
+                                     "        x = 1;\n"
+                                     "      end\n"
+                                     "    y = 2;\n"
+                                     "  end\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: a format-off region as a body ends the body", "[formatter][regression][body-extents]") {
+    // A balanced format-off block, or a format-off statement, is the whole body: the statement after it is
+    // not indented as the body, and an `else` after it is the `if`'s.
+    {
+        const std::string input = "module m;\n"
+                                  "initial\n"
+                                  "// verilog_format: off\n"
+                                  "begin   x = 1;   end\n"
+                                  "// verilog_format: on\n"
+                                  "y = 2;\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  initial\n"
+                                     "// verilog_format: off\n"
+                                     "begin   x = 1;   end\n"
+                                     "// verilog_format: on\n"
+                                     "  y = 2;\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+    {
+        const std::string input = "module m;\n"
+                                  "initial\n"
+                                  "// verilog_format: off\n"
+                                  "x   =   1;\n"
+                                  "// verilog_format: on\n"
+                                  "y = 2;\n"
+                                  "initial\n"
+                                  "if (a)\n"
+                                  "// verilog_format: off\n"
+                                  "p   =  1;\n"
+                                  "// verilog_format: on\n"
+                                  "else q = 2;\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  initial\n"
+                                     "// verilog_format: off\n"
+                                     "x   =   1;\n"
+                                     "// verilog_format: on\n"
+                                     "  y = 2;\n"
+                                     "  initial\n"
+                                     "    if (a)\n"
+                                     "// verilog_format: off\n"
+                                     "p   =  1;\n"
+                                     "// verilog_format: on\n"
+                                     "    else\n"
+                                     "      q = 2;\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: a format-off region that opens a body's block joins its header", "[formatter][regression][body-extents]") {
+    // `if (a)` / off `begin` / on / ... / `end` / `else`: `end` and `else` line up with the `if`.
+    {
+        const std::string input = "module m;\n"
+                                  "always_comb\n"
+                                  "// lead comment\n"
+                                  "// verilog_format: off\n"
+                                  "begin\n"
+                                  "// verilog_format: on\n"
+                                  "z = 1;\n"
+                                  "end\n"
+                                  "initial\n"
+                                  "if (a)\n"
+                                  "// verilog_format: off\n"
+                                  "begin\n"
+                                  "// verilog_format: on\n"
+                                  "x = 1;\n"
+                                  "end\n"
+                                  "else y = 2;\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  always_comb\n"
+                                     "  // lead comment\n"
+                                     "// verilog_format: off\n"
+                                     "begin\n"
+                                     "// verilog_format: on\n"
+                                     "    z = 1;\n"
+                                     "  end\n"
+                                     "  initial\n"
+                                     "    if (a)\n"
+                                     "// verilog_format: off\n"
+                                     "begin\n"
+                                     "// verilog_format: on\n"
+                                     "      x = 1;\n"
+                                     "    end\n"
+                                     "    else\n"
+                                     "      y = 2;\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}
+
+TEST_CASE("formatter regression: a control keyword after an unexpanded macro starts a statement", "[formatter][regression][body-extents]") {
+    // `` x = 3 `SEMI `FOO(a, b) if (a) y = 1; ``: an `if` cannot continue an expression, so it starts the
+    // next item and its body takes the body layout; the macros' line goes on.
+    {
+        const std::string input = "module m;\n"
+                                  "initial begin\n"
+                                  "x = 3 `SEMI `FOO(a, b) if (a) y = 1;\n"
+                                  "z = 1;\n"
+                                  "end\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  initial begin\n"
+                                     "    x = 3 `SEMI `FOO(a, b) if (a)\n"
+                                     "      y = 1;\n"
+                                     "    z = 1;\n"
+                                     "  end\n"
+                                     "endmodule\n";
+        CHECK(format_stable(input) == expected);
+        CHECK(format_stable(expected) == expected);
+    }
+}

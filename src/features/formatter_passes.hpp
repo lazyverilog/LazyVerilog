@@ -431,55 +431,26 @@ inline size_t group_open_from(const TokenStream& tokens, size_t close, size_t be
     return open == npos || open >= close || open < begin ? npos : open;
 }
 
-// The indent scopes IndentPass opens on `t` less those it closes there: +1
-// on a ScopeOpen or ForkBlock, a design unit's keyword or a block-begin
-// macro, -1 on a ScopeClose, a design unit's end or a block-end macro, and a
-// format-off region counts the block keywords its text leaves unmatched.
-inline int indent_scopes_opened(const Tok& t) {
-    if (is_passthrough(t)) {
-        int n = 0;
-        for (const TK k : t.lex.disabled_region_scope_keywords)
-            n += is_close_block(k) || is_outer_close(k) ? -1 : 1;
-        return n;
-    }
-    if (opens_scope(t) || t.immutable.syntax.role == TokenRole::DesignUnitOpen ||
-        t.lex.macro_role == MacroRole::BlockBeginLike)
-        return 1;
-    if (t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
-        t.lex.macro_role == MacroRole::BlockEndLike)
-        return -1;
-    return 0;
-}
+// Which header owns a brace-less body is the item parser's to say: it writes
+// ItemBody::BraceLess on the header item's first token, and the body is the
+// header's first item, one level deeper.  (A header that owns a block --
+// `if (c) begin`, `case (s)`, `module m;` -- is ItemBody::Block: the block
+// indents its own items.  An assertion's action is ItemBody::Action, at the
+// assertion's own level.)
 
-// The items say which header owns a brace-less body (StructureParser): the
-// body is the first item whose item_parent is the header, one level deeper
-// (an assertion's action, at the assertion's own level, is none).
-// A header whose own item leaves an indent scope open (`if (c) begin`,
-// `always_ff @(posedge clk) begin`, `case (s)`, `module m;`) owns a block
-// instead, which indents its items itself; a scope its item opens and closes
-// (`if (!x.randomize() with { ... })`) is no block of the header's.
-
-// The first code token of the brace-less body the header item holding `c`
-// owns, or npos: `c` is the header's keyword (`if`, `else`, `forever`, a
-// process keyword, ...).  Comments, directives and verbatim text before the
-// body are crossed.
-inline size_t brace_less_body_of(const TokenStream& tokens, size_t c) {
-    const size_t header = tokens[c].immutable.syntax.item_first;
-    if (header == npos)
-        return npos;
-    size_t i = c;
-    int scopes = 0;
-    for (; i < tokens.size() && tokens[i].immutable.syntax.item_first == header; ++i)
-        scopes += indent_scopes_opened(tokens[i]);
-    if (scopes > 0)
-        return npos;
-    for (; i < tokens.size(); ++i) {
-        if (!is_code_token(tokens[i]))
-            continue;
+// Per header (its first token): the first code token of the brace-less body
+// it owns, npos for every other token.  Comments, directives and verbatim
+// text before the body are items of the body too, but no code.
+inline std::vector<size_t> brace_less_body_starts(const TokenStream& tokens) {
+    std::vector<size_t> out(tokens.size(), npos);
+    for (size_t i = 0; i < tokens.size(); ++i) {
         const SyntaxFacts& s = tokens[i].immutable.syntax;
-        return s.item_parent == header && s.item_level > tokens[header].immutable.syntax.item_level ? i : npos;
+        const size_t h = s.item_parent;
+        if (s.starts_item && h != npos && out[h] == npos && is_code_token(tokens[i]) &&
+            tokens[h].immutable.syntax.item_body == ItemBody::BraceLess)
+            out[h] = i;
     }
-    return npos;
+    return out;
 }
 
 // Body start -> body end for every brace-less body: the body runs from its
@@ -489,10 +460,7 @@ inline size_t brace_less_body_of(const TokenStream& tokens, size_t c) {
 // (`for (..) if (..) x;`).
 inline std::unordered_map<size_t, size_t> brace_less_bodies(const TokenStream& tokens) {
     std::unordered_map<size_t, size_t> out;
-    // Per header item (by its first token): the indent scopes it leaves open;
-    // its first item was seen.
-    std::vector<int> scopes(tokens.size(), 0);
-    std::vector<char> owns(tokens.size(), 0);
+    std::vector<char> owns(tokens.size(), 0); // per header: its first item was seen
     struct Body {
         size_t start;
         uint16_t header_level;
@@ -510,14 +478,12 @@ inline std::unordered_map<size_t, size_t> brace_less_bodies(const TokenStream& t
         if (code)
             while (!open.empty() && s.item_level <= open.back().header_level)
                 close();
-        if (s.starts_item && s.item_parent != npos && !owns[s.item_parent]) {
-            owns[s.item_parent] = 1;
-            const uint16_t header_level = tokens[s.item_parent].immutable.syntax.item_level;
-            if (scopes[s.item_parent] <= 0 && s.item_level > header_level)
-                open.push_back({i, header_level});
+        const size_t h = s.item_parent;
+        if (s.starts_item && h != npos && !owns[h]) {
+            owns[h] = 1;
+            if (tokens[h].immutable.syntax.item_body == ItemBody::BraceLess)
+                open.push_back({i, tokens[h].immutable.syntax.item_level});
         }
-        if (s.item_first != npos)
-            scopes[s.item_first] += indent_scopes_opened(tokens[i]);
         if (code)
             last_code = i;
     }
@@ -2696,6 +2662,7 @@ public:
             t.immutable.syntax.item_kind = ItemKind::None;
             t.immutable.syntax.starts_item = false;
             t.immutable.syntax.item_level = 0;
+            t.immutable.syntax.item_body = ItemBody::None;
         }
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
@@ -4015,8 +3982,9 @@ public:
 
         // A brace-less body starts its own line, so the calls below must be
         // measured from there rather than from the end of its header.
-        apply_procedural_block_wrap(tokens);
-        apply_single_statement_control_wrap(tokens);
+        const std::vector<size_t> bodies = brace_less_body_starts(tokens);
+        apply_procedural_block_wrap(tokens, bodies);
+        apply_single_statement_control_wrap(tokens, bodies);
 
         // Precompute whether an opening parenthesis is nested inside another
         // argument-list parenthesis.  Keeping this as a vector avoids the old
@@ -4479,14 +4447,21 @@ private:
                 tokens[i].mutable_.wrap.continuation = true;
     }
 
+    // The first code token of the brace-less body the header holding `c`
+    // owns (brace_less_body_starts()), or npos.
+    static size_t body_of(const TokenStream& tokens, const std::vector<size_t>& bodies, size_t c) {
+        const size_t header = tokens[c].immutable.syntax.item_first;
+        return header == npos ? npos : bodies[header];
+    }
+
     // A process's brace-less body starts its own line, so the controlled
     // statement is nested under the always/initial/final header.  One that
     // opens with `begin`/`fork` joined its header (`always_comb begin`).
-    static void apply_procedural_block_wrap(TokenStream& tokens) {
+    static void apply_procedural_block_wrap(TokenStream& tokens, const std::vector<size_t>& bodies) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (tokens[i].immutable.syntax.role != TokenRole::Process)
                 continue;
-            if (const size_t body = brace_less_body_of(tokens, i); body != npos)
+            if (const size_t body = body_of(tokens, bodies, i); body != npos)
                 tokens[body].mutable_.wrap.must_break_before = true;
         }
     }
@@ -4495,7 +4470,7 @@ private:
     // `else`, a `forever` or a `do` starts its own line -- including a body
     // that is itself a control (`if (c) do ... while (d);`).  A case item's
     // and an assertion's stay on their header's line.
-    static void apply_single_statement_control_wrap(TokenStream& tokens) {
+    static void apply_single_statement_control_wrap(TokenStream& tokens, const std::vector<size_t>& bodies) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             const Tok& t = tokens[i];
             // A control inside parentheses is text in a macro argument
@@ -4506,7 +4481,7 @@ private:
                 continue;
             if (!is_single_stmt_control(t) && !kind_is(t, TK::ElseKeyword) && !kind_is(t, TK::DoKeyword))
                 continue;
-            if (const size_t body = brace_less_body_of(tokens, i); body != npos)
+            if (const size_t body = body_of(tokens, bodies, i); body != npos)
                 tokens[body].mutable_.wrap.must_break_before = true;
         }
     }

@@ -474,6 +474,17 @@ enum class ItemKind : uint8_t {
                     // keyword or a closer
 };
 
+// What a header item owns (StructureParser), on the header's first token.
+// The parser decides it where it opens the header's frame; consumers read it.
+enum class ItemBody : uint8_t {
+    None,       // nothing: the item is no header
+    Block,      // a block, its items up to the footer that closes it: `if (c) begin`,
+                // `case (s)`, `module m;`, `constraint c {`, a block macro
+    BraceLess,  // a brace-less body: the next item, one level deeper -- `if (c) x = 1;`,
+                // `always_comb x = 1;`, `A: x = 1;`, `else`, `do`, `forever`
+    Action,     // an assertion's action: the next item, at the assertion's own level
+};
+
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
 // delimiters, statement ranges, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
@@ -521,6 +532,8 @@ struct SyntaxFacts {
     ItemKind item_kind{ItemKind::None};
     bool starts_item{false};
     uint16_t item_level{0};
+    // On an item's first token: what the item owns as a header (ItemBody).
+    ItemBody item_body{ItemBody::None};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes

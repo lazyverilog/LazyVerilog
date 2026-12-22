@@ -239,6 +239,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         int paren_depth, bracket_depth, brace_depth;
         ItemKind item_kind;
         uint16_t item_level;
+        ItemBody item_body;
         bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
     };
     std::vector<RunFacts> facts(tokens.size());
@@ -282,7 +283,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
             facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
-                        s.item_level, s.starts_item, s.in_clocking_block, s.in_property_expr, s.in_production,
+                        s.item_level, s.item_body, s.starts_item, s.in_clocking_block, s.in_property_expr, s.in_production,
                         s.in_covergroup, s.in_modport};
         }
         if (runs_out)
@@ -334,6 +335,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.brace_depth = f.brace_depth;
         s.item_kind = f.item_kind;
         s.item_level = f.item_level;
+        s.item_body = f.item_body;
         s.starts_item = f.starts_item;
         s.in_clocking_block = f.in_clocking_block;
         s.in_property_expr = f.in_property_expr;

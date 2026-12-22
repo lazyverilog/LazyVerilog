@@ -26,6 +26,7 @@ struct ItemFacts {
     svfmt::TokenRole role = svfmt::TokenRole::None;
     svfmt::BracketKind bracket = svfmt::BracketKind::None;
     int level = 0;
+    svfmt::ItemBody body = svfmt::ItemBody::None;
     std::string parent;
     size_t first = svfmt::npos;
     size_t index = 0;
@@ -46,6 +47,7 @@ std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts =
         f.role = s.role;
         f.bracket = s.bracket;
         f.level = s.item_level;
+        f.body = s.item_body;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
         f.first = s.item_first;
         f.index = i;
@@ -406,6 +408,38 @@ TEST_CASE("items: a block macro body, an assertion's action, a format-off block"
     check_start(tok(v, "z"), ItemKind::Statement, 2, "always_comb");
     check_start(tok(v, "end"), ItemKind::BlockFooter, 1, "module");
     check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+    CHECK(tok(v, "always_comb").body == svfmt::ItemBody::Block);
+}
+
+TEST_CASE("items: what a header owns", "[formatter][items][body-extents]") {
+    using svfmt::ItemBody;
+    // Written on the header item's first token, where the parser opens the
+    // header's frame; IndentPass and WrapPass read it.
+    auto v = items(in_module("always_comb if (a) x = 1; else begin y = 2; end\nwire w;"));
+    CHECK(tok(v, "always_comb").body == ItemBody::BraceLess);
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    CHECK(tok(v, "else").body == ItemBody::Block);
+    CHECK(tok(v, "x").body == ItemBody::None);
+    CHECK(tok(v, "module").body == ItemBody::Block);
+    v = items(in_module("always_comb case (s) A: x = 1; endcase"));
+    CHECK(tok(v, "case").body == ItemBody::Block);
+    CHECK(tok(v, "A").body == ItemBody::BraceLess);
+    v = items(in_module("initial begin assert (c) x = 1; else y = 2; end"));
+    CHECK(tok(v, "assert").body == ItemBody::Action);
+    CHECK(tok(v, "else").body == ItemBody::BraceLess);
+    // A scope opened and closed inside the header is no block of its.
+    v = items(in_module("initial if (!x.randomize() with { a == 1; }) y = 1;"));
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "if");
+
+    // After a macro invocation that ends no item, a control keyword starts
+    // the next item; the macro carries no MacroItemEnd.
+    v = items(in_module("initial begin\nx = 3 `SEMI `FOO(a, b) if (a) y = 1;\nend"));
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "initial");
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "initial");
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "if");
+    CHECK(tok(v, ")", 0).role != svfmt::TokenRole::MacroItemEnd);
 }
 
 TEST_CASE("items: operator roles", "[formatter][items]") {
