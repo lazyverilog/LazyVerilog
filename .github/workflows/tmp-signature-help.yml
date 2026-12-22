@@ -26,7 +26,7 @@ jobs:
           path: ~/.cache/ccache
           key: cov-${{ github.run_id }}
           restore-keys: cov-
-      - run: cmake -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON
+      - run: cmake -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_CXX_FLAGS=-fprofile-update=atomic
       - run: cmake --build build-cov --parallel 4 --target lazyverilog-tests -- -k 0
       - name: Tests the change can reach
         working-directory: build-cov

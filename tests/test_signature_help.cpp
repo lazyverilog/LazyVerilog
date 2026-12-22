@@ -205,14 +205,59 @@ endclass
 )");
 }
 
+TEST_CASE("signature help: a method of an element, a field or a static handle", "[signature]") {
+    check(R"(
+package p;
+    class drv_c; function new(string drv_name); endfunction
+        task go(int drv_x); endtask endclass
+    drv_c pkg_drv;
+endpackage
+class other_c; task go(string other_x); endtask endclass
+class agent_c;
+    p::drv_c drv; p::drv_c lanes[4]; static p::drv_c shared;
+    function agent_c self(); return this; endfunction
+    task go(bit agent_x); endtask
+endclass
+class env_c;
+    agent_c agents[$];
+    agent_c by_name[string];
+    other_c drv, shared, pkg_drv;
+    task run(int i);
+        agents[i].go(/*@0|task go(bit agent_x)*/1);
+        this.agents[i].go(/*@0|task go(bit agent_x)*/1);
+        agents[i].drv.go(/*@0|task go(int drv_x)*/1);
+        agents[i].lanes[2].go(/*@0|task go(int drv_x)*/1);
+        by_name["a"].drv.go(/*@0|task go(int drv_x)*/1);
+        agent_c::shared.go(/*@0|task go(int drv_x)*/1);
+        p::pkg_drv.go(/*@0|task go(int drv_x)*/1);
+        p::missing.go(/*@none*/1);
+        agents[i].self().drv.go(/*@none*/1);
+        drv.go(/*@0|task go(string other_x)*/"o");
+    endtask
+endclass
+module top;
+    agent_c a[2];
+    initial begin
+        a[0].go(/*@0|task go(bit agent_x)*/1);
+        a[0].drv.go(/*@0|task go(int drv_x)*/1);
+    end
+endmodule
+)");
+}
+
 TEST_CASE("signature help: new() returned from a function takes its return type", "[signature]") {
     check(R"(
 class item_c;
     function new(int id); endfunction
     static function item_c make(); return new(/*@0|new(int id)*/1); endfunction
     extern static function item_c make2();
+    static function item_c make3(); make3 = new(/*@0|new(int id)*/1); endfunction
+    extern static function item_c make4();
     static function void nothing(); return new(/*@none*/1); endfunction
 endclass
+function item_c item_c::make4();
+    make4 = new(/*@0|new(int id)*/1);
+endfunction
 function item_c item_c::make2();
     return new(/*@0|new(int id)*/1);
 endfunction
@@ -832,8 +877,8 @@ TEST_CASE("signature help: constructors in a closed UVM-style library", "[signat
 TEST_CASE("signature help: new() of a class in another open buffer", "[signature]") {
     Analyzer analyzer;
     const std::string lib = "file:///tmp/lv_sighelp/lib.sv";
-    analyzer.open(lib, "class lib_c; function new(int before); endfunction endclass\n");
-    check_open(analyzer, "module top; lib_c h; initial h = new(/*@0|new(int before)*/1); endmodule\n");
+    analyzer.open(lib, "class lib_c; function new(int first); endfunction endclass\n");
+    check_open(analyzer, "module top; lib_c h; initial h = new(/*@0|new(int first)*/1); endmodule\n");
     analyzer.change(lib, "\n\nclass lib_c; function new(int a, int after); endfunction endclass\n");
     check_open(analyzer,
                "module top; lib_c h; initial h = new(/*@0|new(int a, int after)*/1); endmodule\n");
@@ -842,13 +887,13 @@ TEST_CASE("signature help: new() of a class in another open buffer", "[signature
 TEST_CASE("signature help: new() of a closed file's class follows an edit of that file",
           "[signature]") {
     const ClosedFiles closed(
-        Files{{"lib.sv", "class lib_c; function new(int before); endfunction endclass\n"}});
+        Files{{"lib.sv", "class lib_c; function new(int first); endfunction endclass\n"}});
     Analyzer analyzer;
     analyzer.set_extra_files(closed.paths);
     analyzer.wait_for_background_index_idle();
     const auto tb = uri_from_path((closed.dir / "tb.sv").string());
     const std::string call = "module top; lib_c h; initial h = new(/*@0|";
-    check_open(analyzer, call + "new(int before)*/1); endmodule\n", tb);
+    check_open(analyzer, call + "new(int first)*/1); endmodule\n", tb);
     analyzer.open(uri_from_path(closed.paths[0]),
                   "\n\nclass lib_c; function new(int a, int after); endfunction endclass\n");
     check_open(analyzer, call + "new(int a, int after)*/1); endmodule\n", tb);

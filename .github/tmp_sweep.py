@@ -36,6 +36,7 @@ def run(server, src):
         end = time.time() + 120
         while not ask(c, probe.as_uri(), text, text.index("(1)") + 1)[1] and time.time() < end:
             time.sleep(0.3)
+        c.wait_quiet(5)
         for f in sorted(src.rglob("*.svh")):
             text = f.read_text(encoding="utf-8", errors="replace")
             found = list(calls(text))
@@ -69,6 +70,6 @@ for title, pick in (("LOST (main showed one, this branch none)", lambda a, b: a 
     rows = [(w, *head[w], base[w][2]) for w in head if pick(base[w][2], head[w][2])
             and (title[0] != "S" or "new" in head[w][0])]
     print(f"\n== {title}: {len(rows)}")
-    for where, kind, call, got, was in rows[:90]:
+    for where, kind, call, got, was in rows[:400]:
         print(f"{where} [{kind}] {call[-70:]}\n      main: {was}\n      here: {got}")
 sys.exit(code)

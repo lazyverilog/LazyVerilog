@@ -3902,10 +3902,10 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             : sm(sm), uri(uri), object_name(object_name) {}
 
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
-                       const slang::syntax::DeclaratorSyntax& decl) {
-            if (decl.name.valueText() != object_name)
+                       const slang::parsing::Token& name) {
+            if (name.valueText() != object_name)
                 return;
-            const auto decl_uri = uri_from_source_location(sm, decl.name.location());
+            const auto decl_uri = uri_from_source_location(sm, name.location());
             if (!decl_uri.empty() && decl_uri != uri)
                 return;
             auto text = render_syntax_node_text(sm, type);
@@ -3920,7 +3920,7 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
                        const slang::syntax::SeparatedSyntaxList<slang::syntax::DeclaratorSyntax>& declarators) {
             for (const auto* decl : declarators)
                 if (decl)
-                    maybe_set(type, *decl);
+                    maybe_set(type, decl->name);
         }
 
         void handle(const slang::syntax::ModuleDeclarationSyntax& node) {
@@ -3946,14 +3946,16 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         // `task run_phase(uvm_phase phase);` — the receiver is an argument.
         void handle(const slang::syntax::FunctionPortSyntax& node) {
             if (in_subroutine && node.dataType && node.declarator)
-                maybe_set(*node.dataType, *node.declarator);
+                maybe_set(*node.dataType, node.declarator->name);
         }
 
         // Its formals and locals are nobody else's: every driver of a testbench
-        // has an `item` in more than one of its tasks.
+        // has an `item` in more than one of its tasks.  A function's own name is
+        // a variable of its return type (LRM 13.4.1): `make = new(...)`.
         void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
             const bool previous = std::exchange(in_subroutine, true);
             scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
+            maybe_set(*node.prototype->returnType, node.prototype->name->getLastToken());
             visitDefault(node);
             scope_stack.pop_back();
             in_subroutine = previous;
@@ -3967,7 +3969,7 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
 
         void handle(const slang::syntax::ForVariableDeclarationSyntax& node) {
             if (node.type)
-                maybe_set(*node.type, *node.declarator);
+                maybe_set(*node.type, node.declarator->name);
         }
 
         void handle(const slang::syntax::BlockStatementSyntax& node) {
@@ -5761,6 +5763,13 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
     // left half is a reference to the package itself and already resolves, so it
     // must keep going through the default walk.
     void handle(const slang::syntax::ScopedNameSyntax& node) {
+        if (constructors && node.left && node.right &&
+            node.separator.kind == slang::parsing::TokenKind::Dot) {
+            if (const auto* right = node.right->as_if<slang::syntax::IdentifierNameSyntax>())
+                claim_member_call(right->identifier, *node.left);
+            visitDefault(node);
+            return;
+        }
         // slang uses ScopedNameSyntax for both `pkg::name` and dotted
         // hierarchical/member names such as `fifo_entry.valid`.  Only the `::`
         // form is a package qualification; the dotted form belongs to the
@@ -5930,8 +5939,31 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
         visitDefault(node);
     }
 
+    /// The callee of `receiver.name(...)`, with the receiver read from the tree.
+    /// A receiver that is not a path of names (`get().item`) leaves the path
+    /// empty: its last name alone would be looked up as some other object.
+    void claim_member_call(const slang::parsing::Token& name,
+                           const slang::syntax::ExpressionSyntax& receiver) {
+        auto* target = claim(name);
+        if (!target)
+            return;
+        target->kind = DefinitionTargetKind::ClassMember;
+        target->name = std::string(name.valueText());
+        if (object_path_of(receiver, target->object_path, target->package_qualifier))
+            target->object_name = target->object_path.back();
+        else {
+            target->object_path.clear();
+            target->package_qualifier.clear();
+        }
+        target->scope_module = current_module;
+        target->scope_package = current_package;
+        target->scope_class = current_class;
+    }
+
     void handle(const slang::syntax::MemberAccessExpressionSyntax& node) {
-        if (auto* target = claim(node.name)) {
+        if (constructors)
+            claim_member_call(node.name, *node.left);
+        else if (auto* target = claim(node.name)) {
             target->kind = DefinitionTargetKind::ClassMember;
             target->name = std::string(node.name.valueText());
             collect_receiver_chain(node.left, target->object_path);
@@ -7327,10 +7359,22 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         const OverrideClassView view(table, kNoHidden);
         const auto imports =
             imports_in_effect_at(get_dynamic_index(state).imports, use_line_one_based, col);
-        // A nested class of the class around the use hides one outside it, and a
+        // A nested class of a class around the use hides one outside it, and a
         // written qualifier decides outright.
         const OverrideClassNode* node = nullptr;
-        for (const auto& owner : {qualifier, target.scope_class}) {
+        std::vector<std::string> owners{qualifier};
+        for (auto owner = target.scope_class; !owner.empty() && owners.size() < 16;) {
+            const ClassEntry* enclosing = nullptr;
+            for (const auto& cls : current_index.classes)
+                if (cls.name == owner && cls.line <= use_line_one_based &&
+                    (!enclosing || cls.line > enclosing->line))
+                    enclosing = &cls;
+            owners.push_back(std::move(owner));
+            owner = enclosing && !current_index.package_names.contains(enclosing->parent_scope)
+                        ? enclosing->parent_scope
+                        : std::string{};
+        }
+        for (const auto& owner : owners) {
             if (node || owner.empty())
                 continue;
             for (const auto* candidate : view.named(name))
@@ -7561,6 +7605,29 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         std::optional<ObjectType> type;
         if (path.empty())
             return type;
+        // `C::shared = new(...)`, `pkg::handle.start(...)`.
+        if (!target.package_qualifier.empty()) {
+            type = resolve_alias_chain(ObjectType{.name = target.package_qualifier,
+                                                  .scope_class = target.scope_class});
+            if (type)
+                type = field_type_of(type, path.front());
+            if (!type) {
+                const auto in_package = [&](const SyntaxIndex& index) {
+                    return declared_type_text_for_object_reference(
+                        index, target.package_qualifier, path.front(), 0);
+                };
+                auto text = in_package(current_index);
+                if (!text)
+                    text = nearest_shard_answer(
+                        [&](const ExtraFileInfo& extra) { return in_package(extra.index_ref()); });
+                if (text)
+                    type = object_type_from_text(*text);
+            }
+            type = resolve_alias_chain(std::move(type));
+            for (size_t i = 1; type && i < path.size(); ++i)
+                type = resolve_alias_chain(field_type_of(std::move(type), path[i]));
+            return type;
+        }
         // `super` and `this` are not declarations to look up; they name the base
         // class and the enclosing class directly.  Resolving `super` explicitly
         // matters for a member the derived class also declares -- a constructor
@@ -7607,29 +7674,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         std::optional<ObjectType> type;
         if (!target.constructed_type.empty()) {
             type = object_type_from_text(target.constructed_type, target.scope_class);
-        } else if (target.package_qualifier.empty()) {
-            type = type_of_path(target.object_path);
         } else {
-            // `C::shared = new(...)`, `pkg::handle = new(...)`.
-            const std::span<const std::string> path = target.object_path;
-            type = resolve_alias_chain(ObjectType{.name = target.package_qualifier,
-                                                  .scope_class = target.scope_class});
-            if (type)
-                type = field_type_of(type, path.front());
-            if (!type) {
-                const auto in_package = [&](const SyntaxIndex& index) {
-                    return declared_type_text_for_object_reference(
-                        index, target.package_qualifier, path.front(), 0);
-                };
-                auto text = in_package(current_index);
-                if (!text)
-                    text = nearest_shard_answer(
-                        [&](const ExtraFileInfo& extra) { return in_package(extra.index_ref()); });
-                if (text)
-                    type = object_type_from_text(*text);
-            }
-            for (size_t i = 1; type && i < path.size(); ++i)
-                type = field_type_of(resolve_alias_chain(std::move(type)), path[i]);
+            type = type_of_path(target.object_path);
         }
         type = resolve_alias_chain(std::move(type));
         return type ? constructor_of(*type) : std::nullopt;
@@ -7658,6 +7704,9 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                                                               : receiver_type;
         if (callee && class_type && target.name == "new")
             return constructor_of(*class_type);
+        // `pkg::handle.f(...)`: a local object called `handle` is another one.
+        if (callee && !class_type && !target.package_qualifier.empty())
+            return std::nullopt;
 
         if (class_type) {
             // The object type may name either a class or a typedef'd aggregate.

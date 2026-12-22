@@ -1,5 +1,6 @@
 #include "signature_help.hpp"
 #include "../lsp_position.hpp"
+#include "../syntax_index_shared.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -294,23 +295,24 @@ static std::optional<SubroutineInfo> subroutine_from_tree(const SyntaxTree& tree
 
 /// The subroutine @p name declared at @p line / @p col (both 0-based), if any.
 ///
-/// Used for `::`-qualified callees, where the name alone is ambiguous but
-/// go-to-definition already knows which declaration the call means.  The
-/// position alone is ambiguous too: everything a macro declares is at the
-/// macro's invocation, and `uvm_object_utils declares get_type() before
-/// create().
-static std::optional<SubroutineInfo> subroutine_at_declaration(const SyntaxTree& tree,
-                                                                std::string_view name, int line,
-                                                                int col) {
+/// Used where the name alone is ambiguous but go-to-definition already knows
+/// which declaration the call means.  One written by a macro is where the
+/// macro's body spells it, which is in another file (@p other_uri) when a
+/// header defines the macro.
+static std::optional<SubroutineInfo>
+subroutine_at_declaration(const SyntaxTree& tree, std::string_view name, int line, int col,
+                          const std::string& other_uri = {}) {
     struct Visitor : public SyntaxVisitor<Visitor> {
         const SourceManager& sm;
         std::string_view name;
         int line;
         int col;
+        const std::string& other_uri;
         std::optional<SubroutineInfo> result;
 
-        Visitor(const SourceManager& sm, std::string_view name, int line, int col)
-            : sm(sm), name(name), line(line), col(col) {}
+        Visitor(const SourceManager& sm, std::string_view name, int line, int col,
+                const std::string& other_uri)
+            : sm(sm), name(name), line(line), col(col), other_uri(other_uri) {}
 
         /// Whether @p name spells its subroutine at the requested position.  An
         /// out-of-body definition is written `base_c::bump`, so the token that
@@ -321,11 +323,11 @@ static std::optional<SubroutineInfo> subroutine_at_declaration(const SyntaxTree&
                                                        : declared.getFirstToken();
             if (!token || token.valueText() != name)
                 return false;
-            const auto loc = token.location();
-            if (!loc.valid())
+            if (token_pos_line0_col0(sm, token) != std::pair(line, col))
                 return false;
-            // `col` came from the request, so it is a UTF-16 column.
-            return (int)sm.getFileLineNumber(loc) - 1 == line && lsp_column(sm, loc) == col;
+            return other_uri.empty() ||
+                   uri_from_source_buffer(sm, token_true_origin_location(sm, token).buffer()) ==
+                       other_uri;
         }
 
         void handle(const FunctionDeclarationSyntax& node) {
@@ -347,7 +349,7 @@ static std::optional<SubroutineInfo> subroutine_at_declaration(const SyntaxTree&
         }
     };
 
-    Visitor visitor(tree.sourceManager(), name, line, col);
+    Visitor visitor(tree.sourceManager(), name, line, col, other_uri);
     tree.root().visit(visitor);
     return visitor.result;
 }
@@ -917,6 +919,10 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
                 // formals as written.
                 if (auto other = analyzer.get_state(def->uri); other && other->tree)
                     subroutine = subroutine_at_declaration(*other->tree, ctx->name, def->line, def->col);
+                // Or a class of this file has it from a header's macro.
+                if (!subroutine)
+                    subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line,
+                                                           def->col, def->uri);
                 if (!subroutine)
                     subroutine =
                         find_method_outside_document(layers, ctx->name, def->uri, def->line,
