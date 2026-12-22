@@ -2275,25 +2275,14 @@ inline ContinuationContext continuation_context(const TokenStream& tokens) {
         ctx.enclosing[i] = opens.empty() ? npos : opens.back();
         ctx.open_question[i] = questions.back() > 0;
         ctx.after_conditional_colon[i] = prev_is_conditional_colon;
-        // Each branch of `` `ifdef `` continues from what preceded the
-        // `` `ifdef ``, not from the end of the branch before it.  In a
-        // branch run the chain has one branch, so `` `else `` has
-        // nothing to restore; `` `endif `` still does (below).
+        // A branch run holds one branch of a chain, so the stack below
+        // exists for the `` `endif `` rule only.
         if (t.lex.is_directive) {
             using SK = slang::syntax::SyntaxKind;
             switch (t.lex.directive_kind) {
             case SK::IfDefDirective:
             case SK::IfNDefDirective:
                 branches.push_back({prev, opens, questions, prev_is_conditional_colon});
-                break;
-            case SK::ElsIfDirective:
-            case SK::ElseDirective:
-                if (!branches.empty() && !t.lex.branch_resolved) {
-                    prev = branches.back().prev;
-                    opens = branches.back().opens;
-                    questions = branches.back().questions;
-                    prev_is_conditional_colon = branches.back().conditional_colon;
-                }
                 break;
             case SK::EndIfDirective:
                 // Inside a delimiter the `` `ifdef `` opened in and the
@@ -6175,20 +6164,11 @@ public:
         // 1800 23.4) closes at its opener's column, so the opener is kept.
         struct OuterUnit { int level; size_t open_bodies; size_t opener; size_t scopes; };
         std::vector<OuterUnit> outer_units;
-        // `` `ifdef A module m (input a); `else module m (input b); `endif ``
-        // -- alternative headers of one unit.  A branch that opened a unit
-        // leaves the next branch where the `` `ifdef `` found it, or the
-        // second header would read as a unit nested in the first.
         // The indent scopes open now, innermost last.  A closer pops the
         // scope it names (`endfunction` pops a `begin` left open inside the
         // function too); one that names no open scope -- an extra `end` --
         // pops nothing, so it cannot dedent the rest of its unit.
         std::vector<IndentScope> scopes;
-        struct Branch { int level; size_t outer_units; size_t open_bodies; int scope_net; std::vector<IndentScope> scopes; };
-        std::vector<Branch> branches;
-        // Indent scopes opened minus scopes closed so far; a branch's own
-        // share is the difference from the value its `` `ifdef `` saved.
-        int scope_net = 0;
 
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
@@ -6204,7 +6184,6 @@ public:
                         outer_units.push_back({level, open_bodies.size(), i, scopes.size()});
                         if (opts_.default_indent_level_inside_outmost_block > 0 || nested) {
                             ++level;
-                            ++scope_net;
                         }
                         continue;
                     }
@@ -6212,13 +6191,11 @@ public:
                         level = outer_units.back().level;
                         open_bodies.resize(std::min(open_bodies.size(), outer_units.back().open_bodies));
                         scopes.resize(std::min(scopes.size(), outer_units.back().scopes));
-                        --scope_net;
                         outer_units.pop_back();
                         continue;
                     }
                     if (is_open_block(k)) {
                         ++level;
-                        ++scope_net;
                         scopes.push_back({k, false});
                         continue;
                     }
@@ -6228,48 +6205,8 @@ public:
                     const int popped = static_cast<int>(scopes_closed_by(scopes, floor, closer));
                     scopes.resize(scopes.size() - static_cast<size_t>(popped));
                     level = std::max(0, level - popped);
-                    scope_net -= popped;
                 }
                 continue;
-            }
-
-            if (is_conditional_preprocessor_directive(t) && !t.lex.branch_resolved) {
-                using SK = slang::syntax::SyntaxKind;
-                switch (t.lex.directive_kind) {
-                case SK::IfDefDirective:
-                case SK::IfNDefDirective:
-                    branches.push_back({level, outer_units.size(), open_bodies.size(), scope_net, scopes});
-                    break;
-                case SK::ElsIfDirective:
-                case SK::ElseDirective:
-                    if (!branches.empty() && outer_units.size() > branches.back().outer_units) {
-                        level = branches.back().level;
-                        outer_units.resize(branches.back().outer_units);
-                        open_bodies.resize(std::min(open_bodies.size(), branches.back().open_bodies));
-                        scope_net = branches.back().scope_net;
-                        scopes = branches.back().scopes;
-                    } else if (!branches.empty()) {
-                        // Likewise a branch that opened a block:
-                        // `` `ifdef A always_ff @(posedge clk) begin `else
-                        // always_ff @(posedge clk or negedge rst_n) begin
-                        // `endif `` is one `begin`, closed by one `end`.
-                        // The scopes this branch opened (or closed) are
-                        // undone, so every branch starts where the first
-                        // did and the code after `` `endif `` continues
-                        // from the last.  Controlled bodies are not scopes
-                        // and keep their own extent across the branches.
-                        level = std::max(0, level - (scope_net - branches.back().scope_net));
-                        scope_net = branches.back().scope_net;
-                        scopes = branches.back().scopes;
-                    }
-                    break;
-                case SK::EndIfDirective:
-                    if (!branches.empty())
-                        branches.pop_back();
-                    break;
-                default:
-                    break;
-                }
             }
 
             // Compute indent — close tokens first so they dedent before assignment
@@ -6283,7 +6220,6 @@ public:
                 const int popped = unit_end ? 1 : static_cast<int>(scopes_closed_by(scopes, floor, t));
                 scopes.resize(unit_end ? std::min(scopes.size(), floor) : scopes.size() - popped);
                 level = std::max(0, level - popped);
-                scope_net -= popped;
             }
             size_t closed_unit_opener = npos;
             if (closes_design_unit(t.lex.kind) && !outer_units.empty()) {
@@ -6337,7 +6273,6 @@ public:
                     (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
                     t.mutable_.macro.opens_indent_scope) {
                     ++level;
-                    ++scope_net;
                     if (!design_unit)
                         scopes.push_back({t.lex.kind, kind_is(t, TK::MacroUsage)});
                 }

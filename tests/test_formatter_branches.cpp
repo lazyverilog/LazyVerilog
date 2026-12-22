@@ -236,9 +236,13 @@ std::string format_twice(const std::string& src, const FormatOptions& opts = For
     return once;
 }
 
-// The single-run layout, as every file got it before branch runs.
+// One layout run over the whole stream, its conditional directives resolved
+// (as inside a branch run): the layout without any branch selection.
 std::string one_run(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
     auto t = svfmt::TokenCollector(src, opts).collect();
+    for (auto& tok : t)
+        if (svfmt::is_conditional_preprocessor_directive(tok))
+            tok.lex.branch_resolved = true;
     svfmt::run_format_passes(t, opts);
     return svfmt::render_tokens(t);
 }
