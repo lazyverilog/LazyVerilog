@@ -3,6 +3,7 @@
 #include "syntax_index.hpp"
 
 #include <slang/syntax/SyntaxFwd.h>
+#include <slang/syntax/SyntaxNode.h>
 #include <slang/text/SourceLocation.h>
 
 #include <optional>
@@ -49,10 +50,12 @@ public:
     PortOrder read(const slang::syntax::ModuleDeclarationSyntax& module) const;
 
 private:
+    void
+    note_disabled_modules(const slang::syntax::SyntaxList<slang::syntax::MemberSyntax>& members);
     void note_disabled_modules(const slang::parsing::Token& token);
 
     const slang::SourceManager& sm_;
     std::vector<slang::SourceLocation> errors_;
-    // Modules an `ifdef branch that was not taken declares, at file scope.
+    // Modules an `ifdef branch that was not taken declares.
     std::unordered_set<std::string_view> disabled_modules_;
 };

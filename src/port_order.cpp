@@ -7,6 +7,8 @@
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceManager.h>
 
+#include <utility>
+
 using namespace slang;
 using namespace slang::syntax;
 using slang::parsing::Token;
@@ -117,19 +119,23 @@ std::vector<SourceLocation> parse_error_locations(const SyntaxTree& tree) {
 
 PortOrderReader::PortOrderReader(const SyntaxTree& tree)
     : sm_(tree.sourceManager()), errors_(parse_error_locations(tree)) {
-    // A skipped branch is trivia of the token after it.  For a module at file
-    // scope that is the first token of a member, the first token of a body (the
-    // branches hold headers only) or the end of the file.
-    const auto* unit = tree.root().as_if<CompilationUnitSyntax>();
-    if (!unit)
-        return;
-    for (const auto* member : unit->members) {
-        note_disabled_modules(member->getFirstToken());
-        if (const auto* module = member->as_if<ModuleDeclarationSyntax>())
-            note_disabled_modules(module->members.empty() ? module->endmodule
-                                                          : module->members[0]->getFirstToken());
+    if (const auto* unit = tree.root().as_if<CompilationUnitSyntax>()) {
+        note_disabled_modules(unit->members);
+        note_disabled_modules(unit->endOfFile);
     }
-    note_disabled_modules(unit->endOfFile);
+}
+
+void PortOrderReader::note_disabled_modules(const SyntaxList<MemberSyntax>& members) {
+    // A skipped branch is trivia of the token after it: the first one of a
+    // member, or the one that ends the scope.  A body's first token also has
+    // the branches that hold headers only.
+    for (const auto* member : members) {
+        note_disabled_modules(member->getFirstToken());
+        if (const auto* module = member->as_if<ModuleDeclarationSyntax>()) {
+            note_disabled_modules(module->members);
+            note_disabled_modules(module->endmodule);
+        }
+    }
 }
 
 void PortOrderReader::note_disabled_modules(const Token& token) {
@@ -138,7 +144,10 @@ void PortOrderReader::note_disabled_modules(const Token& token) {
         if (!tokens)
             return;
         bool after_keyword = false;
+        bool after_virtual = false; // `virtual interface bus_if vif;`
         for (const auto& skipped : *tokens) {
+            if (std::exchange(after_virtual, skipped.kind == TokenKind::VirtualKeyword))
+                continue;
             switch (skipped.kind) {
                 case TokenKind::ModuleKeyword:
                 case TokenKind::MacromoduleKeyword:

@@ -489,6 +489,14 @@ TEST_CASE("autoinst positional: refuses a port list that is not one list",
     refuses("`ifndef FPGA\nmodule sub (input a, input b);\n`else\nmodule sub (input b, input a);\n"
             "`endif\nendmodule\n",
             "sub @@u ();", "an `ifdef selects between");
+    // The same inside another module, before a member and at the end.
+    const auto nested = [&](const std::string& body) {
+        return run_text("module top;\n" + body + "endmodule\n").refusal;
+    };
+    CHECK(nested("`ifdef FPGA\n" + ba + "`else\n" + ab + "`endif\nsub @@u ();\n")
+              .find("an `ifdef selects between") != std::string::npos);
+    CHECK(nested(ab + "sub @@u ();\n`ifdef FPGA\n" + ba + "`endif\n")
+              .find("an `ifdef selects between") != std::string::npos);
     // Unknown macros and syntax errors leave ports out of the tree.
     refuses("module sub (input a, `EXTRA_PORTS input b);\nendmodule\n", "sub @@u ();",
             "syntax error or an unknown macro");
@@ -506,7 +514,7 @@ TEST_CASE("autoinst positional: refuses a port list that is not one list",
 TEST_CASE("autoinst positional: an include guard is not a choice between modules",
           "[autoinst][autoinst-positional]") {
     expands("`ifndef SUB_SV\n`define SUB_SV\n" + kSub + "`endif\n`ifdef OTHER\nmodule other;\n"
-            "endmodule\nvirtual interface sub_if vif;\n`endif\n",
+            "endmodule\nvirtual interface sub vif;\n`endif\n",
             "sub @@u ();", kFilled);
 }
 
