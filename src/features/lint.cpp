@@ -695,6 +695,18 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                         LintCode::InstanceStaleConnection,
                         "[instance] stale autoinst connection for unknown port '" + port + "'");
             }
+            // A positional list names no port: one as long as the port list is
+            // complete.
+            size_t positional = 0;
+            for (const auto* conn : inst->connections)
+                positional += conn && (conn->kind == SyntaxKind::OrderedPortConnection ||
+                                       conn->kind == SyntaxKind::EmptyPortConnection);
+            if (positional > 0) {
+                size_t ports = 0;
+                for_each_port([&](const std::string&) { ++ports; });
+                if (positional >= ports)
+                    continue;
+            }
             for_each_port([&](const std::string& port_name) {
                 if (!seen.count(port_name) && inst->decl)
                     push_diag(diags, sm, inst->decl->name.location(), instance_sev(),

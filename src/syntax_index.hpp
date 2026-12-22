@@ -100,6 +100,37 @@ struct ModportEntry {
     int col{0};
 };
 
+/// One position of a module's header port list.
+struct PortSlot {
+    /// As written, so an escaped name keeps its `\`.  Empty for a position no
+    /// name reaches: `a[3:0]`, `{a, b}` or nothing in a non-ANSI list.
+    std::string name;
+    /// The port has a default value, which a blank position takes.
+    bool has_default{false};
+
+    bool operator==(const PortSlot&) const = default;
+};
+
+/// Whether a positional connection list can be written against a PortOrder.
+enum class PortOrderStatus : uint8_t {
+    Broken,            ///< not read, or the header has a syntax error or unknown macro
+    Known,             ///< `slots` is the header's list
+    ConditionalPorts,  ///< an `ifdef in the port list
+    ConditionalModule, ///< another `ifdef branch declares the module too
+    IncludedPorts,     ///< an `include in the port list
+    NotListed,         ///< the body declares a port the header does not list, or `(.*)`
+    Duplicate,         ///< a name is listed twice
+};
+
+/// The order positional connections take: the header's list, which is not the
+/// order of ModuleEntry::ports when the body declares them.
+struct PortOrder {
+    PortOrderStatus status{PortOrderStatus::Broken};
+    std::vector<PortSlot> slots; ///< empty unless Known
+
+    bool operator==(const PortOrder&) const = default;
+};
+
 struct ModuleEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
@@ -120,6 +151,7 @@ struct ModuleEntry {
     std::vector<PortEntry> ports;
     std::vector<ModportEntry> modports;
     std::unordered_map<std::string, size_t> port_by_name;
+    PortOrder port_order; // stays Broken for a package
 };
 
 struct NamedPortConn {

@@ -6,9 +6,11 @@
 #include "autoff.hpp"
 #include "autofunc.hpp"
 #include "autoinst.hpp"
+#include "autoinst_positional.hpp"
 #include "autowire.hpp"
 #include "formatter.hpp"
 #include "lint.hpp"
+#include <algorithm>
 #include <iostream>
 #include <set>
 #include <span>
@@ -86,6 +88,47 @@ static std::string indent_replacement_lines(const std::string& text, const std::
     return out;
 }
 
+/// The LSP position of a byte offset into @p text.
+static lsPosition position_at(const std::string& text, size_t offset) {
+    const auto head = std::string_view(text).substr(0, offset);
+    const auto newline = head.rfind('\n');
+    const size_t line_start = newline == std::string_view::npos ? 0 : newline + 1;
+    return lsPosition((int)std::count(head.begin(), head.end(), '\n'),
+                      lsp_column_from_byte_offset(text, line_start, offset));
+}
+
+/// AutoInst with positional connections: the edit, or an action that only says
+/// why there is none.  Not CodeAction.disabled: VS Code hides those from the
+/// quick fix menu, so nobody would read the reason.
+static CodeAction positional_autoinst_action(const AutoinstPositional& result,
+                                             const std::string& uri, const std::string& text,
+                                             const FormatOptions& format) {
+    CodeAction action;
+    action.kind = optional<std::string>(std::string("refactor.rewrite"));
+    if (!result.refusal.empty()) {
+        action.title = valid_utf8("AutoInst: no positional connections for " +
+                                  result.module_name + ": " + result.refusal);
+        lsCommandWithAny cmd;
+        cmd.title = action.title;
+        cmd.command = "lazyverilog.autoinstRefused";
+        lsp::Any reason;
+        reason.SetJsonString(json_quoted(action.title), lsp::Any::kUnKnown);
+        cmd.arguments = optional<std::vector<lsp::Any>>({reason});
+        action.command = optional<lsCommandWithAny>(cmd);
+        return action;
+    }
+    action.title = "AutoInst: expand " + result.module_name;
+    const auto begin = position_at(text, result.begin);
+    const auto end = position_at(text, result.end);
+    const auto indent = leading_whitespace_of_line(text, begin.line);
+    // The first line goes where the statement already starts.
+    const auto formatted =
+        indent_replacement_lines(format_emit_text(result.text, format), indent).substr(indent.size());
+    action.edit = optional<lsWorkspaceEdit>(
+        make_range_edit(uri, begin.line, begin.character, end.line, end.character, formatted));
+    return action;
+}
+
 // True when `line` falls inside a class body.  The RTL generators below emit
 // net declarations and always_ff/always_comb blocks, none of which are legal
 // class items, so offering them there is pure noise.  Interfaces and programs
@@ -143,7 +186,20 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 1. AutoInst ──────────────────────────────────────────────────────────
     try {
-        if (state->tree) {
+        if (state->tree && !config.autoinst.use_named_arguments) {
+            const auto parse_inputs = analyzer.parse_inputs();
+            const auto result = autoinst_positional(
+                *state, line, col,
+                opened_shards ? std::span<const OpenIndexShard>(*opened_shards)
+                              : std::span<const OpenIndexShard>{},
+                project_index.get(), [&](const std::string& path) {
+                    return parse_inputs ? parse_inputs->project_root_for(path).string()
+                                        : std::string{};
+                });
+            if (result)
+                actions.push_back(
+                    positional_autoinst_action(*result, uri, state->text, config.format));
+        } else if (state->tree) {
             auto result = autoinst_impl(*state, line, col,
                                         opened_shards ? std::span<const OpenIndexShard>(*opened_shards)
                                                       : std::span<const OpenIndexShard>{},

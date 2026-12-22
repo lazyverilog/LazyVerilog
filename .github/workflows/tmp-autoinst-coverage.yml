@@ -1,0 +1,55 @@
+# TEMPORARY: removed before the pull request is ready.
+name: tmp autoinst coverage
+on:
+  push:
+    branches: [kjoonha/autoinst-positional]
+concurrency:
+  group: tmp-autoinst-coverage
+  cancel-in-progress: true
+jobs:
+  vscode:
+    runs-on: ubuntu-24.04
+    defaults: {run: {working-directory: vscode}}
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm ci --ignore-scripts
+      - run: npx tsc --noEmit -p .
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-autoinst-${{ github.sha }}
+          restore-keys: ccache-autoinst-
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ccache
+          curl -sSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | sudo tar xz -C /opt
+          sudo ln -s /opt/nvim-linux-x86_64/bin/nvim /usr/local/bin/nvim
+          pipx install gcovr==8.9
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp
+      - name: Tests
+        run: build/lazyverilog-tests "[autoinst],[autoinst-positional],[index-cache],[config]"
+      - name: Editor smokes
+        if: ${{ !cancelled() }}
+        run: ctest --test-dir build -R "nvim-client-smoke|autoinst-smoke" --output-on-failure
+      - name: Coverage
+        if: ${{ !cancelled() }}
+        run: |
+          gcovr --root . --object-directory build --filter 'src/features/autoinst' --filter src/port_order.cpp --filter src/features/code_action.cpp \
+            --exclude-throw-branches --exclude-unreachable-branches \
+            --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file --txt --txt-summary --json out.json
+          python3 - <<'P'
+          import json
+          for f in json.load(open('out.json'))['files']:
+              if 'positional' in f['file'] or 'port_order' in f['file']:
+                  for l in f['lines']:
+                      b=[i for i,x in enumerate(l['branches']) if not x['count']]
+                      if not l['count'] or b: print(f['file'], l['line_number'], 'MISSED' if not l['count'] else 'branch', len(b), '/', len(l['branches']))
+          P

@@ -176,6 +176,9 @@ enable = true  # set false to stop the editor requesting folds on every edit
 [autoff]
 register_pattern = "^r_"  # regex — signal matching this is the register (dst); the other is the source
 
+[autoinst]
+use_named_arguments = true  # false: positional connections, `sub u_sub (clk, rst_n);`
+
 [autofunc]
 indent_size = 4
 use_named_arguments = true

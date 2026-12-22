@@ -37,7 +37,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 19: a macro-body declaration in an unnamed generate block has the block's identity.
 // 20: an unterminated `include name keeps its last character (slang patch).
 // 21: built by slang v12.2, with the macro argument concat loop patched.
-constexpr uint32_t kFormatVersion = 21;
+// 22: modules carry their header port order.
+constexpr uint32_t kFormatVersion = 22;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -415,6 +416,11 @@ void write_module(Writer& w, const ModuleEntry& m) {
     w.i32(m.port_list_close_col);
     w.seq(m.ports, [&](const PortEntry& p) { write_port(w, p); });
     w.seq(m.modports, [&](const ModportEntry& mp) { write_modport(w, mp); });
+    w.u8(static_cast<uint8_t>(m.port_order.status));
+    w.seq(m.port_order.slots, [&](const PortSlot& slot) {
+        w.str(slot.name);
+        w.boolean(slot.has_default);
+    });
     // port_by_name is rebuilt on load: it is a lookup over `ports`, so storing
     // it would let the file disagree with itself.
 }
@@ -434,6 +440,13 @@ ModuleEntry read_module(Reader& r) {
     m.port_list_close_col = r.i32();
     m.ports = r.seq<PortEntry>([&] { return read_port(r); });
     m.modports = r.seq<ModportEntry>([&] { return read_modport(r); });
+    m.port_order.status = static_cast<PortOrderStatus>(r.u8());
+    m.port_order.slots = r.seq<PortSlot>([&] {
+        PortSlot slot;
+        slot.name = r.str();
+        slot.has_default = r.boolean();
+        return slot;
+    });
     for (size_t i = 0; i < m.ports.size(); ++i)
         m.port_by_name.try_emplace(m.ports[i].name, i);
     return m;
@@ -762,7 +775,8 @@ static_assert(sizeof(void*) == 8, "the entry sizes below are 64-bit libstdc++");
 
 static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ModuleEntry) == 168, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleEntry) == 200, "ModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
