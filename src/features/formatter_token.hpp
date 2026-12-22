@@ -412,6 +412,10 @@ enum class TokenRole : uint8_t {
                          // (OuterClose), nor a PropertyOperator `endcase`.
     MacroArguments,      // the `(` right after a macro, opening its arguments: `` `M(a) ``
     ArrayNewInit,        // the `(` right after `new[n]`: an array's initializer, `new[10](a)`
+    LoopHeaderOpen,      // the `(` right after `for`/`foreach`/`while`/`repeat` (LoopWithHeader)
+    CaseHeaderOpen,      // the `(` right after `case`/`casex`/`casez`/`randsequence`
+                         // (CaseHeaderBreak), whose header the items follow -- not a
+                         // PropertyOperator `case`, nor one inside parentheses
     RandJoin,            // a production's `join` (lexed as a word): the word after `rand`
                          // before `(`, `rand join (0.5) a b`
     TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
@@ -624,6 +628,13 @@ inline bool opens_statement_block(const Tok& t) {
     const BracketKind k = t.immutable.syntax.bracket;
     return k == BracketKind::BraceBlock ||
            (k == BracketKind::ConstraintBrace && t.immutable.syntax.role == TokenRole::ScopeOpen);
+}
+
+// A `{` whose body holds statements or items: a statement block, or a struct
+// body.  (Only after SyntaxPass: mid-pass, BraceBlock still covers the
+// braces mark_list_bodies() later makes ConstraintBrace.)
+inline bool opens_brace_body(const Tok& t) {
+    return opens_statement_block(t) || t.immutable.syntax.bracket == BracketKind::StructBody;
 }
 
 using TokenStream = std::vector<Tok>;

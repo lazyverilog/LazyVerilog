@@ -453,10 +453,10 @@ inline size_t layout_next(const TokenStream& tokens, size_t first, size_t end) {
 
 // The code token right before an opening bracket: the keyword, name or macro
 // the bracket belongs to (`if (`, `while (`, `f(`, `` `M( ``, `new [`, the `#`
-// of `#(`).  A consumer reads that token's facts: its role or its traits --
-// never its kind, which would classify the bracket in the consumer.  The test
-// "invariant: consumers do not classify tokens" bans `kind_is(tokens[` on any
-// of these three.
+// of `#(`).  A consumer reads that token's facts: its role -- never its kind
+// or its traits, which would classify the bracket in the consumer.  The test
+// "invariant: consumers do not classify tokens" bans `kind_is(tokens[` and
+// `has_trait(tokens[` on any of these three.
 inline size_t bracket_owner(const TokenStream& tokens, size_t open) { return prev_code(tokens, open); }
 
 // A loop over the top level of a stretch steps over each bracket group in
@@ -2289,7 +2289,7 @@ inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
         k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
         return true;
     if (k == TK::OpenBrace)
-        return !opens_statement_block(b) && b.immutable.syntax.bracket != BracketKind::StructBody;
+        return !opens_brace_body(b);
     return false;
 }
 
@@ -2317,8 +2317,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
                          tokens[enclosing].mutable_.wrap.list_open == enclosing &&
                          tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
     const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
-    const bool block_open = (kind_is(p, TK::OpenBrace) &&
-                             (opens_statement_block(p) || p.immutable.syntax.bracket == BracketKind::StructBody));
+    const bool block_open = kind_is(p, TK::OpenBrace) && opens_brace_body(p);
     const TK pk = p.lex.kind;
     // `case (s) inside` / `matches`: the header's own break, set
     // above, ends the header; the first case item is no operand.
@@ -2400,9 +2399,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     bool declaration_head = false;
     const bool statement_level =
         enclosing == npos ||
-        (kind_is(tokens[enclosing], TK::OpenBrace) &&
-         (opens_statement_block(tokens[enclosing]) ||
-          tokens[enclosing].immutable.syntax.bracket == BracketKind::StructBody));
+        (kind_is(tokens[enclosing], TK::OpenBrace) && opens_brace_body(tokens[enclosing]));
     if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
         bool comment_between = false;
         for (size_t k = prev + 1; k < i && !comment_between; ++k)
@@ -3422,7 +3419,9 @@ class SyntaxPass final {
     // (`default clocking @(e);` has none), is a sampling event; any other `@`
     // an event control.  A named item's `.` follows a `(`, a `,`, a port
     // direction, a pattern key's `:` or `tagged Name`, never a member
-    // select's operand.
+    // select's operand.  A `(` right after a loop or case keyword opens its
+    // header (LoopHeaderOpen, CaseHeaderOpen), which reads the keyword's
+    // PropertyOperator role, set before.
     static void finish_roles(TokenStream& tokens) {
         bool after_covergroup = false;  // a `covergroup` since the last `;`
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -3459,6 +3458,12 @@ class SyntaxPass final {
                     const size_t owner = prev_code(tokens, tokens[p].immutable.syntax.matching_token);
                     if (owner != npos && kind_is(tokens[owner], TK::NewKeyword))
                         role = TokenRole::ArrayNewInit;
+                } else if (has_trait(tokens[p].lex.kind, LoopWithHeader)) {
+                    role = TokenRole::LoopHeaderOpen;
+                } else if (has_trait(tokens[p].lex.kind, CaseHeaderBreak) &&
+                           tokens[p].immutable.syntax.role != TokenRole::PropertyOperator &&
+                           tokens[p].immutable.syntax.paren_depth == 0) {
+                    role = TokenRole::CaseHeaderOpen;
                 }
                 break;
             }
@@ -4503,6 +4508,10 @@ private:
                 const size_t start = prefixed_item_start(tokens, i);
                 const bool statement_start = at_statement_start(tokens, start);
                 const size_t before = prev_code(tokens, start);
+                // A BraceBlock here still covers a constraint's, a `dist`
+                // list's and a coverpoint's braces: mark_list_bodies() makes
+                // them ConstraintBrace only later.  Not opens_brace_body(),
+                // which reads the finished kinds.
                 const bool after_block_brace =
                     before != npos && kind_is(tokens[before], TK::OpenBrace) &&
                     (tokens[before].immutable.syntax.bracket == BracketKind::BraceBlock ||
@@ -4631,8 +4640,6 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     }
     return false;
 }
-
-
 
 inline std::string extract_define_name(const std::string& raw_text) {
     constexpr std::string_view define_keyword = "define";
@@ -4877,11 +4884,7 @@ public:
                     t.mutable_.wrap.must_break_before = false;
             }
             if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token != npos) {
-                size_t before_open = bracket_owner(tokens, t.immutable.syntax.matching_token);
-                if (before_open != npos &&
-                    tokens[before_open].immutable.syntax.role != TokenRole::PropertyOperator &&
-                    tokens[before_open].immutable.syntax.paren_depth == 0 &&
-                    has_trait(tokens[before_open].lex.kind, CaseHeaderBreak)) {
+                if (tokens[t.immutable.syntax.matching_token].immutable.syntax.role == TokenRole::CaseHeaderOpen) {
                     // `case (x) inside` / `case (x) matches` -- the header
                     // runs through the keyword.
                     const size_t after = layout_next(tokens, i + 1, tokens.size());
@@ -5439,8 +5442,7 @@ public:
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
                 } else if (brace == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                } else if (!opens_statement_block(tokens[open]) && brace != BracketKind::StructBody &&
-                           comment_splits_list(open, close)) {
+                } else if (!opens_brace_body(tokens[open]) && comment_splits_list(open, close)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
                 return;
@@ -6456,8 +6458,7 @@ public:
                 bool control_owned = false;
                 size_t close_paren = layout_prev(tokens, i);
                 size_t open_paren = close_paren == npos ? npos : tokens[close_paren].immutable.syntax.matching_token;
-                size_t control = open_paren == npos ? npos : bracket_owner(tokens, open_paren);
-                if (control != npos && has_trait(tokens[control].lex.kind, LoopWithHeader))
+                if (open_paren != npos && tokens[open_paren].immutable.syntax.role == TokenRole::LoopHeaderOpen)
                     control_owned = true;
                 begin_stack.push_back(control_owned);
                 if (control_owned)
