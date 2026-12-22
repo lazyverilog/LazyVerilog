@@ -588,7 +588,7 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::InterfaceKeyword: return OuterOpen | ModuleLikeHeader;
     case TK::PackageKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally;
     case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
-    case TK::ProgramKeyword: return OuterOpen | OpensUnconditionally | ModuleLikeHeader;
+    case TK::ProgramKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally | ModuleLikeHeader;
     case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
     case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
     case TK::EndPackageKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
@@ -598,7 +598,7 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::AlwaysFFKeyword: return UnitLevelSync | ProceduralBlock;
     case TK::AlwaysLatchKeyword: return UnitLevelSync | ProceduralBlock;
     case TK::InitialKeyword: return UnitLevelSync | ProceduralBlock;
-    case TK::FinalKeyword: return ProceduralBlock;
+    case TK::FinalKeyword: return UnitLevelSync | ProceduralBlock;
     case TK::LogicKeyword: return TypeKeyword | DeclarationLeading;
     case TK::WireKeyword: return TypeKeyword | DeclarationLeading;
     case TK::RegKeyword: return TypeKeyword | DeclarationLeading;

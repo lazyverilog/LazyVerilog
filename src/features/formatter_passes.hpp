@@ -3478,10 +3478,18 @@ public:
             pd = static_cast<int>(parens.size());
             bd = static_cast<int>(brackets.size());
         };
-        auto recover = [&](const Tok& t) {
+        auto recover = [&](size_t i) {
+            const Tok& t = tokens[i];
             if (!is_code_token(t) || (parens.empty() && brackets.empty() && braces.empty()))
                 return;
-            const bool unit_level = is_unit_level_sync_keyword(t.lex.kind);
+            // A deferred assertion's `final` (`assert final (c);`) is no
+            // procedural block: a randsequence code block's brace holds it.
+            auto deferred_final = [&] {
+                const size_t before = prev_code(tokens, i);
+                return before != npos && has_trait(tokens[before].lex.kind, FinalHostAssertion);
+            };
+            const bool unit_level = is_unit_level_sync_keyword(t.lex.kind) &&
+                                    !(kind_is(t, TK::FinalKeyword) && deferred_final());
             if (unit_level || is_statement_sync_keyword(t.lex.kind)) {
                 if (in_macro_arguments() || (kind_is(t, TK::AlwaysKeyword) && in_property()))
                     return;
@@ -3521,7 +3529,7 @@ public:
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
-            recover(t);
+            recover(i);
             if (kind_is(t, TK::EndClockingKeyword))
                 in_clocking_block = false;
             t.immutable.syntax.paren_depth = pd;

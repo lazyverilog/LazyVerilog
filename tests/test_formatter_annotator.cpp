@@ -68,7 +68,7 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
            TK::EndInterfaceKeyword, TK::EndPackageKeyword, TK::EndProgramKeyword, TK::EndClassKeyword,
            TK::EndCheckerKeyword, TK::EndPrimitiveKeyword, TK::EndConfigKeyword, TK::EndFunctionKeyword,
            TK::EndTaskKeyword, TK::AlwaysKeyword, TK::AlwaysCombKeyword, TK::AlwaysFFKeyword,
-           TK::AlwaysLatchKeyword, TK::InitialKeyword});
+           TK::AlwaysLatchKeyword, TK::InitialKeyword, TK::FinalKeyword, TK::ProgramKeyword});
     check(ProceduralBlock, "ProceduralBlock",
           {TK::InitialKeyword, TK::FinalKeyword, TK::AlwaysKeyword, TK::AlwaysCombKeyword,
            TK::AlwaysFFKeyword, TK::AlwaysLatchKeyword});
