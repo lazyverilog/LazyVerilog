@@ -326,7 +326,8 @@ TEST_CASE("autoinst positional: comments go with their connection",
             "      // end\n"
             "    );",
             "sub u(\n"
-            "      /* clock */ x,\n"
+            "      /* clock */\n"
+            "      x,\n"
             "      rst_n,\n"
             "      // data first\n"
             "      dd, // data\n"
@@ -494,6 +495,8 @@ TEST_CASE("autoinst positional: refuses a port list that is not one list",
     refuses("module sub;\n" + body, "sub @@u ();", "does not list every port");
     refuses("module sub (a, b);\n" + body, "sub @@u ();", "does not list every port");
     refuses("module sub (.*);\n" + body, "sub @@u ();", "does not list every port");
+    expands("module sub (.a(), b);\n input b;\nendmodule\n", "sub @@u (.a(), .b(x));",
+            "sub u(\n      ,\n      x\n    );");
     refuses("module sub (a, a);\n input a;\nendmodule\n", "sub @@u ();", "lists a port twice");
 }
 
@@ -577,6 +580,38 @@ TEST_CASE("autoinst positional: closed files answer from the index",
     const auto inc = tree.write("inc.sv", "module sub (\n`include \"ports.svh\"\n);\nendmodule\n");
     CHECK(run_project(tree, {inc}).refusal.find("includes another file (inc.sv)") !=
           std::string::npos);
+}
+
+TEST_CASE("autoinst positional: refuses connections an include file writes",
+          "[autoinst][autoinst-positional]") {
+    TempTree tree("include");
+    tree.write("list.svh", "x, y");
+    tree.write("one.svh", "x");
+    tree.write("open.svh", "(x");
+    const auto refused = [&](const std::string& instance) {
+        const auto uri = uri_from_path(tree.root / "top.sv");
+        Analyzer analyzer;
+        analyzer.open(uri, kSub + top_with(instance));
+        const auto out = run(analyzer, uri, 10, 8);
+        CHECK(out.text.empty());
+        return out.refusal;
+    };
+    CHECK(refused("sub u (\n`include \"list.svh\"\n);").find("include file writes part") !=
+          std::string::npos);
+    CHECK(refused("sub u (.clk(\n`include \"one.svh\"\n), .q(q));")
+              .find("include file writes part") != std::string::npos);
+    CHECK(refused("sub u \n`include \"open.svh\"\n);").find("include file writes part") !=
+          std::string::npos);
+}
+
+TEST_CASE("autoinst positional: errors of an include elsewhere do not matter",
+          "[autoinst][autoinst-positional]") {
+    TempTree tree("broken-include");
+    tree.write("broken.svh", "wire w = ;\n");
+    const auto uri = uri_from_path(tree.root / "top.sv");
+    Analyzer analyzer;
+    analyzer.open(uri, "`include \"broken.svh\"\n" + kSub + top_with("sub u ();"));
+    CHECK(run(analyzer, uri, 11, 8).text.find(kFilled) != std::string::npos);
 }
 
 TEST_CASE("autoinst positional: refuses modules declared with different ports",

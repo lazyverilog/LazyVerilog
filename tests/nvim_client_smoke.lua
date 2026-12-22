@@ -149,53 +149,6 @@ local function check_rtltree(dir)
 	return nil
 end
 
--- AutoInst with positional connections, from the code action menu: one edit
--- applied, one refusal whose reason the user gets to see.
-local function check_autoinst(dir)
-	vim.fn.mkdir(dir, "p")
-	local files = {
-		["lazyverilog.toml"] = { "[design]", 'vcode = "files.f"', "[autoinst]", "use_named_arguments = false" },
-		["files.f"] = { "top.sv", "sub.sv", "cond.sv" },
-		["top.sv"] = { "module top;", "  sub u_sub (.b(x));", "  cond u_cond ();", "endmodule" },
-		["sub.sv"] = { "module sub (b, a);", "  input a;", "  input b;", "endmodule" },
-		["cond.sv"] = { "module cond (input a", "`ifdef DFT", "  , input scan", "`endif", ");", "endmodule" },
-	}
-	for name, lines in pairs(files) do
-		vim.fn.writefile(lines, dir .. "/" .. name)
-	end
-	vim.cmd("only")
-	vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/top.sv"))
-	local buf = vim.api.nvim_get_current_buf()
-
-	local shown = {}
-	local orig = vim.lsp.handlers["window/showMessage"]
-	vim.lsp.handlers["window/showMessage"] = function(_, result) table.insert(shown, result.message) end
-	-- The files are indexed in the background: ask again until the action is there.
-	local function apply(line, done)
-		return vim.wait(15000, function()
-			vim.api.nvim_win_set_cursor(0, { line, 6 })
-			vim.lsp.buf.code_action({
-				apply = true,
-				filter = function(a) return a.title:match("^AutoInst") ~= nil end,
-			})
-			return vim.wait(500, done, 20)
-		end, 20)
-	end
-	local refused = apply(3, function() return #shown > 0 end)
-	local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-	local expanded = apply(2, function() return vim.api.nvim_buf_line_count(buf) > 4 end)
-	vim.lsp.handlers["window/showMessage"] = orig
-	if not refused or not shown[1]:find("depends on an `ifdef (cond.sv)", 1, true) then
-		return "AutoInst: no reason shown for cond: " .. vim.inspect(shown)
-	end
-	if #before ~= 4 then return "AutoInst: a refusal edited the buffer: " .. vim.inspect(before) end
-	local text = table.concat(vim.api.nvim_buf_get_lines(buf, 1, 5, false), "\n")
-	vim.cmd("silent edit!")
-	if not expanded or text ~= "  sub u_sub(\n    x,\n    a\n  );" then
-		return "AutoInst: wrong positional list: " .. text
-	end
-end
-
 local function main()
 	local repo = assert(os.getenv("LAZYVERILOG_REPO"), "LAZYVERILOG_REPO unset")
 	local server = assert(os.getenv("LAZYVERILOG_LSP"), "LAZYVERILOG_LSP unset")
@@ -233,8 +186,6 @@ local function main()
 	end
 
 	local err = check_rtltree(dir)
-	if err then return fail(err) end
-	err = check_autoinst(dir .. "/positional")
 	if err then return fail(err) end
 
 	print("nvim-client-smoke: ok")

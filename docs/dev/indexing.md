@@ -78,6 +78,14 @@ can safely finish against the old snapshot while new requests see a fresh cache.
 Do not retain full ASTs for closed project files to get similar behavior; closed
 files should continue to participate through compact `SyntaxIndex` shards only.
 
+## Port order
+
+`ModuleEntry::ports` lists a module's ports for lookup; for a non-ANSI module that is the order the body
+declares them in. `ModuleEntry::port_order` is the header's order, the one positional connections go by
+(`PortOrderReader`, `src/port_order.cpp`). Its status says why there is no such order when the header
+cannot be read exactly: a conditional or `` `include `` in the list, a parse error, a port the header does
+not list. Positional AutoInst refuses then; never fall back to `ports`.
+
 ## Shared `include`d headers
 
 A header is not a filelist entry, so it has no shard of its own until something
