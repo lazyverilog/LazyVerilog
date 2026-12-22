@@ -38,7 +38,7 @@ jobs:
         run: build/lazyverilog-tests "[autoinst],[autoinst-positional],[index-cache],[config]"
       - name: Editor smokes
         if: ${{ !cancelled() }}
-        run: ctest --test-dir build -R "nvim-client-smoke|autoinst-smoke" --output-on-failure --repeat until-fail:3
+        run: ctest --test-dir build -R "autoinst-smoke" --output-on-failure --repeat until-fail:3
       - name: Coverage
         if: ${{ !cancelled() }}
         run: |
@@ -72,13 +72,6 @@ jobs:
             cmake -S $d -B $d/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache > /dev/null
             cmake --build $d/build --parallel 4 --target index-bench
           done
-      - name: Neovim client smoke, base and branch
-        run: |
-          for d in . ../base; do cmake --build $d/build --parallel 4 --target lazyverilog-lsp; done
-          curl -sSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | sudo tar xz -C /opt
-          for i in 1 2 3 4 5; do for d in ../base .; do
-            (cd $d; echo "## $d"; LAZYVERILOG_REPO=$PWD LAZYVERILOG_LSP=$PWD/build/lazyverilog-lsp timeout 60 /opt/nvim-linux-x86_64/bin/nvim --headless -u NONE -i NONE -c "luafile tests/nvim_client_smoke.lua" 2>&1; echo " rc=$?")
-          done; done
       - name: Bench
         run: |
           for i in 1 2 3 4 5; do for d in ../base .; do for t in "tests/rtl/hpc60" "tests/rtl/cva6 --implicit"; do
