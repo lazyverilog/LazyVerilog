@@ -9083,6 +9083,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
     // `receiver.name` through the receiver's type, whichever file declares it;
     // nullopt for any other token and for a receiver of unknown type.
+    // The candidate files are ranked once per file asking, not per token.
+    std::map<std::string, std::shared_ptr<const std::vector<const ExtraFileInfo*>>> ranked_for;
     auto resolve_member = [&](const std::string& candidate_uri, int ref_line,
                               int ref_col) -> std::optional<Location> {
         const auto queries = tree_queries.find(candidate_uri);
@@ -9090,8 +9092,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             queries->second->target_at(ref_line, ref_col).kind != DefinitionTargetKind::ClassMember)
             return std::nullopt;
         const auto& doc = queries->second->state;
-        return definition_of_state(doc, candidate_uri, ref_line, ref_col, *ranked_extra_files(doc),
-                                   &candidate_uri, queries->second.get(), DefinitionUse::Member);
+        auto& ranked = ranked_for[candidate_uri];
+        if (!ranked)
+            ranked = ranked_extra_files(doc);
+        return definition_of_state(doc, candidate_uri, ref_line, ref_col, *ranked, &candidate_uri,
+                                   queries->second.get(), DefinitionUse::Member);
     };
     auto resolve_snapshot = [&](const std::string& candidate_uri, int ref_line,
                                 int ref_col) -> std::optional<Location> {
@@ -10429,6 +10434,13 @@ void Analyzer::invalidate_extra_snapshots_locked() const {
     extra_file_snapshot_cache_.reset();
     extra_file_snapshot_stale_.clear();
     extra_index_snapshot_cache_.reset();
+    // So does the ranking of the first, which would keep the replaced shards
+    // alive until the next request; the order it computed stays.  Not waited
+    // for: map_mutex_ is held here, and a request may be ranking right now.
+    if (const std::unique_lock lock(ranked_extra_mutex_, std::try_to_lock); lock) {
+        ranked_extra_source_.reset();
+        ranked_extra_cache_.reset();
+    }
 }
 
 void Analyzer::invalidate_open_file_snapshot_locked(const std::string& uri) const {
