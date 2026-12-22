@@ -496,6 +496,10 @@ TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][b
         // A port list with a directive.
         "module m (\ninput a,\n`ifdef X\ninput b,\n`else\ninput logic [1:0] b,\n`endif\noutput c\n);\n"
         "assign c = a;\nendmodule\n",
+        // A `{` in each branch, one `}` after the chain: with all branches
+        // seen, the brace depth stays one too deep for the rest of the file.
+        "module m;\n`ifdef DSIM\nint q[] = {\n`else\nconst int q[] = {\n`endif\n1, 2};\n"
+        "assign x = {a, b};\nendmodule\n",
     };
     for (const std::string& src : inputs) {
         INFO(src);
@@ -528,6 +532,9 @@ TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][b
             CHECK(ms.in_production == os.in_production);
             CHECK(ms.in_covergroup == os.in_covergroup);
             CHECK(ms.in_modport == os.in_modport);
+            CHECK(ms.paren_depth == os.paren_depth);
+            CHECK(ms.bracket_depth == os.bracket_depth);
+            CHECK(ms.brace_depth == os.brace_depth);
             CHECK(m.immutable.topology.may_end_macro_statement == o.immutable.topology.may_end_macro_statement);
             CHECK(m.immutable.topology.macro_line_continues == o.immutable.topology.macro_line_continues);
             // item_first follows from the copied starts; no merged consumer

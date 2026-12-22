@@ -216,7 +216,7 @@ inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const st
 // (branch_runs()): each run's copy of the stream holds one branch of every
 // chain, so the layout passes see code as it compiles.  A token takes its
 // layout from the first run it is in, and so do its facts that hold no token
-// index (roles, bracket kinds, items).  Alignment and blank lines then run
+// index (roles, bracket kinds, depths, items).  Alignment and blank lines then run
 // once over the merged lines, after SyntaxPass has recomputed the facts that
 // hold indices for the whole stream (the renderer and AlignPass read them).
 // `runs_out`, if given, receives each run's laid-out stream (for --log).
@@ -236,6 +236,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
     struct RunFacts {
         TokenRole role;
         BracketKind bracket;
+        int paren_depth, bracket_depth, brace_depth;
         ItemKind item_kind;
         uint16_t item_level;
         bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
@@ -282,9 +283,9 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
             const TopologyFacts& topo = run[k].immutable.topology;
-            facts[i] = {s.role,          s.bracket,          s.item_kind,        s.item_level,
-                        s.starts_item,   s.in_clocking_block, s.in_property_expr, s.in_production,
-                        s.in_covergroup, s.in_modport,       topo.may_end_macro_statement,
+            facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
+                        s.item_level, s.starts_item, s.in_clocking_block, s.in_property_expr, s.in_production,
+                        s.in_covergroup, s.in_modport, topo.may_end_macro_statement,
                         topo.macro_line_continues};
         }
         if (runs_out)
@@ -319,8 +320,10 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
     }
     // The merged SyntaxPass recomputes the facts that hold token indices
     // (matching tokens, enclosing opens, ...); every other fact is the
-    // owning run's, which saw one branch of each chain.  An item starts
-    // where its run started it; no merged pass reads item_parent.
+    // owning run's, which saw one branch of each chain -- depths too: a `{`
+    // in each branch closed once after the chain would leave every later
+    // token one brace deeper.  An item starts where its run started it; no
+    // merged pass reads item_parent.
     SyntaxPass syntax;
     syntax.run(tokens, SyntaxPass::Items::Skip);
     size_t item_first = npos;
@@ -329,6 +332,9 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         SyntaxFacts& s = tokens[i].immutable.syntax;
         s.role = f.role;
         s.bracket = f.bracket;
+        s.paren_depth = f.paren_depth;
+        s.bracket_depth = f.bracket_depth;
+        s.brace_depth = f.brace_depth;
         s.item_kind = f.item_kind;
         s.item_level = f.item_level;
         s.starts_item = f.starts_item;
