@@ -100,15 +100,21 @@ jobs:
           o = json.load(open("/tmp/ot-all.json"))
           json.dump({k: [r for r in v if "/ot/hw/" in r[0]] for k, v in o.items()}, open("out/ot.json", "w"))
           PY
-          for b in main prev head; do
-            python3 .review/sweep.py bins/lsp-$b out/uvm.json out/uvm-$b.json 0 1 0 "${UA[@]}" &
-            python3 .review/sweep.py bins/lsp-$b out/ot.json out/ot-$b.json 0 1 0 "${OA[@]}" & wait; done
+          # Its own index cache for each build and corpus: empty, then warm.
+          C=$PWD/out/cache
+          for w in "" -warm; do for b in main prev head; do
+            XDG_CACHE_HOME=$C-uvm-$b python3 .review/sweep.py bins/lsp-$b out/uvm.json out/uvm-$b$w.json 0 1 0 "${UA[@]}" &
+            XDG_CACHE_HOME=$C-ot-$b python3 .review/sweep.py bins/lsp-$b out/ot.json out/ot-$b$w.json 0 1 0 "${OA[@]}" & wait; done; done
+          for c in uvm ot; do for b in main prev head; do echo "######## $c: $b cold -> warm"; python3 .review/score.py $c out/$c-$b.json -- out/$c-$b-warm.json; done
+            echo "######## $c warm: prev -> head"; python3 .review/score.py $c out/$c-prev-warm.json -- out/$c-head-warm.json; done
           for c in uvm ot; do for b in main prev; do echo "######## $c: $b -> head"; python3 .review/score.py $c out/$c-$b.json -- out/$c-head.json; done; done
           for b in main prev head; do
-            python3 .review/refsweep.py bins/lsp-$b out/uvm.json out/refs-uvm-$b.json 500 "${UA[@]}" &
-            python3 .review/refsweep.py bins/lsp-$b out/ot.json out/refs-ot-$b.json 500 "${OA[@]}" & wait; done
+            XDG_CACHE_HOME=$C-uvm-$b python3 .review/refsweep.py bins/lsp-$b out/uvm.json out/refs-uvm-$b.json 500 "${UA[@]}" &
+            XDG_CACHE_HOME=$C-ot-$b python3 .review/refsweep.py bins/lsp-$b out/ot.json out/refs-ot-$b.json 500 "${OA[@]}" & wait; done
           for c in uvm ot; do for b in main prev; do echo "######## $c refs: $b -> head"; python3 .review/refscore.py $c out/refs-$c-$b.json out/refs-$c-head.json; done; done
-          python3 .review/reask3.py uvm "${UA[@]}"; python3 .review/reask3.py ot "${OA[@]}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: {name: review-bins, path: "bins/lsp-*", retention-days: 1}
       - name: Edit latency, 12 runs each in alternating order
         if: ${{ !cancelled() }}
         run: |
