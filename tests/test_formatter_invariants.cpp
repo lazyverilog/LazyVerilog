@@ -1474,6 +1474,10 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "macro_statement_end", "continues_after_macro_line", "at_statement_start", "starts_new_statement_keyword",
         "mark_statement_ends", "mark_case_items_and_macro_statements", "prefixed_item_start", "after_timing_control",
         "owns_line_break_after_macro", "continues_operand", "carries_on_item", "starts_declaration_keyword",
+        // Brace-less body extents (part 3): items -- the body is the item
+        // whose item_parent is its header.
+        "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
+        "simple_statement_end_from", "begin_end_statement_end_from", "extend_over_conditional_branches",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
@@ -1481,13 +1485,12 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     // part 3 removes entries, as it deletes the predicates.
     const std::vector<std::string> item_allowlist = {
         "continues_from_prev", "line_continues", "macro_row_in_expression", "macro_in_expression",
-        "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
-        "simple_statement_end_from", "starts_variable_declaration", "is_var_decl_line", "var_decl_item",
-        "starts_qualified_declaration", "counts_as_declared_name",
+        "starts_variable_declaration", "is_var_decl_line", "var_decl_item", "starts_qualified_declaration",
+        "counts_as_declared_name",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 13);
+    CHECK(item_allowlist.size() <= 9);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {

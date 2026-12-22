@@ -431,234 +431,99 @@ inline size_t group_open_from(const TokenStream& tokens, size_t close, size_t be
     return open == npos || open >= close || open < begin ? npos : open;
 }
 
-inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
-    if (proc >= tokens.size() || tokens[proc].immutable.syntax.role != TokenRole::Process)
-        return npos;
-
-    size_t cur = next_code(tokens, proc + 1, tokens.size());
-    if (cur == npos)
-        return npos;
-
-    // always / always_ff can be followed by an event control.  Skip the common
-    // forms `@(...)`, `@*`, `@ name`, and delay controls.  The body is the first
-    // statement token after the timing control.
-    if (kind_is(tokens[cur], TK::At) || kind_is(tokens[cur], TK::Hash)) {
-        size_t after_control = next_code(tokens, cur + 1, tokens.size());
-        if (after_control == npos)
-            return npos;
-        if ((kind_is(tokens[after_control], TK::OpenParenthesis) ||
-             kind_is(tokens[after_control], TK::OpenBrace)) &&
-            tokens[after_control].immutable.syntax.matching_token != npos) {
-            cur = next_code(tokens, tokens[after_control].immutable.syntax.matching_token + 1,
-                            tokens.size());
-        } else {
-            cur = next_code(tokens, after_control + 1, tokens.size());
-        }
+// The indent scopes IndentPass opens on `t` less those it closes there: +1
+// on a ScopeOpen or ForkBlock, a design unit's keyword or a block-begin
+// macro, -1 on a ScopeClose, a design unit's end or a block-end macro, and a
+// format-off region counts the block keywords its text leaves unmatched.
+inline int indent_scopes_opened(const Tok& t) {
+    if (is_passthrough(t)) {
+        int n = 0;
+        for (const TK k : t.lex.disabled_region_scope_keywords)
+            n += is_close_block(k) || is_outer_close(k) ? -1 : 1;
+        return n;
     }
-    return cur;
+    if (opens_scope(t) || t.immutable.syntax.role == TokenRole::DesignUnitOpen ||
+        t.lex.macro_role == MacroRole::BlockBeginLike)
+        return 1;
+    if (t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
+        t.lex.macro_role == MacroRole::BlockEndLike)
+        return -1;
+    return 0;
 }
 
-inline size_t single_statement_control_body_start(const TokenStream& tokens, size_t control) {
-    if (control == npos || control >= tokens.size() ||
-        !is_single_stmt_control(tokens[control]))
+// The items say which header owns a brace-less body (StructureParser): the
+// body is the first item whose item_parent is the header, one level deeper
+// (an assertion's action, at the assertion's own level, is none).
+// A header whose own item leaves an indent scope open (`if (c) begin`,
+// `always_ff @(posedge clk) begin`, `case (s)`, `module m;`) owns a block
+// instead, which indents its items itself; a scope its item opens and closes
+// (`if (!x.randomize() with { ... })`) is no block of the header's.
+
+// The first code token of the brace-less body the header item holding `c`
+// owns, or npos: `c` is the header's keyword (`if`, `else`, `forever`, a
+// process keyword, ...).  Comments, directives and verbatim text before the
+// body are crossed.
+inline size_t brace_less_body_of(const TokenStream& tokens, size_t c) {
+    const size_t header = tokens[c].immutable.syntax.item_first;
+    if (header == npos)
         return npos;
-
-    // `forever` is the one procedural control in this family that has no
-    // parenthesized control expression:
-    //
-    //   forever statement_or_null
-    //
-    // The controlled statement begins immediately after the keyword.  Timing
-    // controls (`forever #5 clk = ~clk;`) remain part of the statement body and
-    // are intentionally returned as the body start so wrapping can place them
-    // on their own indented line.
-    if (kind_is(tokens[control], TK::ForeverKeyword))
-        return next_code(tokens, control + 1, tokens.size());
-
-    // `if`, `for`, `foreach`, `while`, and `repeat` all have a parenthesized
-    // header before their `statement_or_null` body.  This token-level formatter
-    // should not infer the body by looking for a semicolon in the header; the
-    // header may contain declarations, assignments, calls, and nested
-    // parentheses.  Use SyntaxPass' matching-parenthesis metadata instead.
-    size_t open = next_code(tokens, control + 1, tokens.size());
-    if (open == npos || !kind_is(tokens[open], TK::OpenParenthesis) ||
-        tokens[open].immutable.syntax.matching_token == npos)
+    size_t i = c;
+    int scopes = 0;
+    for (; i < tokens.size() && tokens[i].immutable.syntax.item_first == header; ++i)
+        scopes += indent_scopes_opened(tokens[i]);
+    if (scopes > 0)
         return npos;
-    return next_code(tokens, tokens[open].immutable.syntax.matching_token + 1,
-                     tokens.size());
-}
-
-inline size_t begin_end_statement_end_from(const TokenStream& tokens, size_t begin_idx) {
-    int depth = 0;
-    for (size_t i = begin_idx; i < tokens.size(); ++i) {
+    for (; i < tokens.size(); ++i) {
         if (!is_code_token(tokens[i]))
             continue;
-        if (kind_is(tokens[i], TK::BeginKeyword))
-            ++depth;
-        else if (kind_is(tokens[i], TK::EndKeyword)) {
-            if (depth > 0)
-                --depth;
-            if (depth == 0)
-                return i;
-        }
+        const SyntaxFacts& s = tokens[i].immutable.syntax;
+        return s.item_parent == header && s.item_level > tokens[header].immutable.syntax.item_level ? i : npos;
     }
     return npos;
 }
 
-// Where the statement starting at `body` ends, from its structure, for the
-// passes after MacroPass: configured block macros (LexemeFacts::macro_role)
-// and the semicolonless macro statements MacroPass decided.
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
-    if (body == npos || body >= tokens.size())
-        return npos;
-    auto opens_block = [&](size_t i) { return tokens[i].lex.macro_role == MacroRole::BlockBeginLike; };
-    auto closes_block = [&](size_t i) { return tokens[i].lex.macro_role == MacroRole::BlockEndLike; };
-
-    if (kind_is(tokens[body], TK::BeginKeyword))
-        return begin_end_statement_end_from(tokens, body);
-
-    // A block macro is a `begin`: the statement runs to the invocation of
-    // its matching closing macro.
-    if (opens_block(body)) {
-        int depth = 0;
-        for (size_t i = body; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::MacroUsage) || !is_code_token(tokens[i]))
-                continue;
-            if (opens_block(i))
-                ++depth;
-            else if (closes_block(i) && --depth == 0) {
-                size_t end = i;
-                size_t open = next_code(tokens, i + 1, tokens.size());
-                if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
-                    tokens[open].immutable.syntax.matching_token != npos)
-                    end = tokens[open].immutable.syntax.matching_token;
-                return end;
-            }
-        }
-        return npos;
-    }
-
-    // `initial randsequence (main) ... endsequence` -- one statement, ending
-    // at its own `endsequence` and not at the `;` of its first production.
-    if (kind_is(tokens[body], TK::RandSequenceKeyword)) {
-        int depth = 0;
-        for (size_t i = body; i < tokens.size(); ++i) {
-            if (!is_code_token(tokens[i]))
-                continue;
-            if (kind_is(tokens[i], TK::RandSequenceKeyword))
-                ++depth;
-            else if (kind_is(tokens[i], TK::EndSequenceKeyword) && --depth == 0)
-                return i;
-        }
-        return npos;
-    }
-
-    // `do stmt while (c);` is one statement ending at the `;` after `while`.
-    if (kind_is(tokens[body], TK::DoKeyword)) {
-        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()));
-        const size_t w = inner_end == npos ? npos : next_code(tokens, inner_end + 1, tokens.size());
-        if (w == npos || !kind_is(tokens[w], TK::WhileKeyword))
-            return inner_end;
-        const size_t open = next_code(tokens, w + 1, tokens.size());
-        if (open == npos || !kind_is(tokens[open], TK::OpenParenthesis) ||
-            tokens[open].immutable.syntax.matching_token == npos)
-            return inner_end;
-        const size_t semi = next_code(tokens, tokens[open].immutable.syntax.matching_token + 1, tokens.size());
-        return semi != npos && kind_is(tokens[semi], TK::Semicolon) ? semi : inner_end;
-    }
-
-    // `unique case`, `priority if`: the qualifier belongs to the statement
-    // after it.
-    if ((kind_is(tokens[body], TK::UniqueKeyword) || kind_is(tokens[body], TK::Unique0Keyword) ||
-         kind_is(tokens[body], TK::PriorityKeyword))) {
-        const size_t qualified = next_code(tokens, body + 1, tokens.size());
-        if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
-            return simple_statement_end_from(tokens, qualified);
-    }
-
-    // `initial case (s) ... endcase` -- a case statement ends at its own
-    // `endcase`, not at the `;` of its first item.
-    auto opens_case = [&](size_t k) {
-        return has_trait(tokens[k].lex.kind, OpensCase) &&
-               tokens[k].immutable.syntax.role != TokenRole::PropertyOperator;
+// Body start -> body end for every brace-less body: the body runs from its
+// first item -- an own-line comment before its statement included -- to the
+// last code token before an item at its header's level or above.  A token
+// starts at most one body (its item has one parent); several can end on one
+// (`for (..) if (..) x;`).
+inline std::unordered_map<size_t, size_t> brace_less_bodies(const TokenStream& tokens) {
+    std::unordered_map<size_t, size_t> out;
+    // Per header item (by its first token): the indent scopes it leaves open;
+    // its first item was seen.
+    std::vector<int> scopes(tokens.size(), 0);
+    std::vector<char> owns(tokens.size(), 0);
+    struct Body {
+        size_t start;
+        uint16_t header_level;
     };
-    if (opens_case(body)) {
-        int depth = 0;
-        for (size_t i = body; i < tokens.size(); ++i) {
-            if (!is_code_token(tokens[i]))
-                continue;
-            if (opens_case(i))
-                ++depth;
-            else if (kind_is(tokens[i], TK::EndCaseKeyword) &&
-                     tokens[i].immutable.syntax.role != TokenRole::PropertyOperator &&
-                     --depth == 0)
-                return i;
+    std::vector<Body> open;
+    size_t last_code = npos;
+    auto close = [&] {
+        if (last_code != npos && last_code >= open.back().start)
+            out[open.back().start] = last_code;
+        open.pop_back();
+    };
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const SyntaxFacts& s = tokens[i].immutable.syntax;
+        const bool code = is_code_token(tokens[i]);
+        if (code)
+            while (!open.empty() && s.item_level <= open.back().header_level)
+                close();
+        if (s.starts_item && s.item_parent != npos && !owns[s.item_parent]) {
+            owns[s.item_parent] = 1;
+            const uint16_t header_level = tokens[s.item_parent].immutable.syntax.item_level;
+            if (scopes[s.item_parent] <= 0 && s.item_level > header_level)
+                open.push_back({i, header_level});
         }
-        return npos;
+        if (s.item_first != npos)
+            scopes[s.item_first] += indent_scopes_opened(tokens[i]);
+        if (code)
+            last_code = i;
     }
-
-    if (kind_is(tokens[body], TK::IfKeyword)) {
-        size_t cond_open = next_code(tokens, body + 1, tokens.size());
-        if (cond_open == npos || !kind_is(tokens[cond_open], TK::OpenParenthesis) ||
-            tokens[cond_open].immutable.syntax.matching_token == npos)
-            return npos;
-        size_t then_body = next_code(tokens, tokens[cond_open].immutable.syntax.matching_token + 1,
-                                     tokens.size());
-        size_t then_end = simple_statement_end_from(tokens, then_body);
-        if (then_end == npos)
-            return npos;
-        size_t maybe_else = next_code(tokens, then_end + 1, tokens.size());
-        if (maybe_else != npos && kind_is(tokens[maybe_else], TK::ElseKeyword)) {
-            size_t else_body = next_code(tokens, maybe_else + 1, tokens.size());
-            size_t else_end = simple_statement_end_from(tokens, else_body);
-            return else_end == npos ? then_end : else_end;
-        }
-        return then_end;
-    }
-
-    if (is_single_stmt_control(tokens[body])) {
-        // SystemVerilog uses the same `statement_or_null` body shape for
-        // if/for/foreach/while/repeat/forever.  Find that body syntactically
-        // and recurse so nested single-statement controls are treated as one
-        // statement by callers such as the `else` and procedural-block indent
-        // logic.
-        //
-        // Examples:
-        //   else forever #5 clk = ~clk;        ends at the assignment ';'
-        //   else for (...) begin a = b; end    ends at the matching `end`
-        //   initial if (a) b = c; else d = e;  ends after the else body
-        size_t nested = single_statement_control_body_start(tokens, body);
-        // `forever #5 clk = ~clk;` -- past the body's timing controls.
-        while (kind_is(tokens[body], TK::ForeverKeyword) && nested != npos && nested < tokens.size() &&
-               (kind_is(tokens[nested], TK::Hash) || kind_is(tokens[nested], TK::At))) {
-            const size_t arg = next_code(tokens, nested + 1, tokens.size());
-            if (arg == npos)
-                return npos;
-            if ((kind_is(tokens[arg], TK::OpenParenthesis) || kind_is(tokens[arg], TK::OpenBrace)) &&
-                tokens[arg].immutable.syntax.matching_token != npos)
-                nested = next_code(tokens, tokens[arg].immutable.syntax.matching_token + 1, tokens.size());
-            else
-                nested = next_code(tokens, arg + 1, tokens.size());
-        }
-        return nested == npos ? npos : simple_statement_end_from(tokens, nested);
-    }
-
-    int pd = 0, bd = 0, brd = 0;
-    for (size_t i = body; i < tokens.size(); ++i) {
-        if (!is_code_token(tokens[i]))
-            continue;
-        if (kind_is(tokens[i], TK::OpenParenthesis)) ++pd;
-        else if (kind_is(tokens[i], TK::CloseParenthesis) && pd > 0) --pd;
-        else if (kind_is(tokens[i], TK::OpenBracket)) ++bd;
-        else if (kind_is(tokens[i], TK::CloseBracket) && bd > 0) --bd;
-        else if (kind_is(tokens[i], TK::OpenBrace) || kind_is(tokens[i], TK::ApostropheOpenBrace)) ++brd;
-        else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
-        // A semicolonless macro statement ends where its `;` would be.
-        if (pd == 0 && bd == 0 && brd == 0 &&
-            (kind_is(tokens[i], TK::Semicolon) || tokens[i].immutable.syntax.role == TokenRole::MacroItemEnd))
-            return i;
-    }
-    return npos;
+    while (!open.empty())
+        close();
+    return out;
 }
 
 inline bool is_declaration_keyword(TK k) {
@@ -4614,102 +4479,35 @@ private:
                 tokens[i].mutable_.wrap.continuation = true;
     }
 
+    // A process's brace-less body starts its own line, so the controlled
+    // statement is nested under the always/initial/final header.  One that
+    // opens with `begin`/`fork` joined its header (`always_comb begin`).
     static void apply_procedural_block_wrap(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (tokens[i].immutable.syntax.role != TokenRole::Process)
                 continue;
-            size_t body = procedural_body_start(tokens, i);
-            if (body == npos || body >= tokens.size())
-                continue;
-            // Blocks that already use begin/fork can keep the existing project
-            // style (`always_comb begin`).  Single-statement procedural blocks
-            // and procedural blocks whose body is an if/forever/etc. get a
-            // mandatory line break so the controlled statement is visually
-            // nested under the always/initial/final header.
-            if (!kind_is(tokens[body], TK::BeginKeyword) &&
-                !kind_is(tokens[body], TK::ForkKeyword)) {
+            if (const size_t body = brace_less_body_of(tokens, i); body != npos)
                 tokens[body].mutable_.wrap.must_break_before = true;
-            }
         }
     }
 
+    // The brace-less body of an `if`/`for`/`foreach`/`while`/`repeat`, an
+    // `else`, a `forever` or a `do` starts its own line -- including a body
+    // that is itself a control (`if (c) do ... while (d);`).  A case item's
+    // and an assertion's stay on their header's line.
     static void apply_single_statement_control_wrap(TokenStream& tokens) {
-        bool ctrl_expr_pending = false;
-        // The `)` closing the pending control's header.
-        size_t ctrl_close = npos;
-        bool single_stmt_pending = false;
-        bool ctrl_just_closed = false;
-
         for (size_t i = 0; i < tokens.size(); ++i) {
-            auto& t = tokens[i];
-            if (is_passthrough(t))
-                continue;
-
-            // A control's body starts its own line -- including a body that
-            // is itself a `forever`/`do` (`if (c) do ... while (d);`).
-            auto break_pending_body = [&](size_t at) {
-                Tok& b = tokens[at];
-                if (!single_stmt_pending || ctrl_just_closed || b.lex.comment_kind != CommentLexemeKind::None)
-                    return;
-                single_stmt_pending = false;
-                const bool is_block = kind_is(b, TK::BeginKeyword) ||
-                                      b.immutable.syntax.role == TokenRole::ForkBlock ||
-                                      kind_is(b, TK::OpenBrace);
-                const bool closes = is_close_block(b.lex.kind) || is_outer_close(b.lex.kind) ||
-                                    b.lex.macro_role == MacroRole::BlockEndLike;
-                if (!is_block && !closes)
-                    b.mutable_.wrap.must_break_before = true;
-            };
-
+            const Tok& t = tokens[i];
             // A control inside parentheses is text in a macro argument
             // (`` `FOO(if (a) x = 1; else x = 2;) ``); its body stays on the
             // argument's line with everything else there.
-            const bool in_argument = t.immutable.syntax.paren_depth > 0;
-
-            if (!in_argument && (kind_is(t, TK::ForeverKeyword) || kind_is(t, TK::DoKeyword))) {
-                break_pending_body(i);
-                size_t body = layout_next(tokens, i + 1, tokens.size());
-                if (body != npos &&
-                    !kind_is(tokens[body], TK::BeginKeyword) &&
-                    !kind_is(tokens[body], TK::ForkKeyword) &&
-                    !kind_is(tokens[body], TK::OpenBrace))
-                    tokens[body].mutable_.wrap.must_break_before = true;
+            if (!is_code_token(t) || t.immutable.syntax.paren_depth > 0 ||
+                t.immutable.syntax.role == TokenRole::PropertyOperator)
                 continue;
-            }
-
-            if (!in_argument && kind_is(t, TK::ElseKeyword) &&
-                t.immutable.syntax.role != TokenRole::PropertyOperator) {
-                size_t body = layout_next(tokens, i + 1, tokens.size());
-                if (body != npos &&
-                    !kind_is(tokens[body], TK::BeginKeyword) &&
-                    !kind_is(tokens[body], TK::ForkKeyword) &&
-                    !kind_is(tokens[body], TK::OpenBrace) &&
-                    !kind_is(tokens[body], TK::IfKeyword))
-                    tokens[body].mutable_.wrap.must_break_before = true;
+            if (!is_single_stmt_control(t) && !kind_is(t, TK::ElseKeyword) && !kind_is(t, TK::DoKeyword))
                 continue;
-            }
-
-            if (!in_argument && is_single_stmt_control(t) && t.immutable.syntax.role != TokenRole::PropertyOperator)
-                ctrl_expr_pending = true;
-            if (ctrl_expr_pending && kind_is(t, TK::OpenParenthesis)) {
-                ctrl_expr_pending = false;
-                ctrl_close = t.immutable.syntax.matching_token;
-            }
-
-            if (kind_is(t, TK::CloseParenthesis) && i == ctrl_close) {
-                ctrl_close = npos;
-                bool do_while_tail = false;
-                if (t.immutable.syntax.matching_token != npos) {
-                    size_t control = bracket_owner(tokens, t.immutable.syntax.matching_token);
-                    do_while_tail =
-                        control != npos && tokens[control].immutable.syntax.role == TokenRole::DoWhileWhile;
-                }
-                single_stmt_pending = !do_while_tail;
-                ctrl_just_closed = true;
-            }
-
-            break_pending_body(i);
-            ctrl_just_closed = false;
+            if (const size_t body = brace_less_body_of(tokens, i); body != npos)
+                tokens[body].mutable_.wrap.must_break_before = true;
         }
     }
 
@@ -4759,153 +4557,6 @@ private:
 
     const FormatOptions& opts_;
 };
-
-//   always_comb
-//   `ifdef FAST
-//     x = 1;
-//   `else
-//     x = 2;
-//   `endif
-//
-// A body that opens with a conditional directive is one statement per branch:
-// each branch fills the same slot.  When the body ending at `end` is followed
-// by that conditional's `` `else ``/`` `elsif ``, it runs on to the last code
-// token before the matching `` `endif ``.  Otherwise `end` stands.
-inline size_t extend_over_conditional_branches(const TokenStream& tokens, size_t body, size_t end) {
-    using SK = slang::syntax::SyntaxKind;
-    auto opens = [&](size_t i) {
-        return tokens[i].lex.is_directive && (tokens[i].lex.directive_kind == SK::IfDefDirective ||
-                                              tokens[i].lex.directive_kind == SK::IfNDefDirective);
-    };
-    auto closes = [&](size_t i) {
-        return tokens[i].lex.is_directive && tokens[i].lex.directive_kind == SK::EndIfDirective;
-    };
-    auto branches = [&](size_t i) {
-        return tokens[i].lex.is_directive && (tokens[i].lex.directive_kind == SK::ElseDirective ||
-                                              tokens[i].lex.directive_kind == SK::ElsIfDirective);
-    };
-    // Conditionals opened between the control and its body.
-    int depth = 0;
-    const size_t before = layout_prev(tokens, body);
-    for (size_t i = before == npos ? 0 : before + 1; i < body; ++i) {
-        if (opens(i))
-            ++depth;
-        else if (closes(i) && depth > 0)
-            --depth;
-    }
-    if (depth == 0 || end == npos)
-        return end;
-    size_t k = end + 1;
-    while (k < tokens.size() && !is_code_token(tokens[k]) && !tokens[k].lex.is_directive)
-        ++k;
-    if (k >= tokens.size() || !branches(k))
-        return end;
-    int nest = 0;
-    size_t last = end;
-    for (; k < tokens.size(); ++k) {
-        if (opens(k)) {
-            ++nest;
-        } else if (closes(k)) {
-            if (nest == 0)
-                return last;
-            --nest;
-        } else if (is_code_token(tokens[k])) {
-            last = k;
-        }
-    }
-    return end;
-}
-
-// body start -> body end for every control body that is not a block: the
-// statement an `always`/`initial`/`final`, an `if`/`for`/`foreach`/`while`/
-// `repeat`, an `else` or a `forever` controls.  One token can start several
-// (`always if ...` starts the `always` body; the `if` body starts later), so
-// each start maps to a list.  A body that is itself a block (`begin`, `fork`,
-// a brace block) is left out -- the block indents its own contents.
-inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(const TokenStream& tokens) {
-    std::unordered_map<size_t, std::vector<size_t>> out;
-    auto add = [&](size_t body, size_t end) {
-        if (body == npos || body >= tokens.size())
-            return;
-        // `(* full_case *) case (x) ... endcase` -- the attribute leads the
-        // body and indents with it, but the statement it annotates decides
-        // what kind of body this is and where it ends.  Measured from the
-        // attribute's `(`, the body ended at the first `;` and `endcase` (or
-        // an `else`) fell back to the control's column.
-        size_t stmt = body;
-        while (stmt != npos && tokens[stmt].lex.in_attribute_instance)
-            stmt = next_code(tokens, stmt + 1, tokens.size());
-        if (stmt == npos)
-            return;
-        if (stmt != body)
-            end = simple_statement_end_from(tokens, stmt);
-        if (end == npos || end < body)
-            return;
-        const Tok& b = tokens[stmt];
-        if (kind_is(b, TK::BeginKeyword) || tokens[body].immutable.syntax.role == TokenRole::ForkBlock ||
-            kind_is(b, TK::OpenBrace))
-            return;
-        if (tokens[body].immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(b.lex.kind) ||
-            b.lex.macro_role == MacroRole::BlockEndLike)
-            return;
-        // `always_comb` / format-off `begin` / format-on -- the body is the
-        // block the region opened, which indents its own contents.
-        for (size_t k = prev_code(tokens, body) == npos ? 0 : prev_code(tokens, body) + 1; k < body; ++k)
-            for (const TK kw : tokens[k].lex.disabled_region_scope_keywords)
-                if (is_open_block(kw))
-                    return;
-        const size_t extent_end = extend_over_conditional_branches(tokens, body, end);
-        // `if (a)` / `// c` / `x = 1;` -- an own-line comment between a
-        // control and its body belongs to the body and takes its level.
-        size_t start = body;
-        while (start > 0 && tokens[start - 1].lex.comment_kind != CommentLexemeKind::None &&
-               tokens[start - 1].immutable.comment.role == CommentRole::OwnLine &&
-               !is_passthrough(tokens[start - 1]))
-            --start;
-        out[start].push_back(extent_end);
-    };
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (!is_code_token(tokens[i]) || tokens[i].immutable.syntax.role == TokenRole::PropertyOperator)
-            continue;
-        const TK k = tokens[i].lex.kind;
-        if (tokens[i].immutable.syntax.role == TokenRole::Process) {
-            const size_t body = procedural_body_start(tokens, i);
-            if (body == npos)
-                continue;
-            size_t end = simple_statement_end_from(tokens, body);
-            if (end == npos)
-                end = tokens[i].immutable.syntax.stmt_end;
-            add(body, end);
-        } else if (k == TK::ElseKeyword) {
-            // `else if` is indented by the nested `if` itself.
-            const size_t body = next_code(tokens, i + 1, tokens.size());
-            if (body != npos && !kind_is(tokens[body], TK::IfKeyword))
-                add(body, simple_statement_end_from(tokens, body));
-        } else if (k == TK::ForeverKeyword) {
-            add(next_code(tokens, i + 1, tokens.size()), simple_statement_end_from(tokens, i));
-        } else if (k == TK::DoKeyword) {
-            const size_t body = next_code(tokens, i + 1, tokens.size());
-            add(body, simple_statement_end_from(tokens, body));
-        } else if (tokens[i].immutable.syntax.role == TokenRole::CaseItemColon &&
-                   !tokens[i].immutable.syntax.in_property_expr) {
-            // A case item's statement sits one level inside its label, as
-            // the contents of `A: begin ... end` do: `A:` / `// c` / `x = 1;`
-            // indents `x`, and `A: if (c) x = 1; else x = 2;` puts `else` at
-            // the statement's level rather than the label's.
-            const size_t body = next_code(tokens, i + 1, tokens.size());
-            if (body != npos && !kind_is(tokens[body], TK::Semicolon))
-                add(body, simple_statement_end_from(tokens, body));
-        } else if (is_single_stmt_control(tokens[i])) {
-            // The `while` closing a do-while controls nothing.
-            if (tokens[i].immutable.syntax.role == TokenRole::DoWhileWhile)
-                continue;
-            const size_t body = single_statement_control_body_start(tokens, i);
-            if (body != npos)
-                add(body, simple_statement_end_from(tokens, body));
-        }
-    }
-    return out;
-}
 
 // IndentPass owns IndentMetadata and reads wrap/source facts.  The level is a
 // deterministic stack over token kinds, so format(format(x)) recomputes the same
@@ -4980,13 +4631,13 @@ public:
         // Prototypes (`extern`/`pure virtual`/DPI `function`, `typedef class`)
         // open no scope: their role is Prototype, not ScopeOpen.
 
-        // Every non-block body of a control -- `always`/`initial`/`final`,
-        // `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever` -- is one
-        // level deeper than its control until the statement ends.  Bodies
-        // nest (`for (...) if (...) return i;`), so the levels are a stack:
-        // a single flag here once let the outer body's level leak for the
-        // rest of the file.
-        const auto body_extents = controlled_body_extents(tokens);
+        // Every brace-less body the items give -- of `always`/`initial`/
+        // `final`, `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever`,
+        // `do`, a case item -- is one level deeper than its header until
+        // its last item ends.  Bodies nest (`for (...) if (...) return i;`),
+        // so the levels are a stack: a single flag here once let the outer
+        // body's level leak for the rest of the file.
+        const auto body_extents = brace_less_bodies(tokens);
         std::vector<size_t> open_bodies; // body end token, innermost last
 
         // A design unit restores the level it started at, so a level leaked
@@ -5061,10 +4712,8 @@ public:
             }
 
             if (auto it = body_extents.find(i); it != body_extents.end()) {
-                for (size_t end : it->second) {
-                    ++level;
-                    open_bodies.push_back(end);
-                }
+                ++level;
+                open_bodies.push_back(it->second);
             }
 
             t.mutable_.indent.base_indent = level * opts_.indent_size;

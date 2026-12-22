@@ -377,6 +377,37 @@ TEST_CASE("items: blocks, else-if chains, assertions and macros", "[formatter][i
     check_start(tok(v, "endclass"), ItemKind::BlockFooter, 0);
 }
 
+TEST_CASE("items: a block macro body, an assertion's action, a format-off block", "[formatter][items][body-extents]") {
+    // A block macro after a header is the header's body, a statement that
+    // opens a block: one level deeper, its items deeper still.
+    FormatOptions opts;
+    opts.macros.block_begin_like.push_back("MY_BEGIN");
+    opts.macros.block_end_like.push_back("MY_END");
+    auto v = items(in_module("always_comb `MY_BEGIN(b)\nx = 1;\n`MY_END\nwire w;"), opts);
+    check_start(tok(v, "always_comb"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "`MY_BEGIN"), ItemKind::BlockHeader, 2, "always_comb");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "`MY_BEGIN");
+    check_start(tok(v, "`MY_END"), ItemKind::BlockFooter, 2, "always_comb");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+
+    // An assertion's action stands at the assertion's level; its `else`'s
+    // body is one deeper, as an `if`'s.
+    v = items(in_module("initial begin\nassert (c) x = 1; else y = 2;\nend"));
+    check_start(tok(v, "assert"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "assert");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 1, "module");
+
+    // A format-off region that leaves a `begin` open joins its header as the
+    // `begin` would: the block's items are the header's.
+    v = items(in_module("always_comb\n// verilog_format: off\nbegin\n// verilog_format: on\nz = 1;\nend\nwire w;"));
+    check_start(tok(v, "always_comb"), ItemKind::BlockHeader, 1, "module");
+    check_start(tok(v, "z"), ItemKind::Statement, 2, "always_comb");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 1, "module");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+}
+
 TEST_CASE("items: operator roles", "[formatter][items]") {
     using svfmt::TokenRole;
     // A `<=` is a nonblocking assignment only as its item's assignment.

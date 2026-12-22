@@ -103,7 +103,7 @@ public:
     explicit StructureParser(TokenStream& tokens) : t_(tokens) {}
 
     void run() {
-        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, false});
+        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false});
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
@@ -136,10 +136,12 @@ private:
         // [format.macros] block macro).
         TK opener;
         // The header item that owns the frame: its first token, its parent,
-        // its level.  The frame's own items are one level deeper.
+        // its level.  The frame's own items are one level deeper
+        // (items_level), but for an assertion's action (see assertion()).
         size_t header;
         size_t parent;
         uint16_t level;
+        uint16_t items_level;
         // Case: a case item's colon was passed and nothing has ended its
         // statement since -- the macro walk's "in a case item".
         bool fresh;
@@ -1201,7 +1203,7 @@ private:
         const Frame& f = frames_.back();
         if (f.scope == Scope::Top)
             return {0, npos};
-        return {static_cast<uint16_t>(f.level == UINT16_MAX ? f.level : f.level + 1), f.header};
+        return {f.items_level, f.header};
     }
     void open(size_t i, Place p) {
         first_ = i;
@@ -1268,7 +1270,8 @@ private:
         return true;
     }
     void push(Scope scope, Follow follow, TK opener) {
-        frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, false});
+        const uint16_t items = level_ == UINT16_MAX ? level_ : static_cast<uint16_t>(level_ + 1);
+        frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false});
     }
 
     // ---- items -------------------------------------------------------------
@@ -1327,6 +1330,15 @@ private:
         if (!opened)
             complete(i + 1);
         return i + 1;
+    }
+    // Verbatim text at `x` whose block keywords all open a block: a
+    // format-off region that leaves them open for the code after it.
+    bool region_opens_blocks(size_t x) const {
+        const auto& ks = t_[x].lex.disabled_region_scope_keywords;
+        for (const TK k : ks)
+            if (has_trait(k, ClosesBlock) || has_trait(k, OuterClose))
+                return false;
+        return !ks.empty();
     }
     // A code token at an item boundary.
     size_t item(size_t i) {
@@ -1511,12 +1523,22 @@ private:
     // process (with its timing control), `do`, `else`, a case item's colon.
     // A block opener right after it joins it (`if (c) begin`, `always_ff
     // @(posedge clk) begin`, `A: begin`) and its block is one level deeper;
-    // else the body is the next item, one level deeper.
+    // else the body is the next item, one level deeper.  A block macro is no
+    // keyword of the language: it is the body, a statement that opens a
+    // block (`` always_comb `MY_BEGIN ... `MY_END ``), as the formatter laid
+    // it out before items.
     size_t header(size_t h, Follow follow, ItemKind kind) {
         const size_t x = peek(h + 1);
-        if (code_at(x) && block_opener(x)) {
-            if (t_[x].lex.kind == TK::MacroUsage)
-                decide_here(x);
+        // `always_comb` / format-off `begin` / format-on: a format-off region
+        // that leaves blocks open joins its header as their opener would.
+        if (x != npos && !code_at(x) && region_opens_blocks(x)) {
+            mark_through(x, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
+            for (const TK k : t_[x].lex.disabled_region_scope_keywords)
+                push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
+            frames_.back().follow = follow;
+            return x + 1;
+        }
+        if (code_at(x) && block_opener(x) && t_[x].lex.kind != TK::MacroUsage) {
             const size_t e = block_opener_end(x);
             mark_through(e, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
             push(Scope::Block, follow, opener_kind(x));
@@ -1609,7 +1631,14 @@ private:
             return h + 1;
         }
         no_label_ = next_code(h + 1);
-        return header(h, Follow::Else, ItemKind::BlockHeader);
+        const size_t next = header(h, Follow::Else, ItemKind::BlockHeader);
+        // The action is no brace-less body (`assert (c) x = 1;`): it stands
+        // at the assertion's own level, as the formatter laid it out before
+        // items -- on the assertion's line, not indented under it.  Its
+        // `else` and the else's body are an `if`'s.
+        if (frames_.back().scope == Scope::Body)
+            frames_.back().items_level = level_;
+        return next;
     }
 
     // A case item: its labels through its colon, the CaseItemColon, a
