@@ -528,6 +528,11 @@ enum KeywordTrait : uint32_t {
     Assertion = 1u << 22,
     FinalHostAssertion = 1u << 23,
     OpensUnconditionally = 1u << 24,
+    StatementSync = 1u << 25,
+    ModuleLikeHeader = 1u << 26,
+    ItemBoundary = 1u << 27,
+    GenericCloser = 1u << 28,
+    PropertyArguments = 1u << 29,
 };
 
 constexpr uint32_t keyword_traits(TK k) {
@@ -542,15 +547,15 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::CaseZKeyword: return ControlWithHeader | OpensBlock | ClosesHeaderOwner | OpensCase | CaseHeaderBreak | QualifiedStatement | OpensUnconditionally;
     case TK::RepeatKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | LoopWithHeader;
     case TK::ForeverKeyword: return SingleStatementControl | ClosesHeaderOwner;
-    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally;
+    case TK::BeginKeyword: return OpensBlock | OpensUnconditionally | StatementSync | ItemBoundary;
     case TK::ClassKeyword: return OpensBlock | BlockDesignUnitOpen | DeclarationScope;
     case TK::FunctionKeyword: return OpensBlock | DeclarationScope;
     case TK::TaskKeyword: return OpensBlock | DeclarationScope;
     case TK::OpenBrace: return OpensBlock;
-    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
+    case TK::GenerateKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally | StatementSync | ItemBoundary;
     case TK::CoverGroupKeyword: return OpensBlock | DeclarationScope | OpensUnconditionally;
-    case TK::PropertyKeyword: return OpensBlock | DeclarationScope;
-    case TK::SequenceKeyword: return OpensBlock | DeclarationScope;
+    case TK::PropertyKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
+    case TK::SequenceKeyword: return OpensBlock | DeclarationScope | PropertyArguments;
     case TK::CheckerKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
     case TK::ClockingKeyword: return OpensBlock | DeclarationScope;
     case TK::ConfigKeyword: return OpensBlock | BlockDesignUnitOpen | OpensUnconditionally;
@@ -560,30 +565,30 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::ForkKeyword: return OpensBlock;
     case TK::RandCaseKeyword: return OpensBlock | OpensCase | OpensUnconditionally;
     case TK::RandSequenceKeyword: return OpensBlock | StatementHeaderOwner | CaseHeaderBreak | OpensUnconditionally;
-    case TK::EndKeyword: return ClosesBlock;
-    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
-    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync;
-    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync;
-    case TK::EndCaseKeyword: return ClosesBlock;
-    case TK::CloseBrace: return ClosesBlock;
-    case TK::EndGenerateKeyword: return ClosesBlock;
-    case TK::EndGroupKeyword: return ClosesBlock;
-    case TK::EndPropertyKeyword: return ClosesBlock;
-    case TK::EndSequenceKeyword: return ClosesBlock;
-    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
-    case TK::EndClockingKeyword: return ClosesBlock;
+    case TK::EndKeyword: return ClosesBlock | StatementSync | ItemBoundary | GenericCloser;
+    case TK::EndClassKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndFunctionKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
+    case TK::EndTaskKeyword: return ClosesBlock | UnitLevelSync | ItemBoundary;
+    case TK::EndCaseKeyword: return ClosesBlock | GenericCloser;
+    case TK::CloseBrace: return ClosesBlock | GenericCloser;
+    case TK::EndGenerateKeyword: return ClosesBlock | StatementSync | ItemBoundary;
+    case TK::EndGroupKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndPropertyKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndSequenceKeyword: return ClosesBlock | ItemBoundary;
+    case TK::EndCheckerKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync | ItemBoundary;
+    case TK::EndClockingKeyword: return ClosesBlock | ItemBoundary;
     case TK::EndConfigKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
     case TK::EndPrimitiveKeyword: return ClosesBlock | ClosesDesignUnit | UnitLevelSync;
-    case TK::EndSpecifyKeyword: return ClosesBlock;
+    case TK::EndSpecifyKeyword: return ClosesBlock | ItemBoundary;
     case TK::EndTableKeyword: return ClosesBlock;
-    case TK::JoinKeyword: return ClosesBlock;
-    case TK::JoinAnyKeyword: return ClosesBlock;
-    case TK::JoinNoneKeyword: return ClosesBlock;
-    case TK::ModuleKeyword: return OuterOpen | UnitLevelSync;
-    case TK::InterfaceKeyword: return OuterOpen;
+    case TK::JoinKeyword: return ClosesBlock | GenericCloser;
+    case TK::JoinAnyKeyword: return ClosesBlock | GenericCloser;
+    case TK::JoinNoneKeyword: return ClosesBlock | GenericCloser;
+    case TK::ModuleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
+    case TK::InterfaceKeyword: return OuterOpen | ModuleLikeHeader;
     case TK::PackageKeyword: return OuterOpen | UnitLevelSync | OpensUnconditionally;
-    case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync;
-    case TK::ProgramKeyword: return OuterOpen | OpensUnconditionally;
+    case TK::MacromoduleKeyword: return OuterOpen | UnitLevelSync | ModuleLikeHeader;
+    case TK::ProgramKeyword: return OuterOpen | OpensUnconditionally | ModuleLikeHeader;
     case TK::EndModuleKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
     case TK::EndInterfaceKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
     case TK::EndPackageKeyword: return OuterClose | ClosesDesignUnit | UnitLevelSync;
@@ -637,7 +642,8 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::AssumeKeyword: return Assertion | FinalHostAssertion;
     case TK::CoverKeyword: return Assertion | FinalHostAssertion;
     case TK::RestrictKeyword: return Assertion;
-    case TK::ExpectKeyword: return Assertion;
+    case TK::ExpectKeyword: return Assertion | PropertyArguments;
+    case TK::AssignKeyword: return StatementSync;
     default: return 0;
     }
 }

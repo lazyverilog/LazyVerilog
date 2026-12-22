@@ -118,4 +118,16 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
            TK::RandSequenceKeyword, TK::GenerateKeyword, TK::CoverGroupKeyword, TK::SpecifyKeyword,
            TK::TableKeyword, TK::CheckerKeyword, TK::ConfigKeyword, TK::PrimitiveKeyword,
            TK::PackageKeyword, TK::ProgramKeyword});
+    check(StatementSync, "StatementSync",
+          {TK::AssignKeyword, TK::BeginKeyword, TK::EndKeyword, TK::GenerateKeyword, TK::EndGenerateKeyword});
+    check(ModuleLikeHeader, "ModuleLikeHeader",
+          {TK::ModuleKeyword, TK::InterfaceKeyword, TK::MacromoduleKeyword, TK::ProgramKeyword});
+    check(ItemBoundary, "ItemBoundary",
+          {TK::BeginKeyword, TK::EndKeyword, TK::GenerateKeyword, TK::EndGenerateKeyword, TK::EndTaskKeyword,
+           TK::EndFunctionKeyword, TK::EndClockingKeyword, TK::EndGroupKeyword, TK::EndPropertyKeyword,
+           TK::EndSequenceKeyword, TK::EndCheckerKeyword, TK::EndSpecifyKeyword, TK::EndClassKeyword});
+    check(GenericCloser, "GenericCloser",
+          {TK::EndKeyword, TK::JoinKeyword, TK::JoinAnyKeyword, TK::JoinNoneKeyword, TK::CloseBrace,
+           TK::EndCaseKeyword});
+    check(PropertyArguments, "PropertyArguments", {TK::PropertyKeyword, TK::SequenceKeyword, TK::ExpectKeyword});
 }

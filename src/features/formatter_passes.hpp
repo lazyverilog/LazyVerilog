@@ -75,10 +75,7 @@ inline bool closes_design_unit(TK k) { return has_trait(k, ClosesDesignUnit); }
 // `function`/`task` are left out -- they appear in port lists and modports.
 inline bool is_unit_level_sync_keyword(TK k) { return has_trait(k, UnitLevelSync); }
 // Never inside a paren or bracket, but a brace may hold them.
-inline bool is_statement_sync_keyword(TK k) {
-    return k == TK::AssignKeyword || k == TK::BeginKeyword || k == TK::EndKeyword ||
-           k == TK::GenerateKeyword || k == TK::EndGenerateKeyword;
-}
+inline bool is_statement_sync_keyword(TK k) { return has_trait(k, StatementSync); }
 inline bool is_assignment_op(TK k) {
     return k == TK::Equals || k == TK::LessThanEquals ||
            k == TK::PlusEqual || k == TK::MinusEqual ||
@@ -762,10 +759,7 @@ inline bool is_stream_operator_at(const TokenStream& tokens, size_t idx) {
     return p != npos && kind_is(tokens[p], TK::OpenBrace);
 }
 
-inline bool starts_module_like_header(TK k) {
-    return k == TK::ModuleKeyword || k == TK::InterfaceKeyword ||
-           k == TK::MacromoduleKeyword || k == TK::ProgramKeyword;
-}
+inline bool starts_module_like_header(TK k) { return has_trait(k, ModuleLikeHeader); }
 
 // -----------------------------------------------------------------------------
 // Semicolonless macro statements
@@ -804,6 +798,8 @@ inline bool starts_new_statement_keyword(TK k) {
         return true;
     if (is_outer_close(k) || is_outer_open(k) || is_procedural_block_keyword(k))
         return true;
+    if (has_trait(k, Assertion))
+        return true;
     switch (k) {
     case TK::AssignKeyword: case TK::DeassignKeyword: case TK::ForceKeyword:
     case TK::ReleaseKeyword: case TK::IfKeyword: case TK::ElseKeyword:
@@ -814,8 +810,7 @@ inline bool starts_new_statement_keyword(TK k) {
     case TK::BeginKeyword: case TK::ReturnKeyword: case TK::BreakKeyword:
     case TK::ContinueKeyword: case TK::WaitKeyword: case TK::DisableKeyword:
     case TK::UniqueKeyword: case TK::Unique0Keyword: case TK::PriorityKeyword:
-    case TK::AssertKeyword: case TK::AssumeKeyword: case TK::CoverKeyword:
-    case TK::RestrictKeyword: case TK::ExpectKeyword: case TK::GenerateKeyword:
+    case TK::GenerateKeyword:
     case TK::GenVarKeyword: case TK::FunctionKeyword: case TK::TaskKeyword:
     case TK::TypedefKeyword: case TK::ImportKeyword: case TK::ExportKeyword:
     case TK::ParameterKeyword: case TK::LocalParamKeyword: case TK::DefParamKeyword:
@@ -3007,32 +3002,11 @@ inline bool follows_module_item_boundary(const TokenStream& tokens, size_t prev)
         if (prev == npos)
             return true;
 
-        return kind_is(tokens[prev], TK::Semicolon) ||
-               kind_is(tokens[prev], TK::BeginKeyword) ||
-               kind_is(tokens[prev], TK::EndKeyword) ||
-               kind_is(tokens[prev], TK::GenerateKeyword) ||
-               kind_is(tokens[prev], TK::EndGenerateKeyword) ||
-               // Module items may appear immediately after a subroutine body.
-               // For example, demo/memory_top.sv declares a module-local task
-               // and then instantiates `memory u_mem2 (...)`.  `endtask` and
-               // `endfunction` are therefore valid item boundaries just like a
-               // declaration semicolon.  Without these explicit boundaries the
-               // instance's top-level port list falls through to function-call
-               // wrapping, which indents named ports relative to the instance
-               // name column instead of using the configured instance-port
-               // indentation.
-               kind_is(tokens[prev], TK::EndTaskKeyword) ||
-               kind_is(tokens[prev], TK::EndFunctionKeyword) ||
-               // The same holds for every other item that closes with a
-               // keyword and no `;`: an instance right after `endclocking`
-               // was laid out as a call.
-               kind_is(tokens[prev], TK::EndClockingKeyword) ||
-               kind_is(tokens[prev], TK::EndGroupKeyword) ||
-               kind_is(tokens[prev], TK::EndPropertyKeyword) ||
-               kind_is(tokens[prev], TK::EndSequenceKeyword) ||
-               kind_is(tokens[prev], TK::EndCheckerKeyword) ||
-               kind_is(tokens[prev], TK::EndSpecifyKeyword) ||
-               kind_is(tokens[prev], TK::EndClassKeyword);
+        // Module items may appear immediately after a subroutine body
+        // (`endtask`, `endfunction`) and after every other item that closes
+        // with a keyword and no `;`: an instance right after `endclocking`
+        // was laid out as a call.
+        return kind_is(tokens[prev], TK::Semicolon) || has_trait(tokens[prev].lex.kind, ItemBoundary);
     };
 
     auto follows_named_generate_boundary = [&](size_t prev) {
@@ -3488,7 +3462,12 @@ public:
         };
         auto in_macro_arguments = [&] { return in_arguments_of({TK::MacroUsage}); };
         auto in_property = [&] {
-            return in_arguments_of({TK::PropertyKeyword, TK::SequenceKeyword, TK::ExpectKeyword});
+            for (size_t j : parens) {
+                const size_t p = prev_code(tokens, j);
+                if (p != npos && has_trait(tokens[p].lex.kind, PropertyArguments))
+                    return true;
+            }
+            return false;
         };
         // Every `(` / `[` opened inside the innermost open brace (or at all,
         // outside any brace).  The depths always equal the stack sizes.
@@ -6041,8 +6020,7 @@ inline size_t scopes_closed_by(const std::vector<IndentScope>& scopes, size_t fl
     if (kind_is(t, TK::MacroUsage) || scopes.back().macro)
         return 1;
     const TK k = t.lex.kind;
-    const bool generic = k == TK::EndKeyword || k == TK::JoinKeyword || k == TK::JoinAnyKeyword ||
-                         k == TK::JoinNoneKeyword || k == TK::CloseBrace || k == TK::EndCaseKeyword;
+    const bool generic = has_trait(k, GenericCloser);
     for (size_t n = scopes.size(); n > floor; --n) {
         const IndentScope& s = scopes[n - 1];
         if (closer_matches(k, s.opener))
