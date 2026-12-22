@@ -124,7 +124,7 @@ takes a run instead:
 | Second `` `else `` in one chain | `{}` | Starts one more branch, like `` `elsif ``. |
 | Format-off region hides a directive of an outer chain (`disabled_region_hides_directive`) | `{}` | The region stays one token, printed as written, and acts as the conditional directives it hides that do not open and close inside it, in order (a hidden `` `else `` makes the region the chain's `` `else ``). Ignoring them instead would pair two `begin`s with one `end` in a run and leak an indent level (test "a hidden `else in a nested chain leaves the outer indent alone"). **(author's call)** |
 
-Code after a chain whose branches differ in block depth (one branch opens a `begin` the others do not) follows the first branch, as clang-format does. **(owner)**
+Code after a chain whose branches differ in block depth (one branch opens a `begin` the others do not) follows the first branch, as clang-format does. **(author's call)**
 
 A run may then hold code that does not compile (a stray directive, or a
 region's own code in every branch of the chain it hides a directive of). That is accepted: the region and the
