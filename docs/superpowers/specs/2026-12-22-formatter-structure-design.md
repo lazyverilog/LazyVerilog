@@ -122,10 +122,10 @@ takes a run instead:
 | `` `else ``/`` `elsif `` with no open chain | `{}` | A plain directive line: it opens no branch, belongs to whatever branch encloses it, and is present in that branch's runs. |
 | `` `endif `` with no open chain | `{}` | Same: a plain directive line. |
 | Second `` `else `` in one chain | `{}` | Starts one more branch, like `` `elsif ``. |
-| Format-off region hides a directive of an outer chain (`disabled_region_hides_directive`) | `{}` | The region stays one token of the branch it sits in; the hidden directive is text of that token and is ignored. |
+| Format-off region hides a directive of an outer chain (`disabled_region_hides_directive`) | `{}` | The region stays one token, printed as written, and acts as the conditional directives it hides that do not open and close inside it, in order (a hidden `` `else `` makes the region the chain's `` `else ``). Ignoring them instead would pair two `begin`s with one `end` in a run and leak an indent level (test "a hidden `else in a nested chain leaves the outer indent alone"). **(author's call)** |
 
-A run may then hold code that does not compile (two branches' code in one run
-when a directive is hidden or stray). That is accepted: the region and the
+A run may then hold code that does not compile (a stray directive, or a
+region's own code in every branch of the chain it hides a directive of). That is accepted: the region and the
 directive lines print as written, and the code around them is laid out as
 well as the visible structure allows. **(author's call)** This is the same
 trade clang-format makes with unbalanced chains, and it keeps the owner's
