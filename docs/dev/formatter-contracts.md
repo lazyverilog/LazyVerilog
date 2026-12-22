@@ -164,8 +164,8 @@ that owns it, and these facts are compared with the grammar:
 
 | Fact | Grammar |
 | --- | --- |
-| `opens_design_unit` | keyword of a module/interface/program/package header, class, checker, primitive or config |
-| `is_prototype` | `function`/`task` of a body-less prototype or DPI export; `class` of `typedef class` |
+| `role` `DesignUnitOpen` | keyword of a module/interface/program/package header, class, checker, primitive or config |
+| `role` `Prototype` | `function`/`task` of a body-less prototype or DPI export; `class` of `typedef class` |
 | `bracket` `PortList` | `(` of a unit header's ANSI or non-ANSI port list (not a modport's) |
 | `role` `CaseItemColon` | `:` of a case, pattern-case or randcase item |
 | `bracket` `Replication` | inner `{` of `{n{...}}` and `'{n{...}}` |

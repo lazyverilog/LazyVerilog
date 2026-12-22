@@ -113,7 +113,7 @@ inline bool is_single_stmt_control(TK k) { return has_trait(k, SingleStatementCo
 // The token form also turns away an intra-assignment `repeat`, which
 // controls no statement.
 inline bool is_single_stmt_control(const Tok& t) {
-    return is_single_stmt_control(t.lex.kind) && !t.immutable.topology.is_intra_assignment_repeat;
+    return is_single_stmt_control(t.lex.kind) && t.immutable.syntax.role != TokenRole::IntraAssignRepeat;
 }
 inline bool is_procedural_block_keyword(TK k) { return has_trait(k, ProceduralBlock); }
 inline bool is_unary_op(TK k) {
@@ -190,6 +190,8 @@ inline bool is_code_token(const Tok& t) {
 // A randsequence production's `if`/`else`/`repeat` choose between
 // productions the same way (`first: if (a) x else y;`), and its `case` is a
 // block like the property one.
+//
+// SyntaxPass writes the answer as TokenRole::PropertyOperator; read that.
 inline bool is_property_operator_keyword(const Tok& t) {
     const TK k = t.lex.kind;
     if (t.immutable.syntax.in_production)
@@ -269,7 +271,8 @@ inline bool is_deferred_assertion_final(const TokenStream& tokens, size_t idx) {
 }
 
 // `initial`/`always*`/`final` opening a procedural block; a deferred
-// assertion's `final` is not one.
+// assertion's `final` is not one.  SyntaxPass writes the answer as
+// TokenRole::Process; read that.
 inline bool is_procedural_block_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size() || !is_procedural_block_keyword(tokens[idx].lex.kind))
         return false;
@@ -286,6 +289,7 @@ inline bool is_sign_or_reduction_op(TK k) {
            k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde;
 }
 
+// SyntaxPass writes the answer as TokenRole::ForkBlock; read that.
 inline bool is_fork_block_open(const TokenStream& tokens, size_t fork_idx) {
     if (fork_idx >= tokens.size() || !kind_is(tokens[fork_idx], TK::ForkKeyword))
         return false;
@@ -360,8 +364,8 @@ inline size_t next_code(const TokenStream& tokens, size_t first, size_t end);
 // A `function`/`task` that is only a prototype, or a `typedef class`.  The
 // qualifiers that make a prototype sit between the keyword and the previous
 // item boundary: `extern`, `pure virtual`, `import "DPI-C" context c_name =`,
-// `export "DPI-C"`, and a modport's `import`/`export`.  SyntaxPass freezes the
-// answer as TopologyFacts::is_prototype.
+// `export "DPI-C"`, and a modport's `import`/`export`.  SyntaxPass writes the
+// answer as TokenRole::Prototype; read that.
 inline bool is_prototype_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size())
         return false;
@@ -390,12 +394,14 @@ inline bool is_prototype_at(const TokenStream& tokens, size_t idx) {
     return false;
 }
 
+// A keyword that starts a design unit.  SyntaxPass writes the answer as
+// TokenRole::DesignUnitOpen; read that.
 inline bool opens_design_unit_at(const TokenStream& tokens, size_t idx) {
     if (idx >= tokens.size())
         return false;
     // `typedef class c;` is a prototype; `interface class` opens at `class`.
     if (is_block_design_unit_open(tokens[idx].lex.kind))
-        return !tokens[idx].immutable.topology.is_prototype;
+        return !is_prototype_at(tokens, idx);
     if (!is_outer_open(tokens[idx].lex.kind))
         return false;
     const size_t p = prev_code(tokens, idx);
@@ -413,56 +419,16 @@ inline bool opens_design_unit_at(const TokenStream& tokens, size_t idx) {
     return !(n != npos && (kind_is(tokens[n], TK::ClassKeyword) || kind_is(tokens[n], TK::Dot)));
 }
 
-inline bool opens_indent_scope_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size())
+// A clocking declaration names its event: `[default|global] clocking [cb]
+// @(...)`.  `default clocking cb;` and a modport's `clocking cb` only refer
+// to one and have no `endclocking`.
+inline bool declares_clocking_block(const TokenStream& tokens, size_t idx) {
+    if (idx >= tokens.size() || !kind_is(tokens[idx], TK::ClockingKeyword))
         return false;
-    if (tokens[idx].immutable.topology.opens_design_unit)
-        return false;
-    if (tokens[idx].immutable.topology.is_prototype || is_property_operator_keyword(tokens[idx]))
-        return false;
-    if (kind_is(tokens[idx], TK::ForkKeyword))
-        return is_fork_block_open(tokens, idx);
-    if (is_covergroup_sample_function_header(tokens, idx))
-        return false;
-    // is_open_block() lists OpenBrace unconditionally, but only a statement
-    // block indents its contents -- a concatenation or assignment pattern does
-    // not.  SyntaxPass froze which is which: a BraceBlock, or a StructBody
-    // that holds a `;` (none, before its walk has decided).
-    if (kind_is(tokens[idx], TK::OpenBrace))
-        return tokens[idx].immutable.topology.opens_indent_scope;
-    // `property`/`sequence` open a block only as a declaration.  After an
-    // assertion keyword they introduce an expression, which no
-    // `endproperty` ever closes:  `a_x: assert property (@(posedge c) a);`
-    if (kind_is(tokens[idx], TK::PropertyKeyword) || kind_is(tokens[idx], TK::SequenceKeyword)) {
-        const size_t p = prev_code(tokens, idx);
-        const TK pk = p == npos ? TK::Unknown : tokens[p].lex.kind;
-        return !has_trait(pk, Assertion);
-    }
-    // A clocking declaration names its event: `[default|global] clocking
-    // [cb] @(...)`.  `default clocking cb;` and a modport's `clocking cb`
-    // only refer to one and have no `endclocking`.
-    if (kind_is(tokens[idx], TK::ClockingKeyword)) {
-        size_t n = next_code(tokens, idx + 1, tokens.size());
-        if (n != npos && kind_is(tokens[n], TK::Identifier))
-            n = next_code(tokens, n + 1, tokens.size());
-        return n != npos && kind_is(tokens[n], TK::At);
-    }
-    return is_open_block(tokens[idx].lex.kind);
-}
-
-// The dedent half of opens_indent_scope_at().  A closing brace dedents only
-// when its own opening brace indented; pairing them through matching_token is
-// what stops an expression brace from dropping a level it never added and
-// shifting every following line of the file.
-inline bool closes_indent_scope_at(const TokenStream& tokens, size_t idx) {
-    if (idx >= tokens.size() || is_property_operator_keyword(tokens[idx]))
-        return false;
-    if (kind_is(tokens[idx], TK::CloseBrace)) {
-        const size_t open = tokens[idx].immutable.syntax.matching_token;
-        return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-               tokens[open].immutable.topology.opens_indent_scope;
-    }
-    return is_close_block(tokens[idx].lex.kind);
+    size_t n = next_code(tokens, idx + 1, tokens.size());
+    if (n != npos && kind_is(tokens[n], TK::Identifier))
+        n = next_code(tokens, n + 1, tokens.size());
+    return n != npos && kind_is(tokens[n], TK::At);
 }
 
 inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
@@ -474,7 +440,7 @@ inline size_t next_code(const TokenStream& tokens, size_t first, size_t end) {
 }
 
 inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
-    if (!is_procedural_block_at(tokens, proc))
+    if (proc >= tokens.size() || tokens[proc].immutable.syntax.role != TokenRole::Process)
         return npos;
 
     size_t cur = next_code(tokens, proc + 1, tokens.size());
@@ -637,7 +603,8 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
     // `initial case (s) ... endcase` -- a case statement ends at its own
     // `endcase`, not at the `;` of its first item.
     auto opens_case = [&](size_t k) {
-        return has_trait(tokens[k].lex.kind, OpensCase) && !is_property_operator_keyword(tokens[k]);
+        return has_trait(tokens[k].lex.kind, OpensCase) &&
+               tokens[k].immutable.syntax.role != TokenRole::PropertyOperator;
     };
     if (opens_case(body)) {
         int depth = 0;
@@ -646,7 +613,8 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
                 continue;
             if (opens_case(i))
                 ++depth;
-            else if (kind_is(tokens[i], TK::EndCaseKeyword) && !is_property_operator_keyword(tokens[i]) &&
+            else if (kind_is(tokens[i], TK::EndCaseKeyword) &&
+                     tokens[i].immutable.syntax.role != TokenRole::PropertyOperator &&
                      --depth == 0)
                 return i;
         }
@@ -850,8 +818,7 @@ inline bool continues_after_macro_line(const TokenStream& tokens, size_t macro, 
     if (n.immutable.syntax.in_property_expr || carries_on_item(n) || macro_in_expression(tokens, macro))
         return true;
     // A block's `}` ends the item, as `end` does.
-    if (k == TK::CloseBrace && n.immutable.syntax.matching_token != npos &&
-        tokens[n.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)
+    if (n.immutable.syntax.role == TokenRole::ScopeClose && k == TK::CloseBrace)
         return false;
     if (k == TK::Hash) {
         const size_t after = next_code(tokens, next + 1, tokens.size());
@@ -3396,6 +3363,54 @@ class SyntaxPass final {
         }
     }
 
+    // The role of a keyword, or ScopeOpen/ScopeClose on a brace; run()
+    // writes it once, after the walk.  A `{` is a ScopeOpen when the walk
+    // made it a BraceBlock (before mark_struct_bodies() turns a struct body
+    // holding a `;` into a StructBody), its `}` a ScopeClose.
+    static TokenRole keyword_role(const TokenStream& tokens, size_t i) {
+        const Tok& t = tokens[i];
+        const TK k = t.lex.kind;
+        if (is_property_operator_keyword(t))
+            return TokenRole::PropertyOperator;
+        if (k == TK::OpenBrace)
+            return t.immutable.syntax.bracket == BracketKind::BraceBlock ? TokenRole::ScopeOpen : TokenRole::None;
+        if (k == TK::CloseBrace) {
+            // Pairing through matching_token is what stops an expression
+            // brace's `}` from dropping a level it never added.
+            const size_t open = t.immutable.syntax.matching_token;
+            return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
+                           tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock
+                       ? TokenRole::ScopeClose
+                       : TokenRole::None;
+        }
+        // Nothing closes a prototype, so it opens no scope.
+        if (is_prototype_at(tokens, i))
+            return TokenRole::Prototype;
+        // A design unit opens no ScopeOpen: IndentPass indents its body by
+        // default_indent_level_inside_outmost_block.
+        if (opens_design_unit_at(tokens, i))
+            return TokenRole::DesignUnitOpen;
+        if (is_procedural_block_at(tokens, i))
+            return TokenRole::Process;
+        if (k == TK::ForkKeyword)
+            return is_fork_block_open(tokens, i) ? TokenRole::ForkBlock : TokenRole::None;
+        if (is_close_block(k))
+            return TokenRole::ScopeClose;
+        if (!is_open_block(k) || is_covergroup_sample_function_header(tokens, i))
+            return TokenRole::None;
+        // `property`/`sequence` open a block only as a declaration.  After an
+        // assertion keyword they introduce an expression, which no
+        // `endproperty` ever closes:  `a_x: assert property (@(posedge c) a);`
+        if (k == TK::PropertyKeyword || k == TK::SequenceKeyword) {
+            const size_t p = prev_code(tokens, i);
+            if (p != npos && has_trait(tokens[p].lex.kind, Assertion))
+                return TokenRole::None;
+        }
+        if (k == TK::ClockingKeyword && !declares_clocking_block(tokens, i))
+            return TokenRole::None;
+        return TokenRole::ScopeOpen;
+    }
+
     // BracketKind::StructBody, in one pass: a `{` opens a struct or
     // union body when the keyword is in its header -- the code since the last
     // `;`, `{` or `}`.  Qualifiers sit between (`struct packed {`, `union
@@ -3450,11 +3465,6 @@ public:
         // Braces open at a covergroup's `function`: a cross body holds
         // function declarations, so its `{` is still open at `endfunction`.
         size_t covergroup_function_braces = 0;
-        // Read by opens_indent_scope_at() in the walk below.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            tokens[i].immutable.topology.is_prototype = is_prototype_at(tokens, i);
-            tokens[i].immutable.topology.opens_design_unit = opens_design_unit_at(tokens, i);
-        }
         // Brace depth at each open `randsequence`, innermost last: a
         // production's `{ ... }` code block holds statements again.
         std::vector<int> production_brace_depths;
@@ -3554,8 +3564,6 @@ public:
                 !production_brace_depths.empty() && brd == production_brace_depths.back();
             if (kind_is(t, TK::RandSequenceKeyword))
                 production_brace_depths.push_back(brd);
-            t.immutable.topology.opens_indent_scope = opens_indent_scope_at(tokens, i) || t.immutable.topology.opens_design_unit;
-            t.immutable.topology.closes_indent_scope = is_close_block(t.lex.kind) || is_outer_close(t.lex.kind);
 
             if (kind_is(t, TK::OpenParenthesis)) {
                 size_t prev_i = prev_code(tokens, i);
@@ -3651,7 +3659,7 @@ public:
             if (kind_is(t, TK::CoverGroupKeyword)) in_covergroup = true;
             if (kind_is(t, TK::FunctionKeyword)) covergroup_function_braces = braces.size();
             if (kind_is(t, TK::ModPortKeyword)) in_modport = true;
-            if (kind_is(t, TK::ClockingKeyword) && t.immutable.topology.opens_indent_scope)
+            if (declares_clocking_block(tokens, i))
                 in_clocking_block = true;
             if (kind_is(t, TK::OpenParenthesis)) { parens.push_back(i); ++pd; }
             else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } pd = std::max(0, pd - 1); }
@@ -3772,29 +3780,19 @@ public:
             }
         }
 
-        // Indent scopes for braces can only be settled once every brace has been
-        // classified and matched, which is why this is a second pass rather than
-        // part of the walk above.  An expression brace opens no scope, and its
-        // closing brace must close none either, or the indent level drifts for
-        // the rest of the file.
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            auto& t = tokens[i];
-            if (is_property_operator_keyword(t)) {
-                t.immutable.topology.opens_indent_scope = false;
-                t.immutable.topology.closes_indent_scope = false;
-            } else if (kind_is(t, TK::OpenBrace)) {
-                t.immutable.topology.opens_indent_scope = t.immutable.syntax.bracket == BracketKind::BraceBlock;
-            } else if (kind_is(t, TK::CloseBrace)) {
-                const size_t open = t.immutable.syntax.matching_token;
-                t.immutable.topology.closes_indent_scope =
-                    open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-                    tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock;
-            }
-        }
+        // Keyword roles and the scopes of braces.  A brace's scope can only be
+        // settled once every brace has been classified and matched, and a
+        // property operator once the property expressions are marked, which
+        // is why this is a second pass rather than part of the walk above.  An
+        // expression brace opens no scope, and its closing brace must close
+        // none either, or the indent level drifts for the rest of the file.
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (const TokenRole r = keyword_role(tokens, i); r != TokenRole::None)
+                tokens[i].immutable.syntax.role = r;
         // A struct or union body is a block when a `;` says so (above);
         // mark_struct_bodies() then makes it a StructBody.  From here on a
         // `{` opens a statement block -- a BraceBlock, or a StructBody that
-        // holds a `;` -- exactly when it opens an indent scope.
+        // holds a `;` -- exactly when it is a ScopeOpen.
         mark_struct_bodies(tokens);
 
         // `end : blk`, `begin : blk`, `endmodule : m` -- a colon that names
@@ -3808,7 +3806,7 @@ public:
             if (p == npos)
                 continue;
             const TK k = tokens[p].lex.kind;
-            if (k == TK::BeginKeyword || is_fork_block_open(tokens, p) ||
+            if (k == TK::BeginKeyword || tokens[p].immutable.syntax.role == TokenRole::ForkBlock ||
                 (is_close_block(k) && k != TK::CloseBrace) || is_outer_close(k))
                 tokens[i].immutable.syntax.role = TokenRole::BlockNameColon;
         }
@@ -3851,7 +3849,7 @@ public:
                    is_unary_op(k);
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.topology.opens_indent_scope)
+            if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.syntax.role == TokenRole::ScopeOpen)
                 continue;
             size_t k = prev_code(tokens, i);
             if (k == npos || !ends_operand(tokens[k].lex.kind))
@@ -3871,7 +3869,7 @@ public:
                 k = prev_code(tokens, k);
             }
             if (operand && k != npos &&
-                ((kind_is(tokens[k], TK::OpenBrace) && !tokens[k].immutable.topology.opens_indent_scope) ||
+                ((kind_is(tokens[k], TK::OpenBrace) && tokens[k].immutable.syntax.role != TokenRole::ScopeOpen) ||
                  kind_is(tokens[k], TK::ApostropheOpenBrace)))
                 tokens[i].immutable.syntax.bracket = BracketKind::Replication;
         }
@@ -3882,12 +3880,12 @@ public:
             if (!kind_is(tokens[i], TK::RepeatKeyword) || !is_code_token(tokens[i]))
                 continue;
             const size_t op = prev_code(tokens, i);
-            tokens[i].immutable.topology.is_intra_assignment_repeat =
-                op != npos && (kind_is(tokens[op], TK::Equals) || kind_is(tokens[op], TK::LessThanEquals));
+            if (op == npos || !(kind_is(tokens[op], TK::Equals) || kind_is(tokens[op], TK::LessThanEquals)))
+                continue;
+            tokens[i].immutable.syntax.role = TokenRole::IntraAssignRepeat;
             // Its `(` heads no control: the walk took it for one.
             const size_t open = next_code(tokens, i + 1, tokens.size());
-            if (tokens[i].immutable.topology.is_intra_assignment_repeat && open != npos &&
-                tokens[open].immutable.syntax.bracket == BracketKind::ControlHeader)
+            if (open != npos && tokens[open].immutable.syntax.bracket == BracketKind::ControlHeader)
                 tokens[open].immutable.syntax.bracket = BracketKind::None;
         }
 
@@ -3896,14 +3894,16 @@ public:
         mark_case_items_and_macro_statements(tokens);
 
         // The `while` after a `do`'s body.  Needs the macro-statement ends
-        // frozen just above.
+        // frozen just above.  simple_statement_end_from() also reads
+        // MacroPass's [format.macros] scopes and statement ends: none on a
+        // first run, the branch runs' on the merged re-run.
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::DoKeyword) || !is_code_token(tokens[i]))
                 continue;
             const size_t end = simple_statement_end_from(tokens, next_code(tokens, i + 1, tokens.size()));
             const size_t w = end == npos ? npos : next_code(tokens, end + 1, tokens.size());
             if (w != npos && kind_is(tokens[w], TK::WhileKeyword))
-                tokens[w].immutable.topology.ends_do_while = true;
+                tokens[w].immutable.syntax.role = TokenRole::DoWhileWhile;
         }
 
         // `lbl: stmt` -- an identifier where a statement or item starts,
@@ -4017,12 +4017,12 @@ private:
         const TK k = pt.lex.kind;
         if (k == TK::Semicolon || k == TK::BeginKeyword || k == TK::ElseKeyword ||
             k == TK::DoKeyword || k == TK::ForeverKeyword || k == TK::GenerateKeyword ||
-            is_outer_close(k) || is_procedural_block_at(tokens, p))
+            is_outer_close(k) || pt.immutable.syntax.role == TokenRole::Process)
             return true;
         if (k == TK::ForkKeyword)
-            return is_fork_block_open(tokens, p);
+            return pt.immutable.syntax.role == TokenRole::ForkBlock;
         if (is_close_block(k))
-            return k != TK::CloseBrace || pt.immutable.topology.closes_indent_scope;
+            return k != TK::CloseBrace || pt.immutable.syntax.role == TokenRole::ScopeClose;
         if (pt.immutable.syntax.role == TokenRole::CaseItemColon || pt.immutable.topology.may_end_macro_statement)
             return true;
         // `begin : name`, `end : name` -- the label is part of its keyword,
@@ -4042,7 +4042,7 @@ private:
             const size_t owner = prev_code(tokens, pt.immutable.syntax.matching_token);
             if (owner == npos)
                 return false;
-            if (tokens[owner].immutable.topology.is_intra_assignment_repeat)
+            if (tokens[owner].immutable.syntax.role == TokenRole::IntraAssignRepeat)
                 return false;
             const TK o = tokens[owner].lex.kind;
             // A randsequence header is followed by its first production.
@@ -4401,7 +4401,7 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (!e.immutable.topology.opens_indent_scope || e.immutable.syntax.paren_depth == 0)
+        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0)
             return false;
         const size_t close = e.immutable.syntax.matching_token;
         for (size_t k = n; close != npos && k < close; ++k)
@@ -4769,12 +4769,13 @@ public:
                 size_t open = (p != npos && kind_is(tokens[p], TK::CloseParenthesis))
                     ? tokens[p].immutable.syntax.matching_token : npos;
                 size_t control = open == npos ? npos : prev_code(tokens, open);
-                if (control != npos && tokens[control].immutable.topology.ends_do_while)
+                if (control != npos && tokens[control].immutable.syntax.role == TokenRole::DoWhileWhile)
                     t.mutable_.wrap.must_break_before = false;
             }
             if (kind_is(t, TK::CloseParenthesis) && t.immutable.syntax.matching_token != npos) {
                 size_t before_open = prev_code(tokens, t.immutable.syntax.matching_token);
-                if (before_open != npos && !is_property_operator_keyword(tokens[before_open]) &&
+                if (before_open != npos &&
+                    tokens[before_open].immutable.syntax.role != TokenRole::PropertyOperator &&
                     tokens[before_open].immutable.syntax.paren_depth == 0 &&
                     has_trait(tokens[before_open].lex.kind, CaseHeaderBreak)) {
                     // `case (x) inside` / `case (x) matches` -- the header
@@ -4800,7 +4801,8 @@ public:
                 t.mutable_.wrap.must_break_after = true;
             // Close-block keywords always start a new line; CloseBrace only when
             // not inside a parenthesised expression (e.g. `inside {A, B}`).
-            const bool property_keyword = is_property_operator_keyword(t);
+            const bool property_keyword = t.immutable.syntax.role == TokenRole::PropertyOperator;
+            const bool fork_block = t.immutable.syntax.role == TokenRole::ForkBlock;
             // `` `FOO(begin x = 1; end) `` -- a block keyword inside
             // parentheses is text in a macro argument; no block of the
             // language sits there.  The `;` beside it already stays on the
@@ -4809,7 +4811,7 @@ public:
             // line of its own.  A `}` has its own rules below.
             const bool block_keyword_in_argument =
                 t.immutable.syntax.paren_depth > 0 && !property_keyword &&
-                (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || is_fork_block_open(tokens, i) ||
+                (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || fork_block ||
                  (is_close_block(t.lex.kind) && !kind_is(t, TK::CloseBrace)));
             if (is_outer_close(t.lex.kind) ||
                 (is_close_block(t.lex.kind) && !property_keyword && !block_keyword_in_argument &&
@@ -4817,7 +4819,7 @@ public:
                    (t.immutable.syntax.paren_depth > 0 ||
                     is_empty_brace_pair(tokens, t.immutable.syntax.matching_token) ||
                     (t.immutable.syntax.matching_token != npos &&
-                     !tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)))))
+                     t.immutable.syntax.role != TokenRole::ScopeClose)))))
                 t.mutable_.wrap.must_break_before = true;
             size_t next_i = next_code(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
@@ -4850,11 +4852,12 @@ public:
                 (t.immutable.syntax.in_property_expr || t.immutable.syntax.in_production) && next_i != npos &&
                 kind_is(tokens[next_i], TK::Semicolon);
             bool end_before_do_while =
-                kind_is(t, TK::EndKeyword) && next_i != npos && tokens[next_i].immutable.topology.ends_do_while;
+                kind_is(t, TK::EndKeyword) && next_i != npos &&
+                tokens[next_i].immutable.syntax.role == TokenRole::DoWhileWhile;
             if (block_keyword_in_argument) {
                 // stays on the argument's line
             } else if ((kind_is(t, TK::BeginKeyword) && !followed_by_label_colon) ||
-                (is_fork_block_open(tokens, i) && !followed_by_label_colon) ||
+                (fork_block && !followed_by_label_colon) ||
                 (is_outer_close(t.lex.kind) && !followed_by_label_colon) ||
                 (is_close_block(t.lex.kind) && !followed_by_label_colon && !property_keyword &&
                  !end_before_do_while &&
@@ -4865,7 +4868,7 @@ public:
                  !(kind_is(t, TK::CloseBrace) &&
                    (t.immutable.syntax.paren_depth > 0 ||
                     (t.immutable.syntax.matching_token != npos &&
-                     !tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope))))) {
+                     t.immutable.syntax.role != TokenRole::ScopeClose))))) {
                 t.mutable_.wrap.must_break_after = true;
             }
             // The name after `begin :` / `end :` ends the line its keyword
@@ -4878,8 +4881,8 @@ public:
             }
             if (opts_.statement.begin_newline && !block_keyword_in_argument &&
                 (kind_is(t, TK::BeginKeyword) ||
-                 is_fork_block_open(tokens, i) ||
-                 (kind_is(t, TK::OpenBrace) && t.immutable.topology.opens_indent_scope &&
+                 fork_block ||
+                 (kind_is(t, TK::OpenBrace) && t.immutable.syntax.role == TokenRole::ScopeOpen &&
                   !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
                 t.mutable_.wrap.must_break_before = true;
             if (kind_is(t, TK::OpenBrace) && is_multiline_brace_construct(tokens, i)) {
@@ -5742,7 +5745,7 @@ private:
 
     static void apply_procedural_block_wrap(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (!is_procedural_block_at(tokens, i))
+            if (tokens[i].immutable.syntax.role != TokenRole::Process)
                 continue;
             size_t body = procedural_body_start(tokens, i);
             if (body == npos || body >= tokens.size())
@@ -5784,7 +5787,7 @@ private:
                     return;
                 single_stmt_pending = false;
                 const bool is_block = kind_is(b, TK::BeginKeyword) ||
-                                      is_fork_block_open(tokens, at) ||
+                                      b.immutable.syntax.role == TokenRole::ForkBlock ||
                                       kind_is(b, TK::OpenBrace);
                 const bool closes = is_close_block(b.lex.kind) || is_outer_close(b.lex.kind) ||
                                     b.mutable_.macro.closes_indent_scope;
@@ -5808,7 +5811,8 @@ private:
                 continue;
             }
 
-            if (!in_argument && kind_is(t, TK::ElseKeyword) && !is_property_operator_keyword(t)) {
+            if (!in_argument && kind_is(t, TK::ElseKeyword) &&
+                t.immutable.syntax.role != TokenRole::PropertyOperator) {
                 size_t body = next_code(tokens, i + 1, tokens.size());
                 if (body != npos &&
                     !kind_is(tokens[body], TK::BeginKeyword) &&
@@ -5819,7 +5823,7 @@ private:
                 continue;
             }
 
-            if (!in_argument && is_single_stmt_control(t) && !is_property_operator_keyword(t))
+            if (!in_argument && is_single_stmt_control(t) && t.immutable.syntax.role != TokenRole::PropertyOperator)
                 ctrl_expr_pending = true;
             if (ctrl_expr_pending && kind_is(t, TK::OpenParenthesis)) {
                 ctrl_expr_pending = false;
@@ -5833,7 +5837,8 @@ private:
                 bool do_while_tail = false;
                 if (t.immutable.syntax.matching_token != npos) {
                     size_t control = prev_code(tokens, t.immutable.syntax.matching_token);
-                    do_while_tail = control != npos && tokens[control].immutable.topology.ends_do_while;
+                    do_while_tail =
+                        control != npos && tokens[control].immutable.syntax.role == TokenRole::DoWhileWhile;
                 }
                 single_stmt_pending = !do_while_tail;
                 ctrl_just_closed = true;
@@ -5882,7 +5887,7 @@ private:
             size_t n = next_code(tokens, end + 1, tokens.size());
             while (n != npos && tokens[n].lex.in_attribute_instance)
                 n = next_code(tokens, n + 1, tokens.size());
-            if (n != npos && tokens[n].immutable.topology.opens_design_unit)
+            if (n != npos && tokens[n].immutable.syntax.role == TokenRole::DesignUnitOpen)
                 tokens[end].mutable_.wrap.must_break_after = true;
             i = end;
         }
@@ -5973,10 +5978,10 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         if (end == npos || end < body)
             return;
         const Tok& b = tokens[stmt];
-        if (kind_is(b, TK::BeginKeyword) || is_fork_block_open(tokens, body) ||
+        if (kind_is(b, TK::BeginKeyword) || tokens[body].immutable.syntax.role == TokenRole::ForkBlock ||
             kind_is(b, TK::OpenBrace))
             return;
-        if (closes_indent_scope_at(tokens, body) || is_outer_close(b.lex.kind) ||
+        if (tokens[body].immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(b.lex.kind) ||
             b.mutable_.macro.closes_indent_scope)
             return;
         // `always_comb` / format-off `begin` / format-on -- the body is the
@@ -5996,10 +6001,10 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
         out[start].push_back(extent_end);
     };
     for (size_t i = 0; i < tokens.size(); ++i) {
-        if (!is_code_token(tokens[i]) || is_property_operator_keyword(tokens[i]))
+        if (!is_code_token(tokens[i]) || tokens[i].immutable.syntax.role == TokenRole::PropertyOperator)
             continue;
         const TK k = tokens[i].lex.kind;
-        if (is_procedural_block_at(tokens, i)) {
+        if (tokens[i].immutable.syntax.role == TokenRole::Process) {
             const size_t body = procedural_body_start(tokens, i);
             if (body == npos)
                 continue;
@@ -6028,7 +6033,7 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
                 add(body, simple_statement_end_from(tokens, body));
         } else if (is_single_stmt_control(tokens[i])) {
             // The `while` closing a do-while controls nothing.
-            if (tokens[i].immutable.topology.ends_do_while)
+            if (tokens[i].immutable.syntax.role == TokenRole::DoWhileWhile)
                 continue;
             const size_t body = single_statement_control_body_start(tokens, i);
             if (body != npos)
@@ -6109,8 +6114,7 @@ public:
     void run_blocks(TokenStream& tokens) {
         int level = 0;
         // Prototypes (`extern`/`pure virtual`/DPI `function`, `typedef class`)
-        // open no scope: opens_indent_scope_at() reads
-        // TopologyFacts::is_prototype.
+        // open no scope: their role is Prototype, not ScopeOpen.
 
         // Every non-block body of a control -- `always`/`initial`/`final`,
         // `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever` -- is one
@@ -6173,7 +6177,7 @@ public:
             }
 
             // Compute indent — close tokens first so they dedent before assignment
-            bool closes = closes_indent_scope_at(tokens, i) || is_outer_close(t.lex.kind) ||
+            bool closes = t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
                           t.mutable_.macro.closes_indent_scope;
             if (closes) {
                 // A unit's end restores the unit's level below, whatever
@@ -6210,14 +6214,15 @@ public:
             if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList)
                 if (size_t hdr = find_header_keyword_before(tokens, i); hdr != npos)
                     t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
-            const bool nested_unit = t.immutable.topology.opens_design_unit && !outer_units.empty();
+            const bool design_unit = t.immutable.syntax.role == TokenRole::DesignUnitOpen;
+            const bool nested_unit = design_unit && !outer_units.empty();
             // A unit a format-off region opened has no indent of its own:
             // its level is the one just restored.
             if (closes_design_unit(t.lex.kind))
                 t.mutable_.indent.base_indent = closed_unit_opener == npos ? 0
                     : is_passthrough(tokens[closed_unit_opener]) ? level * opts_.indent_size
                     : tokens[closed_unit_opener].mutable_.indent.base_indent;
-            else if (t.immutable.topology.opens_design_unit && !nested_unit &&
+            else if (design_unit && !nested_unit &&
                      opts_.default_indent_level_inside_outmost_block == 0)
                 t.mutable_.indent.base_indent = 0; // OuterOpen itself is at outer level
             if (is_conditional_preprocessor_directive(t))
@@ -6226,13 +6231,13 @@ public:
             // Open scope after assigning indent to the opener token.
             // Suppress for function/task used as qualifiers in import/extern
             // declarations, and for class used in typedef forward declarations.
-            const bool design_unit = t.immutable.topology.opens_design_unit;
             if (design_unit)
                 outer_units.push_back({level, open_bodies.size(), i, scopes.size()});
             if (!closes) {
                 // default_indent_level_inside_outmost_block is about the
                 // outermost unit; a nested one always indents its items.
-                if (opens_indent_scope_at(tokens, i) ||
+                if (t.immutable.syntax.role == TokenRole::ScopeOpen ||
+                    t.immutable.syntax.role == TokenRole::ForkBlock ||
                     (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
                     t.mutable_.macro.opens_indent_scope) {
                     ++level;
@@ -8045,7 +8050,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
          // `{b, c}[3:0]` -- a select on a concatenation.  A `}` that
          // closes a block or a struct body ends no expression.
          (kind_is(L, TK::CloseBrace) && L.immutable.syntax.matching_token != npos &&
-          !tokens[L.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)) &&
+          L.immutable.syntax.role != TokenRole::ScopeClose)) &&
         L.immutable.syntax.bracket != BracketKind::Strength)
         spaces = 0;
     if (kind_is(t, TK::OpenBracket) && is_identifier_like(L) &&
@@ -8129,15 +8134,13 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // that closes a statement block takes this; an expression brace's
     // `}` spaces like any other closing token, so a nested
     // concatenation renders `{f, {g, h}}` rather than `{f, {g, h} }`.
-    if (kind_is(L, TK::CloseBrace) && closes_indent_scope_at(tokens, i - 1) &&
+    if (kind_is(L, TK::CloseBrace) && L.immutable.syntax.role == TokenRole::ScopeClose &&
         !kind_is(t, TK::Semicolon) && !kind_is(t, TK::Comma)) spaces = 1;
     // A statement block kept on one line, `with { a < 5; b == 3; }`,
     // is padded inside its braces like `begin ... end`.
-    if (kind_is(L, TK::OpenBrace) && L.immutable.topology.opens_indent_scope)
+    if (L.immutable.syntax.role == TokenRole::ScopeOpen && kind_is(L, TK::OpenBrace))
         spaces = 1;
-    if (kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token != npos &&
-        kind_is(tokens[t.immutable.syntax.matching_token], TK::OpenBrace) &&
-        tokens[t.immutable.syntax.matching_token].immutable.topology.opens_indent_scope)
+    if (t.immutable.syntax.role == TokenRole::ScopeClose && kind_is(t, TK::CloseBrace))
         spaces = 1;
     // An empty block has nothing to pad: `constraint c {}`.
     if (kind_is(t, TK::CloseBrace) && is_empty_brace_pair(tokens, i - 1))
@@ -8279,7 +8282,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             spaces = wants_after(opts.spacing.assignment_operator_spacing) ? 1 : 0;
         else if (closes_control_header(L) ||
                  (before_L != npos && tokens[before_L].immutable.syntax.role == TokenRole::DelayHash) ||
-                 (L_owner != npos && tokens[L_owner].immutable.topology.is_intra_assignment_repeat))
+                 (L_owner != npos && tokens[L_owner].immutable.syntax.role == TokenRole::IntraAssignRepeat))
             spaces = 1;
         // `clocking cb @(e);`, `covergroup cg @(e);` -- the event
         // follows the name being declared, not a keyword, and a name

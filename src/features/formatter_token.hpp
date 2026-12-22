@@ -282,6 +282,24 @@ enum class TokenRole : uint8_t {
     BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
     ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses
                          // (and a macro argument's or a property's `;`)
+    ForkBlock,           // a `fork` that opens a block -- not `wait fork`, `disable fork`
+    Process,             // `initial`/`always*`/`final` opening a procedural block -- not a
+                         // deferred assertion's `final`, not `always` in a property
+    PropertyOperator,    // `if`/`else` in a property, its `case`/`endcase` inside
+                         // parentheses; `if`/`else`/`repeat` in a randsequence production
+    Prototype,           // a `function`/`task` with no body (`extern`, `pure virtual`, DPI
+                         // `import`/`export`, a modport's `import`), `typedef class`
+    DesignUnitOpen,      // a `module`/`interface`/`package`/`program`/`class`/`checker`/
+                         // `config`/`primitive` starting a unit -- not `interface class`,
+                         // `virtual interface`, `extern module`, an interface port's type
+    DoWhileWhile,        // the `while` closing a `do`: `do x++; while (c);`
+    IntraAssignRepeat,   // the `repeat` timing an assignment: `q <= repeat (2) @(e) d;`
+    ScopeOpen,           // any other token that indents what follows until its closer:
+                         // `begin`, `case`, a non-prototype `function`, a declaring
+                         // `clocking`, a statement-block `{` (a BraceBlock, or a struct
+                         // body holding a `;`).  A ForkBlock opens one too.
+    ScopeClose,          // its closer: `end`, `endcase`, `join`, `endfunction`, a
+                         // ScopeOpen `{`'s `}` -- not a design unit's end
 };
 
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
@@ -322,9 +340,6 @@ struct SyntaxFacts {
 // simpler.  Example: an opening parenthesis can be known to start an argument
 // list without deciding whether that list is rendered on one line or many lines.
 struct TopologyFacts {
-    bool opens_indent_scope{false};
-    bool closes_indent_scope{false};
-
     // Set on every `(`, each by one forward walk in SyntaxPass, so a long
     // statement does not cost a backward scan per `(` (O(n^2) in its calls).
     // header_keyword: the `module`/`interface`/`program` keyword whose header
@@ -343,25 +358,6 @@ struct TopologyFacts {
     // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
-
-    // A `function`/`task` keyword that declares a prototype with no body --
-    // `extern`, `import "DPI-C"`, `export "DPI-C"`, `pure virtual`, a
-    // modport's `import task` -- or a `class` forward-declared by `typedef`.
-    // Nothing closes these, so they open no indent scope.
-    bool is_prototype{false};
-
-    // A `module`/`interface`/`package`/`program` keyword that starts a design
-    // unit.  `interface class` and `virtual interface` do not: the first is a
-    // class closed by `endclass`, the second a variable's type.
-    bool opens_design_unit{false};
-
-    // The `while` that closes a `do` (`do x++; while (c);`,
-    // `do begin ... end while (c);`).  It controls nothing.
-    bool ends_do_while{false};
-
-    // The `repeat` of an intra-assignment timing control
-    // (`q <= repeat (2) @(posedge clk) d;`).  It controls no statement.
-    bool is_intra_assignment_repeat{false};
 
     // Set on the last token of a macro invocation -- the bare macro, or the
     // `)` closing its arguments -- that stands as a whole statement or item

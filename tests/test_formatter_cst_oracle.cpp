@@ -84,7 +84,8 @@ const std::vector<Fact>& facts() {
     static const std::vector<Fact> table = {
         // Every unit with an end keyword of its own, classes and checkers
         // included.
-        {"opens_design_unit", [](const svfmt::Tok& t) { return t.immutable.topology.opens_design_unit; },
+        {"opens_design_unit",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::DesignUnitOpen; },
          [](const Owner& o) {
              switch (o.kind) {
              case TokenKind::ClassKeyword: return o.owner == SyntaxKind::ClassDeclaration;
@@ -99,7 +100,8 @@ const std::vector<Fact>& facts() {
          }},
         // A `function`/`task` with no body: extern, DPI, pure virtual, a
         // modport's import.  A `typedef class c;` forward declaration too.
-        {"is_prototype", [](const svfmt::Tok& t) { return t.immutable.topology.is_prototype; },
+        {"is_prototype",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::Prototype; },
          [](const Owner& o) {
              // slang puts the `class` of `typedef class c;` in a
              // ForwardTypeRestriction under the declaration.

@@ -260,3 +260,46 @@ TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     // is no control header.
     CHECK(kind_at(facts("initial q <= repeat (2) @(e) d;\n"), "(", 0) == BracketKind::Grouping);
 }
+
+TEST_CASE("annotator: keyword roles", "[formatter][annotator]") {
+    CHECK(role_at(facts("initial fork a(); join\n"), "fork") == TokenRole::ForkBlock);
+    CHECK(role_at(facts("initial wait fork;\n"), "fork") == TokenRole::None);
+    CHECK(role_at(facts("initial x = 1;\n"), "initial") == TokenRole::Process);
+    // `always` inside a property is an operator, not a process.
+    CHECK(role_at(facts("module m;\nassert property (s_eventually always a);\nendmodule\n"), "always") ==
+          TokenRole::None);
+    CHECK(role_at(facts("module m;\nassert final (c);\nendmodule\n"), "final") == TokenRole::None);
+    const auto property = facts("module m;\nassert property (a |-> if (b) c else d);\nendmodule\n");
+    CHECK(role_at(property, "if") == TokenRole::PropertyOperator);
+    CHECK(role_at(property, "else") == TokenRole::PropertyOperator);
+    CHECK(role_at(facts("initial if (b) c = 1;\n"), "if") == TokenRole::None);
+    CHECK(role_at(facts("extern function void f();\n"), "function") == TokenRole::Prototype);
+    CHECK(role_at(facts("typedef class c;\n"), "class") == TokenRole::Prototype);
+    CHECK(role_at(facts("module m;\nendmodule\n"), "module") == TokenRole::DesignUnitOpen);
+    CHECK(role_at(facts("class c;\nendclass\n"), "class") == TokenRole::DesignUnitOpen);
+    CHECK(role_at(facts("module m;\nvirtual interface bus v;\nendmodule\n"), "interface") == TokenRole::None);
+    CHECK(role_at(facts("initial do x++; while (x < 4);\n"), "while") == TokenRole::DoWhileWhile);
+    CHECK(role_at(facts("initial while (x < 4) x++;\n"), "while") == TokenRole::None);
+    CHECK(role_at(facts("initial x = repeat (3) @(posedge clk) y;\n"), "repeat") == TokenRole::IntraAssignRepeat);
+    CHECK(role_at(facts("initial repeat (3) x++;\n"), "repeat") == TokenRole::None);
+
+    const auto block = facts("initial begin end\n");
+    CHECK(role_at(block, "begin") == TokenRole::ScopeOpen);
+    CHECK(role_at(block, "end") == TokenRole::ScopeClose);
+    CHECK(role_at(facts("function void f();\nendfunction\n"), "function") == TokenRole::ScopeOpen);
+    const auto constraint = facts("class c;\nconstraint k { x < 4; }\nendclass\n");
+    CHECK(role_at(constraint, "{") == TokenRole::ScopeOpen);
+    CHECK(role_at(constraint, "}") == TokenRole::ScopeClose);
+    const auto concat = facts("assign x = {a, b};\n");
+    CHECK(role_at(concat, "{") == TokenRole::None);
+    CHECK(role_at(concat, "}") == TokenRole::None);
+    // A struct body holding only macros has no `;` to make it a block.
+    const auto macro_struct = facts("struct packed { `F } s;\n");
+    CHECK(role_at(macro_struct, "{") == TokenRole::None);
+    CHECK(role_at(macro_struct, "}") == TokenRole::None);
+    CHECK(role_at(facts("struct packed { logic a; } s;\n"), "{") == TokenRole::ScopeOpen);
+    // A clocking declaration opens a block; a reference to one does not.
+    CHECK(role_at(facts("module m;\nclocking cb @(posedge clk);\nendclocking\nendmodule\n"), "clocking") ==
+          TokenRole::ScopeOpen);
+    CHECK(role_at(facts("module m;\ndefault clocking cb;\nendmodule\n"), "clocking") == TokenRole::None);
+}

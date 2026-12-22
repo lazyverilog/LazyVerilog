@@ -1031,7 +1031,7 @@ private:
         };
         // The keywords that open a scope where they stand, read from their
         // neighbours as SyntaxPass reads them (is_prototype_at(),
-        // opens_design_unit_at(), opens_indent_scope_at()).  `prototype`
+        // opens_design_unit_at(), SyntaxPass::keyword_role()).  `prototype`
         // says the keyword follows `extern`, `pure`, `import` or `export`
         // and only qualifiers since.
         auto opens = [&](size_t i, bool prototype) {

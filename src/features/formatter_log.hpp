@@ -106,6 +106,15 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::StreamOperator: return "StreamOperator";
     case TokenRole::BlockItemSemicolon: return "BlockItemSemicolon";
     case TokenRole::ForHeaderSemicolon: return "ForHeaderSemicolon";
+    case TokenRole::ForkBlock: return "ForkBlock";
+    case TokenRole::Process: return "Process";
+    case TokenRole::PropertyOperator: return "PropertyOperator";
+    case TokenRole::Prototype: return "Prototype";
+    case TokenRole::DesignUnitOpen: return "DesignUnitOpen";
+    case TokenRole::DoWhileWhile: return "DoWhileWhile";
+    case TokenRole::IntraAssignRepeat: return "IntraAssignRepeat";
+    case TokenRole::ScopeOpen: return "ScopeOpen";
+    case TokenRole::ScopeClose: return "ScopeClose";
     }
     return "<unknown-token-role>";
 }
@@ -201,8 +210,6 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.role: " << token_role_name(imm.syntax.role) << "\n";
 
         // TopologyFacts: stable graph-ish labels.
-        out << "  immutable.topology.opens_indent_scope: " << bool01(imm.topology.opens_indent_scope) << "\n";
-        out << "  immutable.topology.closes_indent_scope: " << bool01(imm.topology.closes_indent_scope) << "\n";
 
         // CommentFacts: early-frozen comment role.
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";
