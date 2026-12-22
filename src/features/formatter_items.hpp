@@ -92,9 +92,10 @@ private:
     // The case keywords whose items are known: the walk entered them as a
     // Case frame, or loose_cases() did.
     std::vector<char> entered_;
-    // The first token of a process's body when the process's timing control
-    // takes no label after it (`always @e l: x = 1;`, see
-    // control_admits_label()).
+    // The first token of a body that takes no label, as before items
+    // decided labels: after a process whose timing control admits none
+    // (`always @e l: x = 1;`, see control_admits_label()), after an
+    // assertion (`assert (c) l: x = 1;`) and inside a statement block's `{`.
     size_t no_label_ = npos;
 
     // ---- token facts -------------------------------------------------------
@@ -571,6 +572,8 @@ private:
             const size_t e = block_opener_end(k);
             mark_through(e, ItemKind::BlockHeader);
             push(Scope::Block, Follow::None, opener_kind(k));
+            if (kk == TK::OpenBrace)
+                no_label_ = next_code(e + 1);
             return e + 1;
         }
         if (r == TokenRole::Process) {
@@ -639,6 +642,8 @@ private:
             const size_t e = block_opener_end(x);
             mark_through(e, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
             push(Scope::Block, follow, opener_kind(x));
+            if (t_[x].lex.kind == TK::OpenBrace)
+                no_label_ = next_code(e + 1);
             return e + 1;
         }
         mark_through(h, kind);
@@ -725,6 +730,7 @@ private:
             pending_place_ = {level_, parent_};
             return h + 1;
         }
+        no_label_ = next_code(h + 1);
         return header(h, Follow::Else, ItemKind::BlockHeader);
     }
 
@@ -864,6 +870,7 @@ private:
                 t.immutable.syntax.bracket != BracketKind::StructBody) {
                 mark_through(x, ItemKind::BlockHeader);
                 push(Scope::Block, Follow::None, TK::OpenBrace);
+                no_label_ = next_code(x + 1);
                 return x + 1;
             }
             last = past_group(x);
