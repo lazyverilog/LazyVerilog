@@ -223,7 +223,8 @@ copied from `formatter_token.hpp`; builder calls, not the owner's):
   DelayHash, ParameterHash, EventControl, SamplingEvent, NamedItemDot,
   StreamOperator, BlockItemSemicolon, ForHeaderSemicolon, ForkBlock, Process,
   PropertyOperator, Prototype, DesignUnitOpen, DoWhileWhile, IntraAssignRepeat,
-  ScopeOpen, ScopeClose, MacroArguments, ArrayNewInit, RandJoin, TaggedMember.
+  ScopeOpen, ScopeClose, MacroArguments, ArrayNewInit, LoopHeaderOpen,
+  CaseHeaderOpen, RandJoin, TaggedMember.
 - `BracketKind`: None, ArgList, PortList, ParamList, SubroutineFormals, Concat,
   Replication, Pattern, Dimension, Repetition, BraceBlock, StructBody, Grouping,
   EventList, ControlHeader, Strength, Stream, EnumBody, ModportPorts,
@@ -240,8 +241,9 @@ copied from `formatter_token.hpp`; builder calls, not the owner's):
   (`statement_end_walk`); later passes run it with MacroPass's decision.
 - Spec changes: `StatementLabelColon`/`ItemLabelColon` are one `LabelColon`;
   `SamplingEvent`, `NamedItemDot`, `StreamOperator`, scope and block roles, and
-  `MacroArguments`, `ArrayNewInit`, `RandJoin`, `TaggedMember` were added; the
-  four last are roles, not bracket kinds (a kind would replace the `(`'s own kind).
+  `MacroArguments`, `ArrayNewInit`, `LoopHeaderOpen`, `CaseHeaderOpen`, `RandJoin`,
+  `TaggedMember` were added; the six last are roles, not bracket kinds (a kind would
+  replace the `(`'s own kind).
   `Strength`, `Stream`, `EnumBody`, `ModportPorts`, `ConstraintBrace`,
   `ClassParameterPorts` were added to `BracketKind`; `InstancePorts` and
   `GateTerminals` were not (③).
@@ -253,7 +255,32 @@ copied from `formatter_token.hpp`; builder calls, not the owner's):
   Known pre-existing bug for ③ (macro statement ends): a do-while whose body is a
   configured macro, `do \`MY_STMT(x) while (c);`, puts the `;` alone on the next line.
 - Guard `invariant: consumers do not classify tokens` has an `item_allowlist` of
-  27 predicate names, 24 calls (item-dependent predicates left to ③); ③ empties it.
+  27 predicate names (closed: `CHECK(size <= 27)`), 25 calls (item-dependent
+  predicates left to ③); ③ empties it. It checks the consumer classes and every
+  free function they reach (75), except the sanctioned layout walks and a
+  `shared_with_syntax_pass` list (`instance_name_before`, `macro_invocation_end`).
+- ③ checklist (debt the guard does not catch or part ② left):
+  - Indirect neighbour reads: 106 `kind_is`/`has_trait(tokens[var])` in checked
+    consumer code, 46 of a variable a layout walk set (by name; the test prints both).
+  - `has_trait` on a bracket owner: none left (WrapPass's `CaseHeaderBreak` and
+    AlignPass's `LoopWithHeader` reads are `CaseHeaderOpen`/`LoopHeaderOpen`).
+  - Roles vs kinds on one `(`: `MacroArguments`, `ArrayNewInit`, `LoopHeaderOpen`,
+    `CaseHeaderOpen` sit beside the bracket kind; ③ picks which one wins.
+  - Three "statement-block brace" readers: `opens_statement_block()`,
+    `opens_brace_body()` (adds `StructBody`), and the raw `BraceBlock || StructBody`
+    mid-SyntaxPass (`mark_case_items_and_macro_statements`), where `BraceBlock` still
+    covers braces `mark_list_bodies()` later makes `ConstraintBrace`.
+  - `TopologyFacts::header_keyword` has two writers (`mark_header_keywords()`,
+    `mark_header_owners()`).
+  - The lexer's scope walk (`formatter_lexer.hpp` ~1000-1110) keeps its own closer
+    table, opener rules and generic-closer list, duplicating `closer_matches()`,
+    `SyntaxPass::keyword_role()` and `GenericCloser`.
+  - `KeywordTrait` is an unscoped `uint32_t` enum with 2 bits left: widen to
+    `uint64_t` (and scope it) before the next traits.
+  - A demoted brace's `;` keeps a stale `BlockItemSemicolon`.
+  - SyntaxPass's `in_property` loop duplicates `in_arguments_of`.
+  - Bug: a do-while whose body is a configured macro (`do \`MY_STMT(x) while (c);`)
+    puts the `;` alone on the next line.
 - Intended output changes (all fixes): an instance right after `endcase`,
   `join`/`join_any`/`join_none` or a nested `endmodule`/`endinterface`/`endprogram`
   is laid out as an instance, not a call; `final` and `program` end an unclosed
