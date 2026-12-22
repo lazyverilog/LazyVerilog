@@ -161,10 +161,22 @@ public:
         mark_production_join_keywords();
         freeze_whitespace_sensitive_arguments();
         mark_source_line_ends();
+        mark_macro_roles();
         return tokens_;
     }
 
 private:
+    // LexemeFacts::macro_role: what `[format.macros]` says each macro
+    // invocation is, looked up once here so every pass -- SyntaxPass first --
+    // reads one fact.
+    void mark_macro_roles() {
+        const MacroClassifier mc(opts_.macros);
+        for (Tok& t : tokens_)
+            if (t.lex.kind == slang::parsing::TokenKind::MacroUsage && !t.lex.is_directive &&
+                !t.lex.is_whitespace_sensitive && t.lex.comment_kind == CommentLexemeKind::None)
+                t.lex.macro_role = mc.role(t.lex.text);
+    }
+
     // slang's NumberParser takes the first vector-digit token after a base
     // marker whatever trivia precedes it, then keeps taking vector-digit
     // tokens only while each touches the previous one

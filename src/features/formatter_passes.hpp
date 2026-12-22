@@ -466,7 +466,14 @@ inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
     return cur;
 }
 
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body);
+// What a statement-end walk knows of macros.  SyntaxPass runs before
+// MacroPass decides where semicolonless macro statements end, and it walks
+// as it always has, without [format.macros]; the passes after MacroPass walk
+// with its decisions and the configured block macros.
+enum class MacroStatements : uint8_t { Undecided, Decided };
+
+inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body,
+                                        MacroStatements macros = MacroStatements::Decided);
 
 inline size_t single_statement_control_body_start(const TokenStream& tokens, size_t control) {
     if (control == npos || control >= tokens.size() ||
@@ -534,23 +541,24 @@ inline size_t skip_leading_timing_control(const TokenStream& tokens, size_t firs
     return cur;
 }
 
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
+inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, MacroStatements macros) {
     if (body == npos || body >= tokens.size())
         return npos;
+    const bool decided = macros == MacroStatements::Decided;
 
     if (kind_is(tokens[body], TK::BeginKeyword))
         return begin_end_statement_end_from(tokens, body);
 
     // A configured block_begin_like macro is a `begin`: the statement runs to
     // the invocation of its matching block_end_like macro.
-    if (kind_is(tokens[body], TK::MacroUsage) && tokens[body].mutable_.macro.opens_indent_scope) {
+    if (decided && tokens[body].lex.macro_role == MacroRole::BlockBeginLike) {
         int depth = 0;
         for (size_t i = body; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::MacroUsage) || !is_code_token(tokens[i]))
                 continue;
-            if (tokens[i].mutable_.macro.opens_indent_scope)
+            if (tokens[i].lex.macro_role == MacroRole::BlockBeginLike)
                 ++depth;
-            else if (tokens[i].mutable_.macro.closes_indent_scope && --depth == 0) {
+            else if (tokens[i].lex.macro_role == MacroRole::BlockEndLike && --depth == 0) {
                 size_t end = i;
                 size_t open = next_code(tokens, i + 1, tokens.size());
                 if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
@@ -579,7 +587,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
 
     // `do stmt while (c);` is one statement ending at the `;` after `while`.
     if (kind_is(tokens[body], TK::DoKeyword)) {
-        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()));
+        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()), macros);
         const size_t w = inner_end == npos ? npos : next_code(tokens, inner_end + 1, tokens.size());
         if (w == npos || !kind_is(tokens[w], TK::WhileKeyword))
             return inner_end;
@@ -597,7 +605,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
          kind_is(tokens[body], TK::PriorityKeyword))) {
         const size_t qualified = next_code(tokens, body + 1, tokens.size());
         if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
-            return simple_statement_end_from(tokens, qualified);
+            return simple_statement_end_from(tokens, qualified, macros);
     }
 
     // `initial case (s) ... endcase` -- a case statement ends at its own
@@ -628,13 +636,13 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
             return npos;
         size_t then_body = next_code(tokens, tokens[cond_open].immutable.syntax.matching_token + 1,
                                      tokens.size());
-        size_t then_end = simple_statement_end_from(tokens, then_body);
+        size_t then_end = simple_statement_end_from(tokens, then_body, macros);
         if (then_end == npos)
             return npos;
         size_t maybe_else = next_code(tokens, then_end + 1, tokens.size());
         if (maybe_else != npos && kind_is(tokens[maybe_else], TK::ElseKeyword)) {
             size_t else_body = next_code(tokens, maybe_else + 1, tokens.size());
-            size_t else_end = simple_statement_end_from(tokens, else_body);
+            size_t else_end = simple_statement_end_from(tokens, else_body, macros);
             return else_end == npos ? then_end : else_end;
         }
         return then_end;
@@ -654,7 +662,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
         size_t nested = single_statement_control_body_start(tokens, body);
         if (kind_is(tokens[body], TK::ForeverKeyword))
             nested = skip_leading_timing_control(tokens, nested);
-        return nested == npos ? npos : simple_statement_end_from(tokens, nested);
+        return nested == npos ? npos : simple_statement_end_from(tokens, nested, macros);
     }
 
     int pd = 0, bd = 0, brd = 0;
@@ -669,7 +677,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) 
         else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
         // A semicolonless macro statement ends where its `;` would be.
         if (pd == 0 && bd == 0 && brd == 0 &&
-            (kind_is(tokens[i], TK::Semicolon) || tokens[i].mutable_.macro.ends_statement))
+            (kind_is(tokens[i], TK::Semicolon) || (decided && tokens[i].mutable_.macro.ends_statement)))
             return i;
     }
     return npos;
@@ -3893,14 +3901,14 @@ public:
         mark_pattern_key_colons(tokens);
         mark_case_items_and_macro_statements(tokens);
 
-        // The `while` after a `do`'s body.  Needs the macro-statement ends
-        // frozen just above.  simple_statement_end_from() also reads
-        // MacroPass's [format.macros] scopes and statement ends: none on a
-        // first run, the branch runs' on the merged re-run.
+        // The `while` after a `do`'s body.  The walk reads no pass's output:
+        // MacroPass has not decided yet, and on the merged branch-run stream
+        // its decisions from the runs are still on the tokens.
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::DoKeyword) || !is_code_token(tokens[i]))
                 continue;
-            const size_t end = simple_statement_end_from(tokens, next_code(tokens, i + 1, tokens.size()));
+            const size_t end = simple_statement_end_from(tokens, next_code(tokens, i + 1, tokens.size()),
+                                                         MacroStatements::Undecided);
             const size_t w = end == npos ? npos : next_code(tokens, end + 1, tokens.size());
             if (w != npos && kind_is(tokens[w], TK::WhileKeyword))
                 tokens[w].immutable.syntax.role = TokenRole::DoWhileWhile;
@@ -4435,91 +4443,6 @@ inline bool is_multiline_brace_construct(const TokenStream& tokens, size_t brace
 }
 
 
-// MacroClassifier + MacroRole — used by MacroPass to categorise macro tokens.
-enum class MacroRole { ObjectLikeExpr, FunctionLikeExpr, StatementLike, DeclarationLike, ControlFlowLike, BlockBeginLike, BlockEndLike, StatementTerminatorLike };
-
-struct MacroClassifier {
-    std::unordered_set<std::string> object_like_expr;
-    std::unordered_set<std::string> function_like_expr;
-    std::unordered_set<std::string> statement_like;
-    std::unordered_set<std::string> declaration_like;
-    std::unordered_set<std::string> control_flow_like;
-    std::unordered_set<std::string> statement_terminator_like;
-    std::unordered_set<std::string> block_begin_like;
-    std::unordered_set<std::string> block_end_like;
-    std::unordered_set<std::string> whitespace_sensitive;
-
-    explicit MacroClassifier(const MacroOptions& m) {
-        auto add = [](std::unordered_set<std::string>& dst, const std::vector<std::string>& src) {
-            for (const auto& n : src) {
-                std::string s = n;
-                if (!s.empty() && s[0] == '`') s = s.substr(1);
-                dst.insert(s);
-            }
-        };
-        add(object_like_expr,  m.object_like_expr);
-        add(function_like_expr, m.function_like_expr);
-        add(statement_like,    m.statement_like);
-        add(declaration_like,  m.declaration_like);
-        add(control_flow_like, m.control_flow_like);
-        add(statement_terminator_like, m.statement_terminator_like);
-        add(block_begin_like,  m.block_begin_like);
-        add(block_end_like,    m.block_end_like);
-        add(whitespace_sensitive, m.whitespace_sensitive);
-    }
-
-    static std::string extract_name(const std::string& raw_text) {
-        std::string name = raw_text;
-        if (!name.empty() && name[0] == '`') name = name.substr(1);
-        size_t end = 0;
-        while (end < name.size() && (std::isalnum((unsigned char)name[end]) || name[end] == '_' || name[end] == '$'))
-            ++end;
-        return name.substr(0, end);
-    }
-
-    MacroRole classify(const std::string& raw_text) const {
-        std::string name = extract_name(raw_text);
-        if (function_like_expr.count(name)) return MacroRole::FunctionLikeExpr;
-        if (object_like_expr.count(name))   return MacroRole::ObjectLikeExpr;
-        if (block_end_like.count(name))    return MacroRole::BlockEndLike;
-        if (block_begin_like.count(name))  return MacroRole::BlockBeginLike;
-        if (control_flow_like.count(name)) return MacroRole::ControlFlowLike;
-        if (statement_terminator_like.count(name)) return MacroRole::StatementTerminatorLike;
-        if (declaration_like.count(name))  return MacroRole::DeclarationLike;
-        if (statement_like.count(name))    return MacroRole::StatementLike;
-
-        // Unknown macros are safest as expression-like leaves.  That default
-        // keeps the formatter conservative: it avoids inventing statement,
-        // declaration, or block-boundary structure for a macro whose expansion
-        // is not known to the lexer.  Users can opt into stronger roles with
-        // [format.macros] when a project macro intentionally behaves like a
-        // block opener/closer, declaration, statement, or control-flow token.
-        return MacroRole::ObjectLikeExpr;
-    }
-
-    bool is_whitespace_sensitive(const std::string& raw_text) const {
-        return whitespace_sensitive.count(extract_name(raw_text)) > 0;
-    }
-
-    // Has [format.macros] given this macro any role?
-    bool is_configured(const std::string& raw_text) const {
-        const std::string name = extract_name(raw_text);
-        for (const auto* set : {&object_like_expr, &function_like_expr, &statement_like, &declaration_like,
-                                &control_flow_like, &statement_terminator_like, &block_begin_like,
-                                &block_end_like})
-            if (set->count(name))
-                return true;
-        return false;
-    }
-
-    // classify() defaults an unknown macro to ObjectLikeExpr; this is only
-    // true when the user said so.
-    bool is_configured_expression(const std::string& raw_text) const {
-        const std::string name = extract_name(raw_text);
-        return object_like_expr.count(name) > 0 || function_like_expr.count(name) > 0;
-    }
-};
-
 inline std::string extract_define_name(const std::string& raw_text) {
     constexpr std::string_view define_keyword = "define";
     size_t pos = 0;
@@ -4584,7 +4507,7 @@ public:
                 // role is about where the invocation sits among statements.
                 // They are independent -- a multi-line `define used as a
                 // declaration_like item helper is both -- so freezing the
-                // arguments must not skip the role below.
+                // arguments leaves its role (LexemeFacts::macro_role) alone.
                 if (whitespace_sensitive) {
                     size_t open = next_code(tokens, &t - tokens.data() + 1, tokens.size());
                     if (open != npos && kind_is(tokens[open], TK::OpenParenthesis)) {
@@ -4597,19 +4520,9 @@ public:
                         }
                     }
                 }
-                {
-                    MacroRole role = mc.classify(t.lex.text);
-                    if (role == MacroRole::BlockBeginLike)
-                        t.mutable_.macro.opens_indent_scope = true;
-                    if (role == MacroRole::BlockEndLike)
-                        t.mutable_.macro.closes_indent_scope = true;
-                    if (role == MacroRole::StatementLike || role == MacroRole::DeclarationLike ||
-                        role == MacroRole::BlockBeginLike || role == MacroRole::BlockEndLike)
-                        t.mutable_.macro.force_line_break = true;
-                }
             }
         }
-        mark_statement_ends(tokens, mc);
+        mark_statement_ends(tokens);
     }
 private:
     // Settle where semicolonless macro statements end.  SyntaxPass found the
@@ -4618,14 +4531,14 @@ private:
     // follows), a configured terminator (`` `define SEMI ; ``) always ends
     // the statement it closes, and a configured expression or control-flow
     // macro never does.
-    static void mark_statement_ends(TokenStream& tokens, const MacroClassifier& mc) {
+    static void mark_statement_ends(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             const Tok& t = tokens[i];
             if (!kind_is(t, TK::MacroUsage) || !is_code_token(t))
                 continue;
             const size_t end = macro_invocation_end(tokens, i);
             bool ends = tokens[end].immutable.topology.may_end_macro_statement;
-            const MacroRole role = mc.classify(t.lex.text);
+            const MacroRole role = t.lex.macro_role;
             // `` x = 3 `SEMI `` / `` `FOO(a, b) `` / `if (a) ...` -- SyntaxPass
             // decides whether a macro sits where a statement can start from
             // the token before it, and cannot know that a macro there ends a
@@ -4652,15 +4565,15 @@ private:
             // macro (see simple_statement_end_from), exactly like `begin`.
             if (role == MacroRole::StatementTerminatorLike) {
                 ends = true;
-            } else if (mc.is_configured_expression(t.lex.text) || role == MacroRole::ControlFlowLike ||
-                       role == MacroRole::BlockBeginLike) {
+            } else if (role == MacroRole::ObjectLikeExpr || role == MacroRole::FunctionLikeExpr ||
+                       role == MacroRole::ControlFlowLike || role == MacroRole::BlockBeginLike) {
                 ends = false;
-            } else if (t.mutable_.macro.force_line_break) {
+            } else if (forces_line_break(role)) {
                 const size_t next = next_code(tokens, end + 1, tokens.size());
                 ends = next == npos || !kind_is(tokens[next], TK::Semicolon);
             }
             tokens[end].mutable_.macro.ends_statement = ends;
-            tokens[end].mutable_.macro.keeps_line_break = keeps_break && !ends && !mc.is_configured(t.lex.text);
+            tokens[end].mutable_.macro.keeps_line_break = keeps_break && !ends && role == MacroRole::None;
         }
     }
 
@@ -4718,7 +4631,7 @@ public:
             // Force line break after statement-/declaration-/block-like macro invocations.
             // If the macro is followed by '(args)', break after the matching ')'; otherwise
             // break after the macro token itself.
-            if (kind_is(t, TK::MacroUsage) && t.mutable_.macro.force_line_break) {
+            if (forces_line_break(t.lex.macro_role)) {
                 const size_t break_at = macro_invocation_end(tokens, i);
                 if (!next_is_source_semicolon(break_at))
                     tokens[break_at].mutable_.wrap.must_break_after = true;
@@ -5790,7 +5703,7 @@ private:
                                       b.immutable.syntax.role == TokenRole::ForkBlock ||
                                       kind_is(b, TK::OpenBrace);
                 const bool closes = is_close_block(b.lex.kind) || is_outer_close(b.lex.kind) ||
-                                    b.mutable_.macro.closes_indent_scope;
+                                    b.lex.macro_role == MacroRole::BlockEndLike;
                 if (!is_block && !closes)
                     b.mutable_.wrap.must_break_before = true;
             };
@@ -5982,7 +5895,7 @@ inline std::unordered_map<size_t, std::vector<size_t>> controlled_body_extents(c
             kind_is(b, TK::OpenBrace))
             return;
         if (tokens[body].immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(b.lex.kind) ||
-            b.mutable_.macro.closes_indent_scope)
+            b.lex.macro_role == MacroRole::BlockEndLike)
             return;
         // `always_comb` / format-off `begin` / format-on -- the body is the
         // block the region opened, which indents its own contents.
@@ -6178,7 +6091,7 @@ public:
 
             // Compute indent — close tokens first so they dedent before assignment
             bool closes = t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
-                          t.mutable_.macro.closes_indent_scope;
+                          t.lex.macro_role == MacroRole::BlockEndLike;
             if (closes) {
                 // A unit's end restores the unit's level below, whatever
                 // was left open inside it.
@@ -6238,7 +6151,7 @@ public:
                 // outermost unit; a nested one always indents its items.
                 if (opens_scope(t) ||
                     (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
-                    t.mutable_.macro.opens_indent_scope) {
+                    t.lex.macro_role == MacroRole::BlockBeginLike) {
                     ++level;
                     if (!design_unit)
                         scopes.push_back({t.lex.kind, kind_is(t, TK::MacroUsage)});

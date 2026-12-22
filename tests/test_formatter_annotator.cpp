@@ -7,6 +7,7 @@
 #include "config.hpp"
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_passes.hpp"
+#include "features/formatter_renderer.hpp"
 #include "features/formatter_token.hpp"
 
 #include <initializer_list>
@@ -302,4 +303,67 @@ TEST_CASE("annotator: keyword roles", "[formatter][annotator]") {
     CHECK(role_at(facts("module m;\nclocking cb @(posedge clk);\nendclocking\nendmodule\n"), "clocking") ==
           TokenRole::ScopeOpen);
     CHECK(role_at(facts("module m;\ndefault clocking cb;\nendmodule\n"), "clocking") == TokenRole::None);
+}
+
+namespace {
+
+// Every fact SyntaxPass writes, token by token.
+void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) {
+    REQUIRE(a.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        INFO("token " << i << " `" << a[i].lex.text << "`");
+        const auto& x = a[i].immutable;
+        const auto& y = b[i].immutable;
+        CHECK(x.syntax.matching_token == y.syntax.matching_token);
+        CHECK(x.syntax.stmt_end == y.syntax.stmt_end);
+        CHECK(x.syntax.enclosing_open == y.syntax.enclosing_open);
+        CHECK(x.syntax.bracket == y.syntax.bracket);
+        CHECK(x.syntax.role == y.syntax.role);
+        CHECK(x.syntax.paren_depth == y.syntax.paren_depth);
+        CHECK(x.syntax.bracket_depth == y.syntax.bracket_depth);
+        CHECK(x.syntax.brace_depth == y.syntax.brace_depth);
+        CHECK(x.syntax.in_covergroup == y.syntax.in_covergroup);
+        CHECK(x.syntax.in_modport == y.syntax.in_modport);
+        CHECK(x.syntax.in_clocking_block == y.syntax.in_clocking_block);
+        CHECK(x.syntax.in_property_expr == y.syntax.in_property_expr);
+        CHECK(x.syntax.in_production == y.syntax.in_production);
+        CHECK(x.topology.header_keyword == y.topology.header_keyword);
+        CHECK(x.topology.after_subroutine_keyword == y.topology.after_subroutine_keyword);
+        CHECK(x.topology.instance_chain_head == y.topology.instance_chain_head);
+        CHECK(x.topology.gate_chain_head == y.topology.gate_chain_head);
+        CHECK(x.topology.named_item_list == y.topology.named_item_list);
+        CHECK(x.topology.may_end_macro_statement == y.topology.may_end_macro_statement);
+        CHECK(x.topology.macro_line_continues == y.topology.macro_line_continues);
+    }
+}
+
+} // namespace
+
+TEST_CASE("annotator: facts never read what a later pass wrote", "[formatter][annotator]") {
+    // On the merged branch-run stream SyntaxPass runs over tokens that already
+    // hold MacroPass's output (formatter_branches.hpp format_tokens()).
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"MY_BEGIN"};
+    opts.macros.block_end_like = {"MY_END"};
+    opts.macros.statement_like = {"MY_STMT"};
+    const std::string src = "module m;\ninitial begin\ndo `MY_BEGIN\nx = 1;\ny = 2;\n`MY_END while (c);\n"
+                            "do `MY_STMT(x) while (c);\ndo x++; while (c);\nend\nendmodule\n";
+    svfmt::TokenStream fresh = svfmt::TokenCollector(src, opts).collect();
+    svfmt::SyntaxPass{}.run(fresh);
+
+    SECTION("after the layout passes") {
+        svfmt::TokenStream again = svfmt::TokenCollector(src, opts).collect();
+        svfmt::run_layout_passes(again, opts);
+        svfmt::SyntaxPass{}.run(again);
+        check_same_facts(fresh, again);
+    }
+    SECTION("with every macro decision set") {
+        svfmt::TokenStream filled = svfmt::TokenCollector(src, opts).collect();
+        for (auto& t : filled) {
+            auto& m = t.mutable_.macro;
+            m.suppress_alignment = m.suppress_wrapping = m.ends_statement = m.keeps_line_break = true;
+        }
+        svfmt::SyntaxPass{}.run(filled);
+        check_same_facts(fresh, filled);
+    }
 }

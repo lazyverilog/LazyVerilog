@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 #include <slang/parsing/Token.h>
 #include <slang/syntax/SyntaxKind.h>
@@ -142,6 +143,91 @@ enum class CommentLexemeKind {
     Block,
 };
 
+// The role `[format.macros]` gives a macro by name.  `None`: no list names
+// it, and the formatter keeps it an expression-like leaf.
+enum class MacroRole : uint8_t {
+    None,
+    ObjectLikeExpr,
+    FunctionLikeExpr,
+    StatementLike,
+    DeclarationLike,
+    ControlFlowLike,
+    BlockBeginLike,
+    BlockEndLike,
+    StatementTerminatorLike,
+};
+
+// A statement, item or block macro ends its line.
+constexpr bool forces_line_break(MacroRole r) {
+    return r == MacroRole::StatementLike || r == MacroRole::DeclarationLike || r == MacroRole::BlockBeginLike ||
+           r == MacroRole::BlockEndLike;
+}
+
+// The `[format.macros]` lists, looked up by a macro's spelling.  The lexer
+// asks for each macro's role (LexemeFacts::macro_role); MacroPass asks
+// whether its arguments are whitespace sensitive.
+struct MacroClassifier {
+    std::unordered_set<std::string> object_like_expr;
+    std::unordered_set<std::string> function_like_expr;
+    std::unordered_set<std::string> statement_like;
+    std::unordered_set<std::string> declaration_like;
+    std::unordered_set<std::string> control_flow_like;
+    std::unordered_set<std::string> statement_terminator_like;
+    std::unordered_set<std::string> block_begin_like;
+    std::unordered_set<std::string> block_end_like;
+    std::unordered_set<std::string> whitespace_sensitive;
+
+    explicit MacroClassifier(const MacroOptions& m) {
+        auto add = [](std::unordered_set<std::string>& dst, const std::vector<std::string>& src) {
+            for (const auto& n : src) {
+                std::string s = n;
+                if (!s.empty() && s[0] == '`') s = s.substr(1);
+                dst.insert(s);
+            }
+        };
+        add(object_like_expr,  m.object_like_expr);
+        add(function_like_expr, m.function_like_expr);
+        add(statement_like,    m.statement_like);
+        add(declaration_like,  m.declaration_like);
+        add(control_flow_like, m.control_flow_like);
+        add(statement_terminator_like, m.statement_terminator_like);
+        add(block_begin_like,  m.block_begin_like);
+        add(block_end_like,    m.block_end_like);
+        add(whitespace_sensitive, m.whitespace_sensitive);
+    }
+
+    static std::string extract_name(const std::string& raw_text) {
+        std::string name = raw_text;
+        if (!name.empty() && name[0] == '`') name = name.substr(1);
+        size_t end = 0;
+        while (end < name.size() && (std::isalnum((unsigned char)name[end]) || name[end] == '_' || name[end] == '$'))
+            ++end;
+        return name.substr(0, end);
+    }
+
+    // A name in more than one list takes the first role here.  A macro no
+    // list names is MacroRole::None: unknown macros are safest as
+    // expression-like leaves, which keeps the formatter from inventing
+    // statement, declaration or block structure for an expansion the lexer
+    // does not know.  Users opt into stronger roles with [format.macros].
+    MacroRole role(const std::string& raw_text) const {
+        std::string name = extract_name(raw_text);
+        if (function_like_expr.count(name)) return MacroRole::FunctionLikeExpr;
+        if (object_like_expr.count(name))   return MacroRole::ObjectLikeExpr;
+        if (block_end_like.count(name))    return MacroRole::BlockEndLike;
+        if (block_begin_like.count(name))  return MacroRole::BlockBeginLike;
+        if (control_flow_like.count(name)) return MacroRole::ControlFlowLike;
+        if (statement_terminator_like.count(name)) return MacroRole::StatementTerminatorLike;
+        if (declaration_like.count(name))  return MacroRole::DeclarationLike;
+        if (statement_like.count(name))    return MacroRole::StatementLike;
+        return MacroRole::None;
+    }
+
+    bool is_whitespace_sensitive(const std::string& raw_text) const {
+        return whitespace_sensitive.count(extract_name(raw_text)) > 0;
+    }
+};
+
 struct LexemeFacts {
     slang::parsing::TokenKind kind{slang::parsing::TokenKind::Unknown};
 
@@ -187,6 +273,11 @@ struct LexemeFacts {
     // statement can start is an item of its own (macro_statement_end()), as a
     // comment is own-line or trailing by where it was written.
     bool ends_source_line{false};
+
+    // The role `[format.macros]` gives a macro invocation (a code
+    // MacroUsage; None on every other token).  Set by the lexer, so it is
+    // there before SyntaxPass and the same on every copy of the stream.
+    MacroRole macro_role{MacroRole::None};
 
     // One row of a UDP `table`, from its first symbol to just before its `;`,
     // kept as one token with its source spelling.  Rows are grids people
@@ -466,8 +557,9 @@ struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
 // ends_statement: this token ends a semicolonless macro statement or item.
 // Every consumer that asks "where does this statement end" treats it like the
-// statement's `;` (see TopologyFacts::may_end_macro_statement).
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool opens_indent_scope{false}; bool closes_indent_scope{false}; bool force_line_break{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
+// statement's `;` (see TopologyFacts::may_end_macro_statement).  A macro's
+// configured role is a lexeme fact (LexemeFacts::macro_role), not here.
+struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
 
 struct MutableData {
     WrapMetadata wrap;
