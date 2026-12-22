@@ -9467,3 +9467,61 @@ TEST_CASE("formatter regression: an instance after endcase is an instance", "[fo
                                 "  );\n"
                                 "endmodule\n");
 }
+
+TEST_CASE("formatter regression: an instance after join or a nested unit's end is an instance",
+          "[formatter][regression]") {
+    // `join*` and a nested design unit's `end*` close with no `;`: the
+    // instance after one was taken for a call and kept on one line.
+    // A checker may be instantiated in procedural code, after a fork.
+    for (const std::string join : {"join", "join_any", "join_none"}) {
+        CAPTURE(join);
+        const std::string src = "module m;\n"
+                                "  initial begin\n"
+                                "    fork\n"
+                                "      #1;\n"
+                                "    " + join + "\n"
+                                "    chk u1 (.a(a), .bb(bb));\n"
+                                "    chk u2 (.a(a), .bb(bb));\n"
+                                "  end\n"
+                                "endmodule\n";
+        CHECK(parses_cleanly(src));
+        CHECK(format_stable(src) == "module m;\n"
+                                    "  initial begin\n"
+                                    "    fork\n"
+                                    "      #1;\n"
+                                    "    " + join + "\n"
+                                    "    chk u1(\n"
+                                    "      .a(a),\n"
+                                    "      .bb(bb)\n"
+                                    "    );\n"
+                                    "    chk u2(\n"
+                                    "      .a(a),\n"
+                                    "      .bb(bb)\n"
+                                    "    );\n"
+                                    "  end\n"
+                                    "endmodule\n");
+    }
+    // Modules, interfaces and programs nest in a module.
+    for (const std::string unit : {"module", "interface", "program"}) {
+        CAPTURE(unit);
+        const std::string src = "module m;\n"
+                                "  " + unit + " inner;\n"
+                                "  end" + unit + "\n"
+                                "  sub u1 (.a(a), .bb(bb));\n"
+                                "  sub u2 (.a(a), .bb(bb));\n"
+                                "endmodule\n";
+        CHECK(parses_cleanly(src));
+        CHECK(format_stable(src) == "module m;\n"
+                                    "  " + unit + " inner;\n"
+                                    "  end" + unit + "\n"
+                                    "  sub u1(\n"
+                                    "    .a(a),\n"
+                                    "    .bb(bb)\n"
+                                    "  );\n"
+                                    "  sub u2(\n"
+                                    "    .a(a),\n"
+                                    "    .bb(bb)\n"
+                                    "  );\n"
+                                    "endmodule\n");
+    }
+}
