@@ -6,6 +6,7 @@
 
 #include "config.hpp"
 #include "features/formatter_lexer.hpp"
+#include "features/formatter_branches.hpp"
 #include "features/formatter_passes.hpp"
 #include "features/formatter_renderer.hpp"
 #include "features/formatter_token.hpp"
@@ -334,6 +335,9 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.topology.named_item_list == y.topology.named_item_list);
         CHECK(x.topology.may_end_macro_statement == y.topology.may_end_macro_statement);
         CHECK(x.topology.macro_line_continues == y.topology.macro_line_continues);
+        CHECK(x.comment.role == y.comment.role);
+        CHECK(x.comment.ends_line == y.comment.ends_line);
+        CHECK(x.comment.source_column == y.comment.source_column);
     }
 }
 
@@ -365,5 +369,46 @@ TEST_CASE("annotator: facts never read what a later pass wrote", "[formatter][an
         }
         svfmt::SyntaxPass{}.run(filled);
         check_same_facts(fresh, filled);
+    }
+}
+
+TEST_CASE("annotator: facts after the passes match a fresh run on broader inputs", "[formatter][annotator]") {
+    FormatOptions opts;  // the built-in UVM macro roles
+    opts.macros.statement_like.push_back("ASSERT");
+    opts.macros.statement_like.push_back("FFL");
+    opts.macros.block_begin_like.push_back("CG_BEGIN");
+    opts.macros.block_end_like.push_back("CG_END");
+    const char* const inputs[] = {
+        // UVM block and statement macros, a semicolonless `uvm_info, labels
+        "class c extends uvm_object;\n`uvm_object_utils_begin(c)\n`uvm_field_int(a, UVM_ALL_ON)\n"
+        "`uvm_object_utils_end\ntask t;\nlbl: begin\n`uvm_info(\"a\", \"b\", UVM_LOW)\nx = 1;\nend : lbl\n"
+        "do `uvm_info(\"a\", \"b\", UVM_LOW) while (x);\nendtask\nendclass\n",
+        // case items with macro labels and statement labels
+        "module m;\nalways_comb begin\ncase (s)\n`OP_A: y = 1;\n`OP_B, 2: begin z = 2; end\n"
+        "3: lbl: y = 3;\ndefault: `MY_STMT(q)\nendcase\nunique case (t) inside\n[0:3]: y = 0;\nendcase\nend\n"
+        "endmodule\n",
+        // conditional directives around statements, items and a do-while
+        "module m;\n`ifdef A\nassign a = 1;\n`elsif B\nassign a = 2;\n`else\nassign a = 3;\n`endif\n"
+        "initial begin\n`ifdef SIM\ndo `MY_STMT(x) while (c);\n`endif\nend\n"
+        "`ASSERT(p_a, a |-> b)\n`FFL(q, d, en, clk)\nendmodule\n",
+        // semicolonless item macros, a covergroup block macro, constraints
+        "module m;\n`ASSERT(p_a, a |-> b)\n`FFL(q, d, en, clk)\nalways_ff @(posedge clk) q <= d;\n"
+        "covergroup cg;\n`CG_BEGIN(x)\ncoverpoint a;\n`CG_END\nendgroup\nendmodule\n"
+        "class k;\nconstraint c { if (a) { b < 4; } else b > 2; x inside {[1:2]}; }\nendclass\n",
+    };
+    for (const char* src : inputs) {
+        INFO(src);
+        svfmt::TokenStream fresh = svfmt::TokenCollector(src, opts).collect();
+        svfmt::SyntaxPass{}.run(fresh);
+
+        svfmt::TokenStream laid_out = svfmt::TokenCollector(src, opts).collect();
+        svfmt::run_layout_passes(laid_out, opts);
+        svfmt::SyntaxPass{}.run(laid_out);
+        check_same_facts(fresh, laid_out);
+
+        // format_tokens() ends with SyntaxPass over the merged stream.
+        svfmt::TokenStream formatted = svfmt::TokenCollector(src, opts).collect();
+        svfmt::format_tokens(formatted, opts);
+        check_same_facts(fresh, formatted);
     }
 }

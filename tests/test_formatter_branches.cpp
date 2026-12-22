@@ -461,8 +461,10 @@ TEST_CASE("branch runs: a second `else formats every branch", "[formatter][branc
 }
 
 TEST_CASE("branch runs: a do-while around configured block macros formats as without a chain", "[formatter][branch-runs]") {
-    // SyntaxPass runs again on the merged stream, which holds the branch
-    // runs' MacroPass output; the facts it gives must not read it.
+    // A guard: SyntaxPass runs again on the merged stream, which holds the
+    // branch runs' MacroPass output.  It already passed when that re-run read
+    // the output (the stale DoWhileWhile reached no pass that reads it);
+    // "annotator: facts never read what a later pass wrote" checks the facts.
     FormatOptions opts;
     opts.macros.block_begin_like = {"MY_BEGIN"};
     opts.macros.block_end_like = {"MY_END"};

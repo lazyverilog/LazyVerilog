@@ -466,15 +466,6 @@ inline size_t procedural_body_start(const TokenStream& tokens, size_t proc) {
     return cur;
 }
 
-// What a statement-end walk knows of macros.  SyntaxPass runs before
-// MacroPass decides where semicolonless macro statements end, and it walks
-// as it always has, without [format.macros]; the passes after MacroPass walk
-// with its decisions and the configured block macros.
-enum class MacroStatements : uint8_t { Undecided, Decided };
-
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body,
-                                        MacroStatements macros = MacroStatements::Decided);
-
 inline size_t single_statement_control_body_start(const TokenStream& tokens, size_t control) {
     if (control == npos || control >= tokens.size() ||
         !is_single_stmt_control(tokens[control]))
@@ -541,24 +532,30 @@ inline size_t skip_leading_timing_control(const TokenStream& tokens, size_t firs
     return cur;
 }
 
-inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, MacroStatements macros) {
+// Where the statement starting at `body` ends, from its structure.  What
+// macros do there comes from `macros`, which answers opens_block(i),
+// closes_block(i) and ends_statement(i): SyntaxPass, which runs before
+// MacroPass, walks with StatementMacrosBeforeMacroPass
+// (statement_end_before_macro_pass()); the passes after MacroPass with its
+// decisions (simple_statement_end_from()).
+template <class Macros>
+inline size_t statement_end_walk(const TokenStream& tokens, size_t body, const Macros& macros) {
     if (body == npos || body >= tokens.size())
         return npos;
-    const bool decided = macros == MacroStatements::Decided;
 
     if (kind_is(tokens[body], TK::BeginKeyword))
         return begin_end_statement_end_from(tokens, body);
 
-    // A configured block_begin_like macro is a `begin`: the statement runs to
-    // the invocation of its matching block_end_like macro.
-    if (decided && tokens[body].lex.macro_role == MacroRole::BlockBeginLike) {
+    // A block macro is a `begin`: the statement runs to the invocation of
+    // its matching closing macro.
+    if (macros.opens_block(body)) {
         int depth = 0;
         for (size_t i = body; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::MacroUsage) || !is_code_token(tokens[i]))
                 continue;
-            if (tokens[i].lex.macro_role == MacroRole::BlockBeginLike)
+            if (macros.opens_block(i))
                 ++depth;
-            else if (tokens[i].lex.macro_role == MacroRole::BlockEndLike && --depth == 0) {
+            else if (macros.closes_block(i) && --depth == 0) {
                 size_t end = i;
                 size_t open = next_code(tokens, i + 1, tokens.size());
                 if (open != npos && kind_is(tokens[open], TK::OpenParenthesis) &&
@@ -587,7 +584,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, 
 
     // `do stmt while (c);` is one statement ending at the `;` after `while`.
     if (kind_is(tokens[body], TK::DoKeyword)) {
-        const size_t inner_end = simple_statement_end_from(tokens, next_code(tokens, body + 1, tokens.size()), macros);
+        const size_t inner_end = statement_end_walk(tokens, next_code(tokens, body + 1, tokens.size()), macros);
         const size_t w = inner_end == npos ? npos : next_code(tokens, inner_end + 1, tokens.size());
         if (w == npos || !kind_is(tokens[w], TK::WhileKeyword))
             return inner_end;
@@ -605,7 +602,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, 
          kind_is(tokens[body], TK::PriorityKeyword))) {
         const size_t qualified = next_code(tokens, body + 1, tokens.size());
         if (qualified != npos && has_trait(tokens[qualified].lex.kind, QualifiedStatement))
-            return simple_statement_end_from(tokens, qualified, macros);
+            return statement_end_walk(tokens, qualified, macros);
     }
 
     // `initial case (s) ... endcase` -- a case statement ends at its own
@@ -636,13 +633,13 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, 
             return npos;
         size_t then_body = next_code(tokens, tokens[cond_open].immutable.syntax.matching_token + 1,
                                      tokens.size());
-        size_t then_end = simple_statement_end_from(tokens, then_body, macros);
+        size_t then_end = statement_end_walk(tokens, then_body, macros);
         if (then_end == npos)
             return npos;
         size_t maybe_else = next_code(tokens, then_end + 1, tokens.size());
         if (maybe_else != npos && kind_is(tokens[maybe_else], TK::ElseKeyword)) {
             size_t else_body = next_code(tokens, maybe_else + 1, tokens.size());
-            size_t else_end = simple_statement_end_from(tokens, else_body, macros);
+            size_t else_end = statement_end_walk(tokens, else_body, macros);
             return else_end == npos ? then_end : else_end;
         }
         return then_end;
@@ -662,7 +659,7 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, 
         size_t nested = single_statement_control_body_start(tokens, body);
         if (kind_is(tokens[body], TK::ForeverKeyword))
             nested = skip_leading_timing_control(tokens, nested);
-        return nested == npos ? npos : simple_statement_end_from(tokens, nested, macros);
+        return nested == npos ? npos : statement_end_walk(tokens, nested, macros);
     }
 
     int pd = 0, bd = 0, brd = 0;
@@ -677,10 +674,35 @@ inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body, 
         else if (kind_is(tokens[i], TK::CloseBrace) && brd > 0) --brd;
         // A semicolonless macro statement ends where its `;` would be.
         if (pd == 0 && bd == 0 && brd == 0 &&
-            (kind_is(tokens[i], TK::Semicolon) || (decided && tokens[i].mutable_.macro.ends_statement)))
+            (kind_is(tokens[i], TK::Semicolon) || macros.ends_statement(i)))
             return i;
     }
     return npos;
+}
+
+// Before MacroPass: no macro opens a block or ends a statement, as on every
+// first run.  Built from facts only, so SyntaxPass reads no pass's output.
+struct StatementMacrosBeforeMacroPass {
+    bool opens_block(size_t) const { return false; }
+    bool closes_block(size_t) const { return false; }
+    bool ends_statement(size_t) const { return false; }
+};
+
+inline size_t statement_end_before_macro_pass(const TokenStream& tokens, size_t body) {
+    return statement_end_walk(tokens, body, StatementMacrosBeforeMacroPass{});
+}
+
+// After MacroPass: configured block macros (LexemeFacts::macro_role) and the
+// semicolonless macro statements MacroPass decided.
+struct StatementMacrosAfterMacroPass {
+    const TokenStream& tokens;
+    bool opens_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockBeginLike; }
+    bool closes_block(size_t i) const { return tokens[i].lex.macro_role == MacroRole::BlockEndLike; }
+    bool ends_statement(size_t i) const { return tokens[i].mutable_.macro.ends_statement; }
+};
+
+inline size_t simple_statement_end_from(const TokenStream& tokens, size_t body) {
+    return statement_end_walk(tokens, body, StatementMacrosAfterMacroPass{tokens});
 }
 
 inline bool is_declaration_keyword(TK k) {
@@ -3843,7 +3865,7 @@ public:
         // `<<` of a stream (`{<<8{x}}`) -- means the brace is no replication's.
         // A multiplier ends in an operand: `{e & {f}}` and `{c ? {x} : {y}}`
         // hold braces that are operands themselves.
-        auto ends_operand = [](TK k) {
+        auto ends_multiplier = [](TK k) {
             return k == TK::IntegerLiteral || k == TK::Identifier || k == TK::MacroUsage ||
                    k == TK::RealLiteral || k == TK::UnbasedUnsizedLiteral ||
                    k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
@@ -3860,7 +3882,7 @@ public:
             if (!kind_is(tokens[i], TK::OpenBrace) || tokens[i].immutable.syntax.role == TokenRole::ScopeOpen)
                 continue;
             size_t k = prev_code(tokens, i);
-            if (k == npos || !ends_operand(tokens[k].lex.kind))
+            if (k == npos || !ends_multiplier(tokens[k].lex.kind))
                 continue;
             bool operand = false;
             while (k != npos) {
@@ -3903,12 +3925,12 @@ public:
 
         // The `while` after a `do`'s body.  The walk reads no pass's output:
         // MacroPass has not decided yet, and on the merged branch-run stream
-        // its decisions from the runs are still on the tokens.
+        // its decisions from the runs are still on the tokens.  As on every
+        // first run, a macro body ends at the next `;`.
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!kind_is(tokens[i], TK::DoKeyword) || !is_code_token(tokens[i]))
                 continue;
-            const size_t end = simple_statement_end_from(tokens, next_code(tokens, i + 1, tokens.size()),
-                                                         MacroStatements::Undecided);
+            const size_t end = statement_end_before_macro_pass(tokens, next_code(tokens, i + 1, tokens.size()));
             const size_t w = end == npos ? npos : next_code(tokens, end + 1, tokens.size());
             if (w != npos && kind_is(tokens[w], TK::WhileKeyword))
                 tokens[w].immutable.syntax.role = TokenRole::DoWhileWhile;
