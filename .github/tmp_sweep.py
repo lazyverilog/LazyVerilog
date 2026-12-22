@@ -37,7 +37,10 @@ def run(server, src):
         while not ask(c, probe.as_uri(), text, text.index("(1)") + 1)[1] and time.time() < end:
             time.sleep(0.3)
         c.wait_quiet(5)
-        for f in sorted(src.rglob("*.svh")):
+        first = {}
+        for f in sorted(src.rglob("*.svh")) * 2:
+            if f.name == "uvm_barrier.svh" and out:
+                first, out, times = out, {}, []
             text = f.read_text(encoding="utf-8", errors="replace")
             found = list(calls(text))
             if not found:
@@ -53,6 +56,7 @@ def run(server, src):
             c.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
         c.request("shutdown", {}); c.notify("exit", {})
         code = c.proc.wait(30)
+    print("first pass differed on", sum(first.get(k) != v for k, v in out.items()), "of", len(out))
     times.sort()
     print(f"{server}: {len(times)} requests, median {times[len(times)//2]:.2f} ms, "
           f"p95 {times[int(len(times)*.95)]:.2f} ms, max {times[-1]:.1f} ms, exit {code}")

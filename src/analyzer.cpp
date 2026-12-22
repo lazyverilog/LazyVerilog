@@ -3874,20 +3874,90 @@ struct ObjectTypeDeclaration {
     // A formal or a local, which only its own subroutine sees.
     bool in_subroutine{false};
     std::string type; // as written
+    // What indexes each of its unpacked dimensions: `string` of `q[string]`.
+    std::vector<std::string> index_types;
 };
 
-/// Which declarations choose_object_type() considers.
+/// Which declarations choose_object_declaration() considers.
 enum class ObjectScope {
     Any,
     Subroutine, ///< formals and locals, whatever module or class is around them
     Member,     ///< everything else
 };
 
+/// The innermost of @p declarations visible at
+/// @p use_line_one_based; the later of two in one scope.
+static const ObjectTypeDeclaration*
+choose_object_declaration(const std::vector<ObjectTypeDeclaration>& declarations,
+                          std::string_view module_name, int use_line_one_based,
+                          ObjectScope wanted) {
+    const ObjectTypeDeclaration* best = nullptr;
+    for (const auto& declaration : declarations) {
+        if (wanted == ObjectScope::Subroutine ? !declaration.in_subroutine
+                                              : declaration.owner != module_name)
+            continue;
+        if (wanted == ObjectScope::Member && declaration.in_subroutine)
+            continue;
+        const auto [scope_start, scope_end] = declaration.scope;
+        if (scope_start > 0 && use_line_one_based < scope_start)
+            continue;
+        if (scope_end > 0 && use_line_one_based > scope_end)
+            continue;
+        if (!best || declaration.depth >= best->depth)
+            best = &declaration;
+    }
+    return best;
+}
+
+/// What indexes each of @p dimensions; `int` unless it names something.
+static std::vector<std::string> index_types_of(
+    const slang::SourceManager& sm,
+    const slang::syntax::SyntaxList<slang::syntax::VariableDimensionSyntax>& dimensions) {
+    using namespace slang::syntax;
+    std::vector<std::string> types;
+    for (const auto* dimension : dimensions) {
+        const auto* range = dimension->specifier
+                                ? dimension->specifier->as_if<RangeDimensionSpecifierSyntax>()
+                                : nullptr;
+        const auto* index = range ? range->selector->as_if<BitSelectSyntax>() : nullptr;
+        auto text = index ? render_syntax_node_text(sm, *index->expr) : std::string{};
+        types.push_back(canonical_type_name_from_text(text).empty() ? "int" : std::move(text));
+    }
+    return types;
+}
+
+/// Index types of the array typedef @p name: `typedef bit edges_t[uvm_phase];`.
+static std::vector<std::string> typedef_index_types(const slang::syntax::SyntaxTree& tree,
+                                                    std::string_view name) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        std::string_view name;
+        std::vector<std::string> types;
+        Visitor(const slang::SourceManager& sm, std::string_view name) : sm(sm), name(name) {}
+        void handle(const slang::syntax::TypedefDeclarationSyntax& node) {
+            if (types.empty() && node.name.valueText() == name)
+                types = index_types_of(sm, node.dimensions);
+        }
+    };
+    Visitor visitor(tree.sourceManager(), name);
+    tree.root().visit(visitor);
+    return std::move(visitor.types);
+}
+
 /// Every declaration of @p object_name directly in a module or class, in walk
-/// order; choose_object_type_text() picks per scope and use line.
+/// order; choose_object_declaration() picks per scope and use line.  A
+/// `foreach` variable has the index type of the array it walks, looked up in
+/// this file; @p loop_variables is false for that lookup.
 static std::vector<ObjectTypeDeclaration>
 object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::string& uri,
-                         std::string_view object_name) {
+                         std::string_view object_name, bool loop_variables = true) {
+    struct LoopVariable {
+        size_t declaration; // which of `declarations` it is
+        std::string array;
+        size_t dimension;
+        std::string owner; // the class or module around the loop
+        int line;
+    };
     struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
         const slang::SourceManager& sm;
         const std::string& uri;
@@ -3895,14 +3965,19 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         std::string current_module;
         std::vector<std::pair<int, int>> scope_stack;
         bool in_subroutine = false;
+        // `C` inside `task C::run()` written outside C.
+        std::string body_class;
         std::vector<ObjectTypeDeclaration> declarations;
+        std::vector<LoopVariable> loop_variables;
 
         Visitor(const slang::SourceManager& sm, const std::string& uri,
                 std::string_view object_name)
             : sm(sm), uri(uri), object_name(object_name) {}
 
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
-                       const slang::parsing::Token& name) {
+                       const slang::parsing::Token& name,
+                       const slang::syntax::SyntaxList<slang::syntax::VariableDimensionSyntax>*
+                           dimensions = nullptr) {
             if (name.valueText() != object_name)
                 return;
             const auto decl_uri = uri_from_source_location(sm, name.location());
@@ -3913,14 +3988,16 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
                 return;
             const auto scope = scope_stack.empty() ? std::pair<int, int>{0, 0} : scope_stack.back();
             declarations.push_back({current_module, scope, scope_stack.size(), in_subroutine,
-                                    std::move(text)});
+                                    std::move(text),
+                                    dimensions ? index_types_of(sm, *dimensions)
+                                               : std::vector<std::string>{}});
         }
 
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
                        const slang::syntax::SeparatedSyntaxList<slang::syntax::DeclaratorSyntax>& declarators) {
             for (const auto* decl : declarators)
                 if (decl)
-                    maybe_set(type, decl->name);
+                    maybe_set(type, decl->name, &decl->dimensions);
         }
 
         void handle(const slang::syntax::ModuleDeclarationSyntax& node) {
@@ -3946,7 +4023,8 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         // `task run_phase(uvm_phase phase);` — the receiver is an argument.
         void handle(const slang::syntax::FunctionPortSyntax& node) {
             if (in_subroutine && node.dataType && node.declarator)
-                maybe_set(*node.dataType, node.declarator->name);
+                maybe_set(*node.dataType, node.declarator->name,
+                          &node.declarator->dimensions);
         }
 
         // Its formals and locals are nobody else's: every driver of a testbench
@@ -3954,15 +4032,43 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         // a variable of its return type (LRM 13.4.1): `make = new(...)`.
         void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
             const bool previous = std::exchange(in_subroutine, true);
+            const auto* scoped =
+                node.prototype->name->as_if<slang::syntax::ScopedNameSyntax>();
+            auto previous_class = std::exchange(
+                body_class,
+                scoped ? std::string(scoped->left->getLastToken().valueText()) : std::string{});
             scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
             maybe_set(*node.prototype->returnType, node.prototype->name->getLastToken());
             visitDefault(node);
             scope_stack.pop_back();
+            body_class = std::move(previous_class);
             in_subroutine = previous;
         }
 
         void handle(const slang::syntax::ForLoopStatementSyntax& node) {
             scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
+            visitDefault(node);
+            scope_stack.pop_back();
+        }
+
+        void handle(const slang::syntax::ForeachLoopStatementSyntax& node) {
+            const auto lines = source_range_lines_one_based(sm, node.sourceRange());
+            const auto* array =
+                node.loopList->arrayName->as_if<slang::syntax::IdentifierNameSyntax>();
+            size_t dimension = 0;
+            for (const auto* variable : node.loopList->loopVariables) {
+                const auto* name = variable->as_if<slang::syntax::IdentifierNameSyntax>();
+                if (array && name && name->identifier.valueText() == object_name) {
+                    loop_variables.push_back({declarations.size(),
+                                              std::string(array->identifier.valueText()), dimension,
+                                              body_class.empty() ? current_module : body_class,
+                                              lines.first});
+                    declarations.push_back(
+                        {current_module, lines, scope_stack.size() + 1, in_subroutine, "int", {}});
+                }
+                ++dimension;
+            }
+            scope_stack.push_back(lines);
             visitDefault(node);
             scope_stack.pop_back();
         }
@@ -3991,30 +4097,34 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
 
     Visitor visitor(tree.sourceManager(), uri, object_name);
     tree.root().visit(visitor);
+    if (!loop_variables)
+        return std::move(visitor.declarations);
+    for (const auto& variable : visitor.loop_variables) {
+        const auto arrays = object_type_declarations(tree, uri, variable.array, false);
+        const auto* array =
+            choose_object_declaration(arrays, {}, variable.line, ObjectScope::Subroutine);
+        if (!array)
+            array = choose_object_declaration(arrays, variable.owner, variable.line,
+                                              ObjectScope::Any);
+        if (!array)
+            continue;
+        auto types = array->index_types;
+        if (variable.dimension >= types.size())
+            for (auto& type :
+                 typedef_index_types(tree, canonical_type_name_from_text(array->type)))
+                types.push_back(std::move(type));
+        if (variable.dimension < types.size())
+            visitor.declarations[variable.declaration].type = types[variable.dimension];
+    }
     return std::move(visitor.declarations);
 }
 
-/// The type, as written, of the innermost of @p declarations visible at
-/// @p use_line_one_based; the later of two in one scope.
 static std::optional<std::string>
 choose_object_type_text(const std::vector<ObjectTypeDeclaration>& declarations,
                         std::string_view module_name, int use_line_one_based,
                         ObjectScope wanted = ObjectScope::Any) {
-    const ObjectTypeDeclaration* best = nullptr;
-    for (const auto& declaration : declarations) {
-        if (wanted == ObjectScope::Subroutine ? !declaration.in_subroutine
-                                              : declaration.owner != module_name)
-            continue;
-        if (wanted == ObjectScope::Member && declaration.in_subroutine)
-            continue;
-        const auto [scope_start, scope_end] = declaration.scope;
-        if (scope_start > 0 && use_line_one_based < scope_start)
-            continue;
-        if (scope_end > 0 && use_line_one_based > scope_end)
-            continue;
-        if (!best || declaration.depth >= best->depth)
-            best = &declaration;
-    }
+    const auto* best =
+        choose_object_declaration(declarations, module_name, use_line_one_based, wanted);
     return best ? std::optional(best->type) : std::nullopt;
 }
 

@@ -245,6 +245,102 @@ endmodule
 )");
 }
 
+TEST_CASE("signature help: a handle declared by a for loop", "[signature]") {
+    check(R"(
+class other_c; function new(string other_arg); endfunction endclass
+class node_c;
+    function new(int id); endfunction
+    function node_c step(int by); return this; endfunction
+endclass
+class walker_c;
+    other_c n;
+    node_c head;
+    function void walk();
+        for (node_c n = head; n != null; n = n.step(/*@0|function node_c step(int by)*/1)) begin
+            node_c inner;
+            inner = new(/*@0|new(int id)*/1);
+            n = new(/*@0|new(int id)*/1);
+        end
+        for (node_c m = new(/*@0|new(int id)*/1); m != null; m = null) m.step(1);
+        n = new(/*@0|new(string other_arg)*/"o");
+    endfunction
+endclass
+)");
+}
+
+// UVM keeps its phase graph in arrays indexed by a handle.
+TEST_CASE("signature help: a foreach variable has the array's index type", "[signature]") {
+    check(R"(
+class other_c; function void go(string other_x); endfunction endclass
+class phase_c;
+    typedef bit edges_t[phase_c];
+    edges_t succs;
+    int grid[string][phase_c];
+    phase_c list[$];
+    other_c succ, i;
+    extern function void walk(edges_t formal);
+    function void go(int by); endfunction
+    function void inside();
+        foreach (succs[succ]) succ.go(/*@0|go(int by)*/1);
+        foreach (grid[name, p]) begin p.go(/*@0|go(int by)*/1); name.go(/*@none*/1); end
+        foreach (list[i]) begin i.go(/*@none*/1); list[i].go(/*@0|go(int by)*/1); end
+        foreach (unknown[u]) u.go(/*@none*/1);
+        succ.go(/*@0|go(string other_x)*/"o");
+    endfunction
+endclass
+function void phase_c::walk(edges_t formal);
+    edges_t mine;
+    foreach (mine[m]) m.go(/*@0|go(int by)*/1);
+    foreach (formal[f]) f.go(/*@0|go(int by)*/1);
+    foreach (succs[s]) s.go(/*@0|go(int by)*/1);
+endfunction
+)");
+}
+
+TEST_CASE("signature help: strings, defaults and scopes in a type's arguments", "[signature]") {
+    check(R"(
+package p;
+    class drv_c; function new(string drv_name); endfunction endclass
+    class plain_c; function new(int plain_arg); endfunction endclass
+    parameter type item_t = plain_c;
+endpackage
+import p::*;
+class box_c #(string NAME = "x", type T = plain_c);
+    typedef plain_c plain_t;
+    T item;
+    static T shared;
+endclass
+class open_c #(type T);
+    T item;
+    function void f(); item = new(/*@none*/1); endfunction
+endclass
+module top;
+    box_c #("a\",(b", drv_c) b;
+    box_c #(.NAME("n")) d;
+    box_c #("n", drv_c)::plain_t t;
+    p::item_t i;
+    initial begin
+        b.item = new(/*@0|new(string drv_name)*/"d");
+        d.item = new(/*@0|new(int plain_arg)*/1);
+        t = new(/*@0|new(int plain_arg)*/1);
+        i = new(/*@0|new(int plain_arg)*/1);
+        box_c #("n")::shared = new(/*@0|new(int plain_arg)*/1);
+        #(/*@none*/5) b = null;
+    end
+endmodule
+)");
+}
+
+TEST_CASE("signature help: a position past the end of the file shows nothing", "[signature]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/lv_sighelp/short.sv";
+    analyzer.open(uri, "module top; initial f(");
+    lsTextDocumentPositionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.position = lsPosition(9, 0);
+    CHECK_FALSE(provide_signature_help(analyzer, params));
+}
+
 TEST_CASE("signature help: new() returned from a function takes its return type", "[signature]") {
     check(R"(
 class item_c;
