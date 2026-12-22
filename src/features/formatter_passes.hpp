@@ -2031,7 +2031,7 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         // `;`-separated, not a list: it opens an indent scope, and its lines
         // take that scope's indent, not list_indent_rule()'s.
         if (kind == WrapListKind::None || list.mutable_.wrap.list_open != o ||
-            (kind == WrapListKind::BraceBlock && list.immutable.syntax.bracket == BracketKind::BraceBlock))
+            (kind == WrapListKind::BraceBlock && opens_statement_block(list)))
             continue;
         const size_t close = list.immutable.syntax.matching_token;
         if (close == npos || close >= tokens.size() || k > close)
@@ -2227,8 +2227,7 @@ inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
         k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
         return true;
     if (k == TK::OpenBrace)
-        return b.immutable.syntax.bracket != BracketKind::BraceBlock &&
-               b.immutable.syntax.bracket != BracketKind::StructBody;
+        return !opens_statement_block(b) && b.immutable.syntax.bracket != BracketKind::StructBody;
     return false;
 }
 
@@ -2257,8 +2256,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
                          tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None;
     const bool list_boundary = in_list && (prev == enclosing || kind_is(p, TK::Comma));
     const bool block_open = (kind_is(p, TK::OpenBrace) &&
-                             (p.immutable.syntax.bracket == BracketKind::BraceBlock ||
-                              p.immutable.syntax.bracket == BracketKind::StructBody));
+                             (opens_statement_block(p) || p.immutable.syntax.bracket == BracketKind::StructBody));
     const TK pk = p.lex.kind;
     // `case (s) inside` / `matches`: the header's own break, set
     // above, ends the header; the first case item is no operand.
@@ -2341,7 +2339,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
     const bool statement_level =
         enclosing == npos ||
         (kind_is(tokens[enclosing], TK::OpenBrace) &&
-         (tokens[enclosing].immutable.syntax.bracket == BracketKind::BraceBlock ||
+         (opens_statement_block(tokens[enclosing]) ||
           tokens[enclosing].immutable.syntax.bracket == BracketKind::StructBody));
     if (statement_level && t.lex.comment_kind == CommentLexemeKind::None) {
         bool comment_between = false;
@@ -2527,6 +2525,10 @@ inline size_t find_header_keyword_before(const TokenStream& tokens, size_t open)
 // Sets BracketKind::SubroutineFormals and TopologyFacts::after_subroutine_keyword
 // on every `(`.  Needs matching_token and the kinds SyntaxPass's walk gave.
 //
+// `sequence s(a, b)`, `property p(...)`, `let max(a, b)`, `covergroup cg(int
+// lo, int hi)`, `checker chk(logic clk)` -- the formals of a declaration are
+// SubroutineFormals too, though no `function`/`task` keyword comes first.
+//
 // The first option is about the declaration header:
 //
 //   function int add(
@@ -2557,7 +2559,14 @@ inline void mark_subroutine_formals(TokenStream& tokens) {
             // A call-shaped `(` (`function void f(`) becomes the formals; a
             // `#(` (`function void C#(T)::f(`) stays a ParamList.
             BracketKind& kind = t.immutable.syntax.bracket;
-            if (formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword)) &&
+            const size_t kw = before != npos && kind_is(tokens[before], TK::Identifier) ? prev_code(tokens, before)
+                                                                                         : npos;
+            const bool declared = kw != npos && (kind_is(tokens[kw], TK::SequenceKeyword) ||
+                                                 kind_is(tokens[kw], TK::PropertyKeyword) ||
+                                                 kind_is(tokens[kw], TK::LetKeyword) ||
+                                                 kind_is(tokens[kw], TK::CoverGroupKeyword) ||
+                                                 kind_is(tokens[kw], TK::CheckerKeyword));
+            if (((formals && !(before != npos && kind_is(tokens[before], TK::TypeKeyword))) || declared) &&
                 (kind == BracketKind::None || kind == BracketKind::ArgList))
                 kind = BracketKind::SubroutineFormals;
             t.immutable.topology.after_subroutine_keyword = after_keyword;
@@ -2652,7 +2661,8 @@ inline bool is_var_declaration_trailing_dimension_open(const TokenStream& tokens
         kind_is(tokens[after], TK::CloseParenthesis) &&
         tokens[after].immutable.syntax.matching_token != npos &&
         (tokens[after].immutable.syntax.bracket == BracketKind::PortList ||
-         tokens[after].immutable.syntax.bracket == BracketKind::SubroutineFormals);
+         (tokens[after].immutable.syntax.bracket == BracketKind::SubroutineFormals &&
+          tokens[tokens[after].immutable.syntax.matching_token].immutable.topology.after_subroutine_keyword));
     if (!(kind_is(tokens[after], TK::Semicolon) || kind_is(tokens[after], TK::Comma) ||
           is_assignment_op(tokens[after].lex.kind) || ends_port_list))
         return false;
@@ -3366,6 +3376,55 @@ class SyntaxPass final {
         }
     }
 
+    // `enum {A, B}` -- an EnumBody: the `enum` keyword comes before the `{`
+    // at its brace depth, with no `;` or assignment between (`enum {A =
+    // {2'b0, 2'b1}}`: a member value's braces follow its `=`).
+    //
+    // `constraint c {`, `x dist {...}`, `coverpoint x {` -- a
+    // ConstraintBrace: the keyword is the nearest one back to the item's
+    // `;` or `{`; a coverpoint's `{` comes after its expression (`coverpoint
+    // {a, b};` samples a concatenation).  The constraint and coverpoint
+    // bodies stay scopes: the keyword roles are set by now.
+    //
+    // Only a brace of no kind (a Concat to be) or a BraceBlock takes one.
+    static void mark_list_bodies(TokenStream& tokens) {
+        auto enum_body = [&](size_t brace) {
+            for (size_t j = brace; j > 0; --j) {
+                const size_t k = j - 1;
+                if (!is_code_token(tokens[k]))
+                    continue;
+                if (kind_is(tokens[k], TK::EnumKeyword))
+                    return tokens[k].immutable.syntax.brace_depth == tokens[brace].immutable.syntax.brace_depth;
+                if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
+                    return false;
+            }
+            return false;
+        };
+        auto constraint_brace = [&](size_t brace) {
+            for (size_t n = brace; n > 0; --n) {
+                const size_t i = n - 1;
+                if (!is_code_token(tokens[i]))
+                    continue;
+                if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
+                    return false;
+                if (kind_is(tokens[i], TK::CoverPointKeyword))
+                    return follows_coverpoint_expression(tokens, i, brace);
+                if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
+                    return true;
+            }
+            return false;
+        };
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            if (!kind_is(tokens[i], TK::OpenBrace) || (kind != BracketKind::None && kind != BracketKind::BraceBlock))
+                continue;
+            if (kind == BracketKind::None && enum_body(i))
+                kind = BracketKind::EnumBody;
+            else if (constraint_brace(i))
+                kind = BracketKind::ConstraintBrace;
+        }
+    }
+
     // The bracket kinds the walk left open, and the closers.  A `'{` is a
     // Pattern; a `(` of no kind is a Strength when a strength keyword comes
     // first in it (`(strong0, weak1)`, `trireg (small)`), else a Grouping; a
@@ -3640,8 +3699,19 @@ public:
                 const bool event_list = prev && kind_is(*prev, TK::At);
                 const bool control_header =
                     prev && !kind_is(*prev, TK::Hash) && has_trait(prev->lex.kind, ClosesHeaderOwner);
+                // A modport item's own parentheses: its name follows
+                // `modport` or, in `modport a (...), b (...);`, a comma at
+                // the keyword's depth.  A port expression `.a(addr)` and a
+                // prototype `import task send(...)` inside the item are not.
+                const size_t before_name =
+                    prev && kind_is(*prev, TK::Identifier) ? prev_code(tokens, prev_i) : npos;
+                const bool modport_ports =
+                    before_name != npos &&
+                    (kind_is(tokens[before_name], TK::ModPortKeyword) ||
+                     (kind_is(tokens[before_name], TK::Comma) && t.immutable.syntax.in_modport && pd == 0));
                 t.immutable.syntax.bracket = parameter_list ? BracketKind::ParamList
                                              : port_list    ? BracketKind::PortList
+                                             : modport_ports ? BracketKind::ModportPorts
                                              : argument_list ? BracketKind::ArgList
                                              : event_list ? BracketKind::EventList
                                              : control_header ? BracketKind::ControlHeader
@@ -3953,6 +4023,7 @@ public:
                 tokens[i].immutable.syntax.role = TokenRole::LabelColon;
         }
         finish_roles(tokens);
+        mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
     }
 
@@ -4444,25 +4515,6 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     return false;
 }
 
-inline bool is_multiline_brace_construct(const TokenStream& tokens, size_t brace) {
-    if (brace >= tokens.size() || !kind_is(tokens[brace], TK::OpenBrace))
-        return false;
-    // A `dist` list inside an inline constraint stays with it; expanding the
-    // list alone tore the condition apart.
-    if (is_in_inline_brace_block(tokens, brace))
-        return false;
-    for (size_t n = brace; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
-            break;
-        if (kind_is(tokens[i], TK::CoverPointKeyword))
-            return follows_coverpoint_expression(tokens, i, brace);
-        if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
-            return true;
-    }
-    return false;
-}
 
 
 inline std::string extract_define_name(const std::string& raw_text) {
@@ -4766,7 +4818,7 @@ public:
             // `cx: cross a, b { ... } cy: cross a, b;`, starts a new item.
             const size_t close_opener = kind_is(t, TK::CloseBrace) ? t.immutable.syntax.matching_token : npos;
             const bool closes_statement_block =
-                close_opener != npos && tokens[close_opener].immutable.syntax.bracket == BracketKind::BraceBlock;
+                close_opener != npos && opens_statement_block(tokens[close_opener]);
             bool close_brace_before_decl_name =
                 kind_is(t, TK::CloseBrace) && !closes_statement_block && next_i != npos &&
                 (kind_is(tokens[next_i], TK::Identifier) || kind_is(tokens[next_i], TK::SystemIdentifier) ||
@@ -4820,7 +4872,10 @@ public:
                  (kind_is(t, TK::OpenBrace) && t.immutable.syntax.role == TokenRole::ScopeOpen &&
                   !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
                 t.mutable_.wrap.must_break_before = true;
-            if (kind_is(t, TK::OpenBrace) && is_multiline_brace_construct(tokens, i)) {
+            // A `dist` list inside an inline constraint stays with it;
+            // expanding the list alone tore the condition apart.
+            if (kind_is(t, TK::OpenBrace) && t.immutable.syntax.bracket == BracketKind::ConstraintBrace &&
+                !is_in_inline_brace_block(tokens, i)) {
                 const bool empty = is_empty_brace_pair(tokens, i);
                 if (opts_.statement.begin_newline && !empty)
                     t.mutable_.wrap.must_break_before = true;
@@ -4854,7 +4909,7 @@ public:
                 if (is_empty_brace_pair(tokens, i)) {
                     // `constraint c {}` -- nothing to put on a line of its own.
                 } else if (t.immutable.syntax.bracket == BracketKind::StructBody ||
-                    (t.immutable.syntax.bracket == BracketKind::BraceBlock &&
+                    (opens_statement_block(t) &&
                      (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment())))
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -4962,8 +5017,7 @@ public:
             // A statement block (`cp: coverpoint a { bins t = (1 => 2), (4 => 5); }`)
             // is `;`-separated: its statements break at their own `;`, and a
             // top-level comma belongs to the statement it sits in.
-            const bool statement_block = kind == WrapListKind::BraceBlock &&
-                                         tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock;
+            const bool statement_block = kind == WrapListKind::BraceBlock && opens_statement_block(tokens[open]);
             for (size_t n = 0; n < items.size(); ++n) {
                 if (statement_block && n > 0)
                     break;
@@ -5265,25 +5319,12 @@ public:
             }
 
             if (kind_is(tokens[open], TK::OpenBrace)) {
-                bool enum_body = false;
-                for (size_t j = open; j > 0; --j) {
-                    size_t k = j - 1;
-                    if (!is_code_token(tokens[k])) continue;
-                    // `enum {A = {2'b0, 2'b1}}` -- a member value's braces sit
-                    // one level inside the body and follow its `=`.
-                    if (kind_is(tokens[k], TK::EnumKeyword)) {
-                        enum_body = tokens[k].immutable.syntax.brace_depth ==
-                                    tokens[open].immutable.syntax.brace_depth;
-                        break;
-                    }
-                    if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind)) break;
-                }
-                if (enum_body) {
+                const BracketKind brace = tokens[open].immutable.syntax.bracket;
+                if (brace == BracketKind::EnumBody) {
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
-                } else if (is_multiline_brace_construct(tokens, open)) {
+                } else if (brace == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                } else if (tokens[open].immutable.syntax.bracket != BracketKind::BraceBlock &&
-                           tokens[open].immutable.syntax.bracket != BracketKind::StructBody &&
+                } else if (!opens_statement_block(tokens[open]) && brace != BracketKind::StructBody &&
                            comment_splits_list(open, close)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
@@ -5363,27 +5404,12 @@ public:
                 return;
             }
 
-            size_t prev = prev_code(tokens, open);
-            if (prev != npos && kind_is(tokens[prev], TK::Identifier)) {
-                // Only a modport item's own parentheses: its name follows
-                // `modport` or, in `modport a (...), b (...);`, a comma at
-                // the keyword's depth.  A port expression `.a(addr)` and a
-                // prototype `import task send(...)` inside the item are not.
-                size_t before_name = prev_code(tokens, prev);
-                const bool modport_item =
-                    before_name != npos &&
-                    (kind_is(tokens[before_name], TK::ModPortKeyword) ||
-                     (kind_is(tokens[before_name], TK::Comma) &&
-                      tokens[open].immutable.syntax.in_modport &&
-                      tokens[open].immutable.syntax.paren_depth == 0));
-                if (modport_item) {
-                    apply_list(open, WrapListKind::ModportBody, true, true, true);
-                    size_t close = tokens[open].immutable.syntax.matching_token;
-                    size_t comma = close == npos ? npos : next_code(tokens, close + 1, tokens.size());
-                    if (comma != npos && kind_is(tokens[comma], TK::Comma))
-                        tokens[comma].mutable_.wrap.must_break_after = true;
-                    return;
-                }
+            if (tokens[open].immutable.syntax.bracket == BracketKind::ModportPorts) {
+                apply_list(open, WrapListKind::ModportBody, true, true, true);
+                size_t comma = next_code(tokens, close + 1, tokens.size());
+                if (comma != npos && kind_is(tokens[comma], TK::Comma))
+                    tokens[comma].mutable_.wrap.must_break_after = true;
+                return;
             }
 
             if (is_instance_port_open(tokens, open)) {
@@ -5395,20 +5421,13 @@ public:
             if (is_gate_terminal_open(tokens, open))
                 return;
 
-            bool is_decl = tokens[open].immutable.topology.after_subroutine_keyword;
+            // A declaration's formals -- a function's or task's, and
             // `sequence s(a, b)`, `property p(...)`, `let max(a, b)`,
-            // `covergroup cg(int lo, int hi)`, `checker chk(logic clk)` --
-            // the formals of a declaration, laid out like a function's.
-            if (const size_t name = prev_code(tokens, open);
-                !is_decl && name != npos && kind_is(tokens[name], TK::Identifier)) {
-                const size_t kw = prev_code(tokens, name);
-                is_decl = kw != npos && (kind_is(tokens[kw], TK::SequenceKeyword) ||
-                                         kind_is(tokens[kw], TK::PropertyKeyword) ||
-                                         kind_is(tokens[kw], TK::LetKeyword) ||
-                                         kind_is(tokens[kw], TK::CoverGroupKeyword) ||
-                                         kind_is(tokens[kw], TK::CheckerKeyword));
-            }
-            if (is_decl) {
+            // `covergroup cg(int lo, int hi)`, `checker chk(logic clk)`,
+            // laid out like a function's -- and any `(` after a
+            // `function`/`task` keyword in its header.
+            if (tokens[open].immutable.topology.after_subroutine_keyword ||
+                tokens[open].immutable.syntax.bracket == BracketKind::SubroutineFormals) {
                 int approx = geo.one_line_list_width(open, close, opts_.line_limit());
                 // `function int f( // why` -- a comment right after the `(`
                 // ends that line, so the arguments cannot hang from it: the
@@ -7940,7 +7959,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
             return false;
         const BracketKind list_kind = tokens[at].immutable.syntax.bracket;
         return list_kind == BracketKind::ArgList || list_kind == BracketKind::PortList ||
-               list_kind == BracketKind::SubroutineFormals;
+               list_kind == BracketKind::SubroutineFormals || list_kind == BracketKind::ModportPorts;
     };
     auto pads_call_close = [&](size_t at) {
         if (!kind_is(tokens[at], TK::CloseParenthesis))
@@ -8012,7 +8031,10 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     const bool instance_ports =
         kind_is(t, TK::OpenParenthesis) &&
         (t.mutable_.wrap.list_kind == WrapListKind::InstancePorts || is_instance_port_open(tokens, i));
-    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::SubroutineFormals)
+    // A function's or task's formals -- a sequence's or property's take the
+    // call spacing below.
+    if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::SubroutineFormals &&
+        t.immutable.topology.after_subroutine_keyword)
         spaces = opts.function_declaration.space_before_paren ? 1 : 0;
     // Function/task call spacing.  `new` lexes as its own keyword rather
     // than an identifier, but `new(...)` is a constructor call and must

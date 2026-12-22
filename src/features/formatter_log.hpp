@@ -82,6 +82,9 @@ inline const char* bracket_kind_name(BracketKind kind) {
     case BracketKind::ControlHeader: return "ControlHeader";
     case BracketKind::Strength: return "Strength";
     case BracketKind::Stream: return "Stream";
+    case BracketKind::EnumBody: return "EnumBody";
+    case BracketKind::ModportPorts: return "ModportPorts";
+    case BracketKind::ConstraintBrace: return "ConstraintBrace";
     }
     return "<unknown-bracket-kind>";
 }

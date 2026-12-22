@@ -284,12 +284,12 @@ int gap_before(const Rendered& r, size_t i) {
     return static_cast<int>(at - k);
 }
 
-// A call-shaped `(` (an argument, port or formals list) and a `#(`.
+// A call-shaped `(` (an argument, port, formals or modport list) and a `#(`.
 bool opens_call_list(const svfmt::Tok& t) {
     const svfmt::BracketKind k = t.immutable.syntax.bracket;
     return t.lex.kind == svfmt::TK::OpenParenthesis &&
            (k == svfmt::BracketKind::ArgList || k == svfmt::BracketKind::PortList ||
-            k == svfmt::BracketKind::SubroutineFormals);
+            k == svfmt::BracketKind::SubroutineFormals || k == svfmt::BracketKind::ModportPorts);
 }
 
 bool opens_parameter_list(const svfmt::Tok& t) {

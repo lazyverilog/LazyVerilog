@@ -168,6 +168,15 @@ BracketKind kind_at(const svfmt::TokenStream& t, const std::string& text, int nt
     return BracketKind::None;
 }
 
+// The index of the `nth` token spelled `text` (0-based).
+size_t index_of(const svfmt::TokenStream& t, const std::string& text, int nth = 0) {
+    for (size_t i = 0; i < t.size(); ++i)
+        if (t[i].lex.text == text && nth-- == 0)
+            return i;
+    FAIL("no token `" << text << "`");
+    return 0;
+}
+
 } // namespace
 
 TEST_CASE("annotator: bracket kinds", "[formatter][annotator]") {
@@ -184,7 +193,8 @@ TEST_CASE("annotator: bracket kinds", "[formatter][annotator]") {
     CHECK(kind_at(facts("logic [7:0] x;\n"), "[") == BracketKind::Dimension);
     CHECK(kind_at(facts("assert property (a[*3]);\n"), "[") == BracketKind::Repetition);
 
-    CHECK(kind_at(facts("class c;\nconstraint k { x < 4; }\nendclass\n"), "{") == BracketKind::BraceBlock);
+    const auto constraint_block = facts("class c;\nconstraint k { x < 4; }\nendclass\n");
+    CHECK(svfmt::opens_statement_block(constraint_block[index_of(constraint_block, "{")]));
     CHECK(kind_at(facts("struct packed { logic a; } s;\n"), "{") == BracketKind::StructBody);
     CHECK(kind_at(facts("assign x = (a + b);\n"), "(") == BracketKind::Grouping);
 }
@@ -203,6 +213,43 @@ TokenRole role_at(const svfmt::TokenStream& t, const std::string& text, int nth 
 }
 
 } // namespace
+
+TEST_CASE("annotator: list and body bracket kinds", "[formatter][annotator]") {
+    CHECK(kind_at(facts("typedef enum {A, B} e_t;\n"), "{") == BracketKind::EnumBody);
+    // `enum {A = {2'b0, 2'b1}}` -- a member value's braces are a concatenation.
+    CHECK(kind_at(facts("typedef enum logic [3:0] {A = {2'b0, 2'b1}} e_t;\n"), "{", 1) == BracketKind::Concat);
+
+    // A modport item's own parentheses, after `modport` or the comma at its
+    // depth -- not a port expression's `.a(addr)`.
+    const auto modport = facts("interface i;\nmodport a (input .p(x)), b (output y);\nendinterface\n");
+    CHECK(kind_at(modport, "(", 0) == BracketKind::ModportPorts);
+    CHECK(kind_at(modport, "(", 1) == BracketKind::ArgList);
+    CHECK(kind_at(modport, "(", 2) == BracketKind::ModportPorts);
+
+    // A constraint's body, a `dist` list and a coverpoint's bins body; the
+    // constraint body is still a statement block, the `dist` list is not.
+    const auto constraint = facts("class c;\nconstraint k { x dist {0 := 1, 1 := 3}; }\nendclass\n");
+    CHECK(kind_at(constraint, "{", 0) == BracketKind::ConstraintBrace);
+    CHECK(kind_at(constraint, "{", 1) == BracketKind::ConstraintBrace);
+    CHECK(role_at(constraint, "{", 0) == TokenRole::ScopeOpen);
+    CHECK(role_at(constraint, "{", 1) == TokenRole::None);
+    const auto bins = facts("covergroup g;\ncoverpoint x { bins a = {1}; }\nendgroup\n");
+    CHECK(kind_at(bins, "{", 0) == BracketKind::ConstraintBrace);
+    CHECK(kind_at(bins, "{", 1) == BracketKind::Concat);
+    // A constraint's inline `if (c) {` block is a plain statement block.
+    CHECK(kind_at(facts("class c;\nconstraint k { if (a) { x < 4; } }\nendclass\n"), "{", 1) ==
+          BracketKind::BraceBlock);
+
+    // The formals of a sequence, property, let, covergroup or checker
+    // declaration, like a function's.
+    CHECK(kind_at(facts("sequence s(a, b);\na ##1 b;\nendsequence\n"), "(") == BracketKind::SubroutineFormals);
+    CHECK(kind_at(facts("property p(a);\na;\nendproperty\n"), "(") == BracketKind::SubroutineFormals);
+    CHECK(kind_at(facts("let max(a, b) = a > b ? a : b;\n"), "(") == BracketKind::SubroutineFormals);
+    CHECK(kind_at(facts("covergroup cg(int lo);\nendgroup\n"), "(") == BracketKind::SubroutineFormals);
+    CHECK(kind_at(facts("checker chk(logic clk);\nendchecker\n"), "(") == BracketKind::SubroutineFormals);
+    // A call in a sequence's body is not.
+    CHECK(kind_at(facts("sequence s;\nf(a);\nendsequence\n"), "(") == BracketKind::ArgList);
+}
 
 TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     const auto case_item = facts("initial case (s) 1: x = 1; endcase\n");

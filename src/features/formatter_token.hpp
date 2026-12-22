@@ -326,13 +326,15 @@ enum class BracketKind : uint8_t {
     ArgList,            // `f(a, b)`, `new(a)`, `sub u (...)`: a call-shaped list
     PortList,           // `module m (input a);`
     ParamList,          // any `#(`: header, class, instance override, specialization
-    SubroutineFormals,  // `function void f(int a);`
+    SubroutineFormals,  // `function void f(int a);`, and the formals of a declared
+                        // `sequence s(a)`, `property p(a)`, `let f(a)`, `covergroup g(int a)`,
+                        // `checker c(logic a)`
     Concat,             // `{a, b}`, and any `{` of no other kind
     Replication,        // the inner `{` of `{4{a}}`
     Pattern,            // `'{a: 1}`
     Dimension,          // `[7:0]`, and any `[` of no other kind (selects too)
     Repetition,         // an SVA repetition `[*3]`, `[->2]`, `[=1]`, `[+]`
-    BraceBlock,         // a statement block: `constraint c { x < 4; }`
+    BraceBlock,         // a statement block: `with { x < 4; }`, a constraint's `if (c) {`
     StructBody,         // `struct packed { logic a; }`
     Grouping,           // `(a + b)`, and any `(` of no other kind
     EventList,          // the `(` after `@`: `@(posedge clk)`, `covergroup g @(e)`
@@ -340,14 +342,19 @@ enum class BracketKind : uint8_t {
                         // intra-assignment `repeat (n)`, which times its assignment
     Strength,           // a drive or charge strength, `(strong0, weak1)`
     Stream,             // the `{` of a stream concatenation, `{<<8{x}}`
+    EnumBody,           // `enum {A, B}` -- not a member value's `{2'b0, 2'b1}`
+    ModportPorts,       // a modport item's own `(`: `modport a (input x), b (...)`
+    ConstraintBrace,    // `constraint c {`, a `dist {...}` list, a coverpoint's bins body
+                        // `coverpoint x {`; the first and last are statement blocks
+                        // (ScopeOpen), a `dist` list is not
 };
 
 // A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
-// subroutine's formals -- rather than a grouping, an event list, a control
-// header or a strength.
+// subroutine's formals, a modport item's ports -- rather than a grouping, an
+// event list, a control header or a strength.
 constexpr bool is_paren_list(BracketKind k) {
     return k == BracketKind::ArgList || k == BracketKind::PortList || k == BracketKind::ParamList ||
-           k == BracketKind::SubroutineFormals;
+           k == BracketKind::SubroutineFormals || k == BracketKind::ModportPorts;
 }
 
 // What a token does where it stands, decided once by SyntaxPass.  Most tokens
@@ -387,8 +394,9 @@ enum class TokenRole : uint8_t {
     IntraAssignRepeat,   // the `repeat` timing an assignment: `q <= repeat (2) @(e) d;`
     ScopeOpen,           // any other token that indents what follows until its closer:
                          // `begin`, `case`, a non-prototype `function`, a declaring
-                         // `clocking`, a statement-block `{` (a BraceBlock, or a struct
-                         // body holding a `;`).  A ForkBlock opens one too.
+                         // `clocking`, a statement-block `{` (a BraceBlock, a constraint
+                         // or coverpoint body, or a struct body holding a `;`).  A
+                         // ForkBlock opens one too.
     ScopeClose,          // a closer of the block keywords (ClosesBlock): `end`,
                          // `endcase`, `endfunction`, ...; `join`/`join_any`/`join_none`,
                          // which close a ForkBlock; `endclass`, `endchecker`,
@@ -594,6 +602,15 @@ struct Tok {
 };
 
 inline bool opens_scope(const Tok& t) { return opens_scope(t.immutable.syntax.role); }
+
+// A `{` that opens a statement block other than a struct body: a BraceBlock,
+// or a ConstraintBrace that is a scope -- a constraint's or a coverpoint's
+// body, not a `dist` list.
+inline bool opens_statement_block(const Tok& t) {
+    const BracketKind k = t.immutable.syntax.bracket;
+    return k == BracketKind::BraceBlock ||
+           (k == BracketKind::ConstraintBrace && t.immutable.syntax.role == TokenRole::ScopeOpen);
+}
 
 using TokenStream = std::vector<Tok>;
 
