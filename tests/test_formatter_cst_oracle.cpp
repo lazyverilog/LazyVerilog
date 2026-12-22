@@ -392,10 +392,12 @@ std::string start_difference(const svfmt::TokenStream& tokens, size_t i, const s
                                      tokens[open].immutable.syntax.bracket == svfmt::BracketKind::BraceBlock))
             return "constraint block item";
         // `property p; @(posedge c) a |-> b; endproperty`: a property's or
-        // sequence's body is an expression.
+        // sequence's body is an expression.  The merged stream has no
+        // item_parent; there the body is a start inside a property.
         const size_t parent = s.item_parent;
-        if (parent < tokens.size() && (tokens[parent].lex.kind == TokenKind::PropertyKeyword ||
-                                       tokens[parent].lex.kind == TokenKind::SequenceKeyword))
+        if (parent < tokens.size() ? tokens[parent].lex.kind == TokenKind::PropertyKeyword ||
+                                         tokens[parent].lex.kind == TokenKind::SequenceKeyword
+                                   : s.in_property_expr)
             return "property/sequence body";
         return "";
     }
@@ -479,7 +481,7 @@ TEST_CASE("items agree with slang statement and member starts", "[formatter][cst
     std::vector<std::string> mismatches;
     std::map<std::string, int> classes;
     int checked_files = 0, checked_external = 0, compared = 0, slang_starts = 0, our_starts = 0, macro_items = 0,
-        unclassified = 0;
+        unclassified = 0, merged_files = 0;
     for (const lvtest::CorpusFile& f : lvtest::corpus()) {
         const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
         if (!parsed.clean)
@@ -494,60 +496,79 @@ TEST_CASE("items agree with slang statement and member starts", "[formatter][cst
 
         FormatOptions opts;
         svfmt::TokenStream full = svfmt::TokenCollector(f.text, opts).collect();
+        // The merged stream as format_tokens() leaves it: a file with
+        // conditional directives holds the facts each token's owning run
+        // gave it.
+        svfmt::TokenStream merged = full;
+        svfmt::format_tokens(merged, opts);
         svfmt::SyntaxPass{}.run(full);  // matching tokens for active_stream()
-        svfmt::TokenStream tokens = active_stream(full, owners);
-        svfmt::SyntaxPass{}.run(tokens);
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            const svfmt::Tok& t = tokens[i];
-            if (!svfmt::is_code_token(t) || !t.lex.range.start().valid())
+        // The stream slang compiled, as one run would see it.
+        svfmt::TokenStream active = active_stream(full, owners);
+        svfmt::SyntaxPass{}.run(active);
+        const bool has_runs = !svfmt::branch_runs(full).empty();
+        for (const svfmt::TokenStream* stream : {&active, &merged}) {
+            // A file without a conditional directive takes one run: its merged
+            // stream is that run.
+            if (stream == &merged && !has_runs)
                 continue;
-            if (t.lex.kind == TokenKind::MacroUsage) {
-                // A macro item's `` `M ``: slang starts on its expansion.
-                macro_items += t.immutable.syntax.starts_item;
-                continue;
-            }
-            const size_t off = t.lex.range.start().offset();
-            const auto it = owners.find(off);
-            if (it == owners.end() || it->second.kind != t.lex.kind)
-                continue;
-            ++compared;
-            const auto st = starts.find(off);
-            const bool theirs = st != starts.end();
-            const bool ours = t.immutable.syntax.starts_item;
-            slang_starts += theirs;
-            our_starts += ours;
-            if (ours == theirs)
-                continue;
-            const std::string cls = start_difference(tokens, i, theirs ? &st->second : nullptr, it->second);
-            if (!cls.empty()) {
-                // LAZYVERILOG_ITEMS_ORACLE_REPORT prints a few of each class.
-                if (++classes[cls] <= 3 && std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT")) {
-                    const size_t line =
-                        1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
-                    std::printf("sample %s: `%s` %s:%zu\n", cls.c_str(), t.lex.text.c_str(), f.name.c_str(), line);
+            const bool is_merged = stream == &merged;
+            merged_files += is_merged;
+            const svfmt::TokenStream& tokens = *stream;
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                const svfmt::Tok& t = tokens[i];
+                if (!svfmt::is_code_token(t) || !t.lex.range.start().valid())
+                    continue;
+                if (t.lex.kind == TokenKind::MacroUsage) {
+                    // A macro item's `` `M ``: slang starts on its expansion.
+                    macro_items += t.immutable.syntax.starts_item;
+                    continue;
                 }
-                continue;
+                const size_t off = t.lex.range.start().offset();
+                const auto it = owners.find(off);
+                if (it == owners.end() || it->second.kind != t.lex.kind)
+                    continue;
+                ++compared;
+                const auto st = starts.find(off);
+                const bool theirs = st != starts.end();
+                const bool ours = t.immutable.syntax.starts_item;
+                slang_starts += theirs;
+                our_starts += ours;
+                if (ours == theirs)
+                    continue;
+                const std::string found = start_difference(tokens, i, theirs ? &st->second : nullptr, it->second);
+                const std::string cls = found.empty() || !is_merged ? found : "merged: " + found;
+                if (!cls.empty()) {
+                    // LAZYVERILOG_ITEMS_ORACLE_REPORT prints a few of each class.
+                    if (++classes[cls] <= 3 && std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT")) {
+                        const size_t line =
+                            1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
+                        std::printf("sample %s: `%s` %s:%zu\n", cls.c_str(), t.lex.text.c_str(), f.name.c_str(), line);
+                    }
+                    continue;
+                }
+                ++unclassified;
+                if (mismatches.size() >= 80 && !std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT"))
+                    continue;
+                const size_t line = 1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
+                const size_t bol = f.text.rfind('\n', off == 0 ? 0 : off - 1);
+                const size_t eol = f.text.find('\n', off);
+                const size_t from = bol == std::string::npos ? 0 : bol + 1;
+                std::string kinds;
+                if (theirs)
+                    for (const Start& s : st->second)
+                        kinds += std::string(slang::syntax::toString(s.kind)) + " in " +
+                                 std::string(slang::syntax::toString(s.parent)) + "; ";
+                mismatches.push_back(std::string(is_merged ? "merged: " : "") +
+                                     (ours ? "starts_item, slang no start" : "slang start, no starts_item") +
+                                     ": `" + t.lex.text + "` " + f.name + ":" + std::to_string(line) + " [" + kinds +
+                                     "item " + std::to_string(static_cast<int>(t.immutable.syntax.item_kind)) + "]: " +
+                                     f.text.substr(from, (eol == std::string::npos ? f.text.size() : eol) - from));
             }
-            ++unclassified;
-            if (mismatches.size() >= 80 && !std::getenv("LAZYVERILOG_ITEMS_ORACLE_REPORT"))
-                continue;
-            const size_t line = 1 + static_cast<size_t>(std::count(f.text.begin(), f.text.begin() + off, '\n'));
-            const size_t bol = f.text.rfind('\n', off == 0 ? 0 : off - 1);
-            const size_t eol = f.text.find('\n', off);
-            const size_t from = bol == std::string::npos ? 0 : bol + 1;
-            std::string kinds;
-            if (theirs)
-                for (const Start& s : st->second)
-                    kinds += std::string(slang::syntax::toString(s.kind)) + " in " +
-                             std::string(slang::syntax::toString(s.parent)) + "; ";
-            mismatches.push_back(std::string(ours ? "starts_item, slang no start" : "slang start, no starts_item") +
-                                 ": `" + t.lex.text + "` " + f.name + ":" + std::to_string(line) + " [" + kinds +
-                                 "item " + std::to_string(static_cast<int>(t.immutable.syntax.item_kind)) + "]: " +
-                                 f.text.substr(from, (eol == std::string::npos ? f.text.size() : eol) - from));
         }
     }
     std::string summary = "files " + std::to_string(checked_files) + " (external " + std::to_string(checked_external) +
-                          "), tokens compared " + std::to_string(compared) + ", slang starts " +
+                          ", merged streams " + std::to_string(merged_files) + "), tokens compared " +
+                          std::to_string(compared) + ", slang starts " +
                           std::to_string(slang_starts) + ", starts_item " + std::to_string(our_starts) +
                           ", macro items " + std::to_string(macro_items) + ", outside every class " +
                           std::to_string(unclassified) + "\n";
@@ -564,5 +585,7 @@ TEST_CASE("items agree with slang statement and member starts", "[formatter][cst
     INFO(summary);
     INFO(text);
     CHECK(checked_files - checked_external >= 80);
+    // Repo files with conditional directives check the copied facts too.
+    CHECK(merged_files > 0);
     CHECK(mismatches.empty());
 }

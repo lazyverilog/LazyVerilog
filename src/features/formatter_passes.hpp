@@ -3685,7 +3685,13 @@ class SyntaxPass final {
     }
 
 public:
-    void run(TokenStream& tokens) {
+    // Whether step 2 (the item parser) runs.  The merged stream of a file
+    // with conditional directives skips it: it holds every branch at once,
+    // and format_tokens() copies each token's item facts from the run that
+    // owns it.
+    enum class Items { Parse, Skip };
+
+    void run(TokenStream& tokens, Items items = Items::Parse) {
         for (Tok& t : tokens) {
             t.immutable.syntax.bracket = BracketKind::None;
             t.immutable.syntax.role = TokenRole::None;
@@ -4181,7 +4187,8 @@ public:
         mark_header_owners(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // No pass reads them yet.
-        StructureParser(tokens).run();
+        if (items == Items::Parse)
+            StructureParser(tokens).run();
     }
 
 private:

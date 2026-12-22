@@ -475,3 +475,67 @@ TEST_CASE("branch runs: a do-while around configured block macros formats as wit
     const std::string with = format_twice("`ifdef X\n`endif\n" + body, opts);
     CHECK(with == "`ifdef X\n`endif\n" + without);
 }
+
+TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][branch-runs]") {
+    // AlignPass and BlankLinePass read the merged stream, which holds every
+    // branch at once.  A token's non-index facts there are its owning run's
+    // (the run its layout came from), not facts recomputed over all branches.
+    const std::vector<std::string> inputs = {
+        // An `ifdef splitting an if/else.
+        // Run 0 owns `y = 2;`, a statement of its own there; with all
+        // branches seen it is the else's body.
+        "module m;\nalways_comb begin\n`ifdef A\nx = 1;\n`else\nif (a)\nx = 2;\nelse\n`endif\ny = 2;\nz = 3;\n"
+        "end\nendmodule\n",
+        // One splitting an event list.
+        "module m;\nalways @(posedge clk\n`ifdef ASYNC\nor negedge rst_n\n`endif\n) begin\nq <= d;\nend\n"
+        "endmodule\n",
+        // A case item in one branch only.
+        // Run 0 owns `x = 2;`, which has no label there.
+        "module m;\nalways_comb begin\ncase (s)\n`ifdef B\n0: x = 1;\n`else\n1:\n`endif\nx = 2;\n"
+        "default: x = 3;\nendcase\nend\nendmodule\n",
+        // A port list with a directive.
+        "module m (\ninput a,\n`ifdef X\ninput b,\n`else\ninput logic [1:0] b,\n`endif\noutput c\n);\n"
+        "assign c = a;\nendmodule\n",
+    };
+    for (const std::string& src : inputs) {
+        INFO(src);
+        FormatOptions opts;
+        svfmt::TokenStream tokens = collect(src);
+        const std::vector<std::vector<bool>> runs = svfmt::branch_runs(tokens);
+        REQUIRE_FALSE(runs.empty());
+        const std::vector<size_t> owner = svfmt::branch_run_owners(tokens, runs);
+        std::vector<svfmt::TokenStream> laid_out;
+        svfmt::format_tokens(tokens, opts, &laid_out);
+        REQUIRE(laid_out.size() == runs.size());
+        size_t item_first = svfmt::npos;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const size_t r = owner[i];
+            REQUIRE(r < runs.size());
+            const size_t k = static_cast<size_t>(std::count(runs[r].begin(), runs[r].begin() + i, true));
+            const svfmt::Tok& m = tokens[i];
+            const svfmt::Tok& o = laid_out[r][k];
+            INFO("token " << i << " `" << m.lex.text << "` run " << r);
+            REQUIRE(o.lex.text == m.lex.text);
+            const auto& ms = m.immutable.syntax;
+            const auto& os = o.immutable.syntax;
+            CHECK(ms.role == os.role);
+            CHECK(ms.bracket == os.bracket);
+            CHECK(ms.starts_item == os.starts_item);
+            CHECK(ms.item_kind == os.item_kind);
+            CHECK(ms.item_level == os.item_level);
+            CHECK(ms.in_clocking_block == os.in_clocking_block);
+            CHECK(ms.in_property_expr == os.in_property_expr);
+            CHECK(ms.in_production == os.in_production);
+            CHECK(ms.in_covergroup == os.in_covergroup);
+            CHECK(ms.in_modport == os.in_modport);
+            CHECK(m.immutable.topology.may_end_macro_statement == o.immutable.topology.may_end_macro_statement);
+            CHECK(m.immutable.topology.macro_line_continues == o.immutable.topology.macro_line_continues);
+            // item_first follows from the copied starts; no merged consumer
+            // reads item_parent.
+            if (ms.starts_item)
+                item_first = i;
+            CHECK(ms.item_first == item_first);
+            CHECK(ms.item_parent == svfmt::npos);
+        }
+    }
+}
