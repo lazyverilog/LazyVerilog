@@ -391,15 +391,38 @@ TEST_CASE("items: operator roles", "[formatter][items]") {
     CHECK(tok(v, "<=", 0).role == TokenRole::NonblockingAssign);
     CHECK(tok(v, "<=", 1).role == TokenRole::RelationalLessEqual);
     CHECK(tok(v, "<=", 2).role == TokenRole::NonblockingAssign);
+    // A `<=` with no left operand (half-written: `q = 1;` then `<= d;`) is
+    // in prefix position; it still assigns, but continues nothing.
+    v = items(in_module("always_ff @(posedge c) begin q = 1; <= d; end"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    // So is one a branch run leaves after a `;` (run 0 takes `ifdef A); the
+    // merged stream takes the role from that run.
+    {
+        FormatOptions opts;
+        svfmt::TokenStream tokens = svfmt::TokenCollector(
+            in_module("initial begin\n`ifdef A\nq = 1;\n`else\nq = 1\n`endif\n<= d;\nend"), opts).collect();
+        std::vector<svfmt::TokenStream> runs;
+        svfmt::format_tokens(tokens, opts, &runs);
+        REQUIRE(runs.size() == 2);
+        auto le_role = [](const svfmt::TokenStream& ts) {
+            for (const auto& t : ts)
+                if (t.lex.text == "<=")
+                    return t.immutable.syntax.role;
+            return TokenRole::None;
+        };
+        CHECK(le_role(runs[0]) == TokenRole::PrefixOperator);
+        CHECK(le_role(runs[1]) == TokenRole::RelationalLessEqual);
+        CHECK(le_role(tokens) == TokenRole::PrefixOperator);
+    }
 
     // An operator in prefix position is unary.
     v = items(in_module("assign y = -a;"));
-    CHECK(tok(v, "-").role == TokenRole::UnaryOperator);
+    CHECK(tok(v, "-").role == TokenRole::PrefixOperator);
     v = items(in_module("assign y = a - -b;"));
     CHECK(tok(v, "-", 0).role == TokenRole::None);
-    CHECK(tok(v, "-", 1).role == TokenRole::UnaryOperator);
+    CHECK(tok(v, "-", 1).role == TokenRole::PrefixOperator);
     v = items(in_module("assign y = ~^x;"));
-    CHECK(tok(v, "~^").role == TokenRole::UnaryOperator);
+    CHECK(tok(v, "~^").role == TokenRole::PrefixOperator);
     v = items(in_module("always_comb y = x++ - a;"));
     CHECK(tok(v, "++").role == TokenRole::None);
     CHECK(tok(v, "-").role == TokenRole::None);
@@ -445,6 +468,14 @@ TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
     CHECK(tok(v, "#").role == TokenRole::DelayHash);
     CHECK(tok(v, "(").bracket == BracketKind::Grouping);
     CHECK(tok(v, ")").bracket == BracketKind::Grouping);
+    for (const char* src : {"initial x <= #(5) y;", "always #(5) clk = ~clk;", "assign #(1, 2) y = a;",
+                            "initial #(1:2:3) x = 1;"}) {
+        INFO(src);
+        v = items(in_module(src));
+        CHECK(tok(v, "#").role == TokenRole::DelayHash);
+        CHECK(tok(v, "(").bracket == BracketKind::Grouping);
+        CHECK(tok(v, ")").bracket == BracketKind::Grouping);
+    }
     // A type's parameters in a statement stay a parameter list.
     v = items(in_module("initial x = cls#(8)::f();"));
     CHECK(tok(v, "#").role == TokenRole::ParameterHash);

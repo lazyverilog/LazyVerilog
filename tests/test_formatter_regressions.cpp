@@ -9663,3 +9663,53 @@ TEST_CASE("formatter regression: a do-while whose body is a macro closes with it
     opts.macros.statement_like.push_back("MY_STMT");
     CHECK(format_stable(input, opts) == my_stmt);
 }
+
+TEST_CASE("formatter regression: a `<=` with no left operand continues no line", "[formatter][regression]") {
+    // Half-written input: the `<=` after `q = 1;` starts its own line at
+    // the statement indent, as before the item parser wrote the `<=`'s role.
+    const std::string plain = "module m;\n"
+                              "  always_ff @(posedge clk) begin\n"
+                              "    q = 1;\n"
+                              "    <= d;\n"
+                              "  end\n"
+                              "endmodule\n";
+    CHECK(format_stable(plain) == plain);
+    // A branch run that ends `q = 1;` puts the `<=` in prefix position too.
+    const std::string branches = "module m;\n"
+                                 "  initial begin\n"
+                                 "`ifdef A\n"
+                                 "    q = 1;\n"
+                                 "`else\n"
+                                 "    q = 1\n"
+                                 "`endif\n"
+                                 "    <= d;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_stable(branches) == branches);
+}
+
+TEST_CASE("formatter regression: an array instance's ports wrap like a plain instance's", "[formatter][regression]") {
+    // `u_arr[1:0] (...)` is an InstancePorts list like `u_one (...)`: a call
+    // in a connection is an operand and stays whole (owner's ruling, part 3
+    // task 4; it used to break as a call of its own).
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::string input =
+        "module m;\n"
+        "sub u_arr[1:0] (.a(a), .bbbbbbbbbbbbbbbbbb(fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz)));\n"
+        "sub u_arr2[1:0] (aaaaaaaaaaaaaaaa, fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz));\n"
+        "sub u_e[1:0] ();\n"
+        "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  sub u_arr[1:0](\n"
+                                 "    .a(a),\n"
+                                 "    .bbbbbbbbbbbbbbbbbb(fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz))\n"
+                                 "  );\n"
+                                 "  sub u_arr2[1:0](\n"
+                                 "    aaaaaaaaaaaaaaaa,\n"
+                                 "    fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz)\n"
+                                 "  );\n"
+                                 "  sub u_e[1:0]();\n"
+                                 "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+}

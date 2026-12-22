@@ -2359,7 +2359,7 @@ inline bool continues_from_prev(const TokenStream& tokens, const FormatOptions& 
         leads_conditional_question ||
         (pk == TK::Comma && enclosing != npos) ||
         (t.lex.comment_kind == CommentLexemeKind::None && is_binary_op(t.lex.kind) &&
-         t.immutable.syntax.role != TokenRole::UnaryOperator) ||
+         t.immutable.syntax.role != TokenRole::PrefixOperator) ||
         // `@(posedge clk` / `` `ifdef R `` / `or negedge rst_n` --
         // a line led by the event list's `or` continues it, as
         // one led by a binary operator does.
@@ -3514,7 +3514,7 @@ public:
         mark_header_owners(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
-        // CaseItemColon, LabelColon, DoWhileWhile, a `<=`'s, UnaryOperator,
+        // CaseItemColon, LabelColon, DoWhileWhile, a `<=`'s, PrefixOperator,
         // TrailingDimensionOpen, a delay's DelayHash and Grouping, and
         // InstancePorts, InstanceParams and GateTerminals.
         if (items == Items::Parse)
@@ -7342,7 +7342,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // prefix `++x` bind to their operand, while binary `b ^~ c` and
     // postfix `x++ > 3` space like any binary operator.
     const size_t li = layout_prev(tokens, i);
-    const bool L_prefix = li != npos && li == i - 1 && L.immutable.syntax.role == TokenRole::UnaryOperator;
+    const bool L_prefix = li != npos && li == i - 1 && L.immutable.syntax.role == TokenRole::PrefixOperator;
     const bool L_unary =
         (is_unary_op(L.lex.kind) || is_sign_or_reduction_op(L.lex.kind)) &&
         (L_prefix || kind_is(L, TK::Tilde) || kind_is(L, TK::Exclamation));
@@ -7569,7 +7569,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     const std::string& bop_mode = in_dim ? opts.spacing.dimension_binary_operator_spacing : opts.spacing.binary_operator_spacing;
     // A sign or reduction in unary position is not a binary operator:
     // `f(-a)`, `y = &c`.  Its own gap after it was settled above.
-    const bool t_unary = is_sign_or_reduction_op(t.lex.kind) && t.immutable.syntax.role == TokenRole::UnaryOperator;
+    const bool t_unary = is_sign_or_reduction_op(t.lex.kind) && t.immutable.syntax.role == TokenRole::PrefixOperator;
     if (is_binary_op(t.lex.kind) && !t_assign && !t_unary)
         spaces = wants_before(bop_mode) ? 1 : 0;
     if (is_binary_op(L.lex.kind) && !L_assign && !L_unary)

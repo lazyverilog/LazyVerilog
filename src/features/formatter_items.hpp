@@ -8,18 +8,24 @@
 // header or footer, a directive or comment line -- as clang-format's
 // UnwrappedLineParser splits C++ into lines.  It reads the facts SyntaxPass
 // wrote before it (matching_token, role, bracket, keyword traits,
-// macro_role, may_end_macro_statement) and never scans backward: a decision
-// is made at the first token of an item, looking ahead only.  It writes the
+// macro_role, may_end_macro_statement) and, splitting, never scans
+// backward: a decision is made at the first token of an item, looking ahead
+// only.  It writes the
 // item fields of SyntaxFacts, and the roles that need to know where an item
 // starts: a case item's CaseItemColon, a statement label's LabelColon and a
 // do-while's DoWhileWhile.  Once the items are known, a second walk
 // (item_roles()) writes the roles and bracket kinds that read them: a `<=`'s,
 // an operator's position, a declarator's unpacked dimension, an instance's
-// and a gate's brackets, a delay's `#(`.
+// and a gate's brackets, a delay's `#(`.  That walk is forward too, but one
+// step of it looks back: a `[`'s declarator test (element_start(),
+// declares()) walks back to where its list element starts, never past the
+// first token of its item.
 //
 // The nesting is an explicit stack (no recursion), so a deep nest costs no
-// call stack, and every token is visited a bounded number of times: one
-// linear pass.
+// call stack, and the split visits every token a bounded number of times: one
+// linear pass.  (The declarator test's look back is not bounded that way: a
+// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic in
+// N, as it was before items.)
 //
 // It never fails.  What it does not recognise is an Unknown item that runs to
 // the next `;`, to a block keyword or to a closer, whichever comes first; a
@@ -423,7 +429,7 @@ private:
             return false;
         const TK k = kind(p);
         if (k == TK::DoublePlus || k == TK::DoubleMinus)
-            return role(p) != TokenRole::UnaryOperator;
+            return role(p) != TokenRole::PrefixOperator;
         return is_identifier_like(t_[p]) || t_[p].lex.continues_vector_literal || k == TK::IntegerLiteral ||
                k == TK::RealLiteral || k == TK::TimeLiteral || k == TK::UnbasedUnsizedLiteral ||
                k == TK::StringLiteral || k == TK::Dollar || k == TK::CloseParenthesis || k == TK::CloseBracket ||
@@ -436,11 +442,13 @@ private:
     // `q <= a <= b;`) it compares.
     //
     // An operator after nothing that can end an operand (`=`, `(`, `,`,
-    // `?`, another operator, a keyword, a macro that ends its item) is in
-    // prefix position: an UnaryOperator -- `-a`, `&c`, `~^x`, `++i`, and a
-    // binary-only one with no left operand (`@*`).  After an operand `-`,
-    // `&`, ... are binary and `++`/`--` postfix.  A `<=` has a role of its
-    // own, and so has a stream's `<<`.
+    // `?`, another operator, a keyword, a macro that ends its item) has no
+    // left operand: a PrefixOperator -- `-a`, `&c`, `~^x`, `++i`, and a
+    // binary-only one (`@*`).  After an operand `-`, `&`, ... are binary and
+    // `++`/`--` postfix.  A `<=` that would assign takes PrefixOperator there
+    // too (`q = 1;` then `<= d;`, half-written): it still assigns, but
+    // continues no line.  One that compares keeps RelationalLessEqual.  A
+    // stream's `<<` keeps its own role.
     void operators() {
         bool assigned = false;
         size_t prev = npos;
@@ -449,11 +457,17 @@ private:
             if (k == TK::LessThanEquals) {
                 const SyntaxFacts& s = t_[i].immutable.syntax;
                 const bool nested = s.paren_depth > 0 || s.bracket_depth > 0 || s.brace_depth > 0;
-                set_role(i, nested || assigned ? TokenRole::RelationalLessEqual : TokenRole::NonblockingAssign);
+                const bool prefix = prev == npos || !ends_operand(prev);
+                set_role(i, nested || assigned ? TokenRole::RelationalLessEqual
+                            : prefix           ? TokenRole::PrefixOperator
+                                               : TokenRole::NonblockingAssign);
             } else if ((is_unary_op(k) || is_sign_or_reduction_op(k) || is_binary_op(k)) &&
                        role(i) == TokenRole::None && (prev == npos || !ends_operand(prev))) {
-                set_role(i, TokenRole::UnaryOperator);
+                set_role(i, TokenRole::PrefixOperator);
             }
+            // The roles above go on every token of their kind, a directive's
+            // or verbatim text's too, as the predicates they replace answered
+            // for any token; only code tokens move the walk's state.
             if (!code(t_[i]))
                 continue;
             if (t_[i].immutable.syntax.starts_item || k == TK::Semicolon || k == TK::BeginKeyword ||

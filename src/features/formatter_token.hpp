@@ -429,10 +429,15 @@ enum class TokenRole : uint8_t {
                          // before `(`, `rand join (0.5) a b`
     TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
     NonblockingAssign,   // a `<=` that is its item's assignment: `q <= d;` -- not one inside
-                         // a delimiter or after another assignment operator
+                         // a delimiter or after another assignment operator, nor one with
+                         // no left operand (a PrefixOperator)
     RelationalLessEqual, // any other `<=`: `if (a <= b)`, `x = a <= b;`
-    UnaryOperator,       // an operator in prefix position, after nothing that can end an
-                         // operand: `-a`, `a - -b`, `~^x`, `++i` (and `@*`'s `*`)
+    PrefixOperator,      // an operator with no left operand -- after nothing that can end
+                         // an operand: a unary `-a`, `a - -b`, `~^x`, `++i`; a binary-only
+                         // kind there too (`%` after `;`, the `*` of `@*`); and a `<=` that
+                         // would be a NonblockingAssign (`q = 1;` then `<= d;`), which still
+                         // assigns.  Read with the token's kind: only a unary-capable kind
+                         // binds to its operand.
     TrailingDimensionOpen,  // the `[` of a declarator's unpacked dimension: `logic m [4];`
 };
 

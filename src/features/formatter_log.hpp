@@ -130,7 +130,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::TaggedMember: return "TaggedMember";
     case TokenRole::NonblockingAssign: return "NonblockingAssign";
     case TokenRole::RelationalLessEqual: return "RelationalLessEqual";
-    case TokenRole::UnaryOperator: return "UnaryOperator";
+    case TokenRole::PrefixOperator: return "PrefixOperator";
     case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
     }
     return "<unknown-token-role>";
