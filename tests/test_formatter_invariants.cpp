@@ -22,6 +22,13 @@
 #include "formatter_corpus.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <regex>
+#include <set>
 #include <functional>
 #include <map>
 #include <cstdlib>
@@ -293,7 +300,7 @@ bool opens_call_list(const svfmt::Tok& t) {
 }
 
 bool opens_parameter_list(const svfmt::Tok& t) {
-    return t.lex.kind == svfmt::TK::OpenParenthesis && t.immutable.syntax.bracket == svfmt::BracketKind::ParamList;
+    return t.lex.kind == svfmt::TK::OpenParenthesis && svfmt::is_parameter_list(t.immutable.syntax.bracket);
 }
 
 bool visible(const Rendered& r, size_t i) {
@@ -1274,3 +1281,282 @@ TEST_CASE("every option changes only the aspects it owns", "[formatter][contract
     CHECK(rep.items.empty());
 }
 
+
+// ---------------------------------------------------------------------------
+// Consumers do not classify tokens.  What a token is -- its role, its
+// bracket's kind, its keyword traits -- is decided once, by SyntaxPass, and
+// the passes after it read those facts.  This reads formatter_passes.hpp and
+// fails on a classification written inside a consumer: a raw walk to a
+// neighbour (`prev_code(` / `next_code(`; a consumer that needs a neighbour
+// for layout says so with layout_prev() / layout_next() / bracket_owner()),
+// or a call to a predicate whose answer is now a fact.
+//
+// The ITEM allowlist names the predicates that ask where an item or a
+// statement starts or ends.  The item parser (spec part 3) replaces them;
+// until then calls to them are allowed, their bodies are not checked, and
+// the test prints how many calls are left.
+
+namespace consumer_guard {
+
+// The text with every comment and string or character literal blanked out
+// (newlines kept), so a name in either is never read as a call.
+std::string strip_comments_and_literals(const std::string& s) {
+    std::string out = s;
+    size_t i = 0;
+    auto blank = [&](size_t from, size_t to) {
+        for (size_t k = from; k < to && k < out.size(); ++k)
+            if (out[k] != '\n' && out[k] != '\r')
+                out[k] = ' ';
+    };
+    while (i < s.size()) {
+        if (s.compare(i, 2, "//") == 0) {
+            size_t e = s.find('\n', i);
+            if (e == std::string::npos) e = s.size();
+            blank(i, e);
+            i = e;
+        } else if (s.compare(i, 2, "/*") == 0) {
+            size_t e = s.find("*/", i + 2);
+            e = e == std::string::npos ? s.size() : e + 2;
+            blank(i, e);
+            i = e;
+        } else if (s[i] == '"' || (s[i] == '\'' && i + 2 < s.size() && (s[i + 1] == '\\' || s[i + 2] == '\''))) {
+            const char q = s[i];
+            size_t e = i + 1;
+            while (e < s.size() && s[e] != q && s[e] != '\n')
+                e += s[e] == '\\' ? 2 : 1;
+            blank(i + 1, e);
+            i = e + 1;
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
+size_t matching(const std::string& s, size_t open, char o, char c) {
+    int depth = 0;
+    for (size_t k = open; k < s.size(); ++k) {
+        if (s[k] == o) ++depth;
+        else if (s[k] == c && --depth == 0) return k;
+    }
+    return std::string::npos;
+}
+
+bool word_char(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+struct Span {
+    std::string name;
+    size_t begin; // the body's `{`
+    size_t end;   // its `}`
+    size_t name_pos{std::string::npos}; // where its name starts
+};
+
+// Every function body in the text: a name, its parameter list, optional
+// qualifiers, then `{`.  Calls, declarations and control statements are not.
+std::vector<Span> function_bodies(const std::string& s) {
+    static const std::set<std::string> not_functions = {"if", "for", "while", "switch", "catch", "return",
+                                                        "sizeof", "decltype", "alignof", "static_assert"};
+    std::vector<Span> out;
+    for (size_t p = s.find('('); p != std::string::npos; p = s.find('(', p + 1)) {
+        size_t e = p;
+        while (e > 0 && s[e - 1] == ' ') --e;
+        size_t b = e;
+        while (b > 0 && word_char(s[b - 1])) --b;
+        if (b == e || not_functions.count(s.substr(b, e - b)))
+            continue;
+        const size_t close = matching(s, p, '(', ')');
+        if (close == std::string::npos)
+            continue;
+        size_t k = close + 1;
+        for (;;) {
+            while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+            bool qualifier = false;
+            for (const char* q : {"const", "noexcept", "override"}) {
+                const size_t n = std::strlen(q);
+                if (s.compare(k, n, q) == 0 && (k + n >= s.size() || !word_char(s[k + n]))) {
+                    k += n;
+                    qualifier = true;
+                }
+            }
+            if (!qualifier) break;
+        }
+        if (k < s.size() && s[k] == '{') {
+            const size_t end = matching(s, k, '{', '}');
+            if (end != std::string::npos)
+                out.push_back({s.substr(b, e - b), k, end, b});
+        }
+    }
+    return out;
+}
+
+std::optional<Span> class_body(const std::string& s, const std::string& name) {
+    const std::regex re("\\bclass\\s+" + name + "\\b[^;{]*\\{");
+    std::smatch m;
+    if (!std::regex_search(s, m, re))
+        return std::nullopt;
+    const size_t open = static_cast<size_t>(m.position(0) + m.length(0)) - 1;
+    const size_t end = matching(s, open, '{', '}');
+    if (end == std::string::npos)
+        return std::nullopt;
+    return Span{name, open, end};
+}
+
+size_t line_of(const std::string& s, size_t pos) {
+    return 1 + static_cast<size_t>(std::count(s.begin(), s.begin() + static_cast<std::ptrdiff_t>(pos), '\n'));
+}
+
+std::string source_line(const std::string& s, size_t pos) {
+    size_t b = s.rfind('\n', pos);
+    b = b == std::string::npos ? 0 : b + 1;
+    size_t e = s.find('\n', pos);
+    if (e == std::string::npos) e = s.size();
+    std::string line = s.substr(b, e - b);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    const size_t first = line.find_first_not_of(' ');
+    return first == std::string::npos ? line : line.substr(first);
+}
+
+} // namespace consumer_guard
+
+TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
+    using namespace consumer_guard;
+    const std::string path = std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_passes.hpp";
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE(in.good());
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const std::string original = buf.str();
+    const std::string text = strip_comments_and_literals(original);
+
+    // The passes after SyntaxPass.
+    const std::vector<std::string> consumer_classes = {
+        "MacroPass", "IndentPass", "WrapPass", "CommentPass", "SpacingPass", "AlignPass", "BlankLinePass",
+        "LineGeometry",
+    };
+    // Free functions only consumers call.
+    const std::vector<std::string> consumer_functions = {
+        "spacing_gap", "continuation_context", "is_blank_line_boundary", "list_indent_rule",
+        "callee_chain_start", "wrap_starts_line", "top_level_list_items", "list_line_placement",
+        "one_line_list_width", "escaped_name_gap", "var_decl_semicolon", "previous_decl_name",
+        "first_top_level_delim", "skip_attribute_instances", "add_var_decl_to_group", "var_decl_sections",
+        "var_decl_initializer_width", "var_decl_columns", "var_decl_group_end", "innermost_open",
+        "extend_over_conditional_branches", "list_edge_is_directive", "parameter_list_contains_directive",
+        "is_empty_brace_pair", "is_in_inline_brace_block", "scopes_closed_by", "closer_matches",
+        "rendered_width", "compact_width", "prints_inline",
+    };
+    // Predicates whose answer is a SyntaxPass fact now: SyntaxPass may call
+    // the ones that still exist, a consumer reads the fact.  The deleted ones
+    // stay listed so they do not come back in a consumer.
+    const std::vector<std::string> retired = {
+        // BracketKind
+        "is_struct_or_union_body_brace", "is_expression_brace", "is_statement_block_list",
+        "is_function_task_declaration_open", "is_multiline_brace_construct", "follows_coverpoint_expression",
+        "class_header_parameter_list_owner", "is_class_header_parameter_list",
+        // TokenRole
+        "is_covergroup_event_at", "is_named_clocking_event_at", "dot_keeps_space_after", "closes_strength",
+        "is_stream_operator_at", "opens_indent_scope_at", "closes_indent_scope_at", "is_fork_block_open",
+        "is_procedural_block_at", "is_property_operator_keyword", "is_prototype_at", "opens_design_unit_at",
+        "declares_clocking_block",
+        // TopologyFacts::header_keyword
+        "module_header_import_owner", "module_header_parameter_hash_owner", "is_module_header_import_semicolon",
+    };
+    // Part 3 (the item parser) replaces these: they ask where an item or a
+    // statement starts or ends.
+    const std::vector<std::string> item_allowlist = {
+        "at_statement_start", "follows_module_item_boundary", "is_instance_port_open", "is_gate_terminal_open",
+        "is_instance_parameter_open", "is_instance_connection_open", "is_relational_less_equal",
+        "in_prefix_position", "is_var_declaration_trailing_dimension_open", "starts_new_statement_keyword",
+        "macro_statement_end", "continues_after_macro_line", "continues_from_prev", "line_continues",
+        "macro_row_in_expression", "macro_in_expression", "procedural_body_start", "controlled_body_extents",
+        "single_statement_control_body_start", "simple_statement_end_from", "starts_variable_declaration",
+        "is_var_decl_line", "var_decl_item", "is_modport_typed_declarator", "mark_statement_ends",
+        "starts_qualified_declaration", "counts_as_declared_name",
+    };
+
+    const std::vector<Span> bodies = function_bodies(text);
+    std::vector<Span> regions;
+    std::vector<std::string> missing;
+    for (const std::string& c : consumer_classes) {
+        if (auto span = class_body(text, c))
+            regions.push_back(*span);
+        else
+            missing.push_back("class " + c);
+    }
+    for (const std::string& f : consumer_functions) {
+        bool found = false;
+        for (const Span& b : bodies)
+            if (b.name == f) {
+                regions.push_back(b);
+                found = true;
+            }
+        if (!found)
+            missing.push_back(f + "()");
+    }
+    std::vector<Span> exempt;
+    for (const Span& b : bodies)
+        if (std::find(item_allowlist.begin(), item_allowlist.end(), b.name) != item_allowlist.end())
+            exempt.push_back(b);
+    // A definition's own name is no call; an allowlisted body is not read.
+    auto skipped = [&](size_t pos) {
+        return std::any_of(exempt.begin(), exempt.end(), [&](const Span& e) { return pos > e.begin && pos < e.end; }) ||
+               std::any_of(bodies.begin(), bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
+    };
+    // The innermost function around `pos` inside a region, for the message.
+    auto where = [&](const Span& region, size_t pos) {
+        const Span* inner = nullptr;
+        for (const Span& b : bodies)
+            if (b.begin > region.begin && pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
+                inner = &b;
+        return inner && inner->name != region.name ? region.name + "::" + inner->name : region.name;
+    };
+
+    auto alternation = [](std::vector<std::string> names) {
+        std::string out;
+        for (const std::string& n : names) out += (out.empty() ? "" : "|") + n;
+        return out;
+    };
+    std::vector<std::string> banned_names = {"prev_code", "next_code"};
+    banned_names.insert(banned_names.end(), retired.begin(), retired.end());
+    const std::regex banned("\\b(" + alternation(banned_names) + ")\\s*\\(");
+    const std::regex allowed("\\b(" + alternation(item_allowlist) + ")\\s*\\(");
+
+    std::vector<std::string> offenders;
+    std::map<std::string, int> offenders_by_function;
+    std::map<std::string, int> item_calls;
+    int item_total = 0;
+    for (const Span& r : regions) {
+        const auto first = text.begin() + static_cast<std::ptrdiff_t>(r.begin);
+        const auto last = text.begin() + static_cast<std::ptrdiff_t>(r.end);
+        for (std::sregex_iterator it(first, last, banned), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            const std::string fn = where(r, pos);
+            ++offenders_by_function[fn];
+            offenders.push_back(fn + ": " + (*it)[1].str() + "( -- line " + std::to_string(line_of(text, pos)) +
+                                ": " + source_line(original, pos));
+        }
+        for (std::sregex_iterator it(first, last, allowed), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            ++item_calls[(*it)[1].str()];
+            ++item_total;
+        }
+    }
+
+    std::cout << "[consumer guard] ITEM allowlist calls still in consumers (part 3 removes them): " << item_total
+              << "\n";
+    for (const auto& [name, n] : item_calls)
+        std::cout << "    " << name << ": " << n << "\n";
+
+    std::string report;
+    for (const auto& [fn, n] : offenders_by_function)
+        report += "  " + fn + ": " + std::to_string(n) + "\n";
+    for (const std::string& o : offenders)
+        report += o + "\n";
+    INFO("guarded code not found (renamed? update the lists): " << alternation(missing));
+    CHECK(missing.empty());
+    INFO(offenders.size() << " classification call(s) in consumers:\n" << report);
+    CHECK(offenders.empty());
+}

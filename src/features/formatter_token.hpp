@@ -325,7 +325,7 @@ enum class BracketKind : uint8_t {
     None,
     ArgList,            // `f(a, b)`, `new(a)`, `sub u (...)`: a call-shaped list
     PortList,           // `module m (input a);`
-    ParamList,          // any `#(`: header, class, instance override, specialization
+    ParamList,          // any `#(` but a class's own: header, instance override, specialization
     SubroutineFormals,  // `function void f(int a);`, and the formals of a declared
                         // `sequence s(a)`, `property p(a)`, `let f(a)`, `covergroup g(int a)`,
                         // `checker c(logic a)`
@@ -347,13 +347,20 @@ enum class BracketKind : uint8_t {
     ConstraintBrace,    // `constraint c {`, a `dist {...}` list, a coverpoint's bins body
                         // `coverpoint x {`; the first and last are statement blocks
                         // (ScopeOpen), a `dist` list is not
+    ClassParameterPorts,  // a class's own parameter ports: `class c #(type T = int)` -- not
+                          // `extends p #(T)`, which is a ParamList
 };
+
+// A `#(`: any ParamList, or a class's own parameter ports.
+constexpr bool is_parameter_list(BracketKind k) {
+    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts;
+}
 
 // A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
 // subroutine's formals, a modport item's ports -- rather than a grouping, an
 // event list, a control header or a strength.
 constexpr bool is_paren_list(BracketKind k) {
-    return k == BracketKind::ArgList || k == BracketKind::PortList || k == BracketKind::ParamList ||
+    return k == BracketKind::ArgList || k == BracketKind::PortList || is_parameter_list(k) ||
            k == BracketKind::SubroutineFormals || k == BracketKind::ModportPorts;
 }
 
@@ -450,7 +457,9 @@ struct TopologyFacts {
     // Set on every `(`, each by one forward walk in SyntaxPass, so a long
     // statement does not cost a backward scan per `(` (O(n^2) in its calls).
     // header_keyword: the `module`/`interface`/`program` keyword whose header
-    // holds this `(` (find_header_keyword_before), or npos.
+    // holds this `(` (find_header_keyword_before), or npos.  Also on every
+    // `import` and `#`: the keyword whose header holds the `import` (`module
+    // m import p::*; (...)`) or whose parameter ports the `#(` opens.
     // after_subroutine_keyword: a `function`/`task` keyword comes after the
     // last `;` before this `(`.
     size_t header_keyword{npos};

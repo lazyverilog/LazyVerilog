@@ -251,6 +251,25 @@ TEST_CASE("annotator: list and body bracket kinds", "[formatter][annotator]") {
     CHECK(kind_at(facts("sequence s;\nf(a);\nendsequence\n"), "(") == BracketKind::ArgList);
 }
 
+TEST_CASE("annotator: class parameter ports and header owners", "[formatter][annotator]") {
+    // A class's own `#(` declares parameters; a specialization's passes them.
+    const auto cls = facts("class c #(type T = int) extends p #(T) implements i #(T);\nendclass\n");
+    CHECK(kind_at(cls, "(", 0) == BracketKind::ClassParameterPorts);
+    CHECK(kind_at(cls, "(", 1) == BracketKind::ParamList);
+    CHECK(kind_at(cls, "(", 2) == BracketKind::ParamList);
+    CHECK(svfmt::is_parameter_list(BracketKind::ClassParameterPorts));
+    CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::ParamList);
+
+    // A header `import` and the header's `#` know their header keyword.
+    const auto hdr = facts("module m import p::*; #(parameter W = 1) (input a);\nimport q::*;\nendmodule\n");
+    const size_t module_kw = index_of(hdr, "module");
+    CHECK(hdr[index_of(hdr, "import", 0)].immutable.topology.header_keyword == module_kw);
+    CHECK(hdr[index_of(hdr, "#")].immutable.topology.header_keyword == module_kw);
+    CHECK(hdr[index_of(hdr, "import", 1)].immutable.topology.header_keyword == svfmt::npos);
+    const auto delay = facts("module m;\ninitial #(5) x = 1;\nendmodule\n");
+    CHECK(delay[index_of(delay, "#")].immutable.topology.header_keyword == svfmt::npos);
+}
+
 TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     const auto case_item = facts("initial case (s) 1: x = 1; endcase\n");
     CHECK(role_at(case_item, ":") == TokenRole::CaseItemColon);

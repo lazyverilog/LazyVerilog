@@ -166,7 +166,7 @@ const std::vector<Fact>& facts() {
         // `#(` also opens a delay, which the formatter lays out the same way.
         {"starts_parameter_list",
          [](const svfmt::Tok& t) {
-             return t.lex.kind == TokenKind::OpenParenthesis && t.immutable.syntax.bracket == svfmt::BracketKind::ParamList;
+             return t.lex.kind == TokenKind::OpenParenthesis && svfmt::is_parameter_list(t.immutable.syntax.bracket);
          },
          [](const Owner& o) {
              return o.kind == TokenKind::OpenParenthesis &&

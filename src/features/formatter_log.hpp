@@ -69,6 +69,7 @@ inline const char* bracket_kind_name(BracketKind kind) {
     case BracketKind::ArgList: return "ArgList";
     case BracketKind::PortList: return "PortList";
     case BracketKind::ParamList: return "ParamList";
+    case BracketKind::ClassParameterPorts: return "ClassParameterPorts";
     case BracketKind::SubroutineFormals: return "SubroutineFormals";
     case BracketKind::Concat: return "Concat";
     case BracketKind::Replication: return "Replication";
