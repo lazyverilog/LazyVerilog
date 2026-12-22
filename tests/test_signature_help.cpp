@@ -47,12 +47,14 @@ Fixture parse_fixture(const std::string& marked) {
     return f;
 }
 
+using Files = std::vector<std::pair<std::string, std::string>>;
+
 /// Files of one test, in a directory of its own.
 struct ClosedFiles {
     fs::path dir;
     std::vector<std::string> paths;
 
-    explicit ClosedFiles(const std::vector<std::pair<std::string, std::string>>& files) {
+    explicit ClosedFiles(const Files& files) {
         static std::atomic<int> serial{0};
         dir = fs::temp_directory_path() /
               ("lv_sighelp_" + std::to_string(fs::file_time_type::clock::now()
@@ -519,6 +521,7 @@ module top;
     semaphore sem;
     only_c known;
     task put(int module_arg); endtask
+    task module_task(int module_arg); endtask
     initial begin
         undeclared = new(/*@none*/1);
         m = new(/*@none*/1);
@@ -530,7 +533,8 @@ module top;
         known.nofield.put(/*@none*/1);
         known.nofield = new(/*@none*/1);
         f(new(/*@none*/1));
-        put(/*@0|task put(int module_arg)*/1);
+        put(/*@none*/1); // a bare name two different subroutines have
+        module_task(/*@0|task module_task(int module_arg)*/1);
     end
 endmodule
 )");
@@ -570,6 +574,26 @@ module top;
         a.start(/*@0|task start(int prio)*/1);
         s.start(/*@0|task start(int prio)*/1);
     end
+endmodule
+)");
+}
+
+// UVM's TLM ports are declared this way: every token of the constructor comes
+// from the macro's body, and the invocation is no name for it.
+TEST_CASE("signature help: a constructor written by a macro", "[signature]") {
+    check(R"(
+`define PORT_COMMON(TYPE_NAME) \
+  function new(string name, int max_size = 1); endfunction \
+  virtual function string get_type_name(); return TYPE_NAME; endfunction
+class port_c;
+    `PORT_COMMON("port_c")
+endclass
+class sub_port_c extends port_c;
+    function new(); super.new(/*@0|new(string name, int max_size = 1)*/"p"); endfunction
+endclass
+module top;
+    port_c p;
+    initial p = new(/*@0|new(string name, int max_size = 1)*/"p");
 endmodule
 )");
 }
@@ -817,7 +841,8 @@ TEST_CASE("signature help: new() of a class in another open buffer", "[signature
 
 TEST_CASE("signature help: new() of a closed file's class follows an edit of that file",
           "[signature]") {
-    const ClosedFiles closed({{"lib.sv", "class lib_c; function new(int before); endfunction endclass\n"}});
+    const ClosedFiles closed(
+        Files{{"lib.sv", "class lib_c; function new(int before); endfunction endclass\n"}});
     Analyzer analyzer;
     analyzer.set_extra_files(closed.paths);
     analyzer.wait_for_background_index_idle();

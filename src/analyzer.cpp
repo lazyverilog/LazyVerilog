@@ -4217,6 +4217,35 @@ static std::optional<Location> find_class_method_definition(const SyntaxIndex& i
     return std::nullopt;
 }
 
+/// Class properties and class methods share the same member-access syntax at the
+/// use site (`obj.member`).  Closed files are represented only by SyntaxIndex
+/// shards, so both member families must be resolved from compact index facts
+/// here; otherwise hover falls through to the generic "symbol" fallback even
+/// though the definition location is known.
+static std::optional<Location> class_member_location(const ClassEntry& cls,
+                                                     const SyntaxIndex& index,
+                                                     const std::string& uri,
+                                                     std::string_view member_name) {
+    const auto location = [&](const auto& entry) {
+        const std::string actual_uri = index.source_uri(entry.file_id);
+        const int line = to_lsp_line(entry.line);
+        return Location{actual_uri.empty() ? uri : actual_uri, line, entry.col, line,
+                        entry.col + lsp_column_width(entry.name)};
+    };
+    for (const auto& field : cls.fields)
+        if (field.name == member_name && field.line > 0)
+            return location(field);
+    for (const auto& method : cls.methods)
+        if (method.name == member_name && method.line > 0)
+            return location(method);
+    // A class-scoped typedef (`my_item::type_id`) is a member too, but it lives
+    // in the typedef table rather than on the ClassEntry.
+    for (const auto& td : index.typedefs)
+        if (td.name == member_name && td.line > 0 && td.parent_scope == cls.name)
+            return location(td);
+    return std::nullopt;
+}
+
 static std::optional<Location> find_class_member_definition(const SyntaxIndex& index,
                                                             const std::string& uri,
                                                             std::string_view class_name,
@@ -4229,39 +4258,8 @@ static std::optional<Location> find_class_member_definition(const SyntaxIndex& i
             cls.parent_scope.empty() ? cls.name : cls.parent_scope + "::" + cls.name;
         if (class_scope != class_name && cls.name != class_name)
             continue;
-
-        // Class properties and class methods share the same member-access
-        // syntax at the use site (`obj.member`).  Closed files are represented
-        // only by SyntaxIndex shards, so both member families must be resolved
-        // from compact index facts here; otherwise hover falls through to the
-        // generic "symbol" fallback even though the definition location is known.
-        for (const auto& field : cls.fields) {
-            if (field.name != member_name || field.line <= 0)
-                continue;
-            const std::string actual_uri = index.source_uri(field.file_id);
-            const int line = to_lsp_line(field.line);
-            return Location{actual_uri.empty() ? uri : actual_uri, line, field.col, line,
-                            field.col + lsp_column_width(field.name)};
-        }
-        for (const auto& method : cls.methods) {
-            if (method.name != member_name || method.line <= 0)
-                continue;
-            const std::string actual_uri = index.source_uri(method.file_id);
-            const int line = to_lsp_line(method.line);
-            return Location{actual_uri.empty() ? uri : actual_uri, line, method.col, line,
-                            method.col + lsp_column_width(method.name)};
-        }
-
-        // A class-scoped typedef (`my_item::type_id`) is a member too, but it
-        // lives in the typedef table rather than on the ClassEntry.
-        for (const auto& td : index.typedefs) {
-            if (td.name != member_name || td.line <= 0 || td.parent_scope != cls.name)
-                continue;
-            const std::string actual_uri = index.source_uri(td.file_id);
-            const int line = to_lsp_line(td.line);
-            return Location{actual_uri.empty() ? uri : actual_uri, line, td.col, line,
-                            td.col + lsp_column_width(td.name)};
-        }
+        if (auto location = class_member_location(cls, index, uri, member_name))
+            return location;
     }
     return std::nullopt;
 }
@@ -7358,8 +7356,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         for (const auto* cur = member.empty() ? nullptr : node;
              cur && !found && walked.insert(OverrideClassView::key(*cur)).second;
              cur = view.base_of(*cur))
-            found = find_class_member_definition(*cur->index, cur->shard_uri, cur->cls->name,
-                                                 member);
+            found = class_member_location(*cur->cls, *cur->index, cur->shard_uri, member);
         const int cls_line = to_lsp_line(node->cls->line);
         return RankedClass{Location{node->uri, cls_line, node->cls->col, cls_line,
                                     node->cls->col + lsp_column_width(name)},
@@ -7672,26 +7669,23 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     import_ranked_class(class_type->name, target.name, class_type->qualifier);
                 ranked_class && ranked_class->member)
                 return ranked_class->member;
-            // A base spelled through a typedef or a type parameter is not a
-            // class name the walks above and below can follow.
-            std::unordered_set<std::string> visited;
-            for (auto type = class_type; type && visited.insert(type->name).second;) {
-                const auto* cls = find_class_of_type(shards, *type, callee);
-                if (!cls)
-                    break;
-                auto base = class_base_type(*cls, type->args);
-                auto resolved = resolve_alias_chain(base);
-                if (base && resolved && resolved->name != base->name)
-                    if (auto loc = find_class_member_in_hierarchy(shards, resolved->name,
-                                                                  target.name))
-                        return loc;
-                type = std::move(resolved);
-            }
             if (!callee || class_type->qualifier.empty() ||
                 find_class_of_type(shards, *class_type, true))
                 if (auto loc = find_class_member_in_hierarchy(shards, class_type->name,
                                                               target.name))
                     return loc;
+            // A base spelled through a typedef or a type parameter is not a
+            // class name the walks above can follow.
+            std::unordered_set<std::string> visited;
+            for (auto type = class_type; type && visited.insert(type->name).second;) {
+                const auto* cls = find_class_of_type(shards, *type, callee);
+                if (!cls)
+                    break;
+                type = resolve_alias_chain(class_base_type(*cls, type->args));
+                if (type)
+                    if (auto loc = find_class_member_in_hierarchy(shards, type->name, target.name))
+                        return loc;
+            }
             if (auto loc = find_typedef_field_definition(current_index, uri, class_type->name,
                                                          target.name))
                 return loc;

@@ -37,7 +37,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 19: a macro-body declaration in an unnamed generate block has the block's identity.
 // 20: an unterminated `include name keeps its last character (slang patch).
 // 21: built by slang v12.2, with the macro argument concat loop patched.
-constexpr uint32_t kFormatVersion = 21;
+// 22: a constructor written by a macro is named `new`, not the invocation.
+constexpr uint32_t kFormatVersion = 22;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is

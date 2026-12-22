@@ -26,6 +26,10 @@ slang::parsing::Token subroutine_name_token(const FunctionPrototypeSyntax& proto
     return proto.keyword;
 }
 
+bool is_constructor(const FunctionPrototypeSyntax& proto) {
+    return proto.name->kind == SyntaxKind::ConstructorName;
+}
+
 const FunctionPrototypeSyntax* member_subroutine_prototype(const MemberSyntax& member) {
     if (const auto* fn = member.as_if<FunctionDeclarationSyntax>())
         return fn->prototype;

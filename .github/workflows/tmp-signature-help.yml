@@ -30,7 +30,7 @@ jobs:
       - run: cmake --build build-cov --parallel 4 --target lazyverilog-tests -- -k 0
       - name: Tests the change can reach
         working-directory: build-cov
-        run: ./lazyverilog-tests "[signature],[definition],[references],[rename],[completion],[hover]"
+        run: ./lazyverilog-tests "[signature]~[performance],[definition]~[performance],[references]~[performance],[rename]~[performance],[completion]~[performance],[hover]~[performance],[index]~[performance],[index-cache]~[performance]"
       - name: Report
         if: ${{ !cancelled() }}
         run: |
@@ -75,12 +75,12 @@ jobs:
             --filelist +incdir+demo/uvm-core/src --filelist demo/uvm-core/src/uvm_pkg.sv
       - name: Every call in UVM's own sources, main then this branch
         if: ${{ !cancelled() }}
-        run: python3 -I .github/tmp_sweep.py base/build/lazyverilog-lsp build/lazyverilog-lsp demo/uvm-core/src
+        run: python3 -I .github/tmp_sweep.py $PWD/base/build/lazyverilog-lsp $PWD/build/lazyverilog-lsp demo/uvm-core/src
       - name: Edit latency, main then this branch, twice
         if: ${{ !cancelled() }}
         run: |
           printf '[design]\nvcode = "f.f"\n' > demo/uvm-core/lazyverilog.toml
           printf '+incdir+src\nsrc/uvm_pkg.sv\n' > demo/uvm-core/f.f
           for i in 1 2; do for b in base/build build; do echo "== $b"
-            python3 -I tools/edit_latency_bench.py demo/uvm-core src/reg/uvm_reg.svh --binary $b/lazyverilog-lsp || true
+            python3 -I tools/edit_latency_bench.py demo/uvm-core demo/uvm-core/src/reg/uvm_reg.svh --binary $b/lazyverilog-lsp || true
           done; done

@@ -1011,8 +1011,9 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
             const auto* id_name = proto.name->as_if<IdentifierNameSyntax>();
             const auto name_tok = subroutine_name_token(proto);
             MethodEntry m;
-            m.name = id_name ? std::string(id_name->identifier.valueText())
-                             : render_syntax_node_text(sm, *proto.name);
+            m.name = id_name                 ? std::string(id_name->identifier.valueText())
+                     : is_constructor(proto) ? std::string("new")
+                                             : render_syntax_node_text(sm, *proto.name);
             m.return_type = render_syntax_node_text(sm, *proto.returnType);
             m.params = proto.portList ? trim_copy(proto.portList->toString()) : std::string{};
             m.is_task = (meth->declaration->kind == SyntaxKind::TaskDeclaration);
@@ -1030,8 +1031,9 @@ static void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
             const auto* id_name = proto.name->as_if<IdentifierNameSyntax>();
             const auto name_tok = subroutine_name_token(proto);
             MethodEntry m;
-            m.name = id_name ? std::string(id_name->identifier.valueText())
-                             : render_syntax_node_text(sm, *proto.name);
+            m.name = id_name                 ? std::string(id_name->identifier.valueText())
+                     : is_constructor(proto) ? std::string("new")
+                                             : render_syntax_node_text(sm, *proto.name);
             m.return_type = render_syntax_node_text(sm, *proto.returnType);
             m.params = proto.portList ? trim_copy(proto.portList->toString()) : std::string{};
             m.is_task = (proto.keyword.kind == slang::parsing::TokenKind::TaskKeyword);
