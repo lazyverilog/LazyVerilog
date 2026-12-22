@@ -3771,18 +3771,120 @@ static std::pair<int, int> source_range_lines_one_based(const slang::SourceManag
     return {start > 0 ? (int)start : 0, end > 0 ? (int)end : 0};
 }
 
+/// The declared type of an object, as far as finding its class needs it.
+struct ObjectType {
+    std::string name;
+    /// The package or outer class written before it: `pa` in `pa::drv`.
+    std::string qualifier;
+    /// `#(...)` arguments as written, `name` empty for a positional one.
+    std::vector<ClassParamEntry> args;
+    /// The class whose body the type is written in, empty outside one: where a
+    /// typedef or a type parameter of that name is looked for first.
+    std::string scope_class;
+};
+
+/// @p text split at its commas outside any bracket or string.
+static std::vector<std::string_view> split_type_arguments(std::string_view text) {
+    std::vector<std::string_view> parts;
+    int depth = 0;
+    bool in_string = false;
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\')
+                ++i;
+            else if (c == '"')
+                in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '(' || c == '[' || c == '{') {
+            ++depth;
+        } else if (c == ')' || c == ']' || c == '}') {
+            --depth;
+        } else if (c == ',' && depth == 0) {
+            parts.push_back(text.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    parts.push_back(text.substr(start));
+    return parts;
+}
+
+/// Reads `pkg::stack_c #(my_item, 4)`.  The name is what
+/// canonical_type_name_from_text() gives, so everything that is not a class
+/// (`logic [7:0]`, `AXI_BUS.Slave`) reads as it always has.
+static ObjectType object_type_from_text(std::string_view text, std::string scope_class = {}) {
+    ObjectType type;
+    type.scope_class = std::move(scope_class);
+    for (;;) {
+        const size_t hash = text.find('#');
+        const size_t scope = text.find("::");
+        // `pkg::` / `outer_c #(4)::`: the qualifier, whose own arguments do not
+        // matter to which class is meant.
+        if (scope != std::string_view::npos && scope < hash) {
+            type.qualifier = canonical_type_name_from_text(text.substr(0, scope));
+            text.remove_prefix(scope + 2);
+            continue;
+        }
+        type.name = canonical_type_name_from_text(text);
+        const size_t open = hash == std::string_view::npos ? hash : text.find('(', hash);
+        if (open == std::string_view::npos)
+            return type;
+        int depth = 0;
+        size_t close = open;
+        for (; close < text.size(); ++close) {
+            if (text[close] == '(')
+                ++depth;
+            else if (text[close] == ')' && --depth == 0)
+                break;
+        }
+        const auto arguments = text.substr(open + 1, close - open - 1);
+        text.remove_prefix(std::min(close + 1, text.size()));
+        if (const size_t next = text.find_first_not_of(" \t\r\n");
+            next != std::string_view::npos && text.compare(next, 2, "::") == 0) {
+            type.qualifier = type.name;
+            text.remove_prefix(next + 2);
+            continue;
+        }
+        for (const auto part : split_type_arguments(arguments)) {
+            auto argument = trim_copy(std::string(part));
+            const size_t paren = argument.find('(');
+            if (!argument.empty() && argument.front() == '.' && paren != std::string::npos &&
+                argument.back() == ')')
+                type.args.push_back(
+                    {trim_copy(argument.substr(1, paren - 1)),
+                     trim_copy(argument.substr(paren + 1, argument.size() - paren - 2))});
+            else
+                type.args.push_back({{}, std::move(argument)});
+        }
+        return type;
+    }
+}
+
 /// A declaration of the receiver class_type_for_object_reference_in_tree()
 /// asks about, with the lexical scope that bounds who can see it.
 struct ObjectTypeDeclaration {
     // The module or class declaring it.
     std::string owner;
-    // One-based lines; zero means no restriction (a subroutine formal).
+    // One-based lines; zero means no restriction.
     std::pair<int, int> scope{0, 0};
-    std::string type;
+    // Scopes around it: of two visible declarations the deeper one is meant.
+    size_t depth{0};
+    // A formal or a local, which only its own subroutine sees.
+    bool in_subroutine{false};
+    std::string type; // as written
+};
+
+/// Which declarations choose_object_type() considers.
+enum class ObjectScope {
+    Any,
+    Subroutine, ///< formals and locals, whatever module or class is around them
+    Member,     ///< everything else
 };
 
 /// Every declaration of @p object_name directly in a module or class, in walk
-/// order; choose_object_type() picks per scope and use line.
+/// order; choose_object_type_text() picks per scope and use line.
 static std::vector<ObjectTypeDeclaration>
 object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::string& uri,
                          std::string_view object_name) {
@@ -3792,6 +3894,7 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         std::string_view object_name;
         std::string current_module;
         std::vector<std::pair<int, int>> scope_stack;
+        bool in_subroutine = false;
         std::vector<ObjectTypeDeclaration> declarations;
 
         Visitor(const slang::SourceManager& sm, const std::string& uri,
@@ -3799,18 +3902,25 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             : sm(sm), uri(uri), object_name(object_name) {}
 
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
-                       const slang::syntax::SeparatedSyntaxList<slang::syntax::DeclaratorSyntax>& declarators) {
+                       const slang::syntax::DeclaratorSyntax& decl) {
+            if (decl.name.valueText() != object_name)
+                return;
+            const auto decl_uri = uri_from_source_location(sm, decl.name.location());
+            if (!decl_uri.empty() && decl_uri != uri)
+                return;
+            auto text = render_syntax_node_text(sm, type);
+            if (canonical_type_name_from_text(text).empty())
+                return;
             const auto scope = scope_stack.empty() ? std::pair<int, int>{0, 0} : scope_stack.back();
-            for (const auto* decl : declarators) {
-                if (!decl || decl->name.valueText() != object_name)
-                    continue;
-                const auto decl_uri = uri_from_source_location(sm, decl->name.location());
-                if (!decl_uri.empty() && decl_uri != uri)
-                    continue;
-                auto type_name = canonical_type_name_from_text(render_syntax_node_text(sm, type));
-                if (!type_name.empty())
-                    declarations.push_back({current_module, scope, std::move(type_name)});
-            }
+            declarations.push_back({current_module, scope, scope_stack.size(), in_subroutine,
+                                    std::move(text)});
+        }
+
+        void maybe_set(const slang::syntax::DataTypeSyntax& type,
+                       const slang::syntax::SeparatedSyntaxList<slang::syntax::DeclaratorSyntax>& declarators) {
+            for (const auto* decl : declarators)
+                if (decl)
+                    maybe_set(type, *decl);
         }
 
         void handle(const slang::syntax::ModuleDeclarationSyntax& node) {
@@ -3835,17 +3945,29 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
 
         // `task run_phase(uvm_phase phase);` — the receiver is an argument.
         void handle(const slang::syntax::FunctionPortSyntax& node) {
-            if (!node.dataType || !node.declarator)
-                return;
-            if (node.declarator->name.valueText() != object_name)
-                return;
-            const auto decl_uri = uri_from_source_location(sm, node.declarator->name.location());
-            if (!decl_uri.empty() && decl_uri != uri)
-                return;
-            auto type_name =
-                canonical_type_name_from_text(render_syntax_node_text(sm, *node.dataType));
-            if (!type_name.empty())
-                declarations.push_back({current_module, {0, 0}, std::move(type_name)});
+            if (in_subroutine && node.dataType && node.declarator)
+                maybe_set(*node.dataType, *node.declarator);
+        }
+
+        // Its formals and locals are nobody else's: every driver of a testbench
+        // has an `item` in more than one of its tasks.
+        void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
+            const bool previous = std::exchange(in_subroutine, true);
+            scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
+            visitDefault(node);
+            scope_stack.pop_back();
+            in_subroutine = previous;
+        }
+
+        void handle(const slang::syntax::ForLoopStatementSyntax& node) {
+            scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
+            visitDefault(node);
+            scope_stack.pop_back();
+        }
+
+        void handle(const slang::syntax::ForVariableDeclarationSyntax& node) {
+            if (node.type)
+                maybe_set(*node.type, *node.declarator);
         }
 
         void handle(const slang::syntax::BlockStatementSyntax& node) {
@@ -3870,35 +3992,41 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
     return std::move(visitor.declarations);
 }
 
-/// The type of the last of @p declarations in @p module_name visible at
-/// @p use_line_one_based.
+/// The type, as written, of the innermost of @p declarations visible at
+/// @p use_line_one_based; the later of two in one scope.
 static std::optional<std::string>
-choose_object_type(const std::vector<ObjectTypeDeclaration>& declarations,
-                   std::string_view module_name, int use_line_one_based) {
-    std::optional<std::string> result;
+choose_object_type_text(const std::vector<ObjectTypeDeclaration>& declarations,
+                        std::string_view module_name, int use_line_one_based,
+                        ObjectScope wanted = ObjectScope::Any) {
+    const ObjectTypeDeclaration* best = nullptr;
     for (const auto& declaration : declarations) {
-        if (declaration.owner != module_name)
+        if (wanted == ObjectScope::Subroutine ? !declaration.in_subroutine
+                                              : declaration.owner != module_name)
+            continue;
+        if (wanted == ObjectScope::Member && declaration.in_subroutine)
             continue;
         const auto [scope_start, scope_end] = declaration.scope;
         if (scope_start > 0 && use_line_one_based < scope_start)
             continue;
         if (scope_end > 0 && use_line_one_based > scope_end)
             continue;
-        result = declaration.type;
+        if (!best || declaration.depth >= best->depth)
+            best = &declaration;
     }
-    return result;
+    return best ? std::optional(best->type) : std::nullopt;
 }
 
 static std::optional<std::string> class_type_for_object_reference_in_tree(
     const slang::syntax::SyntaxTree& tree, const std::string& uri, std::string_view module_name,
     std::string_view object_name, int use_line_one_based) {
-    return choose_object_type(object_type_declarations(tree, uri, object_name), module_name,
-                              use_line_one_based);
+    const auto text = choose_object_type_text(object_type_declarations(tree, uri, object_name),
+                                              module_name, use_line_one_based);
+    return text ? std::optional(canonical_type_name_from_text(*text)) : std::nullopt;
 }
 
 /// Declared type of `type_name.field_name` when `type_name` is a typedef'd
 /// struct or union.  The struct-shaped counterpart of
-/// find_class_field_type_in_hierarchy(); aggregates have no base type to walk.
+/// field_type_of() in definition_of_state(); aggregates have no base type to walk.
 static std::optional<std::string> find_typedef_field_type(const SyntaxIndex& index,
                                                           std::string_view type_name,
                                                           std::string_view field_name) {
@@ -3921,7 +4049,8 @@ static std::optional<std::string> find_typedef_field_type(const SyntaxIndex& ind
     return std::nullopt;
 }
 
-/// The type an alias stands for, or nothing when @p type_name is not an alias.
+/// The type an alias stands for, as written, or nothing when @p type_name is
+/// not an alias.
 ///
 /// `parameter type T_BEAT = corner_pkg::outer_t` is indexed as a typedef whose
 /// `resolved` text names the default type but which carries no fields of its
@@ -3932,42 +4061,62 @@ static std::optional<std::string> find_typedef_field_type(const SyntaxIndex& ind
 /// The *default* is what an alias resolves to: an instantiation-time parameter
 /// override is not visible from the file being edited, which is the same choice
 /// the rest of the parameter handling already makes.
-static std::optional<std::string> typedef_alias_target(const SyntaxIndex& index,
-                                                       std::string_view type_name) {
+///
+/// A class's own typedefs are not considered: outside the class they need its
+/// name in front, and inside it scoped_typedef_text() has already looked.  Every
+/// UVM port declares a `this_type`, and each means its own class.  Likewise a
+/// `parameter type T` belongs to the module or package declaring it, and
+/// @p scope_module is the one being asked from.
+static std::optional<std::string> typedef_alias_text(const SyntaxIndex& index,
+                                                     std::string_view type_name,
+                                                     std::string_view scope_module) {
     if (type_name.empty())
         return std::nullopt;
+    const auto other_type = [&](const std::string& text) {
+        const auto target = canonical_type_name_from_text(text);
+        return !target.empty() && target != type_name;
+    };
     for (const auto& td : index.typedefs) {
-        if (td.name != type_name || !td.fields.empty() || td.resolved.empty())
-            continue;
-        auto target = canonical_type_name_from_text(td.resolved);
-        if (!target.empty() && target != type_name)
-            return target;
+        if (td.name == type_name && td.fields.empty() && !td.resolved.empty() &&
+            !index.class_by_name.contains(td.parent_scope) && other_type(td.resolved))
+            return td.resolved;
     }
 
     // A `parameter type` is recorded as a parameter whose type text is
     // literally "type" and whose default value is the type it stands for —
     // as a header parameter port, or as a value for a body parameter.
-    const auto from_default = [&](std::string_view default_value) -> std::optional<std::string> {
-        auto target = canonical_type_name_from_text(default_value);
-        if (target.empty() || target == type_name)
-            return std::nullopt;
-        return target;
+    const auto visible = [&](const std::string& owner) {
+        return owner == scope_module || index.package_names.contains(owner);
     };
     for (const auto& module : index.modules) {
-        for (const auto& port : module.ports) {
-            if (port.name != type_name || port.type != "type" || port.default_value.empty())
-                continue;
-            if (auto target = from_default(port.default_value))
-                return target;
-        }
+        if (!visible(module.name))
+            continue;
+        for (const auto& port : module.ports)
+            if (port.name == type_name && port.type == "type" && other_type(port.default_value))
+                return port.default_value;
     }
     for (const auto& value : index.values) {
-        if (value.name != type_name || value.type != "type" || value.default_value.empty())
-            continue;
-        if (auto target = from_default(value.default_value))
-            return target;
+        if (value.name == type_name && value.type == "type" && visible(value.parent_scope) &&
+            other_type(value.default_value))
+            return value.default_value;
     }
     return std::nullopt;
+}
+
+/// `owner::alias` as written, when @p owner is a package or class of @p index
+/// that declares it and it is not an aggregate.
+static std::optional<std::string> scoped_typedef_text(const SyntaxIndex& index,
+                                                      const std::string& owner,
+                                                      const std::string& alias) {
+    if (owner.empty() || alias.empty())
+        return std::nullopt;
+    const auto it = index.package_type_by_scoped_name.find(package_scoped_key(owner, alias));
+    if (it == index.package_type_by_scoped_name.end() || it->second >= index.typedefs.size())
+        return std::nullopt;
+    const auto& td = index.typedefs[it->second];
+    if (!td.fields.empty() || td.resolved.empty())
+        return std::nullopt;
+    return td.resolved;
 }
 
 static std::optional<Location> find_typedef_field_definition(const SyntaxIndex& index,
@@ -4512,49 +4661,80 @@ std::shared_ptr<const OverrideClassTable> Analyzer::override_class_table(
     return table;
 }
 
-/// Class that @p class_name extends, searched across shards.
+/// @p text, or the argument given for it when it names one of @p params.
+static std::string bind_class_parameter(const std::string& text,
+                                        const std::vector<ClassParamEntry>& params,
+                                        const std::vector<ClassParamEntry>& args) {
+    // A default may name an earlier parameter: `#(type REQ = item, type RSP = REQ)`.
+    // It can only reach back, so the scan never revisits one.
+    std::string bound = text;
+    for (size_t i = params.size(); i-- > 0;) {
+        if (params[i].name != bound)
+            continue;
+        const auto named = std::find_if(args.begin(), args.end(), [&](const ClassParamEntry& a) {
+            return a.name == params[i].name;
+        });
+        if (named != args.end())
+            return named->value;
+        if (i < args.size() && args[i].name.empty())
+            return args[i].value;
+        if (params[i].value.empty())
+            return bound;
+        bound = params[i].value;
+    }
+    return bound;
+}
+
+/// The type @p text names in the body of @p cls, a class specialized with @p args.
+static ObjectType object_type_in_class(const std::string& text, const ClassEntry& cls,
+                                       const std::vector<ClassParamEntry>& args) {
+    auto type = object_type_from_text(text, cls.name);
+    if (type.qualifier.empty()) {
+        if (auto bound = bind_class_parameter(type.name, cls.params, args); bound != type.name)
+            type = object_type_from_text(bound, cls.name);
+    }
+    for (auto& arg : type.args)
+        arg.value = bind_class_parameter(arg.value, cls.params, args);
+    return type;
+}
+
+/// The type @p cls extends, or nothing when it has no base.
 ///
 /// `super.member` names a member of the base class specifically.  Letting it
 /// resolve against the derived class instead is only invisible while the derived
 /// class does not redeclare the member -- `super.new()` always does.
-static std::optional<std::string> find_class_base_name(std::span<const ClassLookupShard> shards,
-                                                       std::string_view class_name) {
-    if (class_name.empty())
+static std::optional<ObjectType> class_base_type(const ClassEntry& cls,
+                                                 const std::vector<ClassParamEntry>& args) {
+    if (cls.base_class.empty())
         return std::nullopt;
-    for (const auto& shard : shards) {
-        const auto* cls = find_class_entry(*shard.index, class_name);
-        if (cls && !cls->base_class.empty())
-            return base_class_lookup_name(cls->base_class);
-    }
-    return std::nullopt;
+    auto type = object_type_in_class(cls.base_class.substr(0, cls.base_class.find('#')), cls, args);
+    for (const auto& arg : cls.base_args)
+        type.args.push_back({arg.name, bind_class_parameter(arg.value, cls.params, args)});
+    return type;
 }
 
-// Declared type of `field_name` on `class_name` or any ancestor, searched
-// across shards.  The receiver of a member access is often itself an inherited
-// field, e.g. `seq_item_port` declared by `uvm_driver` and used from a subclass.
-static std::optional<std::string> find_class_field_type_in_hierarchy(
-    std::span<const ClassLookupShard> shards, std::string class_name,
-    std::string_view field_name) {
-    std::unordered_set<std::string> visited;
-    while (!class_name.empty() && visited.insert(class_name).second) {
-        std::string base;
-        for (const auto& shard : shards) {
-            const auto* cls = find_class_entry(*shard.index, class_name);
-            if (!cls)
-                continue;
-            for (const auto& field : cls->fields) {
-                if (field.name != field_name || field.type.empty())
-                    continue;
-                const auto type = canonical_type_name_from_text(field.type);
-                if (!type.empty())
-                    return type;
-            }
-            if (base.empty() && !cls->base_class.empty())
-                base = base_class_lookup_name(cls->base_class);
-        }
-        class_name = std::move(base);
+/// The class @p type names, from the first of @p shards declaring it: a class
+/// of the package or outer class @p type is qualified with, when it is.  When
+/// none is, any class of that name -- a package can export another's -- unless
+/// @p exact, which only takes one whose package its shard does not know.
+static const ClassEntry* find_class_of_type(std::span<const ClassLookupShard> shards,
+                                            const ObjectType& type, bool exact) {
+    const ClassEntry* any = nullptr;
+    for (const auto& shard : shards) {
+        const auto* first = find_class_entry(*shard.index, type.name);
+        if (!first)
+            continue;
+        if (!any)
+            any = first;
+        if (type.qualifier.empty())
+            break;
+        for (const auto& cls : shard.index->classes)
+            if (cls.name == type.name && cls.parent_scope == type.qualifier)
+                return &cls;
     }
-    return std::nullopt;
+    if (exact && any && !type.qualifier.empty() && !any->parent_scope.empty())
+        return nullptr;
+    return any;
 }
 
 // Declaration of `member_name` written inside `class_name`'s body in this tree.
@@ -5147,6 +5327,7 @@ enum class DefinitionTargetKind {
     NamedParameter,
     NamedArgument,
     ClassMember,
+    Constructor,
     Macro,
     PackageMember,
     Generic,
@@ -5183,7 +5364,103 @@ struct DefinitionTarget {
     // Innermost class body the cursor sits in, empty outside class scope.
     // Unqualified names there may be inherited members.
     std::string scope_class;
+    // Constructor only: the constructed type as written, when the syntax around
+    // `new` spells it.  Empty when it is the type of the object `object_path`
+    // leads to, the left-hand side of an assignment.
+    std::string constructed_type;
 };
+
+/// `h` / `this.agent.drv[2]` / `C::h` as a path to look the object's type up
+/// by, outermost name first; false when a part of it is not a plain name.
+/// An element select is dropped: the declared type is the element's.  A `C::`
+/// qualifier goes to @p qualifier.
+static bool object_path_of(const slang::syntax::ExpressionSyntax& expr,
+                           std::vector<std::string>& path, std::string& qualifier) {
+    using namespace slang::syntax;
+    if (const auto* name = expr.as_if<IdentifierNameSyntax>()) {
+        path.emplace_back(name->identifier.valueText());
+        return true;
+    }
+    if (const auto* name = expr.as_if<IdentifierSelectNameSyntax>()) {
+        path.emplace_back(name->identifier.valueText());
+        return true;
+    }
+    if (expr.kind == SyntaxKind::ThisHandle || expr.kind == SyntaxKind::SuperHandle) {
+        path.emplace_back(expr.as<KeywordNameSyntax>().keyword.valueText());
+        return true;
+    }
+    if (const auto* member = expr.as_if<MemberAccessExpressionSyntax>()) {
+        if (!object_path_of(*member->left, path, qualifier))
+            return false;
+        path.emplace_back(member->name.valueText());
+        return true;
+    }
+    if (const auto* select = expr.as_if<ElementSelectExpressionSyntax>())
+        return object_path_of(*select->left, path, qualifier);
+    if (const auto* scoped = expr.as_if<ScopedNameSyntax>()) {
+        if (scoped->separator.kind == slang::parsing::TokenKind::DoubleColon) {
+            const auto last = scoped->left->getLastToken();
+            if (const auto* cls = scoped->left->as_if<ClassNameSyntax>())
+                qualifier = std::string(cls->identifier.valueText());
+            else
+                qualifier = std::string(last.valueText());
+            return !qualifier.empty() && object_path_of(*scoped->right, path, qualifier);
+        }
+        return object_path_of(*scoped->left, path, qualifier) &&
+               object_path_of(*scoped->right, path, qualifier);
+    }
+    return false;
+}
+
+/// Fills @p target with what @p node constructs: the class it names
+/// (`C::new(...)`), or the type of the declaration, assignment or return it is
+/// the value of.  False when nothing around it gives one (`f(new(...))`).
+static bool constructor_target(const slang::SourceManager& sm,
+                               const slang::syntax::NewClassExpressionSyntax& node,
+                               DefinitionTarget& target) {
+    using namespace slang::syntax;
+    if (const auto* scoped = node.scopedNew->as_if<ScopedNameSyntax>()) {
+        target.constructed_type = render_syntax_node_text(sm, *scoped->left);
+        return !target.constructed_type.empty();
+    }
+    const SyntaxNode* value = &node;
+    const SyntaxNode* parent = node.parent;
+    while (parent && parent->kind == SyntaxKind::ParenthesizedExpression)
+        value = std::exchange(parent, parent->parent);
+    if (!parent)
+        return false;
+
+    if (const auto* assignment = parent->as_if<BinaryExpressionSyntax>()) {
+        return (assignment->kind == SyntaxKind::AssignmentExpression ||
+                assignment->kind == SyntaxKind::NonblockingAssignmentExpression) &&
+               assignment->right.get() == value &&
+               object_path_of(*assignment->left, target.object_path, target.package_qualifier);
+    }
+    if (parent->kind == SyntaxKind::EqualsValueClause && parent->parent &&
+        parent->parent->kind == SyntaxKind::Declarator) {
+        const DataTypeSyntax* type = nullptr;
+        if (const auto* declaration = parent->parent->parent) {
+            if (const auto* data = declaration->as_if<DataDeclarationSyntax>())
+                type = data->type;
+            else if (const auto* local = declaration->as_if<LocalVariableDeclarationSyntax>())
+                type = local->type;
+            else if (const auto* loop = declaration->as_if<ForVariableDeclarationSyntax>())
+                type = loop->type;
+        }
+        if (type)
+            target.constructed_type = render_syntax_node_text(sm, *type);
+        return !target.constructed_type.empty();
+    }
+    if (parent->kind == SyntaxKind::ReturnStatement) {
+        while (parent && parent->kind != SyntaxKind::FunctionDeclaration)
+            parent = parent->parent;
+        if (parent)
+            target.constructed_type = render_syntax_node_text(
+                sm, *parent->as<FunctionDeclarationSyntax>().prototype->returnType);
+        return !target.constructed_type.empty();
+    }
+    return false;
+}
 
 /// Classifies the token under each of a set of cursors in one walk.
 ///
@@ -5208,6 +5485,8 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
     std::string current_class;
     // Inside `function ... C::m(...)` written outside C (current_class is C).
     bool in_out_of_block = false;
+    // Whether `new` is a target: for signature help, which asks about calls.
+    bool constructors = false;
     CursorSubtreeFilter filter;
 
     DefinitionTargetVisitor(const slang::SourceManager& sm, const std::string& uri,
@@ -5634,6 +5913,25 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
         }
     }
 
+    void handle(const slang::syntax::NewClassExpressionSyntax& node) {
+        // `super.new(...)` is a member of the base, which visitToken() claims.
+        const auto* scoped = node.scopedNew->as_if<slang::syntax::ScopedNameSyntax>();
+        const bool is_member =
+            scoped && scoped->separator.kind != slang::parsing::TokenKind::DoubleColon;
+        DefinitionTarget found;
+        if (constructors && !is_member && constructor_target(sm, node, found)) {
+            if (auto* target = claim(node.scopedNew->getLastToken())) {
+                found.kind = DefinitionTargetKind::Constructor;
+                found.name = "new";
+                found.scope_module = current_module;
+                found.scope_package = current_package;
+                found.scope_class = current_class;
+                *target = std::move(found);
+            }
+        }
+        visitDefault(node);
+    }
+
     void handle(const slang::syntax::MemberAccessExpressionSyntax& node) {
         if (auto* target = claim(node.name)) {
             target->kind = DefinitionTargetKind::ClassMember;
@@ -5734,8 +6032,10 @@ static std::vector<std::pair<int, int>> sorted_cursors(std::vector<std::pair<int
 }
 
 static DefinitionTarget definition_target_at(const slang::syntax::SyntaxTree& tree,
-                                             const std::string& uri, int line, int col) {
+                                             const std::string& uri, int line, int col,
+                                             bool constructors = false) {
     DefinitionTargetVisitor visitor(tree.sourceManager(), uri, {{line, col}});
+    visitor.constructors = constructors;
     visitor.filter.enabled = !cursors_in_define(tree, visitor.cursors);
     tree.root().visit(visitor);
     return visitor.result(0);
@@ -6685,6 +6985,19 @@ std::optional<Location> Analyzer::definition_of(const std::string& uri, int line
     return result;
 }
 
+std::optional<Location> Analyzer::callee_definition(const std::string& uri, int line,
+                                                    int col) const {
+    auto state = get_parsed_state(uri);
+    if (!state || !state->tree)
+        return std::nullopt;
+    auto result = definition_of_state(*state, uri, line, col, *ranked_extra_files(*state), &uri,
+                                      nullptr, DefinitionUse::Callee);
+    // `u_dut.load_mem(...)`: a task addressed through the instance tree.
+    if (!result)
+        result = hierarchical_definition(*state, uri, line, col);
+    return result;
+}
+
 /// The walks of one document's tree that definition_of_state() makes, done
 /// once for a whole references request instead of once per candidate token.
 ///
@@ -6772,14 +7085,13 @@ struct DefinitionTreeQueries {
                                          preferred_class, visible_imports, use_line_one_based);
     }
 
-    std::optional<std::string> object_type(const std::string& scope, const std::string& object,
-                                           int use_line_one_based) {
+    const std::vector<ObjectTypeDeclaration>& object_types(const std::string& object) {
         auto it = object_type_declarations_by_name.find(object);
         if (it == object_type_declarations_by_name.end())
             it = object_type_declarations_by_name
                      .emplace(object, object_type_declarations(*state.tree, uri, object))
                      .first;
-        return choose_object_type(it->second, scope, use_line_one_based);
+        return it->second;
     }
 
     CovergroupMember covergroup_member(const std::string& scope, const std::string& group,
@@ -6806,9 +7118,10 @@ std::optional<Location>
 Analyzer::definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                               std::span<const ExtraFileInfo* const> ranked,
                               const std::string* skip_extra_uri,
-                              DefinitionTreeQueries* tree_queries) const {
+                              DefinitionTreeQueries* tree_queries, DefinitionUse use) const {
     if (!state.tree)
         return std::nullopt;
+    const bool callee = use == DefinitionUse::Callee;
 
     // Only the walks of the tree the queries were built for.
     DefinitionTreeQueries* const queries =
@@ -6861,7 +7174,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         return location_from_token_actual_uri(state.tree->sourceManager(), uri, macro->name);
 
     auto target = queries ? queries->target_at(line, col)
-                          : definition_target_at(*state.tree, uri, line, col);
+                          : definition_target_at(*state.tree, uri, line, col, callee);
 
     // This tree, then open buffers, then shards: a macro defined in a closed
     // file is known only to that file's shard.
@@ -6956,28 +7269,39 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         Location location;
         bool visible; ///< same file, same package or imported, not just nearest
         std::optional<Location> member; ///< @p member on it or the bases it resolves
+        bool own_member; ///< it declares @p member itself
     };
-    const auto import_ranked_class = [&](const std::string& name,
-                                         std::string_view member) -> std::optional<RankedClass> {
+    const auto import_ranked_class = [&](const std::string& name, std::string_view member,
+                                         const std::string& qualifier =
+                                             {}) -> std::optional<RankedClass> {
+        // A file can declare a name twice too, in two packages or as nested
+        // classes of two others.
+        std::vector<const ClassEntry*> own_classes;
+        if (find_class_entry(current_index, name))
+            for (const auto& cls : current_index.classes)
+                if (cls.name == name)
+                    own_classes.push_back(&cls);
         // A request with no candidate files (references' first, own-file pass)
-        // has nothing to rank against.
-        if (ranked.empty())
+        // has nothing else to rank against.
+        if (ranked.empty() && own_classes.size() < 2 && !callee)
             return std::nullopt;
         // The published snapshot answers "who declares `name`" in one lookup,
         // so the common unambiguous name costs no pass over the shards.  The
         // asking file stands in with its live index for its own shard.
         const auto snapshot = project_index_snapshot();
         const auto& slots = snapshot->class_slots;
-        const auto* own_class = find_class_entry(current_index, name);
-        size_t declared = own_class ? 1 : 0;
+        size_t declared = own_classes.size();
         if (const auto it = slots.find(name); it != slots.end())
             for (const auto& [slot, i] : it->second)
                 declared += snapshot->shards[slot].uri != uri;
-        if (declared < 2)
+        if (declared < 2 && !callee)
             return std::nullopt;
         OverrideClassTable table;
         const auto add_named = [&](const std::string& class_name) {
-            if (const auto* cls = find_class_entry(current_index, class_name))
+            if (class_name == name)
+                for (const auto* cls : own_classes)
+                    table.add_class(*cls, current_index, uri);
+            else if (const auto* cls = find_class_entry(current_index, class_name))
                 table.add_class(*cls, current_index, uri);
             if (const auto it = slots.find(class_name); it != slots.end())
                 for (const auto& [slot, i] : it->second)
@@ -6986,6 +7310,13 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                         table.add_class(shard.index->classes[i], *shard.index, shard.uri);
         };
         add_named(name);
+        // An open buffer no filelist carries has no shard in the snapshot.
+        if (table.nodes.empty())
+            for (const auto* extra : ranked)
+                if (const auto* cls = find_class_entry(extra->index_ref(), name)) {
+                    table.add_class(*cls, extra->index_ref(), extra->uri);
+                    break;
+                }
         // Every class named along the `extends` chain, so base_of() can rank
         // each hop the way rename's chain does.
         if (!member.empty()) {
@@ -6998,11 +7329,25 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         const OverrideClassView view(table, kNoHidden);
         const auto imports =
             imports_in_effect_at(get_dynamic_index(state).imports, use_line_one_based, col);
-        const auto* node =
-            view.resolve(name, uri, path_from_file_uri(uri), target.scope_package, imports);
+        // A nested class of the class around the use hides one outside it, and a
+        // written qualifier decides outright.
+        const OverrideClassNode* node = nullptr;
+        for (const auto& owner : {qualifier, target.scope_class}) {
+            if (node || owner.empty())
+                continue;
+            for (const auto* candidate : view.named(name))
+                if (view.scope_of(*candidate) == owner &&
+                    (!node || (candidate->uri == uri && node->uri != uri)))
+                    node = candidate;
+        }
+        if (!node)
+            node = view.resolve(name, uri, path_from_file_uri(uri), target.scope_package, imports);
         if (!node)
             return std::nullopt;
         const auto scope = view.scope_of(*node);
+        // `pa::drv` with no `drv` known in pa: another package's is a guess.
+        if (callee && !qualifier.empty() && !scope.empty() && scope != qualifier)
+            return std::nullopt;
         const bool visible =
             node->uri == uri ||
             (!scope.empty() && package_member_visible(scope, name, target.scope_module,
@@ -7018,7 +7363,9 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         const int cls_line = to_lsp_line(node->cls->line);
         return RankedClass{Location{node->uri, cls_line, node->cls->col, cls_line,
                                     node->cls->col + lsp_column_width(name)},
-                           visible, std::move(found)};
+                           visible, std::move(found),
+                           std::any_of(node->cls->methods.begin(), node->cls->methods.end(),
+                                       [&](const MethodEntry& m) { return m.name == member; })};
     };
 
     if (target.kind == DefinitionTargetKind::PackageMember) {
@@ -7086,6 +7433,211 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             return loc;
     }
 
+    // Where class members are looked up, gathered on the first lookup that
+    // needs it.
+    std::optional<std::vector<ClassLookupShard>> class_shards;
+    const auto lookup_shards = [&]() -> std::span<const ClassLookupShard> {
+        if (!class_shards)
+            class_shards = class_lookup_shards();
+        return *class_shards;
+    };
+
+    // A receiver declared with a `parameter type` (or any typedef alias) names a
+    // stand-in, not the type that declares the members.  Take the alias hop,
+    // bounded by a visited set so a circular alias cannot spin.
+    const auto resolve_alias_chain = [&](std::optional<ObjectType> type) {
+        std::unordered_set<std::string> visited;
+        while (type && visited.insert(type->qualifier + "::" + type->name).second) {
+            std::optional<std::string> next;
+            std::string owner;
+            const auto alias_of = [&](const std::string& scope) {
+                next = scoped_typedef_text(current_index, scope, type->name);
+                if (!next)
+                    next = nearest_shard_answer([&](const ExtraFileInfo& extra) {
+                        return scoped_typedef_text(extra.index_ref(), scope, type->name);
+                    });
+                if (next)
+                    owner = scope;
+            };
+            if (!type->qualifier.empty()) {
+                alias_of(type->qualifier);
+            } else {
+                // The class it is written in and the bases it inherits from,
+                // whose typedefs and type parameters hide everything outside.
+                std::unordered_set<std::string> classes;
+                std::optional<ObjectType> scope;
+                if (!type->scope_class.empty())
+                    scope = ObjectType{.name = type->scope_class};
+                while (!next && scope && classes.insert(scope->name).second) {
+                    const auto* cls = find_class_of_type(lookup_shards(), *scope, callee);
+                    if (!cls)
+                        break;
+                    if (auto bound = bind_class_parameter(type->name, cls->params, {});
+                        bound != type->name) {
+                        next = std::move(bound);
+                        owner = cls->name;
+                        break;
+                    }
+                    alias_of(cls->name);
+                    scope = class_base_type(*cls, scope->args);
+                }
+                if (!next && !target.scope_package.empty())
+                    alias_of(target.scope_package);
+            }
+            if (!next && !find_class_of_type(lookup_shards(), *type, callee)) {
+                next = typedef_alias_text(current_index, type->name, target.scope_module);
+                if (!next)
+                    next = nearest_shard_answer([&](const ExtraFileInfo& extra) {
+                        return typedef_alias_text(extra.index_ref(), type->name, {});
+                    });
+            }
+            if (!next)
+                break;
+            // A class as the owner is a scope for the next name; a package is
+            // not a class, and finding none there costs nothing.
+            type = object_type_from_text(*next, std::move(owner));
+        }
+        return type;
+    };
+
+    // Declared type of `field` on @p type or a class it extends.  The receiver
+    // is often itself an inherited field, e.g. `seq_item_port` declared by
+    // `uvm_driver` and used from a subclass, and its type a parameter the
+    // subclass gave: `req` of `extends uvm_driver #(my_item)`.
+    const auto field_type_of = [&](std::optional<ObjectType> type,
+                                   const std::string& field) -> std::optional<ObjectType> {
+        const auto shards = lookup_shards();
+        std::unordered_set<std::string> visited;
+        while (type && visited.insert(type->name).second) {
+            const auto* cls = find_class_of_type(shards, *type, callee);
+            if (!cls)
+                break;
+            for (const auto& entry : cls->fields)
+                if (entry.name == field && !canonical_type_name_from_text(entry.type).empty())
+                    return object_type_in_class(entry.type, *cls, type->args);
+            type = resolve_alias_chain(class_base_type(*cls, type->args));
+        }
+        return std::nullopt;
+    };
+
+    // The declared type of an object, for the member of it a call or a click
+    // names (`a.b.c`) and for the constructor an assignment to it calls
+    // (`a.b = new(...)`): one inference, so the two cannot disagree about what
+    // the object is.
+    const auto object_type_of = [&](const std::string& object,
+                                    bool member_only) -> std::optional<ObjectType> {
+        std::vector<ObjectTypeDeclaration> walked;
+        if (!queries)
+            walked = object_type_declarations(*state.tree, uri, object);
+        const auto& declarations = queries ? queries->object_types(object) : walked;
+        const auto choose = [&](std::string_view scope, ObjectScope wanted) {
+            return choose_object_type_text(declarations, scope, use_line_one_based, wanted);
+        };
+        // The innermost scope first: a formal or a local, the enclosing class
+        // with what it inherits, then the module or package around it.
+        std::optional<std::string> text;
+        if (!member_only)
+            text = choose({}, ObjectScope::Subroutine);
+        if (!text && !target.scope_class.empty()) {
+            text = choose(target.scope_class, ObjectScope::Member);
+            if (!text)
+                text = declared_type_text_for_object_reference(current_index, target.scope_class,
+                                                               object, use_line_one_based);
+            if (!text)
+                if (auto type = field_type_of(ObjectType{.name = target.scope_class}, object))
+                    return type;
+        }
+        if (!text && !member_only)
+            text = choose(target.scope_module, ObjectScope::Any);
+        if (!text && !member_only)
+            text = declared_type_text_for_object_reference(current_index, target.scope_module,
+                                                           object, use_line_one_based);
+        if (!text && !member_only)
+            text = choose({}, ObjectScope::Member);
+        if (!text)
+            return std::nullopt;
+        return object_type_from_text(*text, target.scope_class);
+    };
+
+    // The type of the object @p path leads to.
+    const auto type_of_path = [&](std::span<const std::string> path) {
+        std::optional<ObjectType> type;
+        if (path.empty())
+            return type;
+        // `super` and `this` are not declarations to look up; they name the base
+        // class and the enclosing class directly.  Resolving `super` explicitly
+        // matters for a member the derived class also declares -- a constructor
+        // always is one, which is why `super.arm()` worked and `super.new()`
+        // answered with the derived class's own `new`.
+        size_t next = 1;
+        if (!target.scope_class.empty() && path.front() == "super") {
+            if (const auto* cls = find_class_of_type(
+                    lookup_shards(), ObjectType{.name = target.scope_class}, callee))
+                type = class_base_type(*cls, {});
+        } else if (!target.scope_class.empty() && path.front() == "this") {
+            if (path.size() == 1)
+                return std::optional(ObjectType{.name = target.scope_class});
+            type = object_type_of(path[1], true);
+            next = 2;
+        } else {
+            type = object_type_of(path.front(), false);
+        }
+        type = resolve_alias_chain(std::move(type));
+        // Follow the rest of the path one field at a time: the type of `a.b` is
+        // the type of field `b` inside `a`'s type.  Bounded by the number of
+        // dots the user actually typed, and every step is a lookup in an index
+        // already held for this request.
+        for (; type && next < path.size(); ++next) {
+            auto field = field_type_of(type, path[next]);
+            for (const auto& shard : field ? std::span<const ClassLookupShard>{} : lookup_shards())
+                if (auto name = find_typedef_field_type(*shard.index, type->name, path[next])) {
+                    field = object_type_from_text(*name);
+                    break;
+                }
+            type = resolve_alias_chain(std::move(field));
+        }
+        return type;
+    };
+
+    // A class's own constructor.  Not an ancestor's: a class that declares none
+    // gets one without arguments (LRM 8.7).
+    const auto constructor_of = [&](const ObjectType& type) -> std::optional<Location> {
+        const auto cls = import_ranked_class(type.name, "new", type.qualifier);
+        return cls && cls->own_member ? cls->member : std::nullopt;
+    };
+
+    if (target.kind == DefinitionTargetKind::Constructor) {
+        std::optional<ObjectType> type;
+        if (!target.constructed_type.empty()) {
+            type = object_type_from_text(target.constructed_type, target.scope_class);
+        } else if (target.package_qualifier.empty()) {
+            type = type_of_path(target.object_path);
+        } else {
+            // `C::shared = new(...)`, `pkg::handle = new(...)`.
+            const std::span<const std::string> path = target.object_path;
+            type = resolve_alias_chain(ObjectType{.name = target.package_qualifier,
+                                                  .scope_class = target.scope_class});
+            if (type)
+                type = field_type_of(type, path.front());
+            if (!type) {
+                const auto in_package = [&](const SyntaxIndex& index) {
+                    return declared_type_text_for_object_reference(
+                        index, target.package_qualifier, path.front(), 0);
+                };
+                auto text = in_package(current_index);
+                if (!text)
+                    text = nearest_shard_answer(
+                        [&](const ExtraFileInfo& extra) { return in_package(extra.index_ref()); });
+                if (text)
+                    type = object_type_from_text(*text);
+            }
+            for (size_t i = 1; type && i < path.size(); ++i)
+                type = field_type_of(resolve_alias_chain(std::move(type)), path[i]);
+        }
+        type = resolve_alias_chain(std::move(type));
+        return type ? constructor_of(*type) : std::nullopt;
+    }
+
     if (target.kind == DefinitionTargetKind::ClassMember) {
         // Resolve simple object member calls by first identifying the object's
         // declared object type in the current lexical module, then looking up
@@ -7102,100 +7654,50 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         const std::string& base_receiver =
             target.object_path.empty() ? target.object_name : target.object_path.front();
 
-        // `super` and `this` are not declarations to look up; they name the base
-        // class and the enclosing class directly.  Resolving `super` explicitly
-        // matters for a member the derived class also declares -- a constructor
-        // always is one, which is why `super.arm()` worked and `super.new()`
-        // answered with the derived class's own `new`.
-        const auto receiver_type_in_tree = [&](const std::string& scope) {
-            return queries ? queries->object_type(scope, base_receiver, use_line_one_based)
-                           : class_type_for_object_reference_in_tree(
-                                 *state.tree, uri, scope, base_receiver, use_line_one_based);
-        };
-        std::optional<std::string> class_type;
-        if (!target.scope_class.empty()) {
-            if (base_receiver == "super")
-                class_type = find_class_base_name(class_lookup_shards(), target.scope_class);
-            else if (base_receiver == "this")
-                class_type = target.scope_class;
-        }
-        if (!class_type)
-            class_type = class_type_for_object_reference(current_index, target.scope_module,
-                                                          base_receiver, use_line_one_based);
-        if (!class_type)
-            class_type = receiver_type_in_tree(target.scope_module);
-        // Inside a class body the enclosing scope is the class, not a module,
-        // and the receiver may be a property, a method local, an argument, or a
-        // field the class only inherits.
-        if (!class_type && !target.scope_class.empty()) {
-            class_type = class_type_for_object_reference(current_index, target.scope_class,
-                                                         base_receiver, use_line_one_based);
-            if (!class_type)
-                class_type = receiver_type_in_tree(target.scope_class);
-            if (!class_type) {
-                class_type = find_class_field_type_in_hierarchy(class_lookup_shards(),
-                                                                target.scope_class, base_receiver);
-            }
-        }
-
-        // A receiver declared with a `parameter type` (or any typedef alias)
-        // names a stand-in, not the type that declares the members.  Take the
-        // alias hop before the lookups below, bounded by a visited set so a
-        // circular alias cannot spin.
-        const auto resolve_alias_chain = [&](std::optional<std::string> type) {
-            std::unordered_set<std::string> visited;
-            while (type && visited.insert(*type).second) {
-                auto next = typedef_alias_target(current_index, *type);
-                if (!next) {
-                    next = nearest_shard_answer([&](const ExtraFileInfo& extra) {
-                        return typedef_alias_target(extra.index_ref(), *type);
-                    });
-                }
-                if (!next)
-                    break;
-                type = std::move(next);
-            }
-            return type;
-        };
-
-        class_type = resolve_alias_chain(std::move(class_type));
-        const auto receiver_type = class_type;
-
-        // Follow the rest of the chain one field at a time: the type of `a.b` is
-        // the type of field `b` inside `a`'s type.  Bounded by the number of
-        // dots the user actually typed, and every step is a lookup in an index
-        // already held for this request.
-        for (size_t i = 1; class_type && i < target.object_path.size(); ++i) {
-            const auto shards = class_lookup_shards();
-            auto next = find_class_field_type_in_hierarchy(shards, *class_type,
-                                                           target.object_path[i]);
-            if (!next) {
-                for (const auto& shard : shards) {
-                    next = find_typedef_field_type(*shard.index, *class_type,
-                                                   target.object_path[i]);
-                    if (next)
-                        break;
-                }
-            }
-            class_type = resolve_alias_chain(std::move(next));
-        }
+        const auto receiver_type = type_of_path(
+            target.object_path.empty() ? std::span<const std::string>{}
+                                       : std::span<const std::string>(target.object_path).first(1));
+        const auto class_type = target.object_path.size() > 1 ? type_of_path(target.object_path)
+                                                              : receiver_type;
+        if (callee && class_type && target.name == "new")
+            return constructor_of(*class_type);
 
         if (class_type) {
             // The object type may name either a class or a typedef'd aggregate.
             // Search both compact index families so `obj.field` works for
             // closed-file classes as well as structs/unions.  Class lookup
             // walks the `extends` chain; typedef aggregates have no base type.
-            const auto shards = class_lookup_shards();
-            if (auto ranked_class = import_ranked_class(*class_type, target.name);
+            const auto shards = lookup_shards();
+            if (auto ranked_class =
+                    import_ranked_class(class_type->name, target.name, class_type->qualifier);
                 ranked_class && ranked_class->member)
                 return ranked_class->member;
-            if (auto loc = find_class_member_in_hierarchy(shards, *class_type, target.name))
-                return loc;
-            if (auto loc = find_typedef_field_definition(current_index, uri, *class_type, target.name))
+            // A base spelled through a typedef or a type parameter is not a
+            // class name the walks above and below can follow.
+            std::unordered_set<std::string> visited;
+            for (auto type = class_type; type && visited.insert(type->name).second;) {
+                const auto* cls = find_class_of_type(shards, *type, callee);
+                if (!cls)
+                    break;
+                auto base = class_base_type(*cls, type->args);
+                auto resolved = resolve_alias_chain(base);
+                if (base && resolved && resolved->name != base->name)
+                    if (auto loc = find_class_member_in_hierarchy(shards, resolved->name,
+                                                                  target.name))
+                        return loc;
+                type = std::move(resolved);
+            }
+            if (!callee || class_type->qualifier.empty() ||
+                find_class_of_type(shards, *class_type, true))
+                if (auto loc = find_class_member_in_hierarchy(shards, class_type->name,
+                                                              target.name))
+                    return loc;
+            if (auto loc = find_typedef_field_definition(current_index, uri, class_type->name,
+                                                         target.name))
                 return loc;
             if (auto loc = nearest_shard_answer([&](const ExtraFileInfo& extra) {
-                    return find_typedef_field_definition(extra.index_ref(), extra.uri, *class_type,
-                                                         target.name);
+                    return find_typedef_field_definition(extra.index_ref(), extra.uri,
+                                                         class_type->name, target.name);
                 }))
                 return loc;
         }
@@ -7230,7 +7732,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             // there: `virtual bus_if #(.W_ADDR(8)) vif;` reduces to `bus_if`,
             // whose members live where an instance's do.
             if (interface_name.empty() && receiver_type)
-                interface_name = interface_name_from_type_text(*receiver_type);
+                interface_name = interface_name_from_type_text(receiver_type->name);
             if (interface_name.empty())
                 interface_name = base_receiver;
 
@@ -7302,6 +7804,11 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             return loc;
         return std::nullopt;
     }
+
+    // Everything below goes by the bare name.  That is a best effort for a
+    // click, but the parameters of some other `put` are wrong for this call.
+    if (callee)
+        return std::nullopt;
 
     std::vector<ImportEntry> visible_imports;
     if (state.tree)

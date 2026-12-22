@@ -732,6 +732,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp
+    tests/test_signature_help.cpp
     tests/test_completion.cpp
     tests/test_folding_ranges.cpp
     tests/test_document_symbols.cpp
@@ -930,4 +931,12 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(include-completion-smoke PROPERTIES TIMEOUT 120)
+    add_test(
+        NAME signature-help-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/signature_help_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+                --fixture ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/signature_help/tb.sv
+                --filelist ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/signature_help/lib_pkg.sv
+    )
+    set_tests_properties(signature-help-smoke PROPERTIES TIMEOUT 180)
 endif()

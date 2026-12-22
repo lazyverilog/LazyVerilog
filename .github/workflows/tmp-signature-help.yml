@@ -1,0 +1,86 @@
+# TEMPORARY, for #66 only: removed before the pull request is ready.
+name: tmp signature help
+on:
+  pull_request:
+    paths: ["src/**", "tests/**", "tools/**", "CMakeLists.txt", ".github/**"]
+concurrency:
+  group: tmp-sighelp-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "1"
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: cov-${{ github.run_id }}
+          restore-keys: cov-
+      - run: cmake -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON
+      - run: cmake --build build-cov --parallel 4 --target lazyverilog-tests
+      - name: Tests the change can reach
+        working-directory: build-cov
+        run: ./lazyverilog-tests "[signature],[definition],[references],[rename],[completion],[hover]"
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: |
+          pipx install gcovr==8.9
+          pipx install diff-cover
+          gcovr --root . --object-directory build-cov \
+            --filter 'src/features/signature_help' --filter 'src/analyzer.cpp' \
+            --exclude-throw-branches --exclude-unreachable-branches \
+            --gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file \
+            --cobertura cov.xml --txt-summary --txt -
+          diff-cover cov.xml --compare-branch origin/main --show-uncovered
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - run: sudo apt-get update -q && sudo apt-get install -yq ccache ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: drive-${{ github.run_id }}
+          restore-keys: drive-
+      - name: Build this branch and main
+        run: |
+          git worktree add base origin/main
+          for d in . base; do
+            cmake -S $d -B $d/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake --build $d/build --parallel 4 --target lazyverilog-lsp index-bench
+          done
+          scripts/fetch-corpora.sh uvm-core
+      - name: In-repo fixture
+        run: |
+          python3 -I tools/signature_help_smoke.py --verbose --binary build/lazyverilog-lsp \
+            --fixture tests/fixtures/signature_help/tb.sv \
+            --filelist tests/fixtures/signature_help/lib_pkg.sv
+      - name: Testbench on real UVM
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I tools/signature_help_smoke.py --verbose --binary build/lazyverilog-lsp \
+            --fixture tests/fixtures/signature_help/uvm_tb.sv \
+            --filelist +incdir+demo/uvm-core/src --filelist demo/uvm-core/src/uvm_pkg.sv
+      - name: Every call in UVM's own sources, main then this branch
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/tmp_sweep.py base/build/lazyverilog-lsp build/lazyverilog-lsp demo/uvm-core/src
+      - name: Edit latency, main then this branch, twice
+        if: ${{ !cancelled() }}
+        run: |
+          printf '[design]\nvcode = "f.f"\n' > demo/uvm-core/lazyverilog.toml
+          printf '+incdir+src\nsrc/uvm_pkg.sv\n' > demo/uvm-core/f.f
+          for i in 1 2; do for b in base/build build; do echo "== $b"
+            python3 -I tools/edit_latency_bench.py demo/uvm-core src/reg/uvm_reg.svh --binary $b/lazyverilog-lsp || true
+          done; done

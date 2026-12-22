@@ -562,6 +562,15 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
+    /// The subroutine called at @p line:@p col, the position of its name in
+    /// `recv.f(...)`, `C::f(...)`, `super.new(...)` or `target = new(...)`.
+    ///
+    /// Differs from definition_of() in two ways.  `new` is a name here: the
+    /// constructor of the class assigned to.  And a receiver or target whose
+    /// type is not known gives nothing, where a click still tries the bare name:
+    /// a caller about to show parameters must not show some other subroutine's.
+    std::optional<Location> callee_definition(const std::string& uri, int line, int col) const;
+
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
                                                       int col) const;
@@ -867,6 +876,9 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
+    /// What a definition is for: see callee_definition().
+    enum class DefinitionUse { Navigation, Callee };
+
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
     /// what decides which project a name resolves into; the caller owns it
@@ -877,7 +889,8 @@ class Analyzer {
     definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr,
-                        DefinitionTreeQueries* tree_queries = nullptr) const;
+                        DefinitionTreeQueries* tree_queries = nullptr,
+                        DefinitionUse use = DefinitionUse::Navigation) const;
 
     struct ExtraFileCacheEntry {
         std::string path;
