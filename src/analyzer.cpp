@@ -3956,6 +3956,7 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         std::string array;
         size_t dimension;
         std::string owner; // the class or module around the loop
+        std::string body_class;
         int line;
     };
     struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
@@ -4061,8 +4062,7 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
                 if (array && name && name->identifier.valueText() == object_name) {
                     loop_variables.push_back({declarations.size(),
                                               std::string(array->identifier.valueText()), dimension,
-                                              body_class.empty() ? current_module : body_class,
-                                              lines.first});
+                                              current_module, body_class, lines.first});
                     declarations.push_back(
                         {current_module, lines, scope_stack.size() + 1, in_subroutine, "int", {}});
                 }
@@ -4103,6 +4103,12 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
         const auto arrays = object_type_declarations(tree, uri, variable.array, false);
         const auto* array =
             choose_object_declaration(arrays, {}, variable.line, ObjectScope::Subroutine);
+        // A method written outside its class sees the class's members, though
+        // it is not on the class's lines.
+        for (const auto& member : arrays)
+            if (!array && !variable.body_class.empty() && member.owner == variable.body_class &&
+                !member.in_subroutine)
+                array = &member;
         if (!array)
             array = choose_object_declaration(arrays, variable.owner, variable.line,
                                               ObjectScope::Any);

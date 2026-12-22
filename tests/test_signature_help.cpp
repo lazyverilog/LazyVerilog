@@ -303,7 +303,6 @@ TEST_CASE("signature help: strings, defaults and scopes in a type's arguments", 
 package p;
     class drv_c; function new(string drv_name); endfunction endclass
     class plain_c; function new(int plain_arg); endfunction endclass
-    parameter type item_t = plain_c;
 endpackage
 import p::*;
 class box_c #(string NAME = "x", type T = plain_c);
@@ -319,15 +318,29 @@ module top;
     box_c #("a\",(b", drv_c) b;
     box_c #(.NAME("n")) d;
     box_c #("n", drv_c)::plain_t t;
-    p::item_t i;
     initial begin
         b.item = new(/*@0|new(string drv_name)*/"d");
         d.item = new(/*@0|new(int plain_arg)*/1);
         t = new(/*@0|new(int plain_arg)*/1);
-        i = new(/*@0|new(int plain_arg)*/1);
         box_c #("n")::shared = new(/*@0|new(int plain_arg)*/1);
         #(/*@none*/5) b = null;
     end
+endmodule
+)");
+}
+
+// shortcut: a package's `parameter type` is only in closed files' shards.
+TEST_CASE("signature help: a closed package's parameter type", "[signature]") {
+    check_with(Files{{"p.sv", R"(package p;
+    class plain_c; function new(int plain_arg); endfunction endclass
+    parameter type item_t = plain_c;
+endpackage
+)"}},
+               R"(
+module top;
+    import p::*;
+    item_t i;
+    initial i = new(/*@0|new(int plain_arg)*/1);
 endmodule
 )");
 }
