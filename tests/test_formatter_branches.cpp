@@ -88,9 +88,42 @@ TEST_CASE("branch runs: every branch of a nested chain is in some run", "[format
     CHECK((saw_b && saw_c && saw_d));
 }
 
-TEST_CASE("branch runs: improper nesting takes one run", "[formatter][branch-runs]") {
-    CHECK(svfmt::branch_runs(collect("module m;\nassign a = 1;\n`endif\nendmodule\n")).empty());
-    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n")).empty());
+TEST_CASE("branch runs: a chain open at end of file is closed there", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 2);          // branch A, and the empty branch
+    CHECK(runs[0][at(t, "assign")]);
+    CHECK_FALSE(runs[1][at(t, "assign")]);
+    CHECK(runs[1][at(t, "endmodule")] == false); // inside the open chain
+}
+
+TEST_CASE("branch runs: a stray `endif is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`endif")]);
+    CHECK(runs[0][at(t, "endmodule")]);
+}
+
+TEST_CASE("branch runs: a stray `else is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`else\nassign b = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`else")]);
+    CHECK(runs[0][at(t, "b")]);
+}
+
+TEST_CASE("branch runs: a second `else starts one more branch", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\n`else\nassign b = 1;\n`else\nassign c = 1;\n"
+                           "`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 3);
+    for (const char* name : {"a", "b", "c"}) {
+        int in = 0;
+        for (const auto& r : runs)
+            in += r[at(t, name)] ? 1 : 0;
+        CHECK(in == 1);
+    }
 }
 
 TEST_CASE("branch runs: any number of selections gets a run each", "[formatter][branch-runs]") {
@@ -154,12 +187,19 @@ TEST_CASE("branch runs: a format-off region inside a branch keeps the chain's ru
               .size() == 2);
 }
 
-TEST_CASE("branch runs: a format-off region that hides a chain's directive takes one run", "[formatter][branch-runs]") {
-    // The `else is text of the region: the chains a run would see are not
-    // the ones the file compiles, so the file is laid out once.
-    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
-                                     "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"))
-              .empty());
+TEST_CASE("branch runs: a format-off region that hides a chain's `else acts as that `else", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
+                           "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 2);
+    size_t region = 0;
+    for (size_t i = 0; i < t.size(); ++i)
+        if (svfmt::is_passthrough(t[i]))
+            region = i;
+    CHECK(runs[0][region]);              // a directive is in every run of its chain
+    CHECK(runs[1][region]);
+    CHECK(runs[0][at(t, "assign")]);
+    CHECK_FALSE(runs[1][at(t, "assign")]);
 }
 
 TEST_CASE("branch runs: a format-off region holding a whole chain keeps the runs", "[formatter][branch-runs]") {
@@ -196,14 +236,42 @@ std::string format_twice(const std::string& src, const FormatOptions& opts = For
     return once;
 }
 
-// The single-run layout, as every file got it before branch runs.
+// One layout run over the whole stream, its conditional directives resolved
+// (as inside a branch run): the layout without any branch selection.
 std::string one_run(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
     auto t = svfmt::TokenCollector(src, opts).collect();
+    for (auto& tok : t)
+        if (svfmt::is_conditional_preprocessor_directive(tok))
+            tok.lex.branch_resolved = true;
     svfmt::run_format_passes(t, opts);
     return svfmt::render_tokens(t);
 }
 
 } // namespace
+
+TEST_CASE("branch runs: open chains at end of file keep the indent before them", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\ninitial begin\n`ifdef A\nif (a) begin\nx=1;\n`ifdef B\n"
+                                         "if (b) begin\ny=1;\nend\nendmodule\n");
+    CHECK(out.find("\n  initial begin\n`ifdef A\n    if (a) begin\n") != std::string::npos);
+    CHECK(out.find("\n      x = 1;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a stray `elsif is a plain directive line", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\nassign a = 1;\n`elsif B\nassign b = 1;\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0][at(t, "`elsif B")]);
+    CHECK(runs[0][at(t, "b")]);
+}
+
+TEST_CASE("branch runs: a region hiding `endif then `ifdef closes one chain and opens another", "[formatter][branch-runs]") {
+    const std::string src = "module m;\n`ifdef A\nassign a=1;\n// verilog_format: off\n`endif\n`ifdef B\n"
+                            "// verilog_format: on\nassign b=1;\n`endif\nendmodule\n";
+    CHECK(svfmt::branch_runs(collect(src)).size() == 2);
+    const std::string out = format_twice(src);
+    CHECK(out.find("  assign a = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign b = 1;\n") != std::string::npos);
+}
 
 TEST_CASE("branch runs: a block header in each branch shares one body", "[formatter][branch-runs]") {
     const std::string out = format_twice("module m;\n`ifdef A\nalways_ff @(posedge clk) begin\n`else\n"
@@ -230,7 +298,7 @@ TEST_CASE("branch runs: git conflict markers format as branches", "[formatter][b
     CHECK(out.find("\n  assign a = 2;\n") != std::string::npos);
 }
 
-TEST_CASE("branch runs: a format-off region inside a chain formats as one run did", "[formatter][branch-runs]") {
+TEST_CASE("branch runs: a format-off region inside a chain formats as a single resolved run does", "[formatter][branch-runs]") {
     const std::string src = "module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n`else\n"
                             "assign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n";
     CHECK(format_twice(src) == one_run(src));
@@ -369,4 +437,25 @@ TEST_CASE("branch runs: a hidden `else in a nested chain leaves the outer indent
     const std::string out = format_twice(src);
     INFO(out);
     CHECK(out.find("\n    y = 2;\n  end\nendmodule\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: an `ifdef left open at the end keeps the indent before it", "[formatter][branch-runs]") {
+    const std::string src = "module m;\ninitial begin\n`ifdef X\nif (a)\n`else\nif (b)\n`endif\nq = 1;\nr = 2;\nend\n"
+                            "`ifdef Y\nendmodule\n";
+    const std::string out = format_twice(src);
+    CHECK(out.find("`ifdef X\n    if (a)\n`else\n    if (b)\n`endif\n      q = 1;\n    r = 2;\n") != std::string::npos);
+}
+
+TEST_CASE("branch runs: a stray `endif leaves the rest of the file alone", "[formatter][branch-runs]") {
+    const std::string with = format_twice("module m;\n`endif\ninitial begin\nx = 1;\nend\nendmodule\n");
+    const std::string without = format_twice("module m;\ninitial begin\nx = 1;\nend\nendmodule\n");
+    CHECK(with == "module m;\n`endif\n" + without.substr(std::string("module m;\n").size()));
+}
+
+TEST_CASE("branch runs: a second `else formats every branch", "[formatter][branch-runs]") {
+    const std::string out = format_twice("module m;\n`ifdef A\nassign a=1;\n`else\nassign b=1;\n`else\nassign c=1;\n"
+                                         "`endif\nendmodule\n");
+    CHECK(out.find("  assign a = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign b = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign c = 1;\n") != std::string::npos);
 }

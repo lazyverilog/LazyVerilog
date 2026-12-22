@@ -13,33 +13,40 @@ namespace svfmt {
 
 namespace branch_detail {
 
-inline bool opens_chain(const Tok& t) {
-    using SK = slang::syntax::SyntaxKind;
-    return t.lex.is_directive &&
-           (t.lex.directive_kind == SK::IfDefDirective || t.lex.directive_kind == SK::IfNDefDirective);
-}
-inline bool next_branch(const Tok& t) {
-    using SK = slang::syntax::SyntaxKind;
-    return t.lex.is_directive &&
-           (t.lex.directive_kind == SK::ElsIfDirective || t.lex.directive_kind == SK::ElseDirective);
-}
-inline bool closes_chain(const Tok& t) {
-    return t.lex.is_directive && t.lex.directive_kind == slang::syntax::SyntaxKind::EndIfDirective;
+using SK = slang::syntax::SyntaxKind;
+
+inline bool opens_chain(SK k) { return k == SK::IfDefDirective || k == SK::IfNDefDirective; }
+inline bool next_branch(SK k) { return k == SK::ElsIfDirective || k == SK::ElseDirective; }
+inline bool closes_chain(SK k) { return k == SK::EndIfDirective; }
+
+// Calls f(kind) for each conditional directive the token stands for, in
+// order: a directive token is one; a format-off region is the ones it hides.
+template <class F> void for_each_directive(const Tok& t, F&& f) {
+    if (!t.lex.hidden_directives.empty()) {
+        for (const SK k : t.lex.hidden_directives)
+            f(k);
+    } else if (t.lex.is_directive) {
+        const SK k = t.lex.directive_kind;
+        if (opens_chain(k) || next_branch(k) || closes_chain(k))
+            f(k);
+    }
 }
 
 } // namespace branch_detail
 
 // The runs a file needs: one presence mask per branch selection (mask[i]:
 // token i is in the run), in run order, duplicates dropped.  Every selection
-// gets its run, however many there are.  Empty when the file takes one run:
-// no conditional directive, improper nesting, or a format-off region that
-// hides a directive of a chain outside it.
+// gets its run, however many there are.  Empty when the file has no
+// conditional directive.  A chain still open at the end of the file is closed
+// there, as if an `endif ended it.  An `else, `elsif or `endif with no open chain is
+// a stray directive: a plain line, present wherever its code is.  A second
+// `else in a chain starts one more branch, like an `elsif.
 //
-// A format-off region is one token of the branch it sits in, laid out by
-// none of the passes, so the rest of its branch and of the file keeps its
-// runs.  A directive inside it is text of that token: one that belongs to a
-// chain outside the region (a hidden `else) leaves the runs with chains the
-// file does not compile, so then the file is laid out once.
+// A format-off region is one token laid out by none of the passes.  The
+// conditional directives its text hides (those of a chain that opens or closes
+// outside it) act where it stands, in order, like the directives they are: a
+// region hiding an `else is that chain's `else, in every run of the chain.
+// A chain that opens and closes inside it is text.
 //
 // A chain is one `ifdef/`ifndef ... `endif; its branches are numbered from 0
 // at each `elsif/`else, and a chain without `else has one more, empty,
@@ -60,37 +67,45 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
     struct Open { size_t branch; bool has_else; };
     std::vector<Open> stack;
     std::vector<size_t> count; // per level: the most branches a chain there has
-    std::vector<size_t> opener;  // the opening directive of each open chain
-    std::vector<size_t> branches_of(tokens.size(), 0); // per opening directive
+    std::vector<size_t> opener;  // the opening event of each open chain
+    // Directive events are numbered in token order, a region's in the order it
+    // hides them; the second pass numbers them the same way.
+    std::vector<size_t> branches_of; // per opening event
     bool any = false;
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        const Tok& t = tokens[i];
-        if (opens_chain(t)) {
+    auto close_chain = [&] {
+        const size_t level = stack.size() - 1;
+        const size_t branches = stack.back().branch + 1 + (stack.back().has_else ? 0 : 1);
+        if (count.size() <= level)
+            count.resize(level + 1, 0);
+        count[level] = std::max(count[level], branches);
+        branches_of[opener.back()] = branches;
+        stack.pop_back();
+        opener.pop_back();
+    };
+    // An `else, `elsif or `endif with no open chain is a stray directive.
+    auto count_event = [&](SK dk) {
+        any = true;
+        const size_t event = branches_of.size();
+        branches_of.push_back(0);
+        if (opens_chain(dk)) {
             stack.push_back({0, false});
-            opener.push_back(i);
-            any = true;
-        } else if (next_branch(t)) {
-            if (stack.empty() || stack.back().has_else)
-                return {};
+            opener.push_back(event);
+        } else if (stack.empty()) {
+            return;
+        } else if (next_branch(dk)) {
             ++stack.back().branch;
-            stack.back().has_else = t.lex.directive_kind == slang::syntax::SyntaxKind::ElseDirective;
-        } else if (t.lex.disabled_region_hides_directive) {
-            return {};
-        } else if (closes_chain(t)) {
-            if (stack.empty())
-                return {};
-            const size_t level = stack.size() - 1;
-            const size_t branches = stack.back().branch + 1 + (stack.back().has_else ? 0 : 1);
-            if (count.size() <= level)
-                count.resize(level + 1, 0);
-            count[level] = std::max(count[level], branches);
-            branches_of[opener.back()] = branches;
-            stack.pop_back();
-            opener.pop_back();
+            if (dk == SK::ElseDirective)
+                stack.back().has_else = true;
+        } else {
+            close_chain();
         }
-    }
-    if (!any || !stack.empty())
+    };
+    for (const Tok& t : tokens)
+        for_each_directive(t, count_event);
+    if (!any)
         return {};
+    while (!stack.empty())
+        close_chain();
 
     std::vector<std::vector<bool>> runs;
     std::set<std::vector<bool>> seen;
@@ -112,30 +127,44 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
                     return false;
             return true;
         };
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            const Tok& t = tokens[i];
-            if (opens_chain(t)) {
+        // One directive event: its token's mask if it is the token's first.
+        size_t event = 0;
+        auto apply = [&](SK dk) {
+            const size_t id = event++;
+            if (opens_chain(dk)) {
                 const bool present = inside_live();
                 const size_t level = branch.size();
                 branch.push_back(0);
-                selected.push_back(std::min(idx[level], branches_of[i] - 1));
+                selected.push_back(std::min(idx[level], branches_of[id] - 1));
                 chain_present.push_back(present);
-                mask[i] = present;
                 if (present) {
                     used = std::max(used, level + 1);
-                    reach[level] = std::max(reach[level], branches_of[i]);
+                    reach[level] = std::max(reach[level], branches_of[id]);
                 }
-            } else if (next_branch(t)) {
+                return present;
+            }
+            if (branch.empty()) // stray: a plain line, present wherever its code is
+                return inside_live();
+            const bool present = chain_present.back();
+            if (next_branch(dk)) {
                 ++branch.back();
-                mask[i] = chain_present.back();
-            } else if (closes_chain(t)) {
-                mask[i] = chain_present.back();
+            } else {
                 branch.pop_back();
                 selected.pop_back();
                 chain_present.pop_back();
-            } else {
-                mask[i] = inside_live();
             }
+            return present;
+        };
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            bool first = true;
+            for_each_directive(tokens[i], [&](SK dk) {
+                const bool m = apply(dk);
+                if (first)
+                    mask[i] = m;
+                first = false;
+            });
+            if (first)
+                mask[i] = inside_live();
         }
         if (seen.insert(mask).second)
             runs.push_back(std::move(mask));
