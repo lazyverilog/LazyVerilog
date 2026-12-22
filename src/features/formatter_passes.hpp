@@ -453,7 +453,10 @@ inline size_t layout_next(const TokenStream& tokens, size_t first, size_t end) {
 
 // The code token right before an opening bracket: the keyword, name or macro
 // the bracket belongs to (`if (`, `while (`, `f(`, `` `M( ``, `new [`, the `#`
-// of `#(`).  A consumer reads that token's facts: its role, kind or traits.
+// of `#(`).  A consumer reads that token's facts: its role or its traits --
+// never its kind, which would classify the bracket in the consumer.  The test
+// "invariant: consumers do not classify tokens" bans `kind_is(tokens[` on any
+// of these three.
 inline size_t bracket_owner(const TokenStream& tokens, size_t open) { return prev_code(tokens, open); }
 
 // A loop over the top level of a stretch steps over each bracket group in
@@ -3444,6 +3447,30 @@ class SyntaxPass final {
                 const bool clocking = kw != npos && kind_is(tokens[name], TK::Identifier) &&
                                       kind_is(tokens[kw], TK::ClockingKeyword);
                 role = after_covergroup || clocking ? TokenRole::SamplingEvent : TokenRole::EventControl;
+                break;
+            }
+            case TK::OpenParenthesis: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                if (kind_is(tokens[p], TK::MacroUsage)) {
+                    role = TokenRole::MacroArguments;
+                } else if (kind_is(tokens[p], TK::CloseBracket) && tokens[p].immutable.syntax.matching_token != npos) {
+                    const size_t owner = prev_code(tokens, tokens[p].immutable.syntax.matching_token);
+                    if (owner != npos && kind_is(tokens[owner], TK::NewKeyword))
+                        role = TokenRole::ArrayNewInit;
+                }
+                break;
+            }
+            case TK::Identifier: {
+                const size_t p = prev_code(tokens, i);
+                if (p == npos)
+                    break;
+                const size_t n = next_code(tokens, i + 1, tokens.size());
+                if (kind_is(tokens[p], TK::TaggedKeyword))
+                    role = TokenRole::TaggedMember;
+                else if (kind_is(tokens[p], TK::RandKeyword) && n != npos && kind_is(tokens[n], TK::OpenParenthesis))
+                    role = TokenRole::RandJoin;
                 break;
             }
             case TK::Dot: {
@@ -7231,19 +7258,22 @@ public:
                             break;
                         }
                     }
+                    // The last name outside any group: a group is one step
+                    // back, to its opener; one opened before the item hides
+                    // every name.
                     size_t name = npos;
-                    int pd = 0, bd = 0, brd = 0;
                     for (size_t n = name_end; n > item.first + 1; --n) {
                         size_t k = n - 1;
                         if (!is_code_token(tokens[k])) continue;
-                        if (kind_is(tokens[k], TK::CloseParenthesis)) ++pd;
-                        else if (kind_is(tokens[k], TK::OpenParenthesis) && pd > 0) --pd;
-                        else if (kind_is(tokens[k], TK::CloseBracket)) ++bd;
-                        else if (kind_is(tokens[k], TK::OpenBracket) && bd > 0) --bd;
-                        else if (kind_is(tokens[k], TK::CloseBrace)) ++brd;
-                        else if ((kind_is(tokens[k], TK::OpenBrace) ||
-                                  kind_is(tokens[k], TK::ApostropheOpenBrace)) && brd > 0) --brd;
-                        if (pd == 0 && bd == 0 && brd == 0 && is_identifier_like(tokens[k])) {
+                        if (kind_is(tokens[k], TK::CloseParenthesis) || kind_is(tokens[k], TK::CloseBracket) ||
+                            kind_is(tokens[k], TK::CloseBrace)) {
+                            const size_t open = group_open_from(tokens, k, item.first + 1);
+                            if (open == npos)
+                                break;
+                            n = open + 1;
+                            continue;
+                        }
+                        if (is_identifier_like(tokens[k])) {
                             name = k;
                             break;
                         }
@@ -7890,10 +7920,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     auto is_macro_size = [&]() {
         if (kind_is(L, TK::MacroUsage))
             return true;
-        if (!kind_is(L, TK::CloseParenthesis) || L.immutable.syntax.matching_token == npos)
-            return false;
-        const size_t callee = bracket_owner(tokens, L.immutable.syntax.matching_token);
-        return callee != npos && kind_is(tokens[callee], TK::MacroUsage);
+        return kind_is(L, TK::CloseParenthesis) && L.immutable.syntax.matching_token != npos &&
+               tokens[L.immutable.syntax.matching_token].immutable.syntax.role == TokenRole::MacroArguments;
     };
     if ((kind_is(t, TK::IntegerBase) && (kind_is(L, TK::IntegerLiteral) || is_macro_size())) ||
         t.lex.continues_vector_literal) {
@@ -8087,8 +8115,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // list, so it spaces like `new(...)`.
     else if (kind_is(t, TK::OpenParenthesis) && kind_is(L, TK::CloseBracket) &&
              L.immutable.syntax.matching_token != npos) {
-        const size_t before_dim = bracket_owner(tokens, L.immutable.syntax.matching_token);
-        if (before_dim != npos && kind_is(tokens[before_dim], TK::NewKeyword))
+        if (t.immutable.syntax.role == TokenRole::ArrayNewInit)
             spaces = opts.function_call.space_before_paren ? 1 : 0;
         // `u_arr[3:0](...)` -- an instance array's connections space
         // like the plain instance's `u_one(...)`.
@@ -8098,12 +8125,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     }
     // `rand join (0.5) a b` -- the lexer hands a production's `join`
     // over as a plain word; it is still a keyword and calls nothing.
-    if (kind_is(t, TK::OpenParenthesis) && kind_is(L, TK::Identifier)) {
-        const size_t word = layout_prev(tokens, i);
-        const size_t before = word == npos ? npos : layout_prev(tokens, word);
-        if (before != npos && kind_is(tokens[before], TK::RandKeyword))
-            spaces = 1;
-    }
+    if (kind_is(t, TK::OpenParenthesis) && L.immutable.syntax.role == TokenRole::RandJoin)
+        spaces = 1;
     if (kind_is(t, TK::OpenParenthesis) && opts.instance.align &&
         (instance_ports || is_gate_terminal_open(tokens, i) ||
          empty_instance_ports))
@@ -8161,11 +8184,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // `tagged Pair '{.a, .b}` -- the name is a union member's tag and
     // the pattern its value, as in `tagged Valid .n`; it is not the
     // cast `Pair'{...}`.
-    if (kind_is(t, TK::ApostropheOpenBrace) && kind_is(L, TK::Identifier)) {
-        const size_t tag_kw = layout_prev(tokens, i - 1);
-        if (tag_kw != npos && kind_is(tokens[tag_kw], TK::TaggedKeyword))
-            spaces = 1;
-    }
+    if (kind_is(t, TK::ApostropheOpenBrace) && L.immutable.syntax.role == TokenRole::TaggedMember)
+        spaces = 1;
 
     // Postfix ++ / --: no space before when attached to an identifier, ], or )
     if ((kind_is(t, TK::DoublePlus) || kind_is(t, TK::DoubleMinus)) &&

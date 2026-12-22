@@ -119,6 +119,10 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::IntraAssignRepeat: return "IntraAssignRepeat";
     case TokenRole::ScopeOpen: return "ScopeOpen";
     case TokenRole::ScopeClose: return "ScopeClose";
+    case TokenRole::MacroArguments: return "MacroArguments";
+    case TokenRole::ArrayNewInit: return "ArrayNewInit";
+    case TokenRole::RandJoin: return "RandJoin";
+    case TokenRole::TaggedMember: return "TaggedMember";
     }
     return "<unknown-token-role>";
 }

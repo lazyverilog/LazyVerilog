@@ -270,6 +270,22 @@ TEST_CASE("annotator: class parameter ports and header owners", "[formatter][ann
     CHECK(delay[index_of(delay, "#")].immutable.topology.header_keyword == svfmt::npos);
 }
 
+TEST_CASE("annotator: macro arguments, array new, rand join and tagged members", "[formatter][annotator]") {
+    const auto macro = facts("module m;\nassign x = `W(8)'d1 + f(2);\nendmodule\n");
+    CHECK(role_at(macro, "(", 0) == TokenRole::MacroArguments);
+    CHECK(role_at(macro, "(", 1) == TokenRole::None);
+    const auto array_new = facts("module m;\ninitial begin q = new[10](a); r = u[3](b); end\nendmodule\n");
+    CHECK(role_at(array_new, "(", 0) == TokenRole::ArrayNewInit);
+    CHECK(role_at(array_new, "(", 1) == TokenRole::None);
+    const auto production = facts("module m;\ninitial randsequence(main)\nmain : rand join (0.5) a b;\n"
+                                  "a : { x = 1; };\nb : { x = 2; };\nendsequence\nendmodule\n");
+    CHECK(role_at(production, "join") == TokenRole::RandJoin);
+    CHECK(role_at(facts("class c;\nrand my_t x;\nendclass\n"), "my_t") == TokenRole::None);
+    const auto tagged = facts("module m;\ninitial x = tagged Pair '{1, 2};\nendmodule\n");
+    CHECK(role_at(tagged, "Pair") == TokenRole::TaggedMember);
+    CHECK(role_at(facts("module m;\ninitial x = Pair'{1, 2};\nendmodule\n"), "Pair") == TokenRole::None);
+}
+
 TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     const auto case_item = facts("initial case (s) 1: x = 1; endcase\n");
     CHECK(role_at(case_item, ":") == TokenRole::CaseItemColon);

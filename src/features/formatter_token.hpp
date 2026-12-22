@@ -410,6 +410,11 @@ enum class TokenRole : uint8_t {
                          // `endconfig`, `endprimitive`; a ScopeOpen `{`'s `}`.  Not
                          // `endmodule`/`endinterface`/`endpackage`/`endprogram`
                          // (OuterClose), nor a PropertyOperator `endcase`.
+    MacroArguments,      // the `(` right after a macro, opening its arguments: `` `M(a) ``
+    ArrayNewInit,        // the `(` right after `new[n]`: an array's initializer, `new[10](a)`
+    RandJoin,            // a production's `join` (lexed as a word): the word after `rand`
+                         // before `(`, `rand join (0.5) a b`
+    TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

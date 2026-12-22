@@ -1461,7 +1461,9 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "module_header_import_owner", "module_header_parameter_hash_owner", "is_module_header_import_semicolon",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
-    // statement starts or ends.
+    // statement starts or ends.  The list is closed: never add a name to it
+    // (a new question a consumer needs answered is a SyntaxPass fact); only
+    // part 3 removes entries, as it deletes the predicates.
     const std::vector<std::string> item_allowlist = {
         "at_statement_start", "follows_module_item_boundary", "is_instance_port_open", "is_gate_terminal_open",
         "is_instance_parameter_open", "is_instance_connection_open", "is_relational_less_equal",
@@ -1519,6 +1521,10 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     banned_names.insert(banned_names.end(), retired.begin(), retired.end());
     const std::regex banned("\\b(" + alternation(banned_names) + ")\\s*\\(");
     const std::regex allowed("\\b(" + alternation(item_allowlist) + ")\\s*\\(");
+    // A layout neighbour's facts may be read, never its kind: that would be
+    // the classification the helpers' names hide.
+    const std::regex neighbour_kind(
+        "\\bkind_is\\s*\\(\\s*tokens\\s*\\[\\s*(layout_prev|layout_next|bracket_owner)\\s*\\(");
 
     std::vector<std::string> offenders;
     std::map<std::string, int> offenders_by_function;
@@ -1535,6 +1541,15 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             ++offenders_by_function[fn];
             offenders.push_back(fn + ": " + (*it)[1].str() + "( -- line " + std::to_string(line_of(text, pos)) +
                                 ": " + source_line(original, pos));
+        }
+        for (std::sregex_iterator it(first, last, neighbour_kind), end; it != end; ++it) {
+            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
+            if (skipped(pos))
+                continue;
+            const std::string fn = where(r, pos);
+            ++offenders_by_function[fn];
+            offenders.push_back(fn + ": kind_is(tokens[" + (*it)[1].str() + "( -- line " +
+                                std::to_string(line_of(text, pos)) + ": " + source_line(original, pos));
         }
         for (std::sregex_iterator it(first, last, allowed), end; it != end; ++it) {
             const size_t pos = r.begin + static_cast<size_t>(it->position(0));
