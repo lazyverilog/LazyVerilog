@@ -7417,6 +7417,26 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         std::optional<Location> member; ///< @p member on it or the bases it resolves
         bool own_member; ///< it declares @p member itself
     };
+    // The published snapshot is rebuilt in the background, so for a moment after
+    // an edit it still holds the open buffer's old classes, and a position from
+    // it names nothing in the new text.  A call being typed cannot wait: the
+    // buffers stand in for their own shards, as they do for rename.
+    std::shared_ptr<const std::vector<OpenIndexShard>> opened;
+    std::vector<std::pair<std::string, const SyntaxIndex*>> live;
+    std::unordered_set<std::string> live_uris;
+    if (callee) {
+        opened = opened_file_index_shards(uri);
+        for (const auto& shard : *opened) {
+            // The last parse stands in for a buffer whose reparse is running.
+            const auto* doc =
+                shard.state->tree ? shard.state.get() : shard.state->previous_parsed.get();
+            if (!doc)
+                continue;
+            live.emplace_back(shard.uri, &get_dynamic_index(*doc));
+            live_uris.insert(shard.uri);
+            live_uris.insert(uri_from_path(doc->normalized_path));
+        }
+    }
     const auto import_ranked_class = [&](const std::string& name, std::string_view member,
                                          const std::string& qualifier =
                                              {}) -> std::optional<RankedClass> {
@@ -7452,11 +7472,17 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             if (const auto it = slots.find(class_name); it != slots.end())
                 for (const auto& [slot, i] : it->second)
                     if (const auto& shard = snapshot->shards[slot];
-                        shard.uri != uri && i < shard.index->classes.size())
+                        shard.uri != uri && i < shard.index->classes.size() &&
+                        !live_uris.contains(shard.uri))
                         table.add_class(shard.index->classes[i], *shard.index, shard.uri);
+            for (const auto& [open_uri, index] : live)
+                if (find_class_entry(*index, class_name))
+                    for (const auto& cls : index->classes)
+                        if (cls.name == class_name)
+                            table.add_class(cls, *index, open_uri);
         };
         add_named(name);
-        // An open buffer no filelist carries has no shard in the snapshot.
+        // A shard newer than the snapshot.
         if (table.nodes.empty())
             for (const auto* extra : ranked)
                 if (const auto* cls = find_class_entry(extra->index_ref(), name)) {

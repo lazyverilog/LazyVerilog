@@ -1005,6 +1005,8 @@ TEST_CASE("signature help: new() of a closed file's class follows an edit of tha
     const auto tb = uri_from_path((closed.dir / "tb.sv").string());
     const std::string call = "module top; lib_c h; initial h = new(/*@0|";
     check_open(analyzer, call + "new(int first)*/1); endmodule\n", tb);
+    // The edit's snapshot is not published before the questions are answered.
+    analyzer.set_project_index_publish_debounce_ms(60000);
     analyzer.open(uri_from_path(closed.paths[0]),
                   "\n\nclass lib_c; function new(int a, int after); endfunction endclass\n");
     check_open(analyzer, call + "new(int a, int after)*/1); endmodule\n", tb);
