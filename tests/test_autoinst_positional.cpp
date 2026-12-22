@@ -342,6 +342,9 @@ TEST_CASE("autoinst positional: comments go with their connection",
     CHECK(inner.text.find("// why\n") != std::string::npos);
     CHECK(inner.text.find("/*a*/") != std::string::npos);
     keeps_connections(kSub + top_with("sub u (.clk(x), .rst_n(y));"), inner.text);
+    // One on its own line between a connection and its comma.
+    expands(kSub, "sub @@u (x\n      // about x\n      , y);",
+            "sub u(\n      x,\n      // about x\n      y,\n      d,\n      q\n    );");
     // Leading commas, a comment after the parenthesis, one on a blank.
     const auto leading = run_text(kSub + top_with("sub @@u ( // ports\n"
                                                   "      x // clock\n"

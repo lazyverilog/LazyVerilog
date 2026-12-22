@@ -27,7 +27,10 @@ local function main()
 	end
 
 	local shown = {}
-	vim.lsp.handlers["window/showMessage"] = function(_, result) table.insert(shown, result.message) end
+	-- The plugin shows server messages through vim.notify.
+	vim.notify = function(msg)
+		if msg:find("AutoInst", 1, true) then table.insert(shown, msg) end
+	end
 	vim.opt.rtp:prepend(repo)
 	require("lazyverilog").setup({ cmd = server, inlay_hints = false, folding = false })
 	vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/top.sv"))
