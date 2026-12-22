@@ -23,7 +23,7 @@ jobs:
           curl -sSL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | sudo tar xz -C /opt
           sudo ln -s /opt/nvim-linux-x86_64/bin/nvim /usr/local/bin/nvim
           pipx install gcovr==8.9
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_CXX_FLAGS=-fprofile-update=atomic -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp -- -k
       - name: Tests

@@ -10,6 +10,7 @@ def run(binary, root, files):
     c.request("initialize", {"processId": os.getpid(), "rootUri": root.as_uri(), "capabilities": {}}, timeout=60)
     c.notify("initialized", {})
     time.sleep(15)
+    c.wait_quiet(5, cap=120)
     out = {}
     for f in files:
         text = f.read_text(encoding="latin1")
@@ -18,7 +19,10 @@ def run(binary, root, files):
         if not asks:
             continue
         uri = f.as_uri()
+        opened = time.monotonic()
         c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "systemverilog", "version": 1, "text": text}})
+        # Before its first diagnostics the file has no tree, and no action.
+        c.wait_diagnostics(uri, opened, timeout=60)
         for i in asks:
             col = len(lines[i]) - len(lines[i].lstrip())
             pos = {"line": i, "character": col}
@@ -35,11 +39,11 @@ old, new, root = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve()
 files = sorted(p for p in root.rglob("*") if p.suffix in (".v", ".sv") and p.is_file() and p.stat().st_size < 400_000)
 (root / "files.f").write_text("\n".join(str(p.relative_to(root)) for p in files) + "\n")
 (root / "lazyverilog.toml").write_text('[design]\nvcode = "files.f"\n[autoinst]\nuse_named_arguments = false\n')
-a, b = run(old, root, files), run(new, root, files)
+a, b, again = run(old, root, files), run(new, root, files), run(new, root, files)
 def counts(r): return dict(collections.Counter(k for k, _ in r.values()))
 changed = [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-print(f"{root.name}: files {len(files)} reviewed {counts(a)} now {counts(b)} changed {len(changed)}")
-for k in changed[:15]:
-    print("   ", k, "|", (a.get(k) or ("none", ""))[0], "->", *(b.get(k) or ("none", "")), sep=" ")
+print(f"{root.name}: files {len(files)} reviewed {counts(a)} now {counts(b)} changed {len(changed)}, same server twice {sum(b.get(k) != again.get(k) for k in set(b) | set(again))}")
+for k in changed[:12]:
+    print("   ", k, "|", (a.get(k) or ("none", ""))[0], "->", *(x[:160] for x in b.get(k) or ("none", "")))
 why = collections.Counter(re.sub(r"\([^)]*\)|'[^']*'|\d+", "", t.split(": ", 2)[-1]) for k, t in b.values() if k == "refused")
 print("    now refused:", dict(why.most_common(8)))
