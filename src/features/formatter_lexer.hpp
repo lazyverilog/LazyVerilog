@@ -913,31 +913,41 @@ private:
         return source_.size();
     }
 
-    // See LexemeFacts::disabled_region_scope_keywords.  Lexed, so a `begin`
-    // in a comment or a string is no keyword.
-    // Does `body` hold a conditional directive of a chain outside it?
-    static bool hides_conditional_directive(std::string_view body) {
+    // The conditional directives of `body` that do not open and close inside
+    // it, in source order: every `elsif/`else/`endif with no open chain in the
+    // body, then, for each chain the body leaves open, its `ifdef/`ifndef and
+    // its own `elsif/`else.  A chain that opens and closes in the body
+    // contributes nothing.
+    static std::vector<slang::syntax::SyntaxKind> hidden_directives(std::string_view body) {
         using SK = slang::syntax::SyntaxKind;
         SourceTextLexer lexer(body);
-        size_t open = 0;
+        std::vector<SK> hidden;
+        std::vector<std::vector<SK>> open; // each open chain's directives so far
         for (auto token = lexer.lex(); token.kind != slang::parsing::TokenKind::EndOfFile; token = lexer.lex()) {
             if (token.kind != slang::parsing::TokenKind::Directive)
                 continue;
             const SK dk = token.directiveKind();
             if (dk == SK::IfDefDirective || dk == SK::IfNDefDirective)
-                ++open;
+                open.push_back({dk});
             else if (dk == SK::ElsIfDirective || dk == SK::ElseDirective) {
-                if (open == 0)
-                    return true;
+                if (open.empty())
+                    hidden.push_back(dk);
+                else
+                    open.back().push_back(dk);
             } else if (dk == SK::EndIfDirective) {
-                if (open == 0)
-                    return true;
-                --open;
+                if (open.empty())
+                    hidden.push_back(dk);
+                else
+                    open.pop_back();
             }
         }
-        return open != 0;
+        for (const auto& chain : open)
+            hidden.insert(hidden.end(), chain.begin(), chain.end());
+        return hidden;
     }
 
+    // See LexemeFacts::disabled_region_scope_keywords.  Lexed, so a `begin`
+    // in a comment or a string is no keyword.
     static std::vector<slang::parsing::TokenKind> unmatched_block_keywords(std::string_view body) {
         using TKind = slang::parsing::TokenKind;
         // The body's code tokens; a directive line, a macro body included,
@@ -1123,7 +1133,7 @@ private:
                       false, true, CommentLexemeKind::None,
                       false, false, true);
             tokens_.back().lex.disabled_region_scope_keywords = unmatched_block_keywords(raw_body);
-            tokens_.back().lex.disabled_region_hides_directive = hides_conditional_directive(raw_body);
+            tokens_.back().lex.hidden_directives = hidden_directives(raw_body);
             consume_text(raw_body, false);
         }
         passthrough_end_ = std::max(passthrough_end_, body_end);

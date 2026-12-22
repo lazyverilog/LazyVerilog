@@ -187,12 +187,19 @@ TEST_CASE("branch runs: a format-off region inside a branch keeps the chain's ru
               .size() == 2);
 }
 
-TEST_CASE("branch runs: a format-off region that hides a chain's directive takes one run", "[formatter][branch-runs]") {
-    // The `else is text of the region: the chains a run would see are not
-    // the ones the file compiles, so the file is laid out once.
-    CHECK(svfmt::branch_runs(collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
-                                     "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n"))
-              .empty());
+TEST_CASE("branch runs: a format-off region that hides a chain's `else acts as that `else", "[formatter][branch-runs]") {
+    const auto t = collect("module m;\n`ifdef A\nassign a = 1;\n// verilog_format: off\n"
+                           "`else\nassign  a  = 2;\n// verilog_format: on\n`endif\nendmodule\n");
+    const auto runs = svfmt::branch_runs(t);
+    REQUIRE(runs.size() == 2);
+    size_t region = 0;
+    for (size_t i = 0; i < t.size(); ++i)
+        if (svfmt::is_passthrough(t[i]))
+            region = i;
+    CHECK(runs[0][region]);              // a directive is in every run of its chain
+    CHECK(runs[1][region]);
+    CHECK(runs[0][at(t, "assign")]);
+    CHECK_FALSE(runs[1][at(t, "assign")]);
 }
 
 TEST_CASE("branch runs: a format-off region holding a whole chain keeps the runs", "[formatter][branch-runs]") {
@@ -237,6 +244,15 @@ std::string one_run(const std::string& src, const FormatOptions& opts = FormatOp
 }
 
 } // namespace
+
+TEST_CASE("branch runs: a region hiding `endif then `ifdef closes one chain and opens another", "[formatter][branch-runs]") {
+    const std::string src = "module m;\n`ifdef A\nassign a=1;\n// verilog_format: off\n`endif\n`ifdef B\n"
+                            "// verilog_format: on\nassign b=1;\n`endif\nendmodule\n";
+    CHECK(svfmt::branch_runs(collect(src)).size() == 2);
+    const std::string out = format_twice(src);
+    CHECK(out.find("  assign a = 1;\n") != std::string::npos);
+    CHECK(out.find("  assign b = 1;\n") != std::string::npos);
+}
 
 TEST_CASE("branch runs: a block header in each branch shares one body", "[formatter][branch-runs]") {
     const std::string out = format_twice("module m;\n`ifdef A\nalways_ff @(posedge clk) begin\n`else\n"
