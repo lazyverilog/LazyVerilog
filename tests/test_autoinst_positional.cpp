@@ -621,8 +621,8 @@ TEST_CASE("autoinst positional: refuses when an `ifdef selects the instance's mo
     fills("ram_asic\n`ifndef A\n#(.W(2))\n`else\n#(.W(3))\n`endif\nu_ram " + list);
     fills("ram_asic #(\n`ifdef A\n.W(2)\n`else\n.W(3)\n`endif\n) u_ram " + list);
     fills("ram_asic\n`ifdef A\nu_a\n`else\nu_b\n`endif\n" + list);
-    fills("`ifdef A\nassign x = y;\n`endif\nram_asic u_ram " + list);
-    fills("`ifndef A\nram_asic u_ram " + list + "\n`else\nram_fpga u_ram (y, x, d);\n`endif");
+    fills("`ifdef A\nassign x = y;\n`endif\n    ram_asic u_ram " + list);
+    fills("`ifndef A\n    ram_asic u_ram " + list + "\n`else\nram_fpga u_ram (y, x, d);\n`endif");
 }
 
 TEST_CASE("autoinst positional: a default a blank or .* would change is refused",
