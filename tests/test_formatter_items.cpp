@@ -189,6 +189,49 @@ TEST_CASE("items: colon roles", "[formatter][items]") {
     CHECK(tok(p, ":", 2).role == TokenRole::CaseItemColon);
 }
 
+TEST_CASE("items: loose case colons", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A case in a macro's arguments: a label inside an item's `begin` block
+    // is no case item's colon; the next item's is.
+    const auto v = items(in_module("initial `M(case (s) 1: begin a = 1; l: b = c ? d : e; end default: c = 0; endcase)"));
+    CHECK(tok(v, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(v, ":", 1).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);
+    CHECK(tok(v, ":", 2).role == TokenRole::TernaryColon);   // d : e
+    CHECK(tok(v, ":", 3).role == TokenRole::CaseItemColon);  // default:
+}
+
+TEST_CASE("items: label rules kept from before items", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("initial begin\n"
+                                   "  @e l3: x = 3;\n"
+                                   "  @* l4: x = 4;\n"
+                                   "  ##1 l5: x = 5;\n"
+                                   "  #5 l6: x = 6;\n"
+                                   "  assert (c) l7: x = 7;\n"
+                                   "  randsequence (main)\n"
+                                   "    main: first;\n"
+                                   "    first: { l8: x = 8; };\n"
+                                   "  endsequence\n"
+                                   "end\n"
+                                   "always @e l9: x = 9;\n"
+                                   "always @(e) l10: x = 10;"));
+    CHECK(tok(v, ":", 0).role != TokenRole::LabelColon);  // @e l3:
+    CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);  // @* l4:
+    CHECK(tok(v, ":", 2).role != TokenRole::LabelColon);  // ##1 l5:
+    CHECK(tok(v, ":", 3).role == TokenRole::LabelColon);  // #5 l6:
+    CHECK(tok(v, ":", 4).role != TokenRole::LabelColon);  // assert (c) l7:
+    CHECK(tok(v, ":", 5).role == TokenRole::LabelColon);  // main:
+    CHECK(tok(v, ":", 6).role == TokenRole::LabelColon);  // first:
+    CHECK(tok(v, ":", 7).role != TokenRole::LabelColon);  // { l8:
+    CHECK(tok(v, ":", 8).role != TokenRole::LabelColon);  // always @e l9:
+    CHECK(tok(v, ":", 9).role == TokenRole::LabelColon);  // always @(e) l10:
+    // `4'b1???` holds digits, not conditionals.
+    const auto d = items(in_module("always_comb casez (s) 4'b1???: x = 1; default: x = 0; endcase"));
+    CHECK(tok(d, ":", 0).role == TokenRole::CaseItemColon);
+    CHECK(tok(d, ":", 1).role == TokenRole::CaseItemColon);
+}
+
 TEST_CASE("items: a do-while whose body is a macro", "[formatter][items]") {
     const auto v = items(in_module("initial begin do `STEP(i) while (i < 4); x = 1; end"));
     const auto& d = tok(v, "do");

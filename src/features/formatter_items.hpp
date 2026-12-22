@@ -774,12 +774,14 @@ private:
     // a macro's arguments.  Their items are no items of the file, but their
     // labels end in a CaseItemColon all the same: each item's labels run to
     // the first `:` no `?` owns, its body to a `;`, to a macro statement's
-    // end or to a nested case's `endcase`.  One forward walk per outermost
+    // end, to a nested case's `endcase` or to the `end` of its `begin`; a
+    // `;` inside a block ends no item.  One forward walk per outermost
     // case, nested ones on a stack; a case left open ends with the group
     // around it.
     struct LooseCase {
         bool labels;  // looking for the item's colon
         int questions;
+        int blocks;   // `begin`/`fork` open in the item's body
     };
     void loose_cases() {
         std::vector<LooseCase> cases;
@@ -795,7 +797,7 @@ private:
                     cases.pop_back();
                     if (cases.empty())
                         break;
-                    cases.back() = {true, 0};
+                    cases.back() = {true, 0, 0};
                     continue;
                 }
                 if (is_case_keyword(k)) {
@@ -803,8 +805,16 @@ private:
                     continue;
                 }
                 LooseCase& c = cases.back();
-                if (k == TK::Semicolon) {
-                    c = {true, 0};
+                if (k == TK::BeginKeyword || role(x) == TokenRole::ForkBlock) {
+                    ++c.blocks;
+                } else if (k == TK::EndKeyword || k == TK::JoinKeyword || k == TK::JoinAnyKeyword ||
+                           k == TK::JoinNoneKeyword) {
+                    if (c.blocks > 0 && --c.blocks == 0)
+                        c = {true, 0, 0};
+                } else if (c.blocks > 0) {
+                    x = k == TK::MacroUsage ? invocation_end(x) : past_group(x);
+                } else if (k == TK::Semicolon) {
+                    c = {true, 0, 0};
                 } else if (c.labels && is_question(x)) {
                     ++c.questions;
                 } else if (c.labels && k == TK::Colon && role(x) != TokenRole::BlockNameColon) {
@@ -817,7 +827,7 @@ private:
                 } else if (k == TK::MacroUsage) {
                     x = invocation_end(x);
                     if (!c.labels && t_[x].immutable.topology.may_end_macro_statement)
-                        c = {true, 0};
+                        c = {true, 0, 0};
                 } else {
                     x = past_group(x);
                 }
@@ -827,7 +837,7 @@ private:
     // Enter the loose case at `c`: the last token of its header.
     size_t enter_loose(size_t c, std::vector<LooseCase>& cases) {
         entered_[c] = 1;
-        cases.push_back({true, 0});
+        cases.push_back({true, 0, 0});
         size_t h = c;
         const size_t open = kind(c) == TK::RandCaseKeyword ? npos : next_code(c + 1);
         if (open != npos && kind(open) == TK::OpenParenthesis)
