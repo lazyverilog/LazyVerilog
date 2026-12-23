@@ -269,9 +269,10 @@ struct LexemeFacts {
     bool continues_vector_literal{false};
 
     // No code follows the token on its source line, only comments at most.
-    // Read for one thing: an unknown macro that ends its line where a
-    // statement can start is an item of its own (macro_statement_end()), as a
-    // comment is own-line or trailing by where it was written.
+    // Read for one thing: an unknown macro that ends its line where an item
+    // can start is an item of its own (StructureParser::decide(),
+    // formatter_items.hpp), as a comment is own-line or trailing by where it
+    // was written.
     bool ends_source_line{false};
 
     // The role `[format.macros]` gives a macro invocation (a code
@@ -349,23 +350,36 @@ enum class BracketKind : uint8_t {
                         // (ScopeOpen), a `dist` list is not
     ClassParameterPorts,  // a class's own parameter ports: `class c #(type T = int)` -- not
                           // `extends p #(T)`, which is a ParamList
+    InstancePorts,      // an instance's connections: `sub u (.a(a))`, `sub u2 (a), u3 (b)`,
+                        // `u_arr[3:0] (...)`, a `bind`'s instance
+    GateTerminals,      // a named gate primitive's terminals: `and g1 (y, a, b)`
+    InstanceParams,     // an instance's parameter overrides: `sub #(.W(8)) u (...)`
 };
 
-// A `#(`: any ParamList, or a class's own parameter ports.
+// A `#(`: any ParamList, a class's own parameter ports, an instance's
+// overrides.
 constexpr bool is_parameter_list(BracketKind k) {
-    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts;
+    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts || k == BracketKind::InstanceParams;
 }
 
 // A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a
-// subroutine's formals, a modport item's ports -- rather than a grouping, an
-// event list, a control header or a strength.
+// subroutine's formals, a modport item's ports, an instance's connections, a
+// gate's terminals -- rather than a grouping, an event list, a control header
+// or a strength.
 constexpr bool is_paren_list(BracketKind k) {
     return k == BracketKind::ArgList || k == BracketKind::PortList || is_parameter_list(k) ||
+           k == BracketKind::InstancePorts || k == BracketKind::GateTerminals ||
            k == BracketKind::SubroutineFormals || k == BracketKind::ModportPorts;
 }
 
 // What a token does where it stands, decided once by SyntaxPass.  Most tokens
 // have no role; each has at most one.
+//
+// A role and a BracketKind can describe the same `(`: MacroArguments,
+// ArrayNewInit, LoopHeaderOpen and CaseHeaderOpen are roles on a `(` that also
+// has a bracket kind.  Both stay.  The role says what the token does in its
+// item (what it follows, so how it spaces and aligns); the kind says what the
+// list is (what its contents are).  A consumer reads the one it asks about.
 enum class TokenRole : uint8_t {
     None,
     CaseItemColon,       // the `:` ending a case item's labels, `` `OP, 4'hc: ``, `default:`
@@ -377,8 +391,10 @@ enum class TokenRole : uint8_t {
     TernaryQuestion,     // a conditional's `?` -- not a digit of `4'b1?0`
     TernaryColon,        // the `:` answering a `?`, inside `[...]` too (`a[c ? 1 : 0]`)
     RangeColon,          // any other `:` inside `[...]`: `[7:0]`
-    DelayHash,           // a `#` not before `(`: `#5`, `#d`, `` #`DLY ``
-    ParameterHash,       // a `#` before `(`: `sub #(8) u`, and as yet a delay `#(d)` too
+    DelayHash,           // a delay's `#`: `#5`, `#d`, `` #`DLY ``, and before `(` in a
+                         // statement (`#(d) x = 1;`, `x = #(d) y;`, `assign #(1) a = b;`),
+                         // whose `(` is then a Grouping
+    ParameterHash,       // any other `#` before `(`: `sub #(8) u`, `cls#(8)::f()`, `wire #(1) w`
     EventControl,        // any `@` but a sampling event's
     SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
     NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
@@ -419,18 +435,82 @@ enum class TokenRole : uint8_t {
     RandJoin,            // a production's `join` (lexed as a word): the word after `rand`
                          // before `(`, `rand join (0.5) a b`
     TaggedMember,        // the member name after `tagged`: `tagged Valid .n`, `tagged P '{a}`
+    NonblockingAssign,   // a `<=` that is its item's assignment: `q <= d;` -- not one inside
+                         // a delimiter or after another assignment operator, nor one with
+                         // no left operand (a PrefixOperator)
+    RelationalLessEqual, // any other `<=`: `if (a <= b)`, `x = a <= b;`
+    PrefixOperator,      // an operator with no left operand -- after nothing that can end
+                         // an operand: a unary `-a`, `a - -b`, `~^x`, `++i`; a binary-only
+                         // kind there too (`%` after `;`, the `*` of `@*`); and a `<=` that
+                         // would be a NonblockingAssign (`q = 1;` then `<= d;`), which still
+                         // assigns.  Read with the token's kind: only a unary-capable kind
+                         // binds to its operand.
+    TrailingDimensionOpen,  // the `[` of a declarator's unpacked dimension: `logic m [4];`
+    MacroItemEnd,        // the last token of a macro invocation (the macro, or its arguments'
+                         // `)`) that ends its item with no `;` of its own: `` `uvm_info(...) ``,
+                         // `` `NOP `` -- and, in a list, the element it is (`.a(a),` / `` `PORTS `` /
+                         // `.c(c)`).  What follows starts a new item (or element).
+    MacroLineBreak,      // the last token of an unconfigured macro the user ended a line after,
+                         // before a line that continues its item (`` assign y = `A `` / `+ b;`):
+                         // the break stands
+    ExpressionMacroEnd,  // the last token of a macro invocation inside an expression that another
+                         // invocation follows directly (`` x = `X(a) `X(b) ``): the calls supply
+                         // their own operators, so the line may end between them (one the user
+                         // ended a line after is a MacroLineBreak: the break stands)
+    ItemComma,           // a `,` at the depth its item or brace-body member starts at: between
+                         // declarators, instances, modport items, case labels (`logic a, b;`,
+                         // `sub u1 (...), u2 (...);`)
+    ListComma,           // any other `,`: between the elements of the bracket it is in (`f(a, b)`)
+    DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
+                         // declares variables var_declaration lines up: `logic [7:0] a;`,
+                         // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
+    PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
 // ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
 
+// A `,` of either kind: ItemComma or ListComma.
+constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }
+
+// What an item is, or the part of one a token is in (StructureParser,
+// formatter_items.hpp).  `l1: x = 1;` is one item: `l1` and its `:` are its
+// Label part, the rest its Statement part.  None only on a token no item owns.
+enum class ItemKind : uint8_t {
+    None,
+    Statement,      // `x = 1;`, `assign a = b;`, a process keyword with a brace-less body
+    Declaration,    // `wire a;`, `logic [7:0] q;`, `T x;`, a prototype
+    Instance,       // `sub u (...);`, `and g (...);`
+    CaseItem,       // a case item's labels through its colon: `A, B:`, `default:`
+    Label,          // a statement label and its colon, before the item it names
+    Attribute,      // `(* keep *)` before an item
+    MacroItem,      // a macro invocation that is a whole item: `` `uvm_info(...) ``
+    BlockHeader,    // what opens a block or owns a body: `module m (...);`, `if (c)`,
+                    // `always_ff @(posedge clk) begin`, `else`, `do`, `case (s)`
+    BlockFooter,    // what closes a block: `end : b`, `endcase`, `endmodule`, `}`
+    DirectiveLine,  // a directive between items
+    CommentLine,    // an own-line comment between items
+    Unknown,        // what the parser does not recognise, up to a `;`, a block
+                    // keyword or a closer
+};
+
+// What a header item owns (StructureParser), on the header's first token.
+// The parser decides it where it opens the header's frame; consumers read it.
+enum class ItemBody : uint8_t {
+    None,       // nothing: the item is no header
+    Block,      // a block, its items up to the footer that closes it: `if (c) begin`,
+                // `case (s)`, `module m;`, `constraint c {`, a block macro
+    BraceLess,  // a brace-less body: the next item, one level deeper -- `if (c) x = 1;`,
+                // `always_comb x = 1;`, `A: x = 1;`, `else`, `do`, `forever`
+    Action,     // an assertion's action: the next item, at the assertion's own level
+};
+
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
-// delimiters, statement ranges, and syntactic containment are true independent of
+// delimiters, items, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
 struct SyntaxFacts {
     size_t matching_token{npos};
-    size_t stmt_end{npos};
     // The innermost bracket (`(`, `[`, `{`, `'{`) open before this token and
     // not closed before it, or npos -- also npos past a close with no match.
     size_t enclosing_open{npos};
@@ -457,6 +537,28 @@ struct SyntaxFacts {
     // `first: if (a) x else y;`.  `if`, `else` and `repeat` there choose
     // between productions; they control no statement.
     bool in_production{false};
+
+    // Items, written by StructureParser (SyntaxPass's second step) on every
+    // token: code, comments, directives and verbatim text alike.
+    // item_first: the first token of the item this token is in, its prefixes
+    // (label, attributes) included -- the item's identity.  item_parent: the
+    // first token of the header item that owns the item (a block's or a
+    // body's header), npos at the top.  starts_item: true exactly on an
+    // item_first token.  item_kind: the kind of the token's own part.
+    // item_level: nesting -- design unit 0, each block, brace-less body and
+    // case item body one deeper; a footer stands at its header's level.
+    size_t item_first{npos};
+    size_t item_parent{npos};
+    ItemKind item_kind{ItemKind::None};
+    bool starts_item{false};
+    uint16_t item_level{0};
+    // On an item's first token: what the item owns as a header (ItemBody).
+    ItemBody item_body{ItemBody::None};
+    // A brace body the item walk crosses whole -- a struct or union body, a
+    // statement block inside parentheses (`if (x.randomize() with {...})`)
+    // -- holds members that are no items.  On a member's first token: its
+    // kind, as an item starting there would have; None on every other token.
+    ItemKind member_kind{ItemKind::None};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes
@@ -473,31 +575,9 @@ struct TopologyFacts {
     // last `;` before this `(`.
     size_t header_keyword{npos};
     bool after_subroutine_keyword{false};
-    // instance_chain_head / gate_chain_head: on the `(` of a later instance
-    // in `sub u1 (...), u2 (...);` (`and g1 (...), g2 (...);`), the first
-    // instance's `(`, or npos when the chain breaks; on any other `(`,
-    // itself.  is_instance_port_open() / is_gate_terminal_open() ask the
-    // first instance once rather than each instance before in turn.
-    size_t instance_chain_head{npos};
-    size_t gate_chain_head{npos};
     // On the `(` of a named item, `.clk(` or `.x(`: the `(` of the list the
     // item is in -- an instance's ports, a `#(...)`, or a call's arguments.
     size_t named_item_list{npos};
-
-    // Set on the last token of a macro invocation -- the bare macro, or the
-    // `)` closing its arguments -- that stands as a whole statement or item
-    // with no `;` of its own (`` `uvm_info(...) ``, `` `ASSERT(...) ``,
-    // `` `NOP ``).  Decided from TokenKinds alone: the macro sits where a
-    // statement or item can start, and the next token can only begin a new
-    // one.  MacroPass refines it with [format.macros] into
-    // MacroMetadata::ends_statement, which is what formatting passes read.
-    bool may_end_macro_statement{false};
-
-    // Set on the last token of a macro invocation that ends its source line
-    // before a line that continues the expression (an operator first):
-    // the user's line break stands.  MacroPass keeps it for a macro
-    // [format.macros] gives no role (MacroMetadata::keeps_line_break).
-    bool macro_line_continues{false};
 };
 
 // 4. InputTriviaFacts: observation of original whitespace.  These are facts
@@ -581,11 +661,10 @@ struct AlignMetadata { bool enabled{false}; int target_column{-1}; int indent_sh
 struct SpaceMetadata { int spaces_before{1}; };
 struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
-// ends_statement: this token ends a semicolonless macro statement or item.
-// Every consumer that asks "where does this statement end" treats it like the
-// statement's `;` (see TopologyFacts::may_end_macro_statement).  A macro's
-// configured role is a lexeme fact (LexemeFacts::macro_role), not here.
-struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; bool ends_statement{false}; bool keeps_line_break{false}; };
+// Where a macro ends its item is a role (TokenRole::MacroItemEnd, the item
+// parser's), and a macro's configured role a lexeme fact
+// (LexemeFacts::macro_role); neither is here.
+struct MacroMetadata { bool suppress_alignment{false}; bool suppress_wrapping{false}; };
 
 struct MutableData {
     WrapMetadata wrap;
@@ -621,18 +700,19 @@ struct Tok {
 
 inline bool opens_scope(const Tok& t) { return opens_scope(t.immutable.syntax.role); }
 
-// A `{` that opens a statement block other than a struct body: a BraceBlock,
-// or a ConstraintBrace that is a scope -- a constraint's or a coverpoint's
-// body, not a `dist` list.
+// Two questions about a `{`, kept apart.  opens_statement_block(): does it
+// open a block of statements other than a struct body -- a BraceBlock, or a
+// ConstraintBrace that is a scope (a constraint's or a coverpoint's body, not
+// a `dist` list)?  opens_brace_body(): does its body hold statements or
+// items -- a statement block, or a struct body?  Both read the final kinds,
+// after SyntaxPass; mid-pass a BraceBlock still covers the braces
+// mark_list_bodies() later makes ConstraintBrace.
 inline bool opens_statement_block(const Tok& t) {
     const BracketKind k = t.immutable.syntax.bracket;
     return k == BracketKind::BraceBlock ||
            (k == BracketKind::ConstraintBrace && t.immutable.syntax.role == TokenRole::ScopeOpen);
 }
 
-// A `{` whose body holds statements or items: a statement block, or a struct
-// body.  (Only after SyntaxPass: mid-pass, BraceBlock still covers the
-// braces mark_list_bodies() later makes ConstraintBrace.)
 inline bool opens_brace_body(const Tok& t) {
     return opens_statement_block(t) || t.immutable.syntax.bracket == BracketKind::StructBody;
 }
@@ -643,41 +723,46 @@ using TK = slang::parsing::TokenKind;
 
 // One bit per keyword set the formatter passes used to spell out for
 // themselves.  Written here once; SyntaxPass hands the table out.
-enum KeywordTrait : uint32_t {
-    ControlWithHeader = 1u << 0,
-    SingleStatementControl = 1u << 1,
-    OpensBlock = 1u << 2,
-    ClosesBlock = 1u << 3,
-    OuterOpen = 1u << 4,
-    OuterClose = 1u << 5,
-    BlockDesignUnitOpen = 1u << 6,
-    ClosesDesignUnit = 1u << 7,
-    UnitLevelSync = 1u << 8,
-    ProceduralBlock = 1u << 9,
-    TypeKeyword = 1u << 10,
-    NetType = 1u << 11,
-    DeclarationLeading = 1u << 12,
-    DeclarationScope = 1u << 13,
-    StatementHeaderOwner = 1u << 14,
-    ClosesHeaderOwner = 1u << 15,
-    GenerateControl = 1u << 16,
-    LoopWithHeader = 1u << 17,
-    OpensCase = 1u << 18,
-    CaseHeaderBreak = 1u << 19,
-    QualifiedStatement = 1u << 20,
-    ConstraintControl = 1u << 21,
-    Assertion = 1u << 22,
-    FinalHostAssertion = 1u << 23,
-    OpensUnconditionally = 1u << 24,
-    StatementSync = 1u << 25,
-    ModuleLikeHeader = 1u << 26,
-    ItemBoundary = 1u << 27,
-    GenericCloser = 1u << 28,
-    PropertyArguments = 1u << 29,
+enum class KeywordTrait : uint64_t {
+    ControlWithHeader = uint64_t{1} << 0,
+    SingleStatementControl = uint64_t{1} << 1,
+    OpensBlock = uint64_t{1} << 2,
+    ClosesBlock = uint64_t{1} << 3,
+    OuterOpen = uint64_t{1} << 4,
+    OuterClose = uint64_t{1} << 5,
+    BlockDesignUnitOpen = uint64_t{1} << 6,
+    ClosesDesignUnit = uint64_t{1} << 7,
+    UnitLevelSync = uint64_t{1} << 8,
+    ProceduralBlock = uint64_t{1} << 9,
+    TypeKeyword = uint64_t{1} << 10,
+    NetType = uint64_t{1} << 11,
+    DeclarationLeading = uint64_t{1} << 12,
+    DeclarationScope = uint64_t{1} << 13,
+    StatementHeaderOwner = uint64_t{1} << 14,
+    ClosesHeaderOwner = uint64_t{1} << 15,
+    GenerateControl = uint64_t{1} << 16,
+    LoopWithHeader = uint64_t{1} << 17,
+    OpensCase = uint64_t{1} << 18,
+    CaseHeaderBreak = uint64_t{1} << 19,
+    QualifiedStatement = uint64_t{1} << 20,
+    ConstraintControl = uint64_t{1} << 21,
+    Assertion = uint64_t{1} << 22,
+    FinalHostAssertion = uint64_t{1} << 23,
+    OpensUnconditionally = uint64_t{1} << 24,
+    StatementSync = uint64_t{1} << 25,
+    ModuleLikeHeader = uint64_t{1} << 26,
+    ItemBoundary = uint64_t{1} << 27,
+    GenericCloser = uint64_t{1} << 28,
+    PropertyArguments = uint64_t{1} << 29,
 };
 
-constexpr uint32_t keyword_traits(TK k) {
-    using enum KeywordTrait;
+constexpr KeywordTrait operator|(KeywordTrait a, KeywordTrait b) {
+    return static_cast<KeywordTrait>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
+}
+// The trait names unqualified, as the passes spell them.
+using enum KeywordTrait;
+
+constexpr KeywordTrait keyword_traits(TK k) {
     switch (k) {
     case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | QualifiedStatement | ConstraintControl;
     case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | LoopWithHeader;
@@ -785,9 +870,74 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::RestrictKeyword: return Assertion;
     case TK::ExpectKeyword: return Assertion | PropertyArguments;
     case TK::AssignKeyword: return StatementSync;
-    default: return 0;
+    default: return static_cast<KeywordTrait>(0);
     }
 }
-constexpr bool has_trait(TK k, KeywordTrait t) { return (keyword_traits(k) & t) != 0; }
+constexpr bool has_trait(TK k, KeywordTrait t) {
+    return (static_cast<uint64_t>(keyword_traits(k)) & static_cast<uint64_t>(t)) != 0;
+}
+
+// Token-kind predicates the passes and the item parser share.
+inline bool is_assignment_op(TK k) {
+    return k == TK::Equals || k == TK::LessThanEquals ||
+           k == TK::PlusEqual || k == TK::MinusEqual ||
+           k == TK::StarEqual || k == TK::SlashEqual || k == TK::PercentEqual ||
+           k == TK::AndEqual || k == TK::OrEqual || k == TK::XorEqual ||
+           k == TK::LeftShiftEqual || k == TK::RightShiftEqual ||
+           k == TK::TripleLeftShiftEqual || k == TK::TripleRightShiftEqual;
+}
+inline bool is_binary_op(TK k) {
+    return k == TK::Plus || k == TK::Minus || k == TK::Star || k == TK::Slash || k == TK::Percent ||
+           k == TK::DoubleEquals || k == TK::ExclamationEquals || k == TK::LessThan || k == TK::GreaterThan ||
+           k == TK::TripleEquals || k == TK::ExclamationDoubleEquals ||
+           k == TK::DoubleEqualsQuestion || k == TK::ExclamationEqualsQuestion ||
+           k == TK::DoubleStar || k == TK::LessThanMinusArrow ||
+           k == TK::LessThanEquals || k == TK::GreaterThanEquals || k == TK::DoubleAnd || k == TK::DoubleOr ||
+           k == TK::And || k == TK::Or || k == TK::Xor || k == TK::LeftShift || k == TK::RightShift ||
+           k == TK::TripleLeftShift || k == TK::TripleRightShift ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
+           k == TK::InsideKeyword;
+}
+inline bool is_unary_op(TK k) {
+    return k == TK::Tilde || k == TK::Exclamation ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde ||
+           k == TK::DoublePlus || k == TK::DoubleMinus;
+}
+inline bool is_port_direction(TK k) {
+    return k == TK::InputKeyword || k == TK::OutputKeyword ||
+           k == TK::InOutKeyword || k == TK::RefKeyword;
+}
+inline bool is_identifier_like(const Tok& t) {
+    return t.lex.kind == TK::Identifier || t.lex.kind == TK::SystemIdentifier ||
+           t.lex.kind == TK::MacroUsage;
+}
+// Operators whose spelling is also a unary operator.
+inline bool is_sign_or_reduction_op(TK k) {
+    return k == TK::Plus || k == TK::Minus || k == TK::And || k == TK::Or || k == TK::Xor ||
+           k == TK::TildeAnd || k == TK::TildeOr || k == TK::TildeXor || k == TK::XorTilde;
+}
+// An operator that joins or negates operands.  A declaration's prefix holds
+// only keywords, names, `::`, `#(...)` and dimensions, so one of these at the
+// statement's own depth makes it an expression: `a |-> b[0];`,
+// `!gnt ##1 d[0];`, `data[0] < data[1];`.
+inline bool is_expression_operator(TK k) {
+    return is_binary_op(k) || k == TK::OrMinusArrow || k == TK::OrEqualsArrow ||
+           k == TK::DoubleHash || k == TK::MinusArrow || k == TK::Question ||
+           k == TK::Exclamation || k == TK::Tilde;
+}
+inline bool is_gate_keyword(TK k) {
+    switch (k) {
+    case TK::AndKeyword: case TK::NandKeyword: case TK::OrKeyword: case TK::NorKeyword:
+    case TK::XorKeyword: case TK::XnorKeyword: case TK::BufKeyword: case TK::NotKeyword:
+    case TK::BufIf0Keyword: case TK::BufIf1Keyword: case TK::NotIf0Keyword: case TK::NotIf1Keyword:
+    case TK::NmosKeyword: case TK::PmosKeyword: case TK::RnmosKeyword: case TK::RpmosKeyword:
+    case TK::CmosKeyword: case TK::RcmosKeyword: case TK::TranKeyword: case TK::RtranKeyword:
+    case TK::TranIf0Keyword: case TK::TranIf1Keyword: case TK::RtranIf0Keyword: case TK::RtranIf1Keyword:
+    case TK::PullUpKeyword: case TK::PullDownKeyword:
+        return true;
+    default:
+        return false;
+    }
+}
 
 } // namespace svfmt

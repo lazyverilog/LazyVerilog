@@ -394,6 +394,131 @@ Verification: `[cst-oracle]` grows to item boundaries: for every fixture slang
 parses cleanly, every slang statement/member start must be a `starts_item`
 token and vice versa (with the listed known differences, e.g. prefixes).
 
+**As built (part ③)** (builder calls, not the owner's, except where a ruling is
+named; copied from `formatter_token.hpp`, `formatter_items.hpp`,
+`formatter_branches.hpp`):
+
+- `ItemKind`: None, Statement, Declaration, Instance, CaseItem, Label, Attribute,
+  MacroItem, BlockHeader, BlockFooter, DirectiveLine, CommentLine, Unknown.
+  `None` only on a token no item owns.
+- Item storage is per token, no `Item` side table (`TokenStream` stays a
+  `std::vector<Tok>`). `SyntaxFacts` fields: `item_first` (the item's first
+  token, prefixes included: its identity; the spec's `item`), `item_parent`
+  (the owning header's first token, npos at the top), `starts_item` (true
+  exactly on an `item_first` token), `item_kind` (the kind of the token's own
+  part: `l1` and its `:` are Label, the rest of `l1: x = 1;` Statement),
+  `item_level` (`uint16_t`: design unit 0, each block, brace-less body and case
+  item body one deeper; a footer at its header's level), `item_body` (on a
+  header's first token: `ItemBody` None, Block, BraceLess, Action -- an
+  assertion's action, at the assertion's own level), `member_kind` (on the
+  first token of a member of a brace body the item walk crosses whole: a struct
+  or union body, a `with {` block inside parentheses).
+- `StructureParser` runs as SyntaxPass's step 2: one forward walk with an
+  explicit frame stack (no recursion), then `loose_cases()`, `macro_ends()` and
+  `item_roles()`, which writes the roles that read items. One step looks back:
+  a `[`'s declarator test walks back to its list element's start, never past
+  its item's first token (a declaration of N declarators with dimensions is
+  quadratic in N, as before ③).
+- `TokenRole` added: NonblockingAssign, RelationalLessEqual, PrefixOperator,
+  TrailingDimensionOpen, MacroItemEnd, MacroLineBreak, ExpressionMacroEnd,
+  ItemComma, ListComma, DeclarationStart, PackedDimensionOpen. The parser also
+  writes CaseItemColon, LabelColon and DoWhileWhile, and DelayHash vs
+  ParameterHash before `(`. `BracketKind` added: InstancePorts, GateTerminals,
+  InstanceParams. `KeywordTrait` is an `enum class : uint64_t` (30 bits used,
+  `using enum` keeps the spellings).
+- Spec changes: no `StatementLabelColon`/`ItemLabelColon` (part ②'s one
+  `LabelColon` stays); unary vs binary is `PrefixOperator` on an operator with
+  no left operand (read with the token's kind), not `UnaryOperator`/
+  `BinaryOperator`; a `<=` with no left operand is a PrefixOperator. Macro
+  statement end: `StructureParser::decide()` is the one place, in the spec's
+  order (configured role; `LexemeFacts::ends_source_line` plus whether the next
+  token can start an item; the same-line shape checks); its result is the
+  MacroItemEnd / MacroLineBreak role on the invocation's last token.
+  DeclarationStart is the parser's answer to "does a declaration
+  var_declaration lines up start here" (`declares_variable()`), apart from the
+  item kind: `localparam`/`let` are Declaration items with no DeclarationStart.
+- Deleted: `continues_from_prev()`, formatter `at_statement_start()`,
+  `follows_module_item_boundary()`, `simple_statement_end_from()`,
+  `begin_end_statement_end_from()`, `controlled_body_extents()`,
+  `extend_over_conditional_branches()`, `may_end_macro_statement`,
+  `macro_line_continues`, `MacroMetadata::ends_statement`, `keeps_line_break`,
+  `juxtaposed_macro`, `is_macro_item_boundary`, `macro_statement_end()` and its
+  `CaseColons`, `statement_end_walk`, `stmt_end`, `indent_scopes_opened` (now
+  `item_body`), `continuation_context()` and its `` `endif `` restore,
+  `is_var_decl_line()`, `starts_variable_declaration()`,
+  `is_instance_port_open()`, `is_relational_less_equal()`,
+  `in_prefix_position()`, `mark_case_items_and_macro_statements()`, the guard's
+  `item_allowlist` and `through_allowlist` (the consumer predicates ③
+  retired are on its `retired` list). `prefixed_item_start()`, `after_timing_control()` and
+  `starts_new_statement_keyword()` moved into `StructureParser` as private
+  helpers; no consumer calls them. `mark_header_owners()` is
+  `mark_class_parameter_ports()` and no longer writes `header_keyword`.
+- Continuation (`line_continues()` in `formatter_passes.hpp`): a line break
+  inside an item is a continuation; a line that starts an item continues
+  nothing. The rules kept, each the item's own layout rather than a
+  continuation: the line after a format-off region starts afresh; an own-line
+  comment inside an item continues as the line under it does; a directive line
+  and a whitespace-sensitive macro's arguments keep their lines; the user's
+  break after a MacroLineBreak macro continues; an Allman block opener stands
+  at its header's column; at the item's own depth, a unit or scope header, an
+  instance and a case item's labels lay out their own lines, the item's `;`
+  alone closes at the first line's column, and after a broken list's `),`
+  (ItemComma) the next part starts at the item's column; a line in or after an
+  attribute instance; a broken list's own lines (its opener, each element, a
+  leading comma, its closer); a brace-body member (`member_kind`) and the body's
+  `}`; a closer closes at its opener's line unless the delimiter's code starts
+  on a later line.
+- Merged stream: `SyntaxPass::run(tokens, Items::Skip)` recomputes the index
+  facts (`matching_token`, `enclosing_open`, the topology facts) and runs no
+  item parser; `format_tokens()` then copies from the run that owns each token
+  `role`, `bracket`, `paren_depth`/`bracket_depth`/`brace_depth`, `item_kind`,
+  `member_kind`, `item_level`, `item_body`, `starts_item`,
+  `in_clocking_block`, `in_property_expr`, `in_production`, `in_covergroup` and
+  `in_modport`; `item_first` is rebuilt from the copied `starts_item` and
+  `item_parent` is npos (no merged pass reads it). Depths are copied, not
+  recomputed: a `{` in each branch closed once after the chain would leave every
+  later token one brace deeper (part ③'s one drift on files with conditional
+  directives: blank lines the user wrote after such a declaration are kept).
+- Output changes (all owner-accepted): the ③ rows (`localparam // p` /
+  `P = 1;`, `#5 // wait` / `y = 1;`, `l1: // first` / `x = 1;` continue);
+  the do-while macro bug (`do \`STEP(i) while (i < 4);`); brace-less body
+  extents from items (`always @(e) #1 begin ... end` keeps its body in the
+  block, an SVA `always` inside an `ASSERT` argument, `if (a) assert (c) x;
+  else y;`); `else // c` / `if` nests and `else /* c */ if` splits and nests
+  (clang-format); `case (s) inside // c`'s first item; `f // c` / `(a, b);`
+  continues; an `` `ifdef ``-split declaration continues; a DV macro's
+  arguments holding `;` (their comments 2 columns right: deferred);
+  `` st = en `SEMI `` / `if (!rst_n)`; array instances take the plain-instance
+  port layout; `union packed {...} // u` / `u;` continues at 6, not 4; a
+  declaration inside another item is not var-aligned; a scoped target
+  (`p::x =`, `pkg::name =`, `local::x =`) and a label without LabelColon join
+  the statement `=` group (a statement label with LabelColon still splits it,
+  as the spec says).
+- ③ checklist, status:
+  - Done: `has_trait` on a bracket owner (none left); roles vs kinds on one
+    `(` (both stay: the role says what the token does in its item, the kind
+    what the list is; documented above `TokenRole`); the statement-block brace
+    readers (the raw mid-SyntaxPass read is gone; `opens_statement_block()` and
+    `opens_brace_body()` answer two documented questions); `header_keyword` has
+    one writer (`mark_header_keywords()`); `KeywordTrait` scoped and widened;
+    a dropped brace's `;` loses BlockItemSemicolon; `in_property` is
+    `in_arguments_of()`; the do-while macro bug.
+  - Deferred: G6, the lexer's scope walk (`formatter_lexer.hpp`), which keeps
+    its own closer table, opener rules and generic-closer list (a lexer fact
+    stage of its own); G1, indirect neighbour reads -- the guard counts, not
+    checks, kind/trait reads through a variable: 95 in checked consumer code
+    (69 free functions reached), 39 of a variable a layout walk set (106/46
+    before ③).
+  - Duplicates left (task 9 review): AlignPass's var_declaration reader keeps
+    its own copies of the parser's declaration walks (`var_decl_semicolon`,
+    `previous_decl_name`, `first_top_level_delim`) for the columns; the parser
+    has two declaration recognisers (`classify_named()` for the item kind,
+    `declares_variable()` for DeclarationStart), which disagree on
+    `my_if.mp ifp;` with no output depending on it.
+  - Known perf issue, for the final wave: "formatter: item parser is linear"
+    (`[scaling]`) is flaky -- ratios up to 3.27 against its 3.0 limit; the cause
+    is `case_frame()`, O(n·depth).
+
 ### Then: the line breaker
 
 After ③ merges, branch `feat/cost-line-breaker` rebases onto it and continues

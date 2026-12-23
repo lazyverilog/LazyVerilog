@@ -174,6 +174,7 @@ that owns it, and these facts are compared with the grammar:
 | `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
+| `starts_item` (separate test, "items agree with slang statement and member starts") | first token of every statement and member slang reports, both ways, on the branch slang compiled and on the merged stream; the item parser's granularity differs on purpose where `start_difference()` names the class (a footer, `else`, a do-while's `while`, a case item's labels, a constraint block item, a property body; a block opener in its header, a timing control, an ANSI port, a class-item qualifier, a header import, an assertion's null action, a bind's instantiation) |
 
 "One way" facts are wider than the grammar node on purpose:
 a call-shaped `(` (`ArgList`, `PortList`, `SubroutineFormals`) includes
@@ -239,12 +240,14 @@ fails the job.
 ## Mutation testing
 
 `tools/mutate_formatter.py` breaks one classifier at a time on purpose
-(`is_var_decl_line`, `starts_variable_declaration`, `mark_struct_bodies`,
-the list decisions around struct bodies, ...), rebuilds the tests and runs
-`[formatter]~[scaling]`. A mutant the tests do not kill is a decision no
-test pins down: add a test that fails with it. Each mutant is one exact
-snippet of `formatter_passes.hpp` that must occur once, so a refactor that
-moves one makes the tool stop and ask for it to be re-derived. It takes one
+(the item parser's `StructureParser::declares_variable()`, which sets
+`DeclarationStart`; `mark_struct_bodies`, the list decisions around struct
+bodies, ...), rebuilds the tests and runs `[formatter]~[scaling]`. A mutant
+the tests do not kill is a decision no test pins down: add a test that fails
+with it. Each mutant is one exact snippet of its source file
+(`formatter_items.hpp` or `formatter_passes.hpp`) that must occur once there,
+so a refactor that moves one makes the tool stop and ask for it to be
+re-derived. It takes one
 rebuild per mutant (about 10 minutes each), so it is run by hand, not in CI;
 add a mutant for each new classifier.
 
