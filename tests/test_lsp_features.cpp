@@ -439,11 +439,12 @@ endmodule
     std::filesystem::remove(path);
 }
 
-TEST_CASE("signature help: an ambiguous constructor name yields no signature", "[signature]") {
+TEST_CASE("signature help: a constructor of an unknown type yields no signature", "[signature]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/lazyverilog_sig_new.sv";
-    // Two classes, two `new`s.  Which one `handle = new(` means depends on the
-    // declared type of `handle`, so answering with either would be a guess.
+    // Two classes, two `new`s, and `handle` is declared as neither: answering
+    // with either would be a guess.  (Declared as one of them it is that one's,
+    // see test_signature_help.cpp.)
     const std::string text = "class alpha_c;\n"
                              "    function new(string alpha_arg);\n"
                              "    endfunction\n"
@@ -453,7 +454,7 @@ TEST_CASE("signature help: an ambiguous constructor name yields no signature", "
                              "    endfunction\n"
                              "endclass\n"
                              "module top;\n"
-                             "    beta_c handle;\n"
+                             "    gamma_c handle;\n"
                              "    initial handle = new(\n"
                              "endmodule\n";
     analyzer.open(uri, text);

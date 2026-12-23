@@ -2254,6 +2254,34 @@ TEST_CASE("definition: an inherited member follows the imported class's own base
     CHECK(edit_starts(edit, uri_from_path(pa)).empty());
 }
 
+TEST_CASE("the ranked candidate files keep the shards they point to", "[module-proximity]") {
+    // An index worker can replace a shard while a request walks its candidates:
+    // they are the request's to read until it lets go, and nobody's after.
+    TempTree tree("ranked-files-own-shards");
+    tree.write("proj/lazyverilog.toml", "[design]\n");
+    const auto lib = tree.write("proj/lib.sv", "class lib_c;\nendclass\n");
+    const std::string lib_uri = uri_from_path(lib);
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({lib.string()});
+    analyzer.wait_for_background_index_idle();
+    const std::string uri = uri_from_path(tree.write("proj/top.sv", "module top; endmodule\n"));
+    analyzer.open(uri, "module top; endmodule\n");
+
+    auto ranked = analyzer.ranked_extra_files(*analyzer.get_state(uri));
+    REQUIRE(ranked->size() == 1);
+    const std::weak_ptr<const SyntaxIndex> old = ranked->front()->index;
+    tree.write("proj/lib.sv", "class lib_c;\n  int added;\nendclass\n");
+    analyzer.refresh_changed_extra_files({lib_uri});
+    analyzer.wait_for_background_index_idle();
+    analyzer.wait_for_index_cache_writes_idle();
+    REQUIRE(!old.expired());
+    CHECK(ranked->front()->index == old.lock());
+    CHECK(ranked->front()->uri == lib_uri);
+    ranked.reset();
+    CHECK(old.expired());
+}
+
 TEST_CASE("references: the override class table does not pin replaced shards",
           "[rename][override-chain]") {
     // A reload replaces every shard.  The table built for an earlier

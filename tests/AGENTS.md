@@ -29,6 +29,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_document_sync.cpp` | Document sync / incremental update tests |
 | `test_lsp_features.cpp` | General LSP feature integration tests |
 | `test_inlay_hints.cpp` | Inlay hints tests |
+| `test_signature_help.cpp` | Signature help for `new(`, `super.new(` and method calls; cursors are `/*@...*/` markers, shared with `tools/signature_help_smoke.py` |
 | `test_opentitan_benchmark.cpp` | OpenTitan corpus parse/index benchmark (hidden `[.benchmark]` tag) |
 | `test_formatter_invariants.cpp` | Formatter invariants and option contracts over a corpus (`docs/dev/formatter-contracts.md`) |
 | `rtl_format_sweep.cpp` | Large-scale formatter performance sweep against real RTL |

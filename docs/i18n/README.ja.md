@@ -1,4 +1,4 @@
-> この文書は Claude による自動翻訳です。正式な内容は英語版の原文 [README.md](../../README.md) を参照してください。
+> 本文書は Claude による自動翻訳です。原文である英語版 [README.md](../../README.md) が正式な内容となります。
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -49,7 +49,7 @@
 
 <p align="center">
   LazyVerilog は C++ で書かれた SystemVerilog LSP で、Neovim と VS Code をサポートしています。
-  実際の SystemVerilog プロジェクトに向けて、フォーマット、lint、ナビゲーション、ホバー、補完、インレイヒント、RTL 向けのコードアクションを提供します。
+  実際の SystemVerilog プロジェクトに向けて、フォーマット、lint、ナビゲーション、ホバー、補完、インレイヒント、RTL コードアクションを提供します。
 </p>
 
 <p align="center">
@@ -102,7 +102,7 @@
 </details>
 
 <details>
-<summary><b>🧭 定義へ移動</b></summary>
+<summary><b>🧭 定義へジャンプ</b></summary>
 
 ![Go to definition](../../assets/videos/GoToDef.gif)
 
@@ -130,7 +130,7 @@
 </details>
 
 <details>
-<summary><b>🛠️ 自動ポート宣言</b></summary>
+<summary><b>🛠️ 自動ポート宣言生成</b></summary>
 
 ![Auto-arg](../../assets/videos/AutoArg.gif)
 
@@ -184,18 +184,18 @@
 
 ## ⚖️ 比較
 
-LazyVerilog と、最も広く使われているオープンソースの SystemVerilog LSP である
-[`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
-および [`svlangserver`](https://github.com/imc-trading/svlangserver) の比較です。
+LazyVerilog と、よく使われているオープンソースの SystemVerilog LSP 2 種類
+（[`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
+と [`svlangserver`](https://github.com/imc-trading/svlangserver)）との比較です。
 
 | | ⚡ LazyVerilog | Verible LS | svlangserver |
 |---|---|---|---|
-| UVM、クラス、パッケージ | ✅ | ⚠️ | ❌ |
+| UVM・クラス・パッケージ | ✅ | ⚠️ | ❌ |
 | ランタイム | C++ | C++ | Node.js |
-| パーサ | slang | Verible | 独自インデクサ |
-| 診断 | パース、lint、セマンティック | パース、lint | Verilator |
+| パーサー | slang | Verible | 独自インデクサ |
+| 診断 | パース・lint・セマンティック | パース・lint | Verilator |
 | フォーマット | ✅ | ✅ | Verible 経由 |
-| 定義へ移動 | ✅ | ✅ | ✅ |
+| 定義へジャンプ | ✅ | ✅ | ✅ |
 | 参照の検索 | ✅ | ✅ | ❌ |
 | リネーム | ✅ | ❌ | ❌ |
 | ホバー | ✅ | ⚠️ | ✅ |
@@ -208,7 +208,7 @@ LazyVerilog と、最も広く使われているオープンソースの SystemV
 | RTL 階層ビュー | ✅ | ❌ | ✅ |
 | インターフェースと接続 | ✅ | ❌ | ❌ |
 
-⚠️ は部分的なサポート、または実験的な機能であることを示します。
+⚠️ は部分的なサポート、または実験的な実装であることを示します。
 
 &nbsp;
 
@@ -216,24 +216,24 @@ LazyVerilog と、最も広く使われているオープンソースの SystemV
 
 ## 📊 機能
 
-LazyVerilog が現在サポートしている機能:
+LazyVerilog が現在サポートしている機能は以下のとおりです。
 
-| 機能 | 状態 | 備考 |
+| 機能 | ステータス | 備考 |
 |---------|--------|-------|
 | フォーマット | ✅ | `lazyverilog.toml` で設定可能 |
-| Lint 診断 | ✅ | パース診断、オプションのセマンティック診断、設定可能な lint / スタイルルール |
-| Lint クイックフィックス | ⚠️ | 欠けている `default` の追加、`automatic` ライフタイムの追加 |
-| 定義へ移動 | ✅ | モジュール、インスタンス、ポート、名前付き引数、シンボル、マクロ |
-| 参照の検索 | ✅ | 開いているファイルおよび設定済みプロジェクトファイル全体のシンボルとマクロ |
-| シンボルのリネーム | ✅ | プロジェクトファイル全体に対するベストエフォート |
-| ホバー | ✅ | モジュール、ポート、信号、パラメータ、typedef、サブルーチン、マクロのシンボル情報 |
+| Lint 診断 | ✅ | パース診断、オプションのセマンティック診断、設定可能な lint／スタイルルール |
+| Lint クイックフィックス | ⚠️ | 欠落している `default` の追加、`automatic` ライフタイムの追加 |
+| 定義へジャンプ | ✅ | モジュール、インスタンス、ポート、名前付き引数、シンボル、マクロ |
+| 参照の検索 | ✅ | 開いているファイルおよび設定されたプロジェクトファイル全体のシンボルとマクロ |
+| シンボルのリネーム | ✅ | プロジェクトファイル全体をベストエフォートで対応 |
+| ホバー | ✅ | モジュール、ポート、信号、パラメータ、typedef、サブルーチン、マクロのシンボル詳細 |
 | 補完 | ✅ | コンテキストを考慮した自動補完 |
-| シグネチャヘルプ | ✅ | function と task |
+| シグネチャヘルプ | ✅ | 関数、タスク、メソッド、コンストラクタ |
 | インレイヒント | ✅ | インスタンス化時のポート方向 |
 | ドキュメントシンボル | ✅ | 現在のファイルのアウトライン |
-| ワークスペースシンボル | ✅ | モジュール、インターフェース、パッケージ、クラスとそのメソッド、function、task、typedef、`pkg::name` によるクエリ |
+| ワークスペースシンボル | ✅ | モジュール、インターフェース、パッケージ、クラスとメソッド、関数、タスク、typedef、`pkg::name` 形式のクエリ |
 | RTL ツリー | ✅ | モジュールのインスタンス化階層 |
-| 自動インスタンス化 / 自動ワイヤ生成 / 自動ポート宣言 / 自動 function 生成 / 自動 FF 生成 | ✅ | RTL 生成のための各種コードアクション |
+| 自動インスタンス化／自動ワイヤ生成／自動ポート宣言生成／自動関数生成／自動 FF 生成 | ✅ | RTL 生成のための各種コードアクション |
 | プロジェクトローカル設定 | ✅ | プロジェクトルートの `lazyverilog.toml` で完全にカスタマイズ可能 |
 
 &nbsp;
@@ -242,6 +242,6 @@ LazyVerilog が現在サポートしている機能:
 
 ## 🚀 はじめに
 
-Neovim と VS Code でのインストール方法、使い方、設定については **https://lazyverilog.github.io** を参照してください。
+Neovim と VS Code 向けのインストール方法、使い方、設定については **https://lazyverilog.github.io** を参照してください。
 
-必要環境: Neovim プラグインには **Neovim 0.11 以降** が必要です。VS Code は追加のセットアップは不要です。
+動作要件: Neovim プラグインには **Neovim 0.11 以降** が必要です。VS Code は追加のセットアップなしで利用できます。

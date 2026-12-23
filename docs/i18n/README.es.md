@@ -1,4 +1,4 @@
-> Traducción automática generada por Claude; el original en inglés ([README.md](../../README.md)) es la versión autoritativa.
+> Esta es una traducción automática generada por Claude. El original en inglés es la versión autoritativa: [README.md](../../README.md)
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -7,7 +7,7 @@
 <h1 align="center">⚡ LazyVerilog</h1>
 
 <p align="center">
-  <b>Un LSP de SystemVerilog rápido y práctico para codificar RTL.</b>
+  <b>Un LSP de SystemVerilog rápido y práctico para programar RTL.</b>
 </p>
 
 <p align="center">
@@ -172,9 +172,9 @@
 </details>
 
 <details>
-<summary><b>📝 Ayuda de firma</b></summary>
+<summary><b>📝 Ayuda de firmas</b></summary>
 
-![Ayuda de firma](../../assets/videos/sig_help.gif)
+![Ayuda de firmas](../../assets/videos/sig_help.gif)
 
 </details>
 
@@ -193,14 +193,14 @@ Comparativa entre LazyVerilog y los dos LSP de SystemVerilog open-source más ut
 | UVM, clases, paquetes | ✅ | ⚠️ | ❌ |
 | Runtime | C++ | C++ | Node.js |
 | Parser | slang | Verible | indexador propio |
-| Diagnósticos | parseo, lint, semánticos | parseo, lint | Verilator |
+| Diagnósticos | parseo, lint, semántica | parseo, lint | Verilator |
 | Formateo | ✅ | ✅ | vía Verible |
 | Ir a la definición | ✅ | ✅ | ✅ |
 | Buscar referencias | ✅ | ✅ | ❌ |
 | Renombrar | ✅ | ❌ | ❌ |
 | Hover | ✅ | ⚠️ | ✅ |
 | Autocompletado | ✅ | ❌ | ✅ |
-| Ayuda de firma | ✅ | ❌ | ✅ |
+| Ayuda de firmas | ✅ | ❌ | ✅ |
 | Inlay hints | ✅ | ❌ | ❌ |
 | Símbolos | ✅ | ✅ | ✅ |
 | Corrección automática del linter | ✅ (`--fix`) | ✅ | ❌ |
@@ -222,18 +222,18 @@ Lo que LazyVerilog soporta actualmente:
 |---------|--------|-------|
 | Formateo | ✅ | Configurable mediante `lazyverilog.toml` |
 | Diagnósticos del linter | ✅ | Diagnósticos de parseo, diagnósticos semánticos opcionales y reglas de lint/estilo configurables |
-| Quick fixes del linter | ⚠️ | Añadir un `default` que falta, añadir un lifetime `automatic` |
+| Correcciones rápidas del linter | ⚠️ | Añadir un `default` que falta, añadir un tiempo de vida `automatic` |
 | Ir a la definición | ✅ | Módulos, instancias, puertos, argumentos con nombre, símbolos y macros |
-| Buscar referencias | ✅ | Símbolos y macros en los archivos abiertos y en los archivos configurados del proyecto |
+| Buscar referencias | ✅ | Símbolos y macros en los archivos abiertos y en los archivos del proyecto configurados |
 | Renombrar símbolo | ✅ | Con el mejor esfuerzo posible en todos los archivos del proyecto |
 | Hover | ✅ | Detalles de símbolos para módulos, puertos, señales, parámetros, typedefs, subrutinas y macros |
 | Autocompletado | ✅ | Autocompletado sensible al contexto |
-| Ayuda de firma | ✅ | Funciones y tasks |
-| Inlay hints | ✅ | Dirección de los puertos en las instanciaciones |
+| Ayuda de firmas | ✅ | Funciones, tasks, métodos y constructores |
+| Inlay hints | ✅ | Direcciones de puertos en la instanciación |
 | Símbolos del documento | ✅ | Esquema del archivo actual |
 | Símbolos del workspace | ✅ | Módulos, interfaces, paquetes, clases y métodos; funciones, tasks y typedefs; consultas `pkg::name` |
 | Árbol RTL | ✅ | Jerarquía de instanciación de módulos |
-| Auto-instanciación / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diversas Code Actions para generación de RTL |
+| Auto-instanciación / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diversas Code Actions para la generación de RTL |
 | Configuración local del proyecto | ✅ | Personalización completa mediante `lazyverilog.toml` en la raíz del proyecto |
 
 &nbsp;
@@ -244,4 +244,4 @@ Lo que LazyVerilog soporta actualmente:
 
 Instalación, uso y configuración para Neovim y VS Code: **https://lazyverilog.github.io**
 
-Requisitos: **Neovim 0.11 o posterior** para el plugin de Neovim; VS Code no necesita configuración adicional.
+Requisitos: **Neovim 0.11 o superior** para el plugin de Neovim; VS Code no necesita configuración adicional.

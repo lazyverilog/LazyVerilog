@@ -236,6 +236,11 @@ std::string render_syntax_node_text_expanded(const slang::SourceManager& sm,
 /// identifier token of its own.
 slang::parsing::Token subroutine_name_token(const slang::syntax::FunctionPrototypeSyntax& proto);
 
+/// True for a class constructor's prototype.  Index builders name it `new`
+/// themselves: rendering the name node of a constructor written by a macro
+/// gives the macro's invocation (UVM's TLM ports are declared that way).
+bool is_constructor(const slang::syntax::FunctionPrototypeSyntax& proto);
+
 /// Prototype of a module/interface/package member that declares a subroutine:
 /// a function/task declaration or an `import "DPI-C"` import, which declares a
 /// scope-level subroutine of its own.  Null for any other member.

@@ -403,6 +403,42 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     require_same_index(original, loaded->index);
 }
 
+// What format 23 and format 24 store differently from 22, in one shard.
+TEST_CASE("index cache: port order, skipped modules and macro constructors round-trip",
+          "[index-cache]") {
+    TempDir dir("roundtrip-formats");
+    const auto original = build_index(dir.write("design.sv", R"(
+`define PORT_COMMON function new(string name, int max_size = 1); endfunction
+class port_c;
+    `PORT_COMMON
+endclass
+module leaf (clk, d);
+    input d;
+    input clk;
+endmodule
+`ifdef NEVER_DEFINED
+module other (input a);
+endmodule
+`endif
+)"));
+    const auto loaded = deserialize_index_shard(serialize_index_shard(some_key(), original));
+    REQUIRE(loaded.has_value());
+    require_same_index(original, loaded->index);
+
+    const auto& index = loaded->index;
+    REQUIRE(index.modules.size() == 1);
+    CHECK(index.modules[0].port_order.status == PortOrderStatus::Known);
+    REQUIRE(index.modules[0].port_order.slots.size() == 2);
+    CHECK(index.modules[0].port_order.slots[0].name == "clk");
+    CHECK(index.modules[0].port_order.slots[1].name == "d");
+    REQUIRE(index.skipped_modules.size() == 1);
+    CHECK(index.skipped_modules[0].name == "other");
+    REQUIRE(index.classes.size() == 1);
+    REQUIRE(index.classes[0].methods.size() == 1);
+    CHECK(index.classes[0].methods[0].name == "new");
+    CHECK(index.classes[0].methods[0].return_type.empty());
+}
+
 TEST_CASE("index cache: the key round-trips with the shard", "[index-cache]") {
     TempDir dir("key");
     const auto file = dir.write("design.sv", kSource);

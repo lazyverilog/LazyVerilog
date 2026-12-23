@@ -1,4 +1,4 @@
-> Esta é uma tradução automática gerada pelo Claude; a versão original em inglês ([README.md](../../README.md)) é a referência autoritativa.
+> ⚠️ Esta é uma tradução automática gerada pelo Claude. O original em inglês ([README.md](../../README.md)) é a versão oficial.
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -7,7 +7,7 @@
 <h1 align="center">⚡ LazyVerilog</h1>
 
 <p align="center">
-  <b>Um LSP de SystemVerilog rápido e prático para codificação de RTL.</b>
+  <b>Um LSP de SystemVerilog rápido e prático para codificação RTL.</b>
 </p>
 
 <p align="center">
@@ -49,15 +49,15 @@
 
 <p align="center">
   O LazyVerilog é um LSP de SystemVerilog escrito em C++ com suporte a neovim e vscode.
-  Ele oferece formatação, linting, navegação, hover, autocomplete, inlay hints e code actions de RTL para projetos SystemVerilog reais.
+  Ele oferece formatação, linting, navegação, hover, autocompletar, inlay hints e code actions de RTL para projetos SystemVerilog reais.
 </p>
 
 <p align="center">
-  <img src="../../assets/videos/AutoInst.gif" alt="Auto-instantiation: generate a module instance with its ports connected" width="720">
+  <img src="../../assets/videos/AutoInst.gif" alt="Auto-instanciação: gera uma instância de módulo com suas portas conectadas" width="720">
 </p>
 
 <p align="center">
-  <sub>Se o LazyVerilog economiza seu tempo, uma ⭐ ajuda outros engenheiros de RTL a encontrá-lo.</sub>
+  <sub>Se o LazyVerilog economiza o seu tempo, uma ⭐ ajuda outros engenheiros de RTL a encontrá-lo.</sub>
 </p>
 
 &nbsp;
@@ -69,56 +69,56 @@
 <details>
 <summary><b>🎨 Formatação</b></summary>
 
-![Formatting](../../assets/videos/Format.gif)
+![Formatação](../../assets/videos/Format.gif)
 
 </details>
 
 <details>
 <summary><b>🚨 Diagnósticos de lint</b></summary>
 
-![Lint diagnostics](../../assets/videos/lint_diagnostics.png)
+![Diagnósticos de lint](../../assets/videos/lint_diagnostics.png)
 
 </details>
 
 <details>
-<summary><b>⚡ Autocomplete</b></summary>
+<summary><b>⚡ Autocompletar</b></summary>
 
-![Auto-complete](../../assets/videos/AutoComplete.gif)
-
-</details>
-
-<details>
-<summary><b>🌳 Árvore de RTL</b></summary>
-
-![RTL tree](../../assets/videos/RtlTree.gif)
+![Autocompletar](../../assets/videos/AutoComplete.gif)
 
 </details>
 
 <details>
-<summary><b>📂 Folding</b></summary>
+<summary><b>🌳 Árvore RTL</b></summary>
 
-![Folding](../../assets/videos/Folding.gif)
+![Árvore RTL](../../assets/videos/RtlTree.gif)
+
+</details>
+
+<details>
+<summary><b>📂 Dobramento de código</b></summary>
+
+![Dobramento de código](../../assets/videos/Folding.gif)
 
 </details>
 
 <details>
 <summary><b>🧭 Ir para a definição</b></summary>
 
-![Go to definition](../../assets/videos/GoToDef.gif)
+![Ir para a definição](../../assets/videos/GoToDef.gif)
 
 </details>
 
 <details>
-<summary><b>🔗 Conexão de interfaces</b></summary>
+<summary><b>🔗 Conexão de interface</b></summary>
 
-![Interface connect](../../assets/videos/InterfaceConnect.gif)
+![Conexão de interface](../../assets/videos/InterfaceConnect.gif)
 
 </details>
 
 <details>
 <summary><b>🧩 Auto-instanciação</b></summary>
 
-![Auto-instantiation](../../assets/videos/AutoInst.gif)
+![Auto-instanciação](../../assets/videos/AutoInst.gif)
 
 </details>
 
@@ -153,28 +153,28 @@
 <details>
 <summary><b>🔍 Localizar referências</b></summary>
 
-![Find references](../../assets/videos/get_reference.gif)
+![Localizar referências](../../assets/videos/get_reference.gif)
 
 </details>
 
 <details>
 <summary><b>✏️ Renomear</b></summary>
 
-![Rename](../../assets/videos/rename.gif)
+![Renomear](../../assets/videos/rename.gif)
 
 </details>
 
 <details>
 <summary><b>🔭 Símbolos do workspace</b></summary>
 
-![Workspace symbols](../../assets/videos/workspace_symbols.gif)
+![Símbolos do workspace](../../assets/videos/workspace_symbols.gif)
 
 </details>
 
 <details>
-<summary><b>📝 Signature help</b></summary>
+<summary><b>📝 Ajuda de assinatura</b></summary>
 
-![Signature help](../../assets/videos/sig_help.gif)
+![Ajuda de assinatura](../../assets/videos/sig_help.gif)
 
 </details>
 
@@ -199,16 +199,16 @@ Comparação entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mai
 | Localizar referências | ✅ | ✅ | ❌ |
 | Renomear | ✅ | ❌ | ❌ |
 | Hover | ✅ | ⚠️ | ✅ |
-| Autocomplete | ✅ | ❌ | ✅ |
-| Signature help | ✅ | ❌ | ✅ |
+| Autocompletar | ✅ | ❌ | ✅ |
+| Ajuda de assinatura | ✅ | ❌ | ✅ |
 | Inlay hints | ✅ | ❌ | ❌ |
 | Símbolos | ✅ | ✅ | ✅ |
 | Autofix de lint | ✅ (`--fix`) | ✅ | ❌ |
 | Geração de código RTL | ✅ | ❌ | ❌ |
-| Visualização de hierarquia RTL | ✅ | ❌ | ✅ |
+| Visualização da hierarquia RTL | ✅ | ❌ | ✅ |
 | Interface e conexão | ✅ | ❌ | ❌ |
 
-⚠️ significa suporte parcial ou experimental.
+⚠️ significa parcial ou experimental.
 
 &nbsp;
 
@@ -222,19 +222,19 @@ O que o LazyVerilog suporta atualmente:
 |---------|--------|-------|
 | Formatação | ✅ | Configurável via `lazyverilog.toml` |
 | Diagnósticos de lint | ✅ | Diagnósticos de parse, diagnósticos semânticos opcionais e regras de lint/estilo configuráveis |
-| Quick fixes de lint | ⚠️ | Adicionar um `default` ausente, adicionar um lifetime `automatic` |
+| Correções rápidas de lint | ⚠️ | Adicionar um `default` ausente, adicionar um lifetime `automatic` |
 | Ir para a definição | ✅ | Módulos, instâncias, portas, argumentos nomeados, símbolos e macros |
 | Localizar referências | ✅ | Símbolos e macros nos arquivos abertos e nos arquivos de projeto configurados |
 | Renomear símbolo | ✅ | Melhor esforço em todos os arquivos do projeto |
 | Hover | ✅ | Detalhes de símbolos para módulos, portas, sinais, parâmetros, typedefs, sub-rotinas e macros |
-| Autocomplete | ✅ | Sugestões sensíveis ao contexto |
-| Signature help | ✅ | Funções e tasks |
+| Autocompletar | ✅ | Sugestões sensíveis ao contexto |
+| Ajuda de assinatura | ✅ | Funções, tasks, métodos e construtores |
 | Inlay hints | ✅ | Direções das portas na instanciação |
-| Símbolos do documento | ✅ | Estrutura (outline) do arquivo atual |
+| Símbolos do documento | ✅ | Estrutura do arquivo atual |
 | Símbolos do workspace | ✅ | Módulos, interfaces, packages, classes e métodos; funções, tasks e typedefs; consultas `pkg::name` |
-| Árvore de RTL | ✅ | Hierarquia de instanciação de módulos |
+| Árvore RTL | ✅ | Hierarquia de instanciação de módulos |
 | Auto-instanciação / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diversas Code Actions para geração de RTL |
-| Configuração local do projeto | ✅ | Personalização completa via `lazyverilog.toml` na raiz do projeto |
+| Configuração local do projeto | ✅ | Personalização completa disponível via `lazyverilog.toml` na raiz do projeto |
 
 &nbsp;
 
