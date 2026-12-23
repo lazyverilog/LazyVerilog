@@ -1,0 +1,803 @@
+// `:Diagram`: the picture of the current buffer.
+//
+// Most tests read the wires back out of the drawn characters
+// (diagram_trace.hpp) rather than out of the model, so that a wire that is
+// known but drawn wrong fails too.  tools/diagram_check.cpp does the same
+// against slang's elaboration of whole designs.
+
+#include "analyzer.hpp"
+#include "diagram_trace.hpp"
+#include "features/diagram.hpp"
+#include "string_utils.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <random>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const std::string kUri = "file:///tmp/lazyverilog_diagram.sv";
+
+using Set = std::set<std::string>;
+
+std::vector<diagram::Module> model(const std::string& text, Analyzer& analyzer) {
+    analyzer.open(kUri, text);
+    return diagram::read_modules(analyzer, *analyzer.get_state(kUri));
+}
+
+std::vector<diagram::Module> model(const std::string& text) {
+    Analyzer analyzer;
+    return model(text, analyzer);
+}
+
+diagram::Picture draw(const std::string& text, diagram::RenderOptions options = {.width = 120,
+                                                                                 .full = true}) {
+    return diagram::render(model(text), options);
+}
+
+std::string joined(const diagram::Picture& picture) {
+    std::string out;
+    for (const auto& line : picture.lines)
+        out += line + "\n";
+    return out;
+}
+
+bool has(const diagram::Picture& picture, const std::string& text) {
+    return joined(picture).find(text) != std::string::npos;
+}
+
+/// `u_a.q o data`: pin, direction seen from the block, wire as labelled.
+Set wires(const diagram_trace::Module& module) {
+    Set out;
+    for (const auto& block : module.blocks) {
+        for (const auto& wire : block.wires)
+            out.insert(block.name + (wire.pin.empty() ? "" : "." + wire.pin) + " " + wire.dir +
+                       " " + wire.name + (wire.exit.empty() ? "" : " => " + wire.exit));
+        for (const auto& [pin, net] : block.clocks)
+            out.insert(block.name + "." + pin + " clk " + net);
+    }
+    for (const auto& [input, output] : module.passes)
+        out.insert(input + " => " + output);
+    return out;
+}
+
+/// The wires of module @p index of @p text, which must be readable.
+Set wires(const std::string& text, size_t index = 0) {
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    REQUIRE(index < picture.modules.size());
+    const auto traced = diagram_trace::trace(picture, index);
+    CHECK(traced.errors == std::vector<std::string>{});
+    return wires(traced);
+}
+
+#define CHECK_WIRES(text, ...)                                                                     \
+    do {                                                                                           \
+        INFO(joined(draw(text)));                                                                  \
+        CHECK(wires(text) == Set __VA_ARGS__);                                                     \
+    } while (false)
+
+/// The picture says what the model says: every pin once, at its block, with
+/// its direction and net, and rails join exactly the pins of one net.
+void matches_model(const std::vector<diagram::Module>& modules) {
+    const auto picture = diagram::render(modules, {.width = 120, .full = true});
+    INFO(joined(picture));
+    REQUIRE(picture.modules.size() == modules.size());
+    for (size_t i = 0; i < modules.size(); ++i) {
+        const auto& module = modules[i];
+        const auto traced = diagram_trace::trace(picture, i);
+        CHECK(traced.errors == std::vector<std::string>{});
+        REQUIRE(traced.blocks.size() == module.blocks.size());
+
+        std::multiset<std::string> want, have;
+        std::set<std::pair<int, int>> written;
+        for (const auto& pin : module.pins)
+            if (pin.dir == diagram::PinDir::Out)
+                written.emplace(pin.block, module.root(pin.net));
+        const auto is_logic = [&](int block) {
+            const auto kind = module.blocks[size_t(block)].kind;
+            return kind != diagram::BlockKind::Instance && kind != diagram::BlockKind::Interface;
+        };
+        for (const auto& pin : module.pins) {
+            if (pin.roles && is_logic(pin.block))
+                continue; // in the title of the block
+            if (pin.dir == diagram::PinDir::In && is_logic(pin.block) &&
+                written.contains({pin.block, module.root(pin.net)}))
+                continue;
+            const auto dir = pin.dir == diagram::PinDir::In      ? 'i'
+                             : pin.dir == diagram::PinDir::Out   ? 'o'
+                             : pin.dir == diagram::PinDir::InOut ? 'b'
+                                                                 : '?';
+            want.insert(std::to_string(pin.block) + "." + pin.name + " " +
+                        (pin.roles ? 'c' : dir) + " " +
+                        module.nets[size_t(module.root(pin.net))].name);
+        }
+        std::set<std::string> names;
+        for (const auto& net : module.nets)
+            names.insert(net.name);
+        const auto root = [&](const std::string& label) {
+            const auto name = diagram_trace::net_name(label, names);
+            for (size_t n = 0; n < module.nets.size(); ++n)
+                if (module.nets[n].name == name)
+                    return module.nets[size_t(module.root(int(n)))].name;
+            return "?" + label;
+        };
+        std::map<int, std::set<std::string>> on_rail;
+        std::map<std::string, std::set<int>> rails;
+        std::map<std::string, size_t> rows;
+        for (size_t b = 0; b < traced.blocks.size(); ++b) {
+            const auto& block = traced.blocks[b];
+            CHECK(block.name == module.blocks[b].name);
+            for (const auto& wire : block.wires) {
+                const auto name = root(wire.name);
+                have.insert(std::to_string(b) + "." + wire.pin + " " + wire.dir + " " + name);
+                if (wire.left)
+                    continue;
+                ++rows[name];
+                rails[name].insert(wire.rail);
+                if (wire.rail >= 0)
+                    on_rail[wire.rail].insert(name);
+            }
+            for (const auto& [pin, net] : block.clocks)
+                have.insert(std::to_string(b) + "." + pin + " c " + root(net));
+            for (const auto& name : block.internal)
+                have.insert(std::to_string(b) + ". o " + root(name));
+        }
+        CHECK(have == want);
+        for (const auto& [rail, on] : on_rail)
+            CHECK(on.size() == 1);
+        for (const auto& [name, on] : rails) {
+            INFO(name);
+            CHECK(on.size() == 1); // one rail, or named at every end
+        }
+        for (const auto& line : picture.lines)
+            CHECK(std::all_of(line.begin(), line.end(),
+                              [](char c) { return c >= 0x20 && c < 0x7f; }));
+    }
+}
+
+const std::string kLeaf = "module leaf (input logic clk, input logic rst_n, input logic [7:0] d,\n"
+                          "             output logic [7:0] q);\n"
+                          "  always_ff @(posedge clk or negedge rst_n)\n"
+                          "    if (!rst_n) q <= '0; else q <= d;\n"
+                          "endmodule\n";
+const std::string kGate = "module gate (input a, input b, output y);\n"
+                          "  assign y = a & b;\nendmodule\n";
+
+} // namespace
+
+// ── The picture ──────────────────────────────────────────────────────────────
+
+TEST_CASE("diagram: the example of the issue", "[diagram]") {
+    const auto picture = draw("module cpu_top (input i_clk, input [31:0] i_instr, output [31:0] o_data);\n"
+                              "  wire [3:0] op; wire [31:0] a, y;\n"
+                              "  decoder u_dec (.instr(i_instr), .op(op), .a(a));\n"
+                              "  alu u_alu (.op(op), .a(a), .y(y));\n"
+                              "  regfile u_rf (.clk(i_clk), .d(y), .q(o_data));\n"
+                              "endmodule\n"
+                              "module decoder (input [31:0] instr, output [3:0] op, output [31:0] a);\n"
+                              "  assign op = instr[3:0]; assign a = instr;\nendmodule\n"
+                              "module alu (input [3:0] op, input [31:0] a, output [31:0] y);\n"
+                              "  assign y = a + op;\nendmodule\n"
+                              "module regfile (input clk, input [31:0] d, output reg [31:0] q);\n"
+                              "  always @(posedge clk) q <= d;\nendmodule\n",
+                              {.width = 120});
+    const std::vector<std::string> expected = {
+        "- one bit   = bus or type   + joined   -|- crosses, not joined",
+    };
+    INFO(joined(picture));
+    CHECK(picture.lines[0] == expected[0]);
+    const auto traced = diagram_trace::trace(picture, 0);
+    CHECK(wires(traced) == Set{"u_dec.instr i i_instr[31:0]", "u_dec.op o op[3:0]",
+                               "u_dec.a o a[31:0]", "u_alu.op i op[3:0]", "u_alu.a i a[31:0]",
+                               "u_alu.y o y[31:0]", "u_rf.clk clk i_clk", "u_rf.d i y[31:0]",
+                               "u_rf.q o o_data[31:0] => o_data[31:0]"});
+    CHECK(has(picture, "clock, rising edge -> u_rf"));
+}
+
+TEST_CASE("diagram: a wire crosses others without joining them", "[diagram]") {
+    // x goes over y: u1 -> u3, u2 -> u4.
+    const std::string text = kGate + "module top (input i, output o);\n"
+                                     "  wire x, y;\n"
+                                     "  gate u1 (.a(i), .b(i), .y(x));\n"
+                                     "  gate u2 (.a(i), .b(i), .y(y));\n"
+                                     "  gate u3 (.a(x), .b(i), .y());\n"
+                                     "  gate u4 (.a(y), .b(i), .y(o));\n"
+                                     "endmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(has(picture, "-|-"));
+    CHECK(wires(text, 1) == Set{"u1.a i i", "u1.b i i", "u1.y o x", "u2.a i i", "u2.b i i",
+                                "u2.y o y", "u3.a i x", "u3.b i i", "u4.a i y", "u4.b i i",
+                                "u4.y o o => o"});
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: the same buffer gives the same picture", "[diagram]") {
+    const std::string text = kLeaf + kGate + "module top (input clk, r, input [7:0] a, output [7:0] z);\n"
+                                             "  logic [7:0] m; leaf u0 (clk, r, a, m);\n"
+                                             "  leaf u1 (clk, r, m, z);\nendmodule\n";
+    CHECK(draw(text).lines == draw(text).lines);
+    CHECK(draw(text, {.width = 90}).lines == draw(text, {.width = 90}).lines);
+}
+
+TEST_CASE("diagram: a small edit moves little", "[diagram]") {
+    std::string text = kLeaf + "module top (input clk, input r, input [7:0] a, output [7:0] z);\n";
+    for (int i = 0; i < 12; ++i)
+        text += "  logic [7:0] n" + std::to_string(i) + ";\n";
+    for (int i = 0; i < 11; ++i)
+        text += "  leaf u" + std::to_string(i) + " (clk, r, n" + std::to_string(i) + ", n" +
+                std::to_string(i + 1) + ");\n";
+    text += "  assign n0 = a;\n  assign z = n11;\nendmodule\n";
+    auto edited = text;
+    edited.replace(edited.find("  leaf u5"), 0, "  leaf extra (clk, r, a, );\n");
+    const auto before = draw(text, {.width = 120}).lines;
+    const auto after = draw(edited, {.width = 120}).lines;
+    // The lines of the picture are those of before with the new block between.
+    std::multiset<std::string> left(before.begin(), before.end());
+    size_t added = 0;
+    for (const auto& line : after)
+        if (const auto it = left.find(line); it != left.end())
+            left.erase(it);
+        else
+            ++added;
+    INFO(joined(draw(edited, {.width = 120})));
+    // Its own 9 lines, and those its neighbours' rails pass.
+    CHECK(added <= 36);
+    CHECK(left.size() <= 26);
+}
+
+TEST_CASE("diagram: every module of the file is drawn, in order", "[diagram]") {
+    const auto picture = draw("package p; endpackage\n" + kLeaf +
+                              "interface bus; logic v; endinterface\n" + kGate +
+                              "program t; endprogram\n");
+    REQUIRE(picture.modules.size() == 4);
+    CHECK(picture.modules[0].name == "leaf");
+    CHECK(picture.modules[0].line == 2);
+    CHECK(picture.modules[0].end_line == 6);
+    CHECK(picture.modules[1].name == "bus");
+    CHECK(has(picture, "interface bus"));
+    CHECK(picture.modules[2].name == "gate");
+    CHECK(has(picture, "program t"));
+    for (const auto& module : picture.modules)
+        CHECK(picture.lines[size_t(module.row)].find("+--") != std::string::npos);
+}
+
+TEST_CASE("diagram: nothing to draw is said", "[diagram]") {
+    CHECK(has(draw(""), "No module"));
+    CHECK(has(draw("package p; int x; endpackage\n"), "No module"));
+    CHECK(has(draw("module m; endmodule\n"), "no instances or logic"));
+}
+
+TEST_CASE("diagram: blocks point to the source and to their module", "[diagram]") {
+    const auto picture = draw(kGate + "module top;\n  wire a, b, y;\n  gate u (a, b, y);\nendmodule\n");
+    REQUIRE(picture.blocks.size() == 2); // `assign` of gate, and u
+    CHECK(picture.blocks[0].line == 2);
+    CHECK(picture.blocks[1].name == "u");
+    CHECK(picture.blocks[1].line == 6);
+    CHECK(picture.blocks[1].def_uri == kUri);
+    CHECK(picture.blocks[1].def_line == 1);
+    CHECK(picture.blocks[1].def_col == 7);
+    CHECK(picture.blocks[1].end_row > picture.blocks[1].row);
+}
+
+// ── Headers ──────────────────────────────────────────────────────────────────
+
+TEST_CASE("diagram: ports of an ANSI header inherit direction and type", "[diagram]") {
+    CHECK_WIRES("module m (input logic [3:0] a, b, input c, output logic x, y);\n"
+                "  assign x = a[0] | b[1]; assign y = c;\nendmodule\n",
+                {"comb i a[3:0]", "comb i b[3:0]", "comb o x => x", "c => y"});
+}
+
+TEST_CASE("diagram: non-ANSI headers", "[diagram]") {
+    const std::string text = "module m (a, b, q);\n  input [3:0] a;\n  input b;\n  output [3:0] q;\n"
+                             "  reg [3:0] q;\n  always @(posedge b) q <= a;\nendmodule\n";
+    CHECK_WIRES(text, {"regs i a[3:0]", "regs o q[3:0] => q[3:0]"});
+    CHECK(has(draw(text), "@(posedge b)"));
+}
+
+TEST_CASE("diagram: ports named apart from their signal", "[diagram]") {
+    CHECK_WIRES("module m (.in(a), .out(y));\n  input a; output y;\n  assign y = !a;\nendmodule\n",
+                {"comb i a", "comb o y => out"});
+    CHECK_WIRES("module m (input .in(a), output .out(y));\n  wire a, y;\n"
+                "  assign y = !a;\nendmodule\n",
+                {"comb i in", "comb o y => out"});
+}
+
+// ── Instances ────────────────────────────────────────────────────────────────
+
+TEST_CASE("diagram: the ways to connect a port", "[diagram]") {
+    const Set expected{"u.a i a", "u.b i b", "u.y o y => y"};
+    for (const std::string connection :
+         {"(.a(a), .b(b), .y(y))", "(a, b, y)", "(.a, .b, .y)", "(.*)", "(.a(a), .*)"}) {
+        INFO(connection);
+        const auto text = "module top (input a, b, output y);\n  gate u " + connection +
+                          ";\nendmodule\n" + kGate;
+        CHECK(wires(text) == expected);
+    }
+}
+
+TEST_CASE("diagram: open, tied and missing connections", "[diagram]") {
+    const std::string text = "module top (output y);\n  parameter P = 1;\n"
+                             "  gate u (.a(1'b0), .b(), .y(y));\n  gate v (.a(P));\n"
+                             "  gate w (y, , );\nendmodule\n" + kGate;
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(has(picture, "tied: a=1'b0"));
+    CHECK(has(picture, "open inputs: b"));
+    CHECK(has(picture, "tied: a=P"));
+    CHECK(has(picture, "open: y"));
+    CHECK(wires(text) == Set{"u.y o y => y", "w.a i y"});
+}
+
+TEST_CASE("diagram: parts of buses and expressions", "[diagram]") {
+    const std::string text = kGate + "module top (input [3:0] a, input [1:0] i, output [3:0] y);\n"
+                                     "  wire [3:0] n;\n"
+                                     "  gate u (.a(a[0] & a[1]), .b(a[2]), .y(n[i]));\n"
+                                     "  gate v (.a(n[1]), .b(!n[0]), .y({y[0]}));\n"
+                                     "endmodule\n";
+    CHECK(wires(text, 1) == Set{"u.a i a*", "u.b i a[2]", "u.y o n[i]", "comb i i[1:0]",
+                                "v.a i n[1]", "v.b i n*", "v.y o y* => y[3:0]"});
+    CHECK(has(draw(text), "name*: part of an expression"));
+}
+
+TEST_CASE("diagram: a module that is not found keeps its wires", "[diagram]") {
+    const std::string text = "module top (input a, output y);\n  wire n;\n"
+                             "  ghost #(.W(3)) u (.x(a), .z(n));\n  ghost v (n, y);\n"
+                             "  ghost w (.*);\nendmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(wires(text) == Set{"u.x ? a", "u.z ? n", "v.#1 ? n", "v.#2 ? y => y"});
+    CHECK(has(picture, "(module not found)"));
+    CHECK(has(picture, "module not found: ghost"));
+    CHECK(has(picture, "what .* connects is not known"));
+    CHECK_FALSE(has(picture, "no driver"));
+    CHECK_FALSE(has(picture, "without a driver"));
+}
+
+TEST_CASE("diagram: a port the module does not have is reported", "[diagram]") {
+    CHECK(has(draw(kGate + "module top (input a);\n  gate u (.nope(a));\nendmodule\n"),
+              "module gate has no port nope"));
+    CHECK(has(draw(kGate + "module top (input a);\n  gate u (a, a, , a);\nendmodule\n"),
+              "more connections than module gate has ports"));
+}
+
+TEST_CASE("diagram: instance arrays and generate", "[diagram]") {
+    const std::string text = kGate + "module top #(parameter N = 4, parameter T = 0)\n"
+                                     "  (input [N-1:0] a, b, output [N-1:0] y, output z);\n"
+                                     "  gate u_arr [N-1:0] (.a(a), .b(b), .y(y));\n"
+                                     "  for (genvar i = 0; i < N; i++) begin : g_l\n"
+                                     "    wire n;\n"
+                                     "    gate u (.a(a[i]), .b(b[i]), .y(n));\n"
+                                     "  end\n"
+                                     "  if (T == 1) begin : g_t\n    assign z = a[0] ^ b[0];\n"
+                                     "  end else begin : g_f\n    assign z = g_l[0].n & a[1];\n  end\n"
+                                     "  case (N) 1: gate c1 (a[0], b[0], ); 2, 3: gate c2 (a[0], b[0], );\n"
+                                     "    default: gate c3 (a[0], b[0], ); endcase\n"
+                                     "endmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    const auto all = wires(text, 1);
+    CHECK(all.contains("u_arr[N-1:0].a i a[N-1:0]"));
+    CHECK(all.contains("g_l.u.a i a[i]"));
+    CHECK(all.contains("g_l.u.y o g_l.n"));
+    CHECK(all.contains("comb i g_l.n"));
+    CHECK(all.contains("comb o z => z"));
+    CHECK(has(picture, "for i=0; i<N; i++"));
+    CHECK(has(picture, "case (N) 1"));
+    CHECK(has(picture, "case (N) 2.."));
+    CHECK(has(picture, "case (N) default"));
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: interfaces", "[diagram]") {
+    const std::string bus = "interface bus_if (input clk);\n  logic valid; logic [7:0] data;\n"
+                            "  modport m (output valid, data); modport s (input valid, data);\n"
+                            "endinterface\n"
+                            "module src (bus_if.m b); assign b.valid = 1'b1; endmodule\n"
+                            "module dst (bus_if b, output v); assign v = b.valid; endmodule\n";
+    const std::string text = "module top (input clk, output v, bus_if.s ext);\n"
+                             "  bus_if b (.clk(clk));\n  src u_s (.b(b.m));\n"
+                             "  dst u_d (.b(b), .v(v));\n  dst u_e (.b(ext), .v());\nendmodule\n" + bus;
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(wires(text) == Set{"b.clk i clk", "b.(all) b b", "u_s.b b b.m", "u_d.b b b", "u_d.v o v => v",
+                             "u_e.b b ext:bus_if.s"});
+    CHECK(has(picture, "[interface]"));
+}
+
+// ── Logic ────────────────────────────────────────────────────────────────────
+
+TEST_CASE("diagram: logic is one block per kind and clock", "[diagram]") {
+    const std::string text =
+        "module m (input clk, clk2, rst_n, input [3:0] a, b, output reg [3:0] q, r, s, output reg l);\n"
+        "  reg [3:0] c, n;\n"
+        "  always @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else q <= n;\n"
+        "  always @(posedge clk or negedge rst_n) if (!rst_n) c <= 0; else c <= c + 1;\n"
+        "  always @(posedge clk2) r <= a;\n"
+        "  always @* n = a + b;\n  always_comb s = c;\n"
+        "  always_latch if (a[0]) l = b[0];\n"
+        "endmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(wires(text) == Set{"regs i n[3:0]", "regs o q[3:0] => q[3:0]", "regs o c[3:0]",
+                             "regs2 i a[3:0]", "regs2 o r[3:0] => r[3:0]", "comb i a[3:0]",
+                             "comb i b[3:0]", "comb o n[3:0]", "comb i c[3:0]",
+                             "comb o s[3:0] => s[3:0]", "latches i a[3:0]", "latches i b[3:0]",
+                             "latches o l => l"});
+    CHECK(has(picture, "@(posedge clk,"));
+    CHECK(has(picture, "  negedge rst_n)"));
+    CHECK(has(picture, "regs2 @(posedge clk2)"));
+    CHECK(has(picture, "async reset, active low -> regs"));
+    CHECK(has(picture, "clock, rising edge -> regs2"));
+}
+
+TEST_CASE("diagram: what only a block itself uses is listed in it", "[diagram]") {
+    const std::string text = "module m (input clk, input a, output reg q);\n  reg [1:0] s;\n"
+                             "  always @(posedge clk) begin s <= s + a; q <= s[1]; end\nendmodule\n";
+    CHECK_WIRES(text, {"regs i a", "regs o q => q"});
+    CHECK(has(draw(text), "internal: s"));
+}
+
+TEST_CASE("diagram: subroutines, loops and local variables", "[diagram]") {
+    const std::string text =
+        "module m (input [7:0] a, b, output logic [7:0] y, z, output logic p);\n"
+        "  logic [7:0] g;\n"
+        "  function automatic logic [7:0] f(input logic [7:0] x); logic t; t = x[0]; return x ^ g ^ t; endfunction\n"
+        "  task automatic put(output logic [7:0] o, input logic [7:0] i); o = i; endtask\n"
+        "  always_comb begin int k; k = 0; y = f(a); for (int i = 0; i < 8; i++) p = a[i]; end\n"
+        "  always_comb put(z, b);\n  assign g = 8'h1;\nendmodule\n";
+    CHECK_WIRES(text, {"comb i a[7:0]", "comb i b[7:0]", "comb o y[7:0] => y[7:0]",
+                       "comb o z[7:0] => z[7:0]", "comb o p => p"});
+    CHECK(has(draw(text), "internal: g"));
+}
+
+TEST_CASE("diagram: an assign of a whole signal is one wire with two names", "[diagram]") {
+    const std::string text = kGate + "module top (input a, b, output y);\n  wire n, k;\n"
+                                     "  gate u (.a(k), .b(b), .y(n));\n  assign k = a;\n"
+                                     "  assign y = n;\nendmodule\n";
+    CHECK(wires(text, 1) == Set{"u.a i a", "u.b i b", "u.y o n => y"});
+    CHECK(has(draw(text), "one wire, two names: y = n, k = a"));
+    // Not when the widths may differ, or something else drives it too.
+    CHECK_WIRES("module m (input [3:0] a, output y);\n  assign y = a;\nendmodule\n",
+                {"comb i a[3:0]", "comb o y => y"});
+    CHECK_WIRES("module m (input a, b, output y);\n  assign y = a;\n  assign y = b;\nendmodule\n",
+                {"comb i a", "comb i b", "comb o y => y"});
+    // Nor in a loop.
+    const auto loop = draw("module m;\n  wire a, b;\n  assign a = b;\n  assign b = a;\nendmodule\n");
+    CHECK(has(loop, "two names: a = b"));
+    CHECK(has(loop, "internal: b"));
+}
+
+TEST_CASE("diagram: wires without a driver or a reader say so", "[diagram]") {
+    const std::string text = kGate + "module top (input a, spare, output y, z);\n  wire n, m;\n"
+                                     "  reg k = 1'b1;\n"
+                                     "  gate u (.a(n), .b(k), .y(m));\n  assign y = a & a;\nendmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(has(picture, "n (no driver)"));
+    CHECK(has(picture, "k (initial value)"));
+    CHECK(has(picture, "m (not read)"));
+    CHECK(has(picture, "outputs without a driver: z"));
+    CHECK(has(picture, "ports no block uses: spare"));
+}
+
+TEST_CASE("diagram: names that are not signals are no wires", "[diagram]") {
+    CHECK_WIRES("package p; localparam W = 3; typedef enum {IDLE, RUN} st_t; endpackage\n"
+                "module m import p::*; #(parameter P = 1) (input [1:0] a, output logic y);\n"
+                "  localparam L = 2; typedef enum logic {A, B} e_t; genvar g;\n"
+                "  always_comb y = (a == L) & P & A & W & IDLE & p::RUN & $bits(a);\nendmodule\n",
+                {"comb i a[1:0]", "comb o y => y"});
+    CHECK(has(draw("module m (output y);\n  assign y = WHO_KNOWS;\nendmodule\n"),
+              "not declared in this file or an indexed package: WHO_KNOWS"));
+}
+
+TEST_CASE("diagram: gates and implicit nets", "[diagram]") {
+    CHECK_WIRES("module m (input a, b, output y);\n  and g1 (n, a, b);\n  not (y, n);\nendmodule\n",
+                {"comb i a", "comb i b", "comb o y => y"});
+    const std::string text = "module top (input a, output y);\n  gate u (a, a, n);\n"
+                             "  gate v (n, a, y);\nendmodule\n" + kGate;
+    CHECK(wires(text) == Set{"u.a i a", "u.b i a", "u.y o n", "v.a i n", "v.b i a", "v.y o y => y"});
+}
+
+TEST_CASE("diagram: inout ports", "[diagram]") {
+    const std::string text = "module pad (inout p, input o, output i); assign i = p; assign p = o; endmodule\n"
+                             "module top (inout io, input o, output i);\n  pad u (.p(io), .o(o), .i(i));\n"
+                             "endmodule\n";
+    CHECK(wires(text, 1) == Set{"u.p b io", "u.o i o", "u.i o i => i"});
+}
+
+// ── Clocks, FIFOs, synchronizers ─────────────────────────────────────────────
+
+TEST_CASE("diagram: a clock is one because a register uses it", "[diagram]") {
+    const std::string text = "module pll (input ref_i, output fast); assign fast = ref_i; endmodule\n" +
+                             kLeaf +
+                             "module wrap (input ck, input rn, input [7:0] i, output [7:0] o);\n"
+                             "  leaf u (.clk(ck), .rst_n(rn), .d(i), .q(o));\nendmodule\n"
+                             "module top (input osc, clk_not_really, rn, input [7:0] d, output [7:0] q, output e);\n"
+                             "  wire fast;\n  pll u_pll (.ref_i(osc), .fast(fast));\n"
+                             "  wrap u_w (.ck(fast), .rn(rn), .i(d), .o(q));\n"
+                             "  assign e = clk_not_really & fast;\nendmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    const auto top = wires(text, 3);
+    CHECK(top.contains("u_w.ck clk fast"));
+    CHECK(top.contains("u_w.rn clk rn"));
+    CHECK(top.contains("comb i clk_not_really")); // a name proves nothing
+    CHECK(top.contains("comb i fast"));
+    CHECK(has(picture, "fast: clock, rising edge, from u_pll -> u_w"));
+    CHECK(has(picture, "async reset, active low -> u_w"));
+}
+
+namespace {
+const std::string kSync2 = "module sync2 (input ck, input d, output q);\n  reg [1:0] s;\n"
+                           "  always @(posedge ck) s <= {s[0], d};\n  assign q = s[1];\nendmodule\n";
+}
+
+TEST_CASE("diagram: a synchronizer needs two clocks", "[diagram]") {
+    const std::string head = kSync2 + "module top (input a, b, input d, output q);\n  reg r;\n"
+                                      "  sync2 u (.ck(b), .d(r), .q(q));\n";
+    CHECK(has(draw(head + "  always @(posedge a) r <= d;\nendmodule\n"),
+              "[synchronizer, 2 flops: a -> b]"));
+    // Same clock, or a source nobody can place: only what it is.
+    for (const std::string body : {"  always @(posedge b) r <= d;\n", "  always @* r = d;\n"}) {
+        const auto picture = draw(head + body + "endmodule\n");
+        INFO(joined(picture));
+        CHECK(has(picture, "[2 flops in a row]"));
+        CHECK_FALSE(has(picture, "synchronizer"));
+    }
+}
+
+TEST_CASE("diagram: a FIFO is a memory with two pointers", "[diagram]") {
+    const std::string fifo =
+        "module q1 (input clk, rst_n, push, pop, input [7:0] di, output [7:0] dout);\n"
+        "  reg [7:0] mem [0:3]; reg [1:0] wp, rp;\n"
+        "  always @(posedge clk or negedge rst_n)\n"
+        "    if (!rst_n) begin wp <= 0; rp <= 0; end\n"
+        "    else begin if (push) wp <= wp + 1; if (pop) rp <= rp + 1; end\n"
+        "  always @(posedge clk) if (push) mem[wp] <= di;\n"
+        "  assign dout = mem[rp];\nendmodule\n";
+    const std::string top = "module top (input c, r, a, b, input [7:0] d, output [7:0] q);\n"
+                            "  q1 u (c, r, a, b, d, q);\n  not_a_fifo v (c, d);\nendmodule\n";
+    const auto picture = draw(top + fifo + "module not_a_fifo (input clk, input [7:0] d);\n"
+                                           "  reg [7:0] mem [0:3]; always @(posedge clk) mem[0] <= d;\nendmodule\n");
+    INFO(joined(picture));
+    CHECK(has(picture, "[FIFO]"));
+    CHECK(has(picture, "module q1 [FIFO]"));
+    CHECK_FALSE(has(picture, "not_a_fifo [FIFO]"));
+}
+
+// ── Buffers as they are while typing ─────────────────────────────────────────
+
+TEST_CASE("diagram: broken code still draws and says where", "[diagram]") {
+    const auto picture = draw(kGate + "module top (input a, output y);\n  wire n;\n"
+                                      "  gate u (.a(a), .b(a), .y(n));\n  assign y = n &;\n"
+                                      "  gate v (.a(n), .b(\nendmodule\n");
+    INFO(joined(picture));
+    CHECK(has(picture, "syntax error at line"));
+    CHECK(has(picture, "u : gate"));
+}
+
+TEST_CASE("diagram: any prefix of a file can be drawn", "[diagram]") {
+    const std::string text = kLeaf + "module top (input clk, r, input [7:0] a, output [7:0] z);\n"
+                                     "  if (1) begin : g leaf u (.clk, .rst_n(r), .d(a), .q(z)); end\n"
+                                     "  function f(input x); return x & a[0]; endfunction\n"
+                                     "  always_comb for (int i = 0; i < 2; i++) if (f(1)) ;\nendmodule\n";
+    for (size_t length = 0; length < text.size(); length += 3) {
+        INFO(text.substr(0, length));
+        const auto picture = draw(text.substr(0, length));
+        CHECK_FALSE(picture.lines.empty());
+    }
+}
+
+TEST_CASE("diagram: ifdefs and macros", "[diagram]") {
+    const std::string text = "`define NET n\n`define MAKE(i, o) gate u_m (.a(i), .b(i), .y(o));\n" + kGate +
+                             "module top (input a, output y);\n  wire n;\n  `MAKE(a, `NET)\n"
+                             "`ifdef FAST\n  assign y = a;\n`else\n  assign y = !n;\n`endif\nendmodule\n";
+    CHECK(wires(text, 1) == Set{"u_m.a i a", "u_m.b i a", "u_m.y o n", "comb i n", "comb o y => y"});
+    CHECK(has(draw(text), "code an `ifdef leaves out is not drawn: line 9"));
+}
+
+TEST_CASE("diagram: CRLF draws the same", "[diagram]") {
+    const std::string text = kLeaf + "module top (input clk, r, input [7:0] a, output [7:0] z);\n"
+                                     "  leaf u (.clk, .rst_n(r), .d(a), .q(z));\nendmodule\n";
+    std::string crlf;
+    for (const char c : text)
+        crlf += c == '\n' ? std::string("\r\n") : std::string(1, c);
+    CHECK(draw(text).lines == draw(crlf).lines);
+}
+
+TEST_CASE("diagram: bind and alias are named as not drawn", "[diagram]") {
+    const auto picture = draw(kGate + "module top (input a);\n  wire n, m;\n  alias n = m;\n"
+                                      "  bind gate gate u_b (.a(a), .b(a), .y());\nendmodule\n");
+    CHECK(has(picture, "alias is not drawn: line 6"));
+    CHECK(has(picture, "bind is not drawn: line 7"));
+}
+
+// ── Large modules ────────────────────────────────────────────────────────────
+
+namespace {
+
+std::string wide_module(int ports) {
+    std::string text = "module wide (input clk";
+    for (int i = 0; i < ports; ++i)
+        text += ", input [7:0] in_" + std::to_string(i);
+    text += ", output reg [7:0] q);\n  always @(posedge clk) q <= in_0";
+    for (int i = 1; i < ports; ++i)
+        text += " ^ in_" + std::to_string(i);
+    return text + ";\nendmodule\n";
+}
+
+} // namespace
+
+TEST_CASE("diagram: many ports are summed up, and full shows them", "[diagram]") {
+    const auto text = wide_module(40);
+    const auto overview = draw(text, {.width = 100});
+    INFO(joined(overview));
+    CHECK(has(overview, "in_10[7:0]"));
+    CHECK(has(overview, "+29 more"));
+    CHECK(has(overview, "full shows all"));
+    CHECK(overview.lines.size() < 30);
+    CHECK(has(draw(text), "in_39[7:0]"));
+    CHECK_FALSE(has(draw(text), "full shows all"));
+}
+
+TEST_CASE("diagram: wires with the same ends are one bus in the overview", "[diagram]") {
+    std::string ports, connect;
+    for (int i = 0; i < 6; ++i) {
+        ports += (i ? ", " : "") + std::string("s") + std::to_string(i);
+        connect += (i ? ", " : "") + std::string(".s") + std::to_string(i) + "(w" + std::to_string(i) + ")";
+    }
+    const std::string text = "module a (output " + ports + "); endmodule\nmodule b (input " + ports +
+                             "); endmodule\nmodule top;\n  wire w0, w1, w2, w3, w4, w5;\n  a u_a (" +
+                             connect + ");\n  b u_b (" + connect + ");\nendmodule\n";
+    const auto overview = draw(text, {.width = 120});
+    INFO(joined(overview));
+    CHECK(has(overview, "w0 +5"));
+    CHECK(has(overview, "5 more") == false);
+    CHECK(has(overview, "+N on a wire"));
+    CHECK_FALSE(has(overview, "w3"));
+    CHECK(has(draw(text), "w3"));
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: the overview fits the window", "[diagram]") {
+    std::string text = kLeaf + "module top (input clk_with_a_long_name_i, input rst_with_a_long_name_ni,\n"
+                               "  input [7:0] data_with_a_very_long_name_from_somewhere_i, output [7:0] result_with_a_long_name_o);\n";
+    for (int i = 0; i < 30; ++i)
+        text += "  logic [7:0] a_long_internal_wire_name_" + std::to_string(i) + ";\n";
+    for (int i = 0; i < 30; ++i)
+        text += "  leaf u_instance_with_a_long_name_" + std::to_string(i) +
+                " (clk_with_a_long_name_i, rst_with_a_long_name_ni, " +
+                (i ? "a_long_internal_wire_name_" + std::to_string(i * 7 % i)
+                   : "data_with_a_very_long_name_from_somewhere_i") +
+                ", a_long_internal_wire_name_" + std::to_string(i) + ");\n";
+    text += "  assign result_with_a_long_name_o = a_long_internal_wire_name_29;\nendmodule\n";
+    for (const int width : {0, 80, 100, 160}) {
+        const auto picture = draw(text, {.width = width});
+        INFO(width << "\n" << joined(picture));
+        for (const auto& line : picture.lines)
+            CHECK(line.size() <= size_t(std::max(width, diagram::kMinWidth)));
+    }
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: blocks beyond the limit are named, with their wires", "[diagram]") {
+    std::string text = kGate + "module top (input a, output y);\n";
+    for (int i = 0; i < 80; ++i)
+        text += "  wire n" + std::to_string(i) + ";\n  gate u" + std::to_string(i) + " (" +
+                (i ? "n" + std::to_string(i - 1) : "a") + ", a, n" + std::to_string(i) + ");\n";
+    text += "  gate last (n0, a, y);\nendmodule\n";
+    const auto picture = draw(text, {.width = 120});
+    INFO(joined(picture));
+    CHECK(has(picture, "21 more blocks are not drawn: u60, u61"));
+    CHECK(has(picture, "n0 >u1 >last"));
+    CHECK(has(picture, "n59 >u60"));
+    CHECK(has(picture, "outputs of blocks that are not drawn: y from last"));
+    CHECK_FALSE(has(draw(text), "not drawn"));
+}
+
+TEST_CASE("diagram: random netlists are drawn as they are", "[diagram]") {
+    std::mt19937 random(20);
+    const auto pick = [&](int below) { return int(random() % unsigned(below)); };
+    for (int round = 0; round < 60; ++round) {
+        const int nets = 2 + pick(40);
+        const int blocks = 1 + pick(25);
+        std::string text = "module cell3 (input [3:0] a, input b, inout c, output d, output [1:0] e);\nendmodule\n"
+                           "module top (input i0, i1, inout x0, output o0, o1);\n";
+        const auto net = [&] {
+            const int n = pick(nets + 5);
+            const char* ports[] = {"i0", "i1", "x0", "o0", "o1"};
+            return n < 5 ? std::string(ports[n]) : "n" + std::to_string(n - 5);
+        };
+        for (int i = 0; i < nets; ++i)
+            text += "  wire " + std::string(pick(2) ? "[3:0] " : "") + "n" + std::to_string(i) + ";\n";
+        for (int i = 0; i < blocks; ++i) {
+            text += "  cell3 u" + std::to_string(i) + " (.a(" + net() + "), .b(" + net() + "[1]), .c(" +
+                    net() + "), .d(" + net() + "), .e({" + net() + ", " + net() + "}));\n";
+            if (!pick(4))
+                text += "  assign " + net() + " = " + net() + (pick(2) ? "" : " ^ " + net()) + ";\n";
+            if (!pick(6))
+                text += "  always @(posedge " + net() + ") " + net() + " <= " + net() + ";\n";
+        }
+        text += "endmodule\n";
+        INFO(text);
+        matches_model(model(text));
+    }
+}
+
+// ── The command ──────────────────────────────────────────────────────────────
+
+TEST_CASE("diagram: the answer of the command", "[diagram]") {
+    Analyzer analyzer;
+    CHECK(diagram::provide_diagram(analyzer, kUri, {}) == "null");
+    analyzer.open(kUri, kGate);
+    const auto json = diagram::provide_diagram(analyzer, kUri, {});
+    CHECK(json.starts_with("{\"lines\":[\"- one bit"));
+    CHECK(json.find("\"modules\":[{\"name\":\"gate\",\"row\":3,") != std::string::npos);
+    CHECK(json.find("\"blocks\":[{\"name\":\"comb\"") != std::string::npos);
+}
+
+TEST_CASE("diagram: modules of other files come from the index", "[diagram]") {
+    const auto root = fs::temp_directory_path() / "lazyverilog-diagram-project";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto write = [&](const std::string& name, const std::string& text) {
+        std::ofstream(root / name, std::ios::binary) << text;
+        return (root / name).string();
+    };
+    const auto leaf = write("leaf.sv", kLeaf);
+    const auto wrap = write("wrap.sv", "module wrap (input ck, rn, input [7:0] i, output [7:0] o);\n"
+                                       "  leaf u (.clk(ck), .rst_n(rn), .d(i), .q(o));\nendmodule\n");
+    const auto sync = write("sync2.sv", kSync2);
+    const auto pkg = write("pkg.sv", "package cfg; typedef enum {ON, OFF} sw_t; localparam Z = 1; endpackage\n");
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({leaf, wrap, sync, pkg});
+    analyzer.wait_for_background_index_idle();
+    const auto modules = model("module top import cfg::*; (input c, c2, r, input [7:0] d, output [7:0] q, output s, t);\n"
+                               "  reg f;\n  wrap u (c, r, d, q);\n  always @(posedge c) f <= d[0];\n"
+                               "  sync2 v (.ck(c2), .d(f), .q(s));\n  assign t = f & ON & Z;\nendmodule\n",
+                               analyzer);
+    const auto picture = diagram::render(modules, {.width = 120, .full = true});
+    INFO(joined(picture));
+    CHECK(wires(diagram_trace::trace(picture, 0)) ==
+          Set{"u.ck clk c", "u.rn clk r", "u.i i d[7:0]", "u.o o q[7:0] => q[7:0]", "regs i d[7:0]",
+              "regs o f", "v.ck clk c2", "v.d i f", "v.q o s => s", "comb i f", "comb o t => t"});
+    CHECK(has(picture, "[synchronizer, 2 flops: c -> c2]"));
+    REQUIRE(picture.blocks.size() == 4);
+    CHECK(picture.blocks[0].def_uri == uri_from_path(wrap));
+    matches_model(modules);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("diagram: drawing scales with the size of the module", "[diagram][scaling]") {
+    // A ratio to a quarter of the same input, never a time.
+    const auto text_of = [](int blocks) {
+        std::string text = kGate + "module top (input a, output y);\n";
+        for (int i = 0; i < blocks; ++i)
+            text += "  wire n" + std::to_string(i) + ";\n  gate u" + std::to_string(i) + " (" +
+                    (i ? "n" + std::to_string(i / 2) : "a") + ", a, n" + std::to_string(i) +
+                    ");\n  assign m" + std::to_string(i) + " = n" + std::to_string(i) + " & a;\n";
+        return text + "endmodule\n";
+    };
+    const auto time = [&](int blocks) {
+        Analyzer analyzer;
+        analyzer.open(kUri, text_of(blocks));
+        const auto state = analyzer.get_state(kUri);
+        auto best = std::chrono::steady_clock::duration::max();
+        for (int run = 0; run < 5; ++run) {
+            const auto start = std::chrono::steady_clock::now();
+            diagram::render(diagram::read_modules(analyzer, *state), {.width = 120, .full = true});
+            best = std::min(best, std::chrono::steady_clock::now() - start);
+        }
+        return double(best.count());
+    };
+    CHECK(time(2000) / time(500) < 12);
+}

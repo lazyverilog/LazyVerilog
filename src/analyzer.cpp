@@ -9638,6 +9638,12 @@ void Analyzer::wait_for_background_index_idle() const {
     });
 }
 
+bool Analyzer::background_index_busy() const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    return !background_pending_files_.empty() || background_index_active_ != 0 ||
+           background_publish_requested_ || background_publish_building_ != 0;
+}
+
 std::vector<const Analyzer::ExtraFileCacheEntry*>
 Analyzer::sorted_by_path(const std::unordered_map<std::string, ExtraFileCacheEntry>& entries) {
     std::vector<const ExtraFileCacheEntry*> sorted;

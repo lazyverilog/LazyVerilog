@@ -641,6 +641,7 @@ add_library(lazyverilog-core STATIC
     src/syntax_index.cpp
     src/syntax_index_shared.cpp
     src/port_order.cpp
+    src/module_facts.cpp
     src/index_cache.cpp
     src/project_root.cpp
     src/implicit_project.cpp
@@ -665,6 +666,9 @@ add_library(lazyverilog-core STATIC
     src/features/lint_codes.cpp
     src/features/autoinst.cpp
     src/features/autoinst_positional.cpp
+    src/features/diagram.cpp
+    src/features/diagram_model.cpp
+    src/features/diagram_render.cpp
     src/features/autoarg.cpp
     src/features/autowire.cpp
     src/features/autoff.cpp
@@ -735,6 +739,8 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp
     tests/test_autoinst_positional.cpp
+    tests/test_diagram.cpp
+    tests/test_module_facts.cpp
     tests/test_completion.cpp
     tests/test_folding_ranges.cpp
     tests/test_document_symbols.cpp
@@ -786,6 +792,11 @@ target_link_libraries(lazyverilog-lint PRIVATE lazyverilog-core)
 add_executable(lazyverilog-rtltree tools/rtltree_file.cpp tools/cli_project.cpp)
 target_include_directories(lazyverilog-rtltree PRIVATE tools)
 target_link_libraries(lazyverilog-rtltree PRIVATE lazyverilog-core)
+
+# Compares the wires `:Diagram` draws with slang's elaboration of the design.
+add_executable(lazyverilog-diagram-check tools/diagram_check.cpp tools/cli_project.cpp)
+target_include_directories(lazyverilog-diagram-check PRIVATE tools tests)
+target_link_libraries(lazyverilog-diagram-check PRIVATE lazyverilog-core)
 
 add_executable(lazyverilog-rtl-format-test tests/rtl_format_sweep.cpp)
 add_test(
@@ -853,7 +864,7 @@ add_test(
 # installed.
 find_program(LAZYVERILOG_NVIM nvim)
 if(LAZYVERILOG_NVIM)
-    foreach(smoke client watch autoinst)
+    foreach(smoke client watch autoinst diagram)
         add_test(
             NAME nvim-${smoke}-smoke
             COMMAND ${LAZYVERILOG_NVIM} --headless -u NONE -i NONE
@@ -939,4 +950,10 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(autoinst-smoke PROPERTIES TIMEOUT 120)
+    add_test(
+        NAME diagram-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/diagram_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(diagram-smoke PROPERTIES TIMEOUT 120)
 endif()

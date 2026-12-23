@@ -190,6 +190,7 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         // Derived on load, so it has to be rebuilt, not carried.
         CHECK(x.port_by_name == y.port_by_name);
         CHECK(x.port_order == y.port_order);
+        CHECK(x.facts == y.facts);
     }
     CHECK(a.skipped_modules == b.skipped_modules);
 

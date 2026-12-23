@@ -39,7 +39,9 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 21: built by slang v12.2, with the macro argument concat loop patched.
 // 22: only used on a branch, never on main.
 // 23: modules carry their header port order, files the modules an `ifdef skips.
-constexpr uint32_t kFormatVersion = 23;
+// 24: taken by a branch.
+// 25: modules carry what their body proves about clocks, resets and FIFOs.
+constexpr uint32_t kFormatVersion = 25;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -422,6 +424,19 @@ void write_module(Writer& w, const ModuleEntry& m) {
         w.str(slot.name);
         w.boolean(slot.has_default);
     });
+    w.seq(m.facts.edges, [&](const PortEdge& edge) {
+        w.str(edge.port);
+        w.u8(edge.roles);
+    });
+    w.seq(m.facts.handed_over, [&](const PortHandOver& hand_over) {
+        w.str(hand_over.port);
+        w.str(hand_over.module);
+    });
+    w.u8(static_cast<uint8_t>(m.facts.pattern));
+    w.str(m.facts.depth);
+    w.str(m.facts.chain_in);
+    w.str(m.facts.chain_out);
+    w.str(m.facts.chain_clock);
     // port_by_name is rebuilt on load: it is a lookup over `ports`, so storing
     // it would let the file disagree with itself.
 }
@@ -448,6 +463,23 @@ ModuleEntry read_module(Reader& r) {
         slot.has_default = r.boolean();
         return slot;
     });
+    m.facts.edges = r.seq<PortEdge>([&] {
+        PortEdge edge;
+        edge.port = r.str();
+        edge.roles = r.u8();
+        return edge;
+    });
+    m.facts.handed_over = r.seq<PortHandOver>([&] {
+        PortHandOver hand_over;
+        hand_over.port = r.str();
+        hand_over.module = r.str();
+        return hand_over;
+    });
+    m.facts.pattern = static_cast<ModulePattern>(r.u8());
+    m.facts.depth = r.str();
+    m.facts.chain_in = r.str();
+    m.facts.chain_out = r.str();
+    m.facts.chain_clock = r.str();
     for (size_t i = 0; i < m.ports.size(); ++i)
         m.port_by_name.try_emplace(m.ports[i].name, i);
     return m;
@@ -777,7 +809,10 @@ static_assert(sizeof(void*) == 8, "the entry sizes below are 64-bit libstdc++");
 static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
-static_assert(sizeof(ModuleEntry) == 200, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(PortEdge) == 40, "PortEdge changed: update codec + kFormatVersion");
+static_assert(sizeof(PortHandOver) == 64, "PortHandOver changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleFacts) == 184, "ModuleFacts changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleEntry) == 384, "ModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");

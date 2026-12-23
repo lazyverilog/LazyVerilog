@@ -1,0 +1,717 @@
+// Checks the wires `:Diagram` draws against slang's elaboration.
+//
+//   lazyverilog-diagram-check [-f <filelist>] [--quiet] <dir or file>
+//   lazyverilog-diagram-check --print [--full] [--width N] [-f <filelist>] <file>
+//
+// Draws every file of the filelist in full, reads the wires back out of the
+// characters (tests/diagram_trace.hpp) and compares them with the elaborated
+// design:
+//
+//   - an elaborated instance is drawn, with each of its connected ports on
+//     exactly the nets of the elaborated connection, in the port's direction;
+//   - what is drawn at an instance is in the elaboration;
+//   - the nets that logic reads and writes are the ones that processes and
+//     continuous assignments read and write;
+//   - pins on one rail are on one net, and the other way round;
+//   - a drawn alias (`a = b`) is a continuous assignment.
+//
+// Exit code 1 when anything differs.  Generate branches the parameters do not
+// select are drawn but not elaborated: only what is extra there is accepted.
+
+#include "analyzer.hpp"
+#include "cli_project.hpp"
+#include "diagram_trace.hpp"
+#include "filelist.hpp"
+#include "string_utils.hpp"
+
+#include <slang/ast/ASTVisitor.h>
+#include <slang/ast/Compilation.h>
+#include <slang/ast/TimingControl.h>
+#include <slang/ast/expressions/AssignmentExpressions.h>
+#include <slang/ast/expressions/CallExpression.h>
+#include <slang/ast/expressions/MiscExpressions.h>
+#include <slang/ast/expressions/SelectExpressions.h>
+#include <slang/ast/symbols/BlockSymbols.h>
+#include <slang/ast/symbols/CompilationUnitSymbols.h>
+#include <slang/ast/symbols/InstanceSymbols.h>
+#include <slang/ast/symbols/MemberSymbols.h>
+#include <slang/ast/symbols/PortSymbols.h>
+#include <slang/ast/symbols/SubroutineSymbols.h>
+#include <slang/ast/symbols/VariableSymbols.h>
+#include <slang/parsing/Preprocessor.h>
+#include <slang/syntax/SyntaxTree.h>
+#include <slang/text/SourceManager.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+using namespace slang::ast;
+
+namespace {
+
+using Names = std::set<std::string>;
+
+/// Expressions and statements too, and the ones slang could not resolve.
+constexpr auto kEverything =
+    static_cast<VisitFlags>(int(VisitFlags::AllGood) | int(VisitFlags::Bad));
+
+struct ElabPin {
+    Names nets;
+    char dir{'?'};
+    bool bad{false}; ///< slang could not resolve the connection
+};
+
+struct ElabModule {
+    std::map<std::string, std::map<std::string, ElabPin>> instances;
+    std::map<std::string, std::string> types;
+    Names unknown_instances; ///< of modules slang does not have either
+    Names reads, writes, clocks;
+    Names nets; ///< every variable and net, ports included
+    std::set<std::pair<std::string, std::string>> assigns;
+    Names interfaces;
+    Names hierarchical; ///< `u_a.count`: signals of an instance used by name
+    bool partial{false}; ///< a generate branch is not elaborated
+    bool bad{false};     ///< slang could not resolve some of the logic
+};
+
+/// `g_lane[3].u_x` -> `g_lane.u_x`; an unnamed `genblk1` has no name in the
+/// source, and none in the diagram.
+std::string relative_name(const Symbol& symbol, const InstanceBodySymbol& body) {
+    std::string out(symbol.name);
+    const Scope* scope = symbol.getParentScope();
+    while (scope && &scope->asSymbol() != &body) {
+        const auto& parent = scope->asSymbol();
+        if (parent.kind == SymbolKind::InstanceBody || parent.kind == SymbolKind::CompilationUnit)
+            return {}; // not of this module
+        if (parent.kind == SymbolKind::GenerateBlock || parent.kind == SymbolKind::GenerateBlockArray) {
+            const auto name = std::string(parent.name);
+            if (!name.empty() && parent.kind == SymbolKind::GenerateBlock)
+                out = name + "." + out;
+            else if (!name.empty())
+                out = name + "." + out;
+        }
+        scope = parent.getParentScope();
+    }
+    return scope ? out : std::string{};
+}
+
+bool is_net(const Symbol& symbol) {
+    return symbol.kind == SymbolKind::Net || symbol.kind == SymbolKind::Variable ||
+           symbol.kind == SymbolKind::InterfacePort || symbol.kind == SymbolKind::Port;
+}
+
+bool is_static_member(const Symbol& symbol) {
+    const auto* scope = symbol.getParentScope();
+    if (!scope)
+        return false;
+    const auto kind = scope->asSymbol().kind;
+    return kind == SymbolKind::InstanceBody || kind == SymbolKind::GenerateBlock;
+}
+
+/// The nets of @p body that code reads and writes.
+struct Uses : ASTVisitor<Uses, kEverything> {
+    const InstanceBodySymbol& body;
+    Names& reads;
+    Names& writes;
+    bool writing{false};
+    std::set<const Symbol*> called;
+    Names* hierarchical{nullptr};
+    bool bad{false};
+
+    Uses(const InstanceBodySymbol& body, Names& reads, Names& writes)
+        : body(body), reads(reads), writes(writes) {}
+
+    void use(const Symbol& symbol) {
+        if (!is_net(symbol) || !is_static_member(symbol))
+            return;
+        auto name = relative_name(symbol, body);
+        if (!name.empty())
+            (writing ? writes : reads).insert(std::move(name));
+    }
+    template <typename T> void as(bool write, const T& node) {
+        const bool before = std::exchange(writing, write);
+        node.visit(*this);
+        writing = before;
+    }
+
+    void handle(const NamedValueExpression& node) { use(node.symbol); }
+    void handle(const InvalidExpression&) { bad = true; }
+    void handle(const InvalidStatement&) { bad = true; }
+    void handle(const HierarchicalValueExpression& node) {
+        // `bus.valid`: the interface port or instance it goes through.
+        for (const auto& element : node.ref.path)
+            if (element.symbol->kind == SymbolKind::InterfacePort ||
+                element.symbol->kind == SymbolKind::Instance) {
+                auto name = relative_name(*element.symbol, body);
+                const auto* instance = element.symbol->as_if<InstanceSymbol>();
+                if (!name.empty() && instance && !instance->isInterface()) {
+                    // The rest of the path, as it is written.
+                    bool below = false;
+                    for (const auto& part : node.ref.path) {
+                        if (below)
+                            name += "." + std::string(part.symbol->name);
+                        below = below || part.symbol == element.symbol;
+                    }
+                    if (hierarchical)
+                        hierarchical->insert(name);
+                }
+                if (!name.empty())
+                    (writing ? writes : reads).insert(std::move(name));
+                return;
+            }
+        if (node.ref.expr && node.ref.isViaIfacePort())
+            return;
+        use(node.symbol);
+    }
+    void handle(const ElementSelectExpression& node) {
+        node.value().visit(*this);
+        as(false, node.selector());
+    }
+    void handle(const RangeSelectExpression& node) {
+        node.value().visit(*this);
+        as(false, node.left());
+        as(false, node.right());
+    }
+    void handle(const AssignmentExpression& node) {
+        as(true, node.left());
+        if (node.isCompound())
+            as(false, node.left());
+        as(false, node.right());
+    }
+    void handle(const LValueReferenceExpression&) {}
+    void handle(const UnaryExpression& node) {
+        const bool steps = node.op == UnaryOperator::Preincrement ||
+                           node.op == UnaryOperator::Postincrement ||
+                           node.op == UnaryOperator::Predecrement ||
+                           node.op == UnaryOperator::Postdecrement;
+        if (steps)
+            as(true, node.operand());
+        as(false, node.operand());
+    }
+    void handle(const CallExpression& node) {
+        visitDefault(node);
+        if (const auto* target = std::get_if<const SubroutineSymbol*>(&node.subroutine))
+            if (called.insert(*target).second)
+                as(false, (*target)->getBody());
+    }
+    void handle(const ImmediateAssertionStatement&) {}
+    void handle(const ConcurrentAssertionStatement&) {}
+    void handle(const TimedStatement& node) {
+        if (node.timing.kind != TimingControlKind::EventList &&
+            node.timing.kind != TimingControlKind::ImplicitEvent)
+            visit_timing(node.timing);
+        else if (node.timing.kind == TimingControlKind::EventList)
+            visit_timing(node.timing);
+        node.stmt.visit(*this);
+    }
+    void visit_timing(const TimingControl& timing) {
+        if (const auto* list = timing.as_if<EventListControl>()) {
+            for (const auto* event : list->events)
+                visit_timing(*event);
+        } else if (const auto* event = timing.as_if<SignalEventControl>()) {
+            if (event->edge != EdgeKind::None)
+                as(false, event->expr);
+        }
+    }
+};
+
+/// The nets a port is connected to; the index of `bus[i]` is not one.
+void connected_nets(const Expression& expr, const InstanceBodySymbol& body, char dir, ElabPin& pin,
+                    Names& hierarchical) {
+    Names reads, writes;
+    Uses uses(body, reads, writes);
+    uses.hierarchical = &hierarchical;
+    auto& out = pin.nets;
+    if (dir == 'i') {
+        expr.visit(uses);
+        out.insert(reads.begin(), reads.end());
+        pin.bad = pin.bad || uses.bad;
+        return;
+    }
+    uses.writing = true;
+    if (const auto* assign = expr.as_if<AssignmentExpression>())
+        assign->left().visit(uses);
+    else
+        expr.visit(uses);
+    out.insert(writes.begin(), writes.end());
+    pin.bad = pin.bad || uses.bad;
+}
+
+struct Collector : ASTVisitor<Collector, kEverything> {
+    const InstanceBodySymbol& body;
+    ElabModule& out;
+
+    Collector(const InstanceBodySymbol& body, ElabModule& out) : body(body), out(out) {}
+
+    void handle(const InstanceSymbol& instance) {
+        // An array counts once, under the name of the array.
+        const Symbol* named = &instance;
+        std::string name(instance.name);
+        const Scope* scope = instance.getParentScope();
+        while (scope && scope->asSymbol().kind == SymbolKind::InstanceArray) {
+            named = &scope->asSymbol();
+            scope = named->getParentScope();
+        }
+        name = relative_name(*named, body);
+        if (name.empty() && !named->name.empty())
+            return;
+        if (name.empty())
+            name = "(no name)";
+        out.types[name] = std::string(instance.getDefinition().name);
+        if (instance.isInterface())
+            out.interfaces.insert(name);
+        auto& pins = out.instances[name];
+        for (const auto* connection : instance.getPortConnections()) {
+            const auto& port = connection->port;
+            auto& pin = pins[std::string(port.name)];
+            if (port.kind == SymbolKind::InterfacePort) {
+                pin.dir = 'b';
+                if (const auto* target = connection->getIfaceConn().first) {
+                    const Symbol* symbol = target;
+                    if (symbol->kind == SymbolKind::Modport)
+                        symbol = &symbol->getParentScope()->asSymbol();
+                    if (const auto* own = symbol->as_if<InstanceBodySymbol>())
+                        symbol = own->parentInstance;
+                    // Seen through a port of this module: the port's name.
+                    if (const auto* expr = connection->getExpression())
+                        connected_nets(*expr, body, 'b', pin, out.hierarchical);
+                    if (pin.nets.empty())
+                        pin.nets.insert("?iface");
+                }
+                continue;
+            }
+            const auto direction = port.kind == SymbolKind::MultiPort
+                                       ? port.as<MultiPortSymbol>().direction
+                                       : port.as<PortSymbol>().direction;
+            pin.dir = direction == ArgumentDirection::In    ? 'i'
+                      : direction == ArgumentDirection::Out ? 'o'
+                                                            : 'b';
+            const auto* expr = connection->getExpression();
+            const bool is_default = expr && port.kind == SymbolKind::Port &&
+                                    expr == port.as<PortSymbol>().getInitializer();
+            pin.bad = expr && expr->bad();
+            if (expr && !is_default)
+                connected_nets(*expr, body, pin.dir, pin, out.hierarchical);
+        }
+    }
+    void handle(const UninstantiatedDefSymbol& instance) {
+        out.unknown_instances.insert(relative_name(instance, body));
+    }
+    void handle(const GenerateBlockSymbol& block) {
+        if (block.isUninstantiated)
+            out.partial = true;
+        else
+            visitDefault(block);
+    }
+    void handle(const GenerateBlockArraySymbol& array) {
+        if (array.entries.empty())
+            out.partial = true;
+        visitDefault(array);
+    }
+    void add_net(const Symbol& symbol) { out.nets.insert(relative_name(symbol, body)); }
+    void handle(const NetSymbol& net) {
+        add_net(net);
+        if (const auto* value = net.getInitializer()) {
+            out.writes.insert(relative_name(net, body));
+            assign(relative_name(net, body), *value);
+        }
+    }
+    void handle(const VariableSymbol& variable) {
+        add_net(variable);
+        if (const auto* value = variable.getInitializer()) {
+            Names writes, reads;
+            Uses uses(body, reads, writes);
+            value->visit(uses);
+            out.reads.insert(reads.begin(), reads.end());
+            if (!reads.empty())
+                out.writes.insert(relative_name(variable, body));
+        }
+    }
+    void logic(const auto& node) {
+        Uses uses(body, out.reads, out.writes);
+        uses.hierarchical = &out.hierarchical;
+        node.visit(uses);
+        out.bad = out.bad || uses.bad;
+    }
+    void handle(const InterfacePortSymbol& port) { add_net(port); }
+    void assign(const std::string& target, const Expression& value) {
+        Names writes;
+        Uses uses(body, out.reads, writes);
+        value.visit(uses);
+        const Expression* source = &value;
+        while (source->kind == ExpressionKind::Conversion)
+            source = &source->as<ConversionExpression>().operand();
+        if (const auto* named = source->as_if<NamedValueExpression>())
+            out.assigns.emplace(target, relative_name(named->symbol, body));
+    }
+    void handle(const ContinuousAssignSymbol& symbol) {
+        const auto* pair = symbol.getAssignment().as_if<AssignmentExpression>();
+        if (!pair) {
+            out.bad = true;
+            return;
+        }
+        logic(*pair);
+        if (const auto* target = pair->left().as_if<NamedValueExpression>())
+            assign(relative_name(target->symbol, body), pair->right());
+    }
+    void handle(const ProceduralBlockSymbol& block) {
+        logic(block.getBody());
+    }
+    void handle(const PrimitiveInstanceSymbol& gate) {
+        for (const auto* expr : gate.getPortConnections())
+            logic(*expr);
+    }
+    void handle(const StatementBlockSymbol&) {} // locals of a process
+    void handle(const SubroutineSymbol&) {}
+    void handle(const ClassType&) {}
+    void handle(const GenericClassDefSymbol&) {}
+    void handle(const PropertySymbol&) {}
+    void handle(const SequenceSymbol&) {}
+    void handle(const CovergroupType&) {}
+};
+
+struct Bodies : ASTVisitor<Bodies, kEverything> {
+    std::map<const DefinitionSymbol*, std::vector<const InstanceBodySymbol*>> found;
+    std::set<const InstanceBodySymbol*> seen;
+    size_t instances{0};
+    void handle(const InstanceSymbol& instance) {
+        ++instances;
+        const auto* body = &instance.body;
+        if (const auto* canonical = instance.getCanonicalBody())
+            body = canonical;
+        if (!seen.insert(body).second)
+            return;
+        auto& all = found[&instance.getDefinition()];
+        if (all.size() < 6)
+            all.push_back(body);
+        visitDefault(*body);
+    }
+};
+
+std::string text(const Names& names) {
+    std::string out;
+    for (const auto& name : names)
+        out += (out.empty() ? "" : ",") + name;
+    return "{" + out + "}";
+}
+
+class Checker {
+public:
+    size_t pins{0}, blocks{0}, modules{0}, nets{0}, errors{0}, not_elaborated{0}, skipped{0};
+    bool quiet{false};
+
+    void check(const std::string& path, const diagram_trace::Module& drawn,
+               const std::vector<ElabModule>& bodies) {
+        ++modules;
+        const auto fail = [&](const std::string& what) {
+            ++errors;
+            if (!quiet || errors <= 200)
+                std::cout << path << ": " << drawn.name << ": " << what << "\n";
+        };
+        for (const auto& error : drawn.errors)
+            fail("cannot read the picture: " + error);
+
+        Names known;
+        for (const auto& body : bodies) {
+            known.insert(body.nets.begin(), body.nets.end());
+            known.insert(body.hierarchical.begin(), body.hierarchical.end());
+        }
+        std::map<std::string, std::string> head;
+        for (const auto& [a, b] : drawn.same) {
+            head[a] = b;
+            known.insert(a);
+            known.insert(b);
+            if (std::none_of(bodies.begin(), bodies.end(), [&, a = a, b = b](const auto& body) {
+                    return body.partial || body.assigns.contains({a, b});
+                }))
+                fail("alias not in the design: " + a + " = " + b);
+        }
+        const auto root = [&](std::string name) {
+            for (auto it = head.find(name); it != head.end(); it = head.find(name))
+                name = it->second;
+            return name;
+        };
+        for (const auto& body : bodies)
+            known.insert(body.interfaces.begin(), body.interfaces.end());
+        const auto drawn_net = [&](const std::string& label) {
+            return root(diagram_trace::net_name(label, known));
+        };
+
+        // Rails.
+        std::map<int, Names> on_rail;
+        std::map<std::string, std::set<int>> rails_of;
+        for (const auto& block : drawn.blocks)
+            for (const auto& wire : block.wires)
+                if (!wire.left && wire.rail >= 0) {
+                    const auto name = drawn_net(wire.name);
+                    on_rail[wire.rail].insert(name);
+                    rails_of[name].insert(wire.rail);
+                }
+        for (const auto& [rail, names] : on_rail)
+            if (names.size() != 1)
+                fail("one rail joins " + text(names));
+        for (const auto& [name, rails] : rails_of)
+            if (rails.size() != 1)
+                fail("several rails for " + name);
+
+        // Instances.
+        std::map<std::string, const diagram_trace::Block*> by_name;
+        for (const auto& block : drawn.blocks)
+            if (!block.logic)
+                by_name[block.name.substr(0, block.name.find('['))] = &block;
+        for (const auto& body : bodies) {
+            for (const auto& name : body.unknown_instances)
+                if (!by_name.contains(name))
+                    fail("instance not drawn: " + name);
+            for (const auto& [name, pins_of] : body.instances) {
+                const auto it = by_name.find(name);
+                if (it == by_name.end()) {
+                    fail("instance not drawn: " + name);
+                    continue;
+                }
+                ++blocks;
+                compare(*it->second, name, pins_of, body, drawn.notes, drawn_net, root, fail);
+            }
+        }
+        for (const auto& [name, block] : by_name) {
+            const bool elaborated = std::any_of(bodies.begin(), bodies.end(), [&](const auto& body) {
+                return body.instances.contains(name) || body.unknown_instances.contains(name);
+            });
+            if (elaborated)
+                continue;
+            ++not_elaborated;
+            if (std::none_of(bodies.begin(), bodies.end(),
+                             [](const auto& body) { return body.partial; }))
+                fail("drawn instance is not in the design: " + name);
+        }
+
+        // Logic.
+        Names reads, writes, drawn_reads, drawn_writes, unread;
+        bool partial = false;
+        for (const auto& body : bodies) {
+            partial = partial || body.partial || body.bad;
+            skipped += body.bad;
+            for (const auto& name : body.reads)
+                reads.insert(root(name));
+            for (const auto& name : body.writes)
+                writes.insert(root(name));
+        }
+        for (const auto& block : drawn.blocks) {
+            if (!block.logic)
+                continue;
+            for (const auto& wire : block.wires) {
+                const auto name = drawn_net(wire.name);
+                if (wire.dir != 'o')
+                    drawn_reads.insert(name);
+                if (wire.dir != 'i')
+                    drawn_writes.insert(name);
+            }
+            for (const auto& name : block.internal)
+                drawn_writes.insert(root(name));
+            const auto open = block.head.find("@(");
+            if (open != std::string::npos) {
+                std::istringstream words(block.head.substr(open + 2));
+                for (std::string word; words >> word;) {
+                    if (word == "posedge" || word == "negedge")
+                        continue;
+                    drawn_reads.insert(drawn_net(word.substr(0, word.find_first_of(",)"))));
+                    if (word.find(')') != std::string::npos)
+                        break;
+                }
+            }
+        }
+        for (const auto& name : writes) {
+            ++nets;
+            if (!drawn_writes.contains(name) && !is_alias_target(name, drawn))
+                fail("logic writes " + name + ", not drawn");
+        }
+        for (const auto& name : drawn_writes)
+            if (!writes.contains(name) && !partial)
+                fail("drawn as written by logic, is not: " + name);
+        for (const auto& name : reads) {
+            ++nets;
+            // Reading back what the same block writes is not drawn.
+            if (!drawn_reads.contains(name) && !drawn_writes.contains(name) &&
+                !is_alias_source(name, drawn))
+                fail("logic reads " + name + ", not drawn");
+        }
+        for (const auto& name : drawn_reads)
+            if (!reads.contains(name) && !partial)
+                fail("drawn as read by logic, is not: " + name);
+    }
+
+private:
+    static bool is_alias_target(const std::string& name, const diagram_trace::Module& drawn) {
+        return std::any_of(drawn.same.begin(), drawn.same.end(),
+                           [&](const auto& pair) { return pair.first == name; }) ||
+               is_alias_source(name, drawn);
+    }
+    static bool is_alias_source(const std::string& name, const diagram_trace::Module& drawn) {
+        return std::any_of(drawn.same.begin(), drawn.same.end(),
+                           [&](const auto& pair) { return pair.second == name; });
+    }
+
+    template <typename Net, typename Root, typename Fail>
+    void compare(const diagram_trace::Block& block, const std::string& name,
+                 const std::map<std::string, ElabPin>& expected, const ElabModule& body,
+                 const std::string& notes, Net&& drawn_net, Root&& root, Fail&& fail) {
+        std::map<std::string, ElabPin> drawn;
+        std::map<std::string, std::set<char>> dirs;
+        for (const auto& wire : block.wires) {
+            drawn[wire.pin].nets.insert(drawn_net(wire.name));
+            dirs[wire.pin].insert(wire.dir);
+        }
+        for (const auto& [pin, net] : block.clocks) {
+            drawn[pin].nets.insert(drawn_net(net));
+            dirs[pin].insert('i');
+        }
+        for (const auto& [pin, want] : expected) {
+            if (want.bad) {
+                ++skipped;
+                continue;
+            }
+            ++pins;
+            Names nets_wanted;
+            for (const auto& name : want.nets)
+                nets_wanted.insert(root(name));
+            const auto it = drawn.find(pin);
+            const Names have = it == drawn.end() ? Names{} : it->second.nets;
+            if (nets_wanted.contains("?iface")) {
+                if (have.empty())
+                    fail(block.name + "." + pin + ": interface not drawn");
+                continue;
+            }
+            if (have != nets_wanted)
+                fail(block.name + "." + pin + ": drawn " + text(have) + ", is " +
+                     text(nets_wanted));
+            else if (!have.empty() && block.resolved && dirs[pin] != std::set<char>{want.dir})
+                fail(block.name + "." + pin + ": direction drawn " +
+                     std::string(dirs[pin].begin(), dirs[pin].end()) + ", is " + want.dir);
+        }
+        for (const auto& [pin, have] : drawn)
+            if (!expected.contains(pin) && !body.hierarchical.contains(name + "." + pin) &&
+                pin != "(all)" && notes.find(" has no port " + pin) == std::string::npos &&
+                // A signal used by name in a branch that is not elaborated.
+                !(body.partial && dirs[pin] == std::set<char>{'o'}))
+                fail(block.name + "." + pin + ": no such port");
+    }
+};
+
+int usage() {
+    std::cerr << "Usage: lazyverilog-diagram-check [-f <filelist>] [--quiet] <dir or file>\n"
+                 "       lazyverilog-diagram-check --print [--full] [--width N] [-f <filelist>] "
+                 "<file>\n";
+    return 2;
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    std::string filelist, target;
+    diagram::RenderOptions options;
+    bool print = false;
+    Checker checker;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "-f" && i + 1 < argc)
+            filelist = argv[++i];
+        else if (arg == "--width" && i + 1 < argc)
+            options.width = std::atoi(argv[++i]);
+        else if (arg == "--full")
+            options.full = true;
+        else if (arg == "--print")
+            print = true;
+        else if (arg == "--quiet")
+            checker.quiet = true;
+        else if (arg.starts_with("-") || !target.empty())
+            return usage();
+        else
+            target = arg;
+    }
+    if (target.empty())
+        return usage();
+
+    const auto project = resolve_cli_project(fs::absolute(target), filelist);
+    const auto vcode = load_vcode(project.root, project.config);
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_config(project.config.design.define, vcode.include_dirs, vcode.files,
+                                nullptr, vcode.file_sizes);
+    analyzer.wait_for_background_index_idle();
+
+    const auto picture_of = [&](const std::string& path, const diagram::RenderOptions& how) {
+        const auto uri = uri_from_path(path);
+        analyzer.open(uri, read_file_text_optional(path).value_or(""));
+        const auto state = analyzer.get_state(uri);
+        const auto start = std::chrono::steady_clock::now();
+        const auto modules = diagram::read_modules(analyzer, *state);
+        const auto read = std::chrono::steady_clock::now();
+        auto picture = diagram::render(modules, how);
+        if (print) {
+            const auto ms = [](auto time) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
+            };
+            std::cerr << "read " << ms(read - start) << " ms, drawn in "
+                      << ms(std::chrono::steady_clock::now() - read) << " ms\n";
+        }
+        analyzer.close(uri);
+        return picture;
+    };
+    if (print) {
+        for (const auto& line : picture_of(fs::absolute(target).string(), options).lines)
+            std::cout << line << "\n";
+        return 0;
+    }
+
+    slang::SourceManager sm;
+    for (const auto& dir : vcode.include_dirs)
+        (void)sm.addUserDirectories(dir);
+    slang::Bag bag;
+    slang::parsing::PreprocessorOptions preprocessor;
+    preprocessor.predefines = project.config.design.define;
+    bag.set(preprocessor);
+    CompilationOptions compile_options;
+    compile_options.flags |= CompilationFlags::AllowTopLevelIfacePorts;
+    bag.set(compile_options);
+    Compilation compilation(bag);
+    for (const auto& path : vcode.files)
+        if (auto tree = slang::syntax::SyntaxTree::fromFile(path, sm, bag))
+            compilation.addSyntaxTree(*tree);
+    Bodies bodies;
+    compilation.getRoot().visit(bodies);
+
+    std::map<std::pair<std::string, std::string>, std::vector<ElabModule>> design;
+    for (const auto& [definition, all] : bodies.found) {
+        const auto path = normalize_filesystem_path(
+            sm.getFullPath(definition->location.buffer())).string();
+        auto& out = design[{path, std::string(definition->name)}];
+        for (const auto* body : all) {
+            Collector collector(*body, out.emplace_back());
+            body->visit(collector);
+        }
+    }
+
+    size_t unused = 0;
+    for (const auto& path : vcode.files) {
+        const auto picture = picture_of(path, {.width = 120, .full = true});
+        for (size_t i = 0; i < picture.modules.size(); ++i) {
+            const auto it = design.find({normalize_filesystem_path(path).string(), picture.modules[i].name});
+            if (it == design.end()) {
+                ++unused;
+                continue;
+            }
+            checker.check(fs::path(path).filename().string(), diagram_trace::trace(picture, i),
+                          it->second);
+        }
+    }
+    std::cout << checker.modules << " modules, " << checker.blocks << " instances, "
+              << checker.pins << " ports, " << checker.nets << " nets of logic compared; "
+              << checker.not_elaborated << " drawn instances not elaborated, " << unused
+              << " modules not in the elaborated design, " << checker.skipped
+              << " connections or bodies slang could not resolve; " << checker.errors << " differences\n";
+    return checker.errors || checker.modules == 0 ? 1 : 0;
+}

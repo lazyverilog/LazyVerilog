@@ -685,6 +685,9 @@ class Analyzer {
     /// the background worker to become idle.
     void wait_for_background_index_idle() const;
 
+    /// Whether files are still to be indexed or published.  Never waits.
+    bool background_index_busy() const;
+
     /// Configure debounce for publishing the merged project index after shard updates.
     /// A value <= 0 publishes as soon as the background indexer can process the request.
     void set_project_index_publish_debounce_ms(int debounce_ms);
