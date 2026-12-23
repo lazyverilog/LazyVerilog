@@ -14,6 +14,8 @@ widths instead of sharing the widest in the group.
 
 Number of spaces per indentation level.
 
+Default: `2`.
+
 ```toml
 [format]
 indent_size = 4
@@ -85,6 +87,8 @@ endmodule
 ### `tab_align`
 
 When `true`, alignment column widths are rounded up to the next multiple of `indent_size`. Produces cleaner tab-stop-aligned columns across port declarations, variable declarations, instances, enums, and modports.
+
+Default: `false`.
 
 ```toml
 [format]
@@ -203,6 +207,8 @@ extension both send on every save, so no editor-side setting such as `editor.for
 needed. This option only controls saving: an explicit "Format Document" (`:Format`,
 `vim.lsp.buf.format()`, `Shift+Alt+F`) always formats, whatever it is set to.
 
+Default: `false`.
+
 ```toml
 [format]
 enable_format_on_save = true
@@ -214,6 +220,8 @@ enable_format_on_save = true
 
 Regex patterns used to detect line comments that disable and re-enable formatting.
 The regex is matched against the comment token text, for example `// verilog_format: off`.
+
+Default: the two patterns shown below.
 
 ```toml
 [format]
@@ -238,6 +246,8 @@ Controls whitespace around operators, keywords, and delimiters.
 
 Insert a space between control keywords (`if`, `for`, `while`, etc.) and the opening parenthesis.
 
+Default: `true`.
+
 ```toml
 [format.spacing]
 control_keyword_space = true
@@ -259,6 +269,8 @@ Insert spaces inside every kind of ordinary parentheses: expressions, control st
 instances. Empty parentheses stay `()`. To pad only calls or only instance connections, leave this `false` and use
 `[format.function_call].space_inside_paren` or `[format.instance].space_inside_paren`.
 
+Default: `false`.
+
 ```toml
 [format.spacing]
 space_inside_parens = false
@@ -277,6 +289,8 @@ assign a = foo( bar );
 ### `space_inside_dimension_brackets`
 
 Insert spaces inside dimension brackets `[ ]`.
+
+Default: `false`.
 
 ```toml
 [format.spacing]
@@ -298,6 +312,8 @@ logic [ 7:0 ] data;
 Controls spaces around binary operators (`+`, `-`, `*`, `==`, etc.) outside dimension brackets.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
+
+Default: `"both"`.
 
 ```toml
 [format.spacing]
@@ -323,6 +339,8 @@ Controls spaces around binary operators **inside** dimension brackets `[...]`.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
 
+Default: `"none"`.
+
 ```toml
 [format.spacing]
 dimension_binary_operator_spacing = "none"
@@ -342,6 +360,8 @@ logic [WIDTH - 1:0] data;
 Controls spaces around semicolons in `for`-loop headers.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
+
+Default: `"after"`.
 
 ```toml
 [format.spacing]
@@ -364,6 +384,8 @@ for (int i = 0;i < 8;i++)
 Controls spaces around the colon in range expressions inside `[...]`.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
+
+Default: `"none"`.
 
 ```toml
 [format.spacing]
@@ -409,6 +431,8 @@ Controls spaces around indexed part-select operators `+:` and `-:`.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
 
+Default: `"both"`.
+
 ```toml
 [format.spacing]
 indexed_part_select_spacing = "both"
@@ -436,6 +460,8 @@ statement's label (`A: @(posedge clk) y = 1;`).
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
 
+Default: `"before"`.
+
 ```toml
 [format.spacing]
 procedural_event_control_at_spacing = "before"
@@ -458,6 +484,8 @@ always@(posedge clk)
 
 Insert spaces inside event control parentheses `@(...)`.
 
+Default: `false`.
+
 ```toml
 [format.spacing]
 space_inside_event_control_parens = false
@@ -477,6 +505,8 @@ always @( posedge clk )
 Controls spaces around assignment operators `=` and `<=`.
 
 Values: `"none"` | `"before"` | `"after"` | `"both"`
+
+Default: `"both"`.
 
 ```toml
 [format.spacing]
@@ -518,6 +548,8 @@ after a macro with no `;` and a line break (`` x = `FOO `` then
 `statement_like` under [`[format.macros]`](#format-macros) and the declaration
 after it is aligned.
 
+Default: `false`.
+
 ```toml
 [format.statement]
 align = true
@@ -542,6 +574,8 @@ result = 3;
 When `true`, the operators line up at `lhs_min_width` and a longer left-hand side widens only its own
 line, which keeps one space before its operator. When `false`, all consecutive lines in a group share the
 column of the widest left-hand side.
+
+Default: `false`.
 
 ```toml
 [format.statement]
@@ -571,6 +605,8 @@ very_long_text = 4;
 
 Minimum character width of the left-hand side field when `align` is `true`.
 
+Default: `1`.
+
 ```toml
 [format.statement]
 lhs_min_width = 6
@@ -595,6 +631,8 @@ that introduces them. This applies to `begin`, `fork`, and every brace that open
 constraint and coverage braces, and the body brace of a `struct` or `union`.
 
 An `enum` brace is not moved: it holds a list of names, not a block of declarations.
+
+Default: `false`.
 
 ```toml
 [format.statement]
@@ -775,6 +813,8 @@ Declarations are split into 4 sections:
 
 Enable column alignment across consecutive variable declarations.
 
+Default: `false`.
+
 ```toml
 [format.var_declaration]
 align = true
@@ -796,6 +836,19 @@ logic valid;
 
 ---
 
+### `align_adaptive`
+
+When `true`, each declaration computes its own column widths instead of sharing the widest in the group.
+
+Default: `false`.
+
+```toml
+[format.var_declaration]
+align_adaptive = true
+```
+
+---
+
 ### `section1_min_width` .. `section4_min_width`
 
 Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
@@ -807,6 +860,8 @@ them, with no extra space. In a group with initializers, the `=` column leaves o
 names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
 blanks before that `;` count toward `column_limit` like any alignment: a line they push past it leaves
 the group (see [`column_limit`](#column-limit)).
+
+Defaults: `0`, `30`, `30` and `0`.
 
 ```systemverilog
 // align = true, section1..4_min_width = 0
@@ -856,6 +911,8 @@ Controls formatting of module instantiation port connections.
 
 Align port connections across lines in an instance. With `align = true`, one space also separates the instance name from `(`; with `align = false`, the `(` follows the name directly.
 
+Default: `false`.
+
 ```toml
 [format.instance]
 align = true
@@ -903,6 +960,8 @@ m_fifo #(.WIDTH(8), .DEPTH(16), .ALMOST_FULL_LEVEL(14)) u_fifo(
 Number of indent levels for port lines, and for the lines of a block of parameter overrides, relative to the
 instantiation line.
 
+Default: `1`.
+
 ```toml
 [format.instance]
 port_indent_level = 1
@@ -926,6 +985,8 @@ m_fifo u_fifo(
 
 Total field width from `.` to `(` — controls spacing between the port name and the opening parenthesis.
 
+Default: `1`.
+
 ```toml
 [format.instance]
 instance_port_name_width = 10
@@ -945,6 +1006,8 @@ m_fifo u_fifo (
 
 Total field width from `(` to `)` — controls spacing between the signal name and the closing parenthesis.
 
+Default: `0`.
+
 ```toml
 [format.instance]
 instance_port_between_paren_width = 10
@@ -963,6 +1026,8 @@ m_fifo u_fifo (
 ### `align_adaptive`
 
 When `true`, each port line computes its own gap. When `false`, all ports in the instance share common alignment columns.
+
+Default: `false`.
 
 ```toml
 [format.instance]
@@ -995,6 +1060,8 @@ m_fifo u_fifo (
 Insert spaces inside the parentheses of a named port connection and of a named parameter override. An empty
 connection stays `()`. Calls inside a connection follow `[format.function_call].space_inside_paren`.
 
+Default: `false`.
+
 ```toml
 [format.instance]
 space_inside_paren = false
@@ -1023,6 +1090,8 @@ Where the lines of a parameter override list go when it takes more than one: `"b
 directive (`` `ifdef ``) stands right after the `#(`, or a directive right before the `)`. Independent of
 `[format.module].parameter_layout`, which is for parameter declarations.
 
+Default: `"block"`.
+
 ```toml
 [format.instance]
 parameter_layout = "block"
@@ -1050,6 +1119,8 @@ m_fifo #(.WIDTH (8 ),
 
 `instance_port_name_width` for parameter overrides: the field from `.` to `(`.
 
+Default: `1`.
+
 ```toml
 [format.instance]
 instance_parameter_name_width = 10
@@ -1070,6 +1141,8 @@ m_fifo #(
 ### `instance_parameter_between_paren_width`
 
 `instance_port_between_paren_width` for parameter overrides: the field from `(` to `)`.
+
+Default: `0`.
 
 ```toml
 [format.instance]
@@ -1100,6 +1173,8 @@ When to break function call arguments onto separate lines.
 - `"always"` — always break (if args exist)
 - `"auto"` — break when the line passes [`column_limit`](#column-limit) or argument count exceeds `arg_count`
 
+Default: `"auto"`.
+
 ```toml
 [format.function_call]
 break_policy = "auto"
@@ -1110,6 +1185,8 @@ break_policy = "auto"
 ### `arg_count`
 
 When `break_policy = "auto"`, break if the number of arguments is >= this value. Set to `-1` to disable arg-count breaking.
+
+Default: `-1`.
 
 ```toml
 [format.function_call]
@@ -1137,6 +1214,8 @@ How to indent broken arguments.
 - `"block"` — arguments indented one level from the call
 - `"hanging"` — arguments aligned to the opening parenthesis
 
+Default: `"block"`.
+
 ```toml
 [format.function_call]
 layout = "block"
@@ -1162,6 +1241,8 @@ foo(a,
 
 Insert a space between the function name and the opening `(`.
 
+Default: `false`.
+
 ```toml
 [format.function_call]
 space_before_paren = false
@@ -1180,6 +1261,8 @@ foo (a, b);
 
 Insert spaces inside function call parentheses. An empty argument list stays `()`. Instance connections
 (`.clk(clk)`, `#(.WIDTH(8))`) are not calls; they follow `[format.instance].space_inside_paren`.
+
+Default: `false`.
 
 ```toml
 [format.function_call]
@@ -1216,6 +1299,8 @@ the body's members go one level in from that port. `"hanging"` gives way to
 directive right before the `)`: there is no first port to hang from, or no
 last one to close on.
 
+Default: `"block"`.
+
 ```toml
 [format.function_declaration]
 layout = "block"
@@ -1238,6 +1323,8 @@ function void foo(input logic a,
 ### `space_before_paren`
 
 Insert a space between the declared function/task name and the opening `(`.
+
+Default: `false`.
 
 ```toml
 [format.function_declaration]
@@ -1273,6 +1360,8 @@ Controls module header formatting.
   preprocessor directive (`` `ifdef ``) stands right after the `#(`, or a
   directive right before the `)`
 
+Default: `"block"`.
+
 ```toml
 [format.module]
 parameter_layout = "block"
@@ -1300,6 +1389,8 @@ module m_top #(parameter WIDTH = 8,
 
 When enabled, non-ANSI port lists are wrapped with a fixed number of ports per line.
 
+Defaults: `false` and `1`.
+
 ```toml
 [format.module]
 non_ansi_port_per_line_enabled = true
@@ -1324,6 +1415,8 @@ If both `non_ansi_port_per_line_enabled` and `non_ansi_port_max_line_length_enab
 both constraints are applied: a line break is inserted when either the fixed port count is reached
 or adding the next port would exceed the maximum line length.
 
+Defaults: `false` and `80`.
+
 ```toml
 [format.module]
 non_ansi_port_max_line_length_enabled = true
@@ -1339,6 +1432,8 @@ Controls alignment of enum member declarations.
 ### `align`
 
 Align enum names and values across members.
+
+Default: `false`.
 
 ```toml
 [format.enum_declaration]
@@ -1366,6 +1461,8 @@ typedef enum logic [1:0] {
 ### `align_adaptive`
 
 Per-member adaptive alignment instead of block-wide alignment.
+
+Default: `false`.
 
 ```toml
 [format.enum_declaration]
@@ -1398,6 +1495,8 @@ typedef enum logic [1:0] {
 
 Minimum character width for the enum member name column.
 
+Default: `1`.
+
 ```toml
 [format.enum_declaration]
 enum_name_min_width = 1
@@ -1408,6 +1507,8 @@ enum_name_min_width = 1
 ### `enum_value_min_width`
 
 Minimum character width for the enum value column. Set to `0` to disable value-column alignment.
+
+Default: `0`.
 
 ```toml
 [format.enum_declaration]
@@ -1423,6 +1524,8 @@ Controls alignment of modport declarations inside interfaces.
 ### `align`
 
 Align direction and signal columns across modport members.
+
+Default: `false`.
 
 ```toml
 [format.modport]
@@ -1454,9 +1557,24 @@ modport master (
 
 ---
 
+### `align_adaptive`
+
+When `true`, each modport member computes its own column widths instead of sharing the widest in the group.
+
+Default: `false`.
+
+```toml
+[format.modport]
+align_adaptive = true
+```
+
+---
+
 ### `direction_min_width`
 
 Minimum character width for the direction column (`input`, `output`).
+
+Default: `1`.
 
 ```toml
 [format.modport]
@@ -1468,6 +1586,8 @@ direction_min_width = 1
 ### `signal_min_width`
 
 Minimum character width for the signal name column.
+
+Default: `0`.
 
 ```toml
 [format.modport]

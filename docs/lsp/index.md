@@ -47,12 +47,16 @@ and an `N/M` count of connected ports at the opening parenthesis. Instances of m
 filelist show hints once the background index is ready, so a file opened at startup may briefly show
 none.
 
+They are on by default:
+
 ```toml
 [inlay_hint]
 enable = true
 ```
 
 ## Folding ranges
+
+They are on by default:
 
 ```toml
 [folding]
