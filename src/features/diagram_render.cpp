@@ -944,19 +944,21 @@ private:
     /// fit another cut port too, more of the end that tells them apart.
     std::string fit_port(const Label& label, int width) const {
         const auto usual = fit(label, width);
-        const auto name = ascii(label.name);
+        auto name = ascii(label.name);
         if (width < 8 || name.size() <= size_t(width) || m_.ports.size() > 1000)
             return usual;
         const auto [it, added] = port_cuts_.try_emplace({name, width}, usual);
         if (!added)
             return it->second;
-        const size_t room = size_t(width) - 2;
+        const std::string star = name.ends_with('*') ? "*" : ""; // `name*`: in an expression
+        name.resize(name.size() - star.size());
+        const size_t room = size_t(width) - 2 - star.size();
         const auto only = [&](size_t tail) {
             const auto head = std::string_view(name).substr(0, room - tail);
             const auto end = std::string_view(name).substr(name.size() - tail);
             return std::none_of(m_.ports.begin(), m_.ports.end(), [&](int port) {
                 const auto other = port_label(port).name;
-                return other.size() > size_t(width) && other != name && other.starts_with(head) &&
+                return other.size() > room + 2 && other != name && other.starts_with(head) &&
                        other.ends_with(end);
             });
         };
@@ -964,7 +966,7 @@ private:
             for (const size_t tail : {room / 2 + step, room / 2 - step})
                 if (tail >= 1 && tail + 1 <= room && only(tail))
                     return it->second = name.substr(0, room - tail) + ".." +
-                                        name.substr(name.size() - tail);
+                                        name.substr(name.size() - tail) + star;
         return usual;
     }
 

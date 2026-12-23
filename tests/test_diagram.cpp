@@ -1527,6 +1527,25 @@ TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
             gutter.insert(line.substr(0, line.find(' ')));
     REQUIRE(gutter.size() == 2);
     CHECK(std::set<std::string>(gutter.begin(), gutter.end()).size() == 2);
+
+    // In an expression too, where the name has a star behind it.
+    const auto starred = diagram::render(
+        model("module skid (input [3:0] a_quite_long_pin_name, output [3:0] another_long_pin_name);\n"
+              "  assign another_long_pin_name = a_quite_long_pin_name;\nendmodule\n"
+              "module m (input [1:0] S_AXI_AWBURSTS, S_AXI_ARBURSTS, output [3:0] a_long_output_name,\n"
+              "          other_long_output_name);\n"
+              "  skid u (.a_quite_long_pin_name({2'b0, S_AXI_AWBURSTS}), .another_long_pin_name(a_long_output_name));\n"
+              "  skid v (.a_quite_long_pin_name({2'b0, S_AXI_ARBURSTS}), .another_long_pin_name(other_long_output_name));\n"
+              "endmodule\n"),
+        {.width = 92});
+    INFO(joined(starred));
+    std::set<std::string> names;
+    for (const auto& line : starred.lines)
+        if (line.starts_with("S"))
+            names.insert(line.substr(0, line.find(' ')));
+    CHECK(names.size() == 2);
+    for (const auto& name : names)
+        CHECK(name.ends_with("*"));
 }
 
 TEST_CASE("diagram: full of one bus on many blocks grows with its size", "[diagram][scaling]") {
