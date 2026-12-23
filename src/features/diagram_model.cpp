@@ -892,6 +892,9 @@ private:
             case SyntaxKind::ClassDeclaration:
                 declare_other(scope, member.as<ClassDeclarationSyntax>().name);
                 return;
+            case SyntaxKind::NetTypeDeclaration:
+                nettypes_.insert(member.as<NetTypeDeclarationSyntax>().name.valueText());
+                return;
             case SyntaxKind::HierarchyInstantiation:
                 declare_instances(member.as<HierarchyInstantiationSyntax>(), scope);
                 return;
@@ -1893,8 +1896,18 @@ private:
         add_access(comb_block(line, "assign"), access);
     }
 
+    std::unordered_set<std::string_view> nettypes_; ///< `nettype real rn;`
+
     /// `logic a = b;` copies b once, at time zero.
     void read_initial_values(const DataDeclarationSyntax& declaration, const Scope& scope) {
+        const auto* type = declaration.type->as_if<NamedTypeSyntax>();
+        if (type && nettypes_.contains(plain_identifier(type->name))) {
+            // A net, which follows its value; it parses like a variable.
+            for (const auto* declarator : declaration.declarators)
+                if (declarator->initializer)
+                    initialize(*declarator, scope, true);
+            return;
+        }
         for (const auto* declarator : declaration.declarators) {
             const auto it = scope.names.find(declarator->name.valueText());
             if (!declarator->initializer || it == scope.names.end() ||

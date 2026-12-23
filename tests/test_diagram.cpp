@@ -1127,3 +1127,119 @@ TEST_CASE("diagram: an output that is a clock inside its module drives the wire"
                                 "u_b.clk_o o inner", "u_c.c clk inner", "u_c.q o q => q"});
     CHECK(has(picture, "inner: clock, rising edge, from u_b -> u_c"));
 }
+
+// ── Constructs that need no block or wire of their own kind ─────────────────
+
+TEST_CASE("diagram: every way to write a value", "[diagram]") {
+    const auto comb = [](const std::string& body, const std::string& decls = {}) {
+        return "module m (input a, b, input [7:0] d, output logic [7:0] y, z);\n" + decls +
+               "  always_comb begin " + body + " end\nendmodule\n";
+    };
+    const Set both = {"comb i a", "comb i d[7:0]", "comb o y[7:0] => y[7:0]", "comb o z[7:0] => z[7:0]"};
+    CHECK(wires(comb("(y[3:0]) = d; y[7:4] = {4{a}}; z = 8'(d);")) == both);
+    CHECK(wires(comb("{<<{y}} = d; z = a ? d : '0;")) == both);
+    CHECK(wires(comb("'{0: y, 1: z} = '{0: d, 1: {8{a}}};")) == both);
+    CHECK(wires(comb("y = d; y += a; z = d; z++;")) == both);
+    CHECK(wires(comb("y = '0; foreach (d[i]) y[i] = d[i]; z = {8{a}};")) == both);
+    CHECK(wires(comb("logic [7:0] t; automatic logic u = a; t = d; y = t; z = {8{u}};")) == both);
+    CHECK(wires(comb("case (a) 1'b1: y = d; default: y = '0; endcase z = y;")) == both);
+    CHECK(wires(comb("y = d; z = {8{a}}; assert (b);")) == both); // no wire to an assertion
+    CHECK(wires(comb("y = d; z = {8{a}}; $display(\"%b\", b);"))
+          == Set{"comb i a", "comb i b", "comb i d[7:0]", "comb o y[7:0] => y[7:0]",
+                 "comb o z[7:0] => z[7:0]"});
+    CHECK(wires(comb("y = q.or with (item & a); z = d;", "  logic [7:0] q [2] = '{0, 0};\n"))
+              .contains("comb i a"));
+}
+
+TEST_CASE("diagram: system tasks that write their arguments", "[diagram]") {
+    const auto found = wires("module m (input a);\n  logic [7:0] mem [4]; int n, r;\n"
+                             "  initial begin $readmemh(\"f.hex\", mem); r = $sscanf(\"1\", \"%d\", n); end\n"
+                             "  sink u (.m(mem[0]), .n(n), .r(r));\nendmodule\n"
+                             "module sink (input [7:0] m, input int n, r); endmodule\n");
+    CHECK(found.contains("u.m i mem[0]"));
+    CHECK(std::count_if(found.begin(), found.end(), [](const auto& wire) {
+              return wire.starts_with("initial o ");
+          }) == 3);
+}
+
+TEST_CASE("diagram: generate regions, plain blocks and labels", "[diagram]") {
+    const std::string sub = "module sub (input i, output o); assign o = i; endmodule\n";
+    CHECK(wires("module m (input a, output y, z);\n  generate\n    if (1) begin : g\n      wire n;\n"
+                "      sub u (.i(a), .o(n));\n      assign y = !n;\n    end\n  endgenerate\n"
+                "  begin : h\n    sub v (.i(a), .o(z));\n  end\nendmodule\n" + sub) ==
+          Set{"g.u.i i a", "g.u.o o g.n", "comb i g.n", "comb o y => y", "h.v.i i a", "h.v.o o z => z"});
+}
+
+TEST_CASE("diagram: what the file declares outside its modules", "[diagram]") {
+    const std::string unit = "localparam W = 8;\ntypedef enum logic {IDLE, BUSY} st_t;\n"
+                             "function automatic logic inv(input logic x); return !x; endfunction\n"
+                             "const int LIMIT = 3;\nlogic shared;\n"
+                             "package p; localparam K = 1; typedef logic [3:0] n_t; endpackage\nimport p::*;\n";
+    const auto picture = draw(unit + "module m (input a, input n_t d, output y, z);\n"
+                                     "  assign y = inv(a) & (W > LIMIT) & (K == IDLE);\n"
+                                     "  assign z = shared & d[0];\nendmodule\n");
+    INFO(joined(picture));
+    const auto found = wires(diagram_trace::trace(picture, 0));
+    CHECK(found == Set{"comb i a", "comb i d:n_t", "comb o y => y", "comb o z => z"});
+    CHECK(has(picture, "shared")); // named below: it is not of this module
+}
+
+TEST_CASE("diagram: declarations of every kind", "[diagram]") {
+    CHECK_WIRES("module m #(parameter type T = logic) (input wire logic a, input signed [3:0] s, output T y,\n"
+                "    output struct packed {logic x; logic w;} r);\n"
+                "  import p::*;\n  class c; int v; endclass\n  nettype real rn;\n  rn level = a;\n"
+                "  wire w = !a, v = s[0];\n  assign y = w ^ v;\n  assign r = '{x: a, w: level};\nendmodule\n"
+                "package p; endpackage\n",
+                ({"comb i a", "comb i s[3:0]", "comb o y:T => y:T", "comb o r:struct => r:struct"}));
+}
+
+TEST_CASE("diagram: old headers with tasks and types", "[diagram]") {
+    CHECK_WIRES("module m (a, d, y);\n  input wire a; input [3:0] d; output y; reg y;\n"
+                "  task put; input v; output r; r = v; endtask\n"
+                "  always @(a or d) put(a & d[0], y);\nendmodule\n",
+                ({"comb i a", "comb i d[3:0]", "comb o y => y"}));
+}
+
+TEST_CASE("diagram: active-high and both-edge clocks and resets are told", "[diagram]") {
+    const auto of = [](const std::string& events, const std::string& test) {
+        return draw("module m (input c, r, d, output reg q);\n  always @(" + events + ") if (" + test +
+                    ") q <= 0; else q <= d;\nendmodule\n");
+    };
+    CHECK(has(of("posedge c or posedge r", "r"), "async reset, active high -> regs"));
+    CHECK(has(of("negedge c or negedge r", "!r"), "clock, falling edge -> regs"));
+    CHECK(has(of("edge c", "d"), "clock, both edges -> regs"));
+}
+
+TEST_CASE("diagram: a FIFO with two clocks", "[diagram]") {
+    const std::string sync = "module sync (input c, input [2:0] d, output reg [2:0] q);\n  reg [2:0] m;\n"
+                             "  always @(posedge c) begin m <= d; q <= m; end\nendmodule\n";
+    const auto picture = draw("module top (input wc, rc, w, r, input [7:0] d, output [7:0] q, output e);\n"
+                              "  af u (wc, rc, w, r, d, q, e);\nendmodule\n"
+                              "module af (input wc, rc, w, r, input [7:0] d, output [7:0] q, output e);\n"
+                              "  reg [7:0] mem [0:3]; reg [2:0] wp, rp; wire [2:0] wg, ws;\n"
+                              "  always @(posedge wc) if (w) begin mem[wp[1:0]] <= d; wp <= wp + 1; end\n"
+                              "  always @(posedge rc) if (r) rp <= rp + 1;\n"
+                              "  assign wg = wp ^ (wp >> 1);\n  sync s (.c(rc), .d(wg), .q(ws));\n"
+                              "  assign e = ws == (rp ^ (rp >> 1));\n  assign q = mem[rp[1:0]];\nendmodule\n" + sync);
+    INFO(joined(picture));
+    CHECK(has(picture, "[FIFO, two clocks]"));
+}
+
+TEST_CASE("diagram: long lists and expressions are cut and said to be", "[diagram]") {
+    std::string condition = "a";
+    for (int i = 0; i < 40; ++i)
+        condition += " && a";
+    const auto cut = draw("module m (input a, output y);\n  if (" + condition +
+                          ") begin : g sub u (.i(a), .o(y)); end\nendmodule\n"
+                          "module sub (input i, output o); assign o = i; endmodule\n");
+    INFO(joined(cut));
+    CHECK(has(cut, "expressions over 60 characters are cut"));
+
+    std::string many = "module m;\n";
+    for (int i = 0; i < 20; ++i)
+        many += "  nowhere" + std::to_string(i) + " u" + std::to_string(i) + " (.a(missing" +
+                std::to_string(i) + "));\n";
+    const auto picture = draw(many + "endmodule\n");
+    CHECK(has(picture, "(module not found)"));
+    CHECK(has(picture, "u19"));
+}
