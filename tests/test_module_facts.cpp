@@ -43,12 +43,13 @@ std::map<std::string, int> edges(const std::string& body,
 using Roles = std::map<std::string, int>;
 
 std::string fifo(const std::string& write_step, const std::string& read_step,
-                 const std::string& read_clock = "clk") {
-    return "module f (input clk, rclk, push, pop, input [7:0] d, output [7:0] q);\n"
+                 const std::string& read_clock = "clk",
+                 const std::string& level = "assign empty = wp == rp;") {
+    return "module f (input clk, rclk, push, pop, input [7:0] d, output [7:0] q, output empty);\n"
            "  reg [7:0] mem [0:7]; reg [2:0] wp, rp;\n"
            "  always @(posedge clk) begin " + write_step + " if (push) mem[wp] <= d; end\n"
            "  always @(posedge " + read_clock + ") begin " + read_step + " end\n"
-           "  assign q = mem[rp];\nendmodule\n";
+           "  assign q = mem[rp];\n  " + level + "\nendmodule\n";
 }
 
 } // namespace
@@ -121,12 +122,32 @@ TEST_CASE("module facts: FIFOs", "[module-facts]") {
           ModulePattern::Fifo);
     CHECK(facts(fifo("if (push) wp <= wp + 1'b1;", "if (pop) rp <= rp + 1;", "rclk")).pattern ==
           ModulePattern::AsyncFifo);
+    // The fill level as a count.
+    CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (pop) rp <= rp + 1;", "clk",
+                     "reg [3:0] n; always @(posedge clk) if (push && !pop) n <= n + 1; "
+                     "else if (pop && !push) n <= n - 1;"))
+              .pattern == ModulePattern::Fifo);
+    // Pointers that meet behind synchronizers.
+    CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (pop) rp <= rp + 1;", "rclk",
+                     "wire [2:0] wg = wp ^ (wp >> 1), rg = rp ^ (rp >> 1), wgs;\n"
+                     "  sync2 u (.clk(rclk), .d(wg), .q(wgs));\n  assign empty = rg == wgs;"))
+              .pattern == ModulePattern::AsyncFifo);
+    // Another name for the clock is no other clock.
+    CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (pop) rp <= rp + 1;", "ck",
+                     "wire ck = clk; assign empty = wp == rp;"))
+              .pattern == ModulePattern::Fifo);
 }
 
 TEST_CASE("module facts: memories that are no FIFO", "[module-facts]") {
     // A delay line: both pointers always step together.
     CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (push) rp <= rp + 1;")).pattern ==
           ModulePattern::Other);
+    CHECK(facts(fifo("if (push) wp <= wp + 1;", "rp <= push ? rp + 1 : rp;")).pattern ==
+          ModulePattern::Other);
+    // Filled once, then scanned: nothing asks how far the pointers are apart.
+    CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (pop) rp <= rp + 1;", "clk",
+                     "assign empty = rp == 7;"))
+              .pattern == ModulePattern::Other);
     // A pointer that is loaded.
     CHECK(facts(fifo("if (push) wp <= d[2:0];", "if (pop) rp <= rp + 1;")).pattern ==
           ModulePattern::Other);

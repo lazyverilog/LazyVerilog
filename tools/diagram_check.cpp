@@ -69,7 +69,8 @@ struct ElabModule {
     std::map<std::string, std::map<std::string, ElabPin>> instances;
     std::map<std::string, std::string> types;
     Names unknown_instances; ///< of modules slang does not have either
-    Names reads, writes, clocks;
+    Names reads, writes;
+    std::map<char, Names> reads_of; ///< by kind of logic: clocked, comb or other
     Names nets; ///< every variable and net, ports included
     std::set<std::pair<std::string, std::string>> assigns;
     Names interfaces;
@@ -331,11 +332,14 @@ struct Collector : ASTVisitor<Collector, kEverything> {
                 out.writes.insert(relative_name(variable, body));
         }
     }
-    void logic(const auto& node) {
-        Uses uses(body, out.reads, out.writes);
+    void logic(const auto& node, char kind = 'c') {
+        Names reads;
+        Uses uses(body, reads, out.writes);
         uses.hierarchical = &out.hierarchical;
         node.visit(uses);
         out.bad = out.bad || uses.bad;
+        out.reads.insert(reads.begin(), reads.end());
+        out.reads_of[kind].insert(reads.begin(), reads.end());
     }
     void handle(const InterfacePortSymbol& port) { add_net(port); }
     void assign(const std::string& target, const Expression& value) {
@@ -359,7 +363,29 @@ struct Collector : ASTVisitor<Collector, kEverything> {
             assign(relative_name(target->symbol, body), pair->right());
     }
     void handle(const ProceduralBlockSymbol& block) {
-        logic(block.getBody());
+        logic(block.getBody(), kind_of(block));
+    }
+    static char kind_of(const ProceduralBlockSymbol& block) {
+        if (block.procedureKind == ProceduralBlockKind::AlwaysComb)
+            return 'c';
+        const auto* timed = block.getBody().as_if<TimedStatement>();
+        if (!timed || (block.procedureKind != ProceduralBlockKind::Always &&
+                       block.procedureKind != ProceduralBlockKind::AlwaysFF))
+            return '?';
+        if (timed->timing.kind == TimingControlKind::ImplicitEvent)
+            return 'c';
+        const auto edge = [](const TimingControl& timing) {
+            const auto* event = timing.as_if<SignalEventControl>();
+            return event && event->edge != EdgeKind::None;
+        };
+        if (const auto* list = timed->timing.as_if<EventListControl>())
+            return std::any_of(list->events.begin(), list->events.end(),
+                               [&](const auto* event) { return edge(*event); })
+                       ? 'r'
+                       : 'c';
+        return timed->timing.kind != TimingControlKind::SignalEvent ? '?'
+               : edge(timed->timing)                                ? 'r'
+                                                                    : 'c';
     }
     void handle(const PrimitiveInstanceSymbol& gate) {
         for (const auto* expr : gate.getPortConnections())
@@ -490,7 +516,9 @@ public:
         }
 
         // Logic.
-        Names reads, writes, drawn_reads, drawn_writes, unread;
+        Names reads, writes, drawn_reads, drawn_writes;
+        std::map<char, Names> reads_of, drawn_reads_of;
+        std::map<std::string, std::set<const diagram_trace::Block*>> drivers;
         bool partial = false;
         for (const auto& body : bodies) {
             partial = partial || body.partial || body.bad;
@@ -499,26 +527,48 @@ public:
                 reads.insert(root(name));
             for (const auto& name : body.writes)
                 writes.insert(root(name));
+            for (const auto& [kind, names] : body.reads_of)
+                for (const auto& name : names)
+                    reads_of[kind].insert(root(name));
+        }
+        for (const auto& block : drawn.blocks) {
+            for (const auto& wire : block.wires)
+                if (wire.dir != 'i')
+                    drivers[drawn_net(wire.name)].insert(&block);
+            for (const auto& name : block.internal)
+                drivers[root(name)].insert(&block);
         }
         for (const auto& block : drawn.blocks) {
             if (!block.logic)
                 continue;
+            const char kind = block.name.starts_with("regs")   ? 'r'
+                              : block.name.starts_with("comb") ? 'c'
+                                                               : '?';
+            auto& own_reads = drawn_reads_of[kind];
             for (const auto& wire : block.wires) {
                 const auto name = drawn_net(wire.name);
-                if (wire.dir != 'o')
+                if (wire.dir != 'o') {
                     drawn_reads.insert(name);
+                    own_reads.insert(name);
+                } else if (drivers[name].size() == 1) {
+                    own_reads.insert(name); // reads back what it alone drives: not drawn
+                }
                 if (wire.dir != 'i')
                     drawn_writes.insert(name);
             }
-            for (const auto& name : block.internal)
+            for (const auto& name : block.internal) {
                 drawn_writes.insert(root(name));
+                own_reads.insert(root(name));
+            }
             const auto open = block.head.find("@(");
             if (open != std::string::npos) {
                 std::istringstream words(block.head.substr(open + 2));
                 for (std::string word; words >> word;) {
-                    if (word == "posedge" || word == "negedge")
+                    if (word == "posedge" || word == "negedge" || word == "edge")
                         continue;
-                    drawn_reads.insert(drawn_net(word.substr(0, word.find_first_of(",)"))));
+                    const auto name = drawn_net(word.substr(0, word.find_first_of(",)")));
+                    drawn_reads.insert(name);
+                    own_reads.insert(name);
                     if (word.find(')') != std::string::npos)
                         break;
                 }
@@ -534,10 +584,16 @@ public:
                 fail("drawn as written by logic, is not: " + name);
         for (const auto& name : reads) {
             ++nets;
-            // Reading back what the same block writes is not drawn.
+            const auto drawn_by = [&](char kind) {
+                return !reads_of[kind].contains(name) || drawn_reads_of[kind].contains(name);
+            };
             if (!drawn_reads.contains(name) && !drawn_writes.contains(name) &&
                 !is_alias_source(name, drawn))
                 fail("logic reads " + name + ", not drawn");
+            else if (!drawn_by('r'))
+                fail("registers read " + name + ", not drawn");
+            else if (!drawn_by('c'))
+                fail("combinational logic reads " + name + ", not drawn");
         }
         for (const auto& name : drawn_reads)
             if (!reads.contains(name) && !partial)
@@ -593,7 +649,7 @@ private:
                      std::string(dirs[pin].begin(), dirs[pin].end()) + ", is " + want.dir);
         }
         for (const auto& [pin, have] : drawn)
-            if (!expected.contains(pin) && !body.hierarchical.contains(name + "." + pin) &&
+            if (!expected.contains(pin) && !(pin.starts_with('.') && body.hierarchical.contains(name + pin)) &&
                 pin != "(all)" && notes.find(" has no port " + pin) == std::string::npos &&
                 // A signal used by name in a branch that is not elaborated.
                 !(body.partial && dirs[pin] == std::set<char>{'o'}))

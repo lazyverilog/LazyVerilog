@@ -130,9 +130,11 @@ struct Child {
     std::vector<PortFact> ports;
     PortOrder order;
     ModuleFacts facts;
-    /// Ports handed to instances whole: {port, module, port of it}.
+    /// Ports handed to instances whole: {port, module, port of it}, or the
+    /// place in a positional list.
     struct Link {
         std::string port, module, inner;
+        int position{-1};
     };
     std::vector<Link> links;
 
@@ -203,6 +205,59 @@ public:
         if (!it->second)
             return std::nullopt;
         return it->second->contains(name);
+    }
+
+    /// What a package declares under a name.
+    struct PackageValue {
+        std::string kind;      ///< of ValueEntry: variable, function, ..
+        std::string signature; ///< of a subroutine
+    };
+    std::optional<PackageValue> package_value(const std::string& package,
+                                              const std::string& name) {
+        const auto [it, added] = package_values_.try_emplace({package, name});
+        if (!added)
+            return it->second;
+        const auto look = [&](const SyntaxIndex& index) {
+            if (!index.package_names.contains(package))
+                return false;
+            const auto found = index.package_value_by_scoped_name.find(
+                package_scoped_key(package, name));
+            if (found != index.package_value_by_scoped_name.end() &&
+                found->second < index.values.size()) {
+                const auto& value = index.values[found->second];
+                it->second = PackageValue{value.kind, value.signature};
+            }
+            return true;
+        };
+        if (own_.contains(package)) {
+            look(get_structural_index(state_));
+            return it->second;
+        }
+        for (const auto& shard : *opened_)
+            if (shard.index && look(*shard.index))
+                return it->second;
+        const auto* ref = project_->find_module(package, path_);
+        if (ref && ref->shard)
+            look(*ref->shard);
+        return it->second;
+    }
+
+    /// Calls @p fn with the outer and inner name of each `.p(a)` port of a
+    /// header without directions.
+    template <typename Fn>
+    static void for_each_renamed_port(const ModuleDeclarationSyntax& module, Fn&& fn) {
+        const auto* list = module.header->ports
+                               ? module.header->ports->as_if<NonAnsiPortListSyntax>()
+                               : nullptr;
+        if (!list)
+            return;
+        for (const auto* item : list->ports) {
+            const auto* named = item->as_if<ExplicitNonAnsiPortSyntax>();
+            const auto* inner =
+                named && named->expr ? named->expr->as_if<PortReferenceSyntax>() : nullptr;
+            if (inner && !inner->select && named->name.valueText() != inner->name.valueText())
+                fn(named->name, inner->name);
+        }
     }
 
     /// The ports of a module of this buffer.
@@ -340,6 +395,34 @@ private:
             // Before the ports: a port may name this very module as its type.
             children_[name] = child;
             child.ports = read_ports(module);
+            // `module m (.p(a)); input a;`: outside, the port is p.
+            std::unordered_map<std::string, std::string> outside;
+            for_each_renamed_port(module, [&](const Token& outer, const Token& inner) {
+                outside.try_emplace(text_of(inner), text_of(outer));
+            });
+            const auto rename = [&](std::string& name) {
+                if (const auto it = outside.find(name); it != outside.end())
+                    name = it->second;
+            };
+            for (auto& port : child.ports)
+                rename(port.name);
+            for (auto& edge : child.facts.edges)
+                rename(edge.port);
+            for (auto& hand_over : child.facts.handed_over) {
+                if (hand_over.position >= 0) {
+                    auto port = hand_over.port;
+                    rename(port);
+                    child.links.push_back({port, hand_over.module, {}, hand_over.position});
+                } else {
+                    const auto inner = hand_over.port;
+                    auto port = inner;
+                    rename(port);
+                    child.links.push_back({port, hand_over.module, inner});
+                }
+            }
+            for (auto* name : {&child.facts.chain_in, &child.facts.chain_out,
+                               &child.facts.chain_clock})
+                rename(*name);
             add_defaults(child);
             for_each_module_item(module.members, [&](const MemberSyntax& member, bool) {
                 const auto* statement = member.as_if<HierarchyInstantiationSyntax>();
@@ -350,10 +433,12 @@ private:
                         if (const auto* named = connection->as_if<NamedPortConnectionSyntax>())
                             if (const auto signal =
                                     plain_identifier(connection_expression(named->expr));
-                                !signal.empty())
-                                child.links.push_back({std::string(signal),
-                                                       text_of(statement->type),
-                                                       text_of(named->name)});
+                                !signal.empty()) {
+                                std::string port(signal);
+                                rename(port);
+                                child.links.push_back(
+                                    {port, text_of(statement->type), text_of(named->name)});
+                            }
             });
             return child;
         }
@@ -385,6 +470,10 @@ private:
         child.is_interface = index.interface_names.contains(entry.name);
         child.order = entry.port_order;
         child.facts = entry.facts;
+        for (const auto& hand_over : entry.facts.handed_over)
+            child.links.push_back({hand_over.port, hand_over.module,
+                                   hand_over.position < 0 ? hand_over.port : std::string{},
+                                   hand_over.position});
         for (const auto& port : entry.ports) {
             if (port.direction == "parameter" || port.direction == "localparam")
                 continue;
@@ -446,19 +535,21 @@ private:
         if (const auto* child = find(name)) {
             for (const auto& edge : child->facts.edges)
                 out[edge.port] |= edge.roles;
-            const auto follow = [&](const std::string& port, const std::string& module,
-                                    const std::string& inner) {
-                const auto* own = child->port(port);
-                if (!own)
-                    return;
-                const auto& below = module_roles(module, depth + 1);
+            for (const auto& link : child->links) {
+                if (!child->port(link.port))
+                    continue;
+                auto inner = link.inner;
+                if (link.position >= 0) {
+                    const auto* target = find(link.module);
+                    if (!target || target->order.status != PortOrderStatus::Known ||
+                        size_t(link.position) >= target->order.slots.size())
+                        continue;
+                    inner = bare_port_name(target->order.slots[size_t(link.position)].name);
+                }
+                const auto& below = module_roles(link.module, depth + 1);
                 if (const auto role = below.find(inner); role != below.end())
-                    out[port] |= role->second;
-            };
-            for (const auto& link : child->links)
-                follow(link.port, link.module, link.inner);
-            for (const auto& hand_over : child->facts.handed_over)
-                follow(hand_over.port, hand_over.module, hand_over.port);
+                    out[link.port] |= role->second;
+            }
         }
         return roles_[name] = std::move(out);
     }
@@ -499,6 +590,7 @@ private:
     std::map<std::string, std::optional<Child>> children_;
     std::map<std::string, std::unordered_map<std::string, uint8_t>> roles_;
     std::map<std::string, std::optional<std::unordered_set<std::string>>> packages_;
+    std::map<std::pair<std::string, std::string>, std::optional<PackageValue>> package_values_;
     std::unordered_map<const SyntaxIndex*,
                        std::unordered_map<std::string, std::vector<const InstanceEntry*>>>
         instances_;
@@ -508,11 +600,17 @@ private:
 struct Scope;
 
 struct Symbol {
-    enum class Kind : uint8_t { Net, Instance, Generate, Subroutine, Other };
-    Kind kind{Kind::Other}; ///< Other: a constant, a type, a local variable
-    int index{-1};          ///< net or block
-    const Scope* scope{nullptr};
+    /// Outside: a signal that is no net of this module.  Other: a constant, a
+    /// type, a local variable.
+    enum class Kind : uint8_t { Net, Instance, Generate, Subroutine, Foreign, Let, Outside, Other };
+    Kind kind{Kind::Other};
+    int index{-1}; ///< net or block
+    const Scope* scope{nullptr}; ///< where it is declared
     const FunctionDeclarationSyntax* subroutine{nullptr};
+    const FunctionPrototypeSyntax* prototype{nullptr}; ///< Foreign: an imported C function
+    const LetDeclarationSyntax* let{nullptr};
+    /// Generate: the block of that name, or one for each branch that has it.
+    std::vector<const Scope*> branches{};
 };
 
 struct Scope {
@@ -526,8 +624,10 @@ struct Scope {
 struct Access {
     std::set<int> reads;
     std::set<int> writes;
+    std::set<int> unknown; ///< used, but whether read or written is not known
 
     void add(const Access& other) {
+        unknown.insert(other.unknown.begin(), other.unknown.end());
         reads.insert(other.reads.begin(), other.reads.end());
         writes.insert(other.writes.begin(), other.writes.end());
     }
@@ -647,6 +747,8 @@ private:
             net.line = port.line;
             const int index = add_net(std::move(net));
             out_.ports.push_back(index);
+            if (port.is_interface)
+                interfaces_.insert(index);
             // Views into a string that outlives them: Net::name moves with nets.
             const auto& name = names_.emplace_back(port.name);
             top_.names.try_emplace(name, Symbol{.kind = Symbol::Kind::Net, .index = index});
@@ -654,28 +756,20 @@ private:
                 inner_ports_.emplace_back(index, port.inner);
         }
         // module m (.p(a)); input a;
-        if (const auto* list = node_.header->ports
-                                   ? node_.header->ports->as_if<NonAnsiPortListSyntax>()
-                                   : nullptr) {
-            for (const auto* item : list->ports) {
-                const auto* named = item->as_if<ExplicitNonAnsiPortSyntax>();
-                const auto* inner =
-                    named && named->expr ? named->expr->as_if<PortReferenceSyntax>() : nullptr;
-                if (!inner)
-                    continue;
-                const auto it = top_.names.find(inner->name.valueText());
-                if (it != top_.names.end() && named->name.valueText() != inner->name.valueText())
-                    out_.nets[size_t(it->second.index)].port_name = text_of(named->name);
-            }
-        }
+        Design::for_each_renamed_port(node_, [&](const Token& outer, const Token& inner) {
+            const auto it = top_.names.find(inner.valueText());
+            if (it != top_.names.end() && it->second.kind == Symbol::Kind::Net)
+                out_.nets[size_t(it->second.index)].port_name = text_of(outer);
+        });
     }
 
     void add_import(const PackageImportDeclarationSyntax& import) {
         for (const auto* item : import.items) {
             if (item->item.kind == TokenKind::Star)
                 packages_.push_back(text_of(item->package));
-            else
-                declare_other(top_, item->item);
+            else if (item->item && !item->item.valueText().empty() &&
+                     top_.names.try_emplace(item->item.valueText()).second)
+                imported_from_[item->item.valueText()] = text_of(item->package);
         }
     }
 
@@ -687,9 +781,14 @@ private:
         scope.context = parent.context + (parent.context.empty() || context.empty() ? "" : ", ") +
                         context;
         scope_of_[&node] = &scope;
-        if (!label.empty())
-            parent.names.try_emplace(label,
-                                     Symbol{.kind = Symbol::Kind::Generate, .scope = &scope});
+        if (!label.empty()) {
+            // `if (A) begin : g .. end else begin : g .. end` is one name.
+            auto& symbol = parent.names
+                               .try_emplace(label, Symbol{.kind = Symbol::Kind::Generate})
+                               .first->second;
+            if (symbol.kind == Symbol::Kind::Generate)
+                symbol.branches.push_back(&scope);
+        }
         return scope;
     }
 
@@ -775,13 +874,17 @@ private:
                 return;
             }
             case SyntaxKind::DPIImport:
-                if (const auto name =
-                        plain_identifier(member.as<DPIImportSyntax>().method->name);
-                    !name.empty())
-                    scope.names.try_emplace(name);
+                if (const auto& method = *member.as<DPIImportSyntax>().method;
+                    !plain_identifier(method.name).empty())
+                    scope.names.try_emplace(
+                        plain_identifier(method.name),
+                        Symbol{.kind = Symbol::Kind::Foreign, .prototype = &method});
                 return;
             case SyntaxKind::LetDeclaration:
-                declare_other(scope, member.as<LetDeclarationSyntax>().identifier);
+                if (const auto& let = member.as<LetDeclarationSyntax>(); let.identifier)
+                    scope.names.try_emplace(
+                        let.identifier.valueText(),
+                        Symbol{.kind = Symbol::Kind::Let, .scope = &scope, .let = &let});
                 return;
             case SyntaxKind::ClockingDeclaration:
                 declare_other(scope, member.as<ClockingDeclarationSyntax>().blockName);
@@ -887,12 +990,14 @@ private:
             net.bus = whole;
             net.line = target.line;
             it->second = add_net(std::move(net));
+            if (whole)
+                interfaces_.insert(it->second);
         }
         const auto dir = target.kind == BlockKind::Interface ? PinDir::InOut
                          : !target.resolved || member.empty() ? PinDir::Unknown
                          : written                            ? PinDir::In
                                                               : PinDir::Out;
-        add_pin({.block = block, .net = it->second, .dir = dir, .name = whole ? "(all)" : member});
+        add_pin({.block = block, .net = it->second, .dir = dir, .name = whole ? "(all)" : "." + member});
         return it->second;
     }
 
@@ -909,36 +1014,116 @@ private:
         return it->second;
     }
 
-    bool imported(std::string_view name) {
-        return std::any_of(packages_.begin(), packages_.end(), [&](const auto& package) {
-            return design_.package_has(package, std::string(name)).value_or(false);
-        });
+    /// The package a name comes from, or empty.
+    std::string imported_from(std::string_view name) const {
+        if (const auto it = imported_from_.find(name); it != imported_from_.end())
+            return it->second;
+        for (const auto& package : packages_)
+            if (design_.package_has(package, std::string(name)).value_or(false))
+                return package;
+        return {};
+    }
+    bool imported(std::string_view name) const { return !imported_from(name).empty(); }
+
+    static std::string text_of_parts(std::span<const NamePart> parts) {
+        std::string out;
+        for (const auto& part : parts)
+            out += (out.empty() ? "" : ".") + std::string(part.name);
+        return out;
     }
 
-    /// The net `parts` names seen from @p scope, or -1 for what is no net.
-    int net_of(std::span<const NamePart> parts, const Scope& scope, bool written) {
+    /// The nets `parts` names seen from @p scope: none for what is no net,
+    /// several where branches of a generate have a block of the same name.
+    std::vector<int> nets_of(std::span<const NamePart> parts, const Scope& scope, bool written) {
+        std::vector<int> out;
         if (parts.empty() || parts[0].name.empty())
-            return -1;
+            return out;
         const auto* symbol = lookup(parts[0].name, &scope);
-        while (symbol && symbol->kind == Symbol::Kind::Generate && parts.size() > 1) {
-            const auto it = symbol->scope->names.find(parts[1].name);
-            parts = parts.subspan(1);
-            symbol = it == symbol->scope->names.end() ? nullptr : &it->second;
-        }
-        std::string member;
-        for (size_t i = 1; i < parts.size(); ++i)
-            member += (i > 1 ? "." : "") + std::string(parts[i].name);
         if (!symbol) {
-            if (parts.size() == 1 && imported(parts[0].name))
-                return -1;
-            return undeclared_net(std::string(parts[0].name) + (member.empty() ? "" : ".") +
-                                  member);
+            const auto package = parts.size() == 1 ? imported_from(parts[0].name) : std::string{};
+            if (package.empty())
+                out.push_back(undeclared_net(text_of_parts(parts)));
+            else
+                note_package_value(package, std::string(parts[0].name));
+            return out;
         }
-        switch (symbol->kind) {
-            case Symbol::Kind::Net: return symbol->index;
-            case Symbol::Kind::Instance: return instance_net(symbol->index, member, written);
-            default: return -1;
+        if (!add_nets(*symbol, parts, written, out))
+            out.push_back(undeclared_net(text_of_parts(parts)));
+        return out;
+    }
+
+    /// False when a generate block has nothing of that name.
+    bool add_nets(const Symbol& symbol, std::span<const NamePart> parts, bool written,
+                  std::vector<int>& out) {
+        switch (symbol.kind) {
+            case Symbol::Kind::Net:
+                out.push_back(symbol.index);
+                return true;
+            case Symbol::Kind::Instance:
+                out.push_back(instance_net(symbol.index, text_of_parts(parts.subspan(1)), written));
+                return true;
+            case Symbol::Kind::Outside:
+                outside_.insert(text_of_parts(parts));
+                return true;
+            case Symbol::Kind::Generate: {
+                bool any = parts.size() == 1;
+                for (const auto* branch : symbol.branches)
+                    if (parts.size() > 1)
+                        if (const auto it = branch->names.find(parts[1].name);
+                            it != branch->names.end())
+                            any = add_nets(it->second, parts.subspan(1), written, out) || any;
+                return any;
+            }
+            default:
+                if (const auto it = imported_from_.find(parts[0].name);
+                    it != imported_from_.end() && lookup(parts[0].name, &top_) == &symbol)
+                    note_package_value(it->second, std::string(parts[0].name));
+                return true;
         }
+    }
+
+    /// A variable of a package is a signal, though none of this module.
+    void note_package_value(const std::string& package, const std::string& name) {
+        const auto value = design_.package_value(package, name);
+        if (value && value->kind == "variable")
+            outside_.insert(package + "::" + name);
+        else if (!value && !design_.package_has(package, name))
+            outside_.insert(package + "::" + name + " (package not found)");
+    }
+
+    /// A name with `::`, `$root` or `$unit` that is read or written.
+    void note_scoped(const NameSyntax& name) {
+        std::vector<const NameSyntax*> parts;
+        bool first_is_scope = false;
+        const std::function<void(const NameSyntax&)> flatten = [&](const NameSyntax& node) {
+            if (const auto* scoped = node.as_if<ScopedNameSyntax>()) {
+                flatten(*scoped->left);
+                if (parts.size() == 1)
+                    first_is_scope = scoped->separator.kind == TokenKind::DoubleColon;
+                flatten(*scoped->right);
+            } else {
+                parts.push_back(&node);
+            }
+        };
+        flatten(name);
+        if (parts.size() < 2)
+            return;
+        if (parts[0]->kind == SyntaxKind::RootScope || parts[0]->kind == SyntaxKind::UnitScope) {
+            outside_.insert(compact_text(name));
+            return;
+        }
+        const auto word = [](const NameSyntax& part) -> std::string {
+            if (const auto* plain = part.as_if<IdentifierNameSyntax>())
+                return text_of(plain->identifier);
+            if (const auto* select = part.as_if<IdentifierSelectNameSyntax>())
+                return text_of(select->identifier);
+            return {};
+        };
+        const auto package = word(*parts[0]);
+        const auto member = word(*parts[1]);
+        // `type_t::X` is of a class, which holds no wires.
+        if (first_is_scope && !package.empty() && !member.empty() && !lookup(package, &top_))
+            note_package_value(package, member);
     }
 
     // ── Expressions and statements ───────────────────────────────────────────
@@ -950,7 +1135,10 @@ private:
         const Scope* scope;
         Access& access;
         const Clocking* clocking{nullptr};
-        std::set<int> resets;
+        std::set<std::string> resets;  ///< as written
+        bool in_reset_test{false};     ///< reading a reset there is no use of it
+        /// Set while a subroutine is read: what it calls, instead of the effects.
+        std::vector<const Symbol*>* calls{nullptr};
 
         CodeReader(ModuleReader& owner, const Scope& scope, Access& access)
             : owner(owner), scope(&scope), access(access) {}
@@ -979,21 +1167,66 @@ private:
                 if (part.selects)
                     for (const auto* select : part.selects->selectors)
                         select->visit(*this);
-            if (!local)
+            if (in_reset_test && resets.contains(compact_text(name)))
                 return;
+            if (!local) {
+                owner.note_scoped(name);
+                return;
+            }
             if (parts.size() == 1 && call(parts[0].name))
                 return;
-            const int net = owner.net_of(parts, *scope, written);
-            if (net >= 0)
+            for (const int net : owner.nets_of(parts, *scope, written))
                 (written ? access.writes : access.reads).insert(net);
+        }
+
+        void enter(const Symbol& subroutine) {
+            if (calls)
+                calls->push_back(&subroutine);
+            else
+                access.add(owner.effects(subroutine));
+        }
+
+        void enter_let(const Symbol& symbol) {
+            if (lets.size() > 16)
+                return; // a let cannot be recursive; broken code can
+            lets.push_back(&symbol);
+            Scope local;
+            local.parent = symbol.scope;
+            if (symbol.let->portList)
+                for (const auto* port : symbol.let->portList->ports)
+                    local.names.try_emplace(port->name.valueText());
+            const auto* outer = std::exchange(scope, &local);
+            symbol.let->expr->visit(*this);
+            scope = outer;
+            lets.pop_back();
+        }
+        std::vector<const Symbol*> lets;
+
+        /// Something is done with @p expr, but not known what.
+        void use_unknown(const PropertyExprSyntax& expr) {
+            const auto* value = connection_expression(&expr);
+            if (!value || !can_be_driven(*value)) {
+                expr.visit(*this);
+                return;
+            }
+            Access found;
+            CodeReader reader(owner, *scope, found);
+            reader.calls = calls;
+            reader.write(*value);
+            access.reads.insert(found.reads.begin(), found.reads.end());
+            access.unknown.insert(found.writes.begin(), found.writes.end());
+            access.unknown.insert(found.unknown.begin(), found.unknown.end());
         }
 
         /// `f` without parentheses, or as the name in front of them.
         bool call(std::string_view name) {
             const auto* symbol = owner.lookup(name, scope);
-            if (!symbol || symbol->kind != Symbol::Kind::Subroutine)
+            if (symbol && symbol->kind == Symbol::Kind::Let)
+                enter_let(*symbol);
+            else if (symbol && symbol->kind == Symbol::Kind::Subroutine)
+                enter(*symbol);
+            else
                 return false;
-            access.add(owner.effects(*symbol));
             return true;
         }
 
@@ -1151,12 +1384,9 @@ private:
                 visitDefault(node);
                 return;
             }
-            Access found;
-            CodeReader reader(owner, *scope, found);
-            reader.visitDefault(node);
-            for (const int reset : resets)
-                found.reads.erase(reset);
-            access.add(found);
+            in_reset_test = true;
+            visitDefault(node);
+            in_reset_test = false;
         }
 
         void handle(const InvocationExpressionSyntax& node) {
@@ -1204,29 +1434,117 @@ private:
             }
             const auto name = plain_identifier(node.left);
             const auto* symbol = name.empty() ? nullptr : owner.lookup(name, scope);
-            if (symbol && symbol->kind == Symbol::Kind::Subroutine) {
-                access.add(owner.effects(*symbol));
-                const auto formals = owner.formals(*symbol->subroutine);
+            const auto pass = [&](const Formals& formals) {
                 arguments([&](size_t position, std::string_view by_name,
                               const PropertyExprSyntax& expr) {
-                    auto dir = PortDir::In;
+                    auto dir = PortDir::Unknown;
                     for (size_t i = 0; i < formals.size(); ++i)
                         if (by_name.empty() ? i == position : formals[i].first == by_name)
                             dir = formals[i].second;
                     const auto* value = connection_expression(&expr);
+                    if (dir == PortDir::Unknown) {
+                        use_unknown(expr);
+                        return;
+                    }
                     if (dir != PortDir::In && value)
                         write(*value);
                     if (dir != PortDir::Out || !value)
                         expr.visit(*this);
                 });
+            };
+            const auto read_arguments = [&] {
+                arguments([&](size_t, std::string_view, const PropertyExprSyntax& expr) {
+                    expr.visit(*this);
+                });
+            };
+            if (symbol && symbol->kind == Symbol::Kind::Subroutine) {
+                enter(*symbol);
+                pass(formals(*symbol->subroutine));
                 return;
             }
-            // A function of a package or a let: its name is no net.
-            if (name.empty())
+            if (symbol && symbol->kind == Symbol::Kind::Foreign) {
+                pass(formals(*symbol->prototype));
+                return;
+            }
+            if (symbol && symbol->kind == Symbol::Kind::Let) {
+                enter_let(*symbol);
+                read_arguments();
+                return;
+            }
+            const auto unresolved = [&](const std::string& what) {
+                arguments([&](size_t, std::string_view, const PropertyExprSyntax& expr) {
+                    const auto before = access.unknown.size();
+                    use_unknown(expr);
+                    if (access.unknown.size() != before)
+                        owner.unknown_calls_.insert(what);
+                });
+            };
+            if (!name.empty()) { // of an imported package
+                const auto package = owner.imported_from(name);
+                const auto value = package.empty()
+                                       ? std::nullopt
+                                       : owner.design_.package_value(package, std::string(name));
+                if (value && !value->signature.empty())
+                    pass(owner.keep(parse_formals(value->signature)));
+                else
+                    unresolved(std::string(name));
+                return;
+            }
+            const auto* scoped = node.left->as_if<ScopedNameSyntax>();
+            if (scoped && scoped->separator.kind == TokenKind::DoubleColon) {
+                const auto package = plain_identifier(scoped->left);
+                const auto member = plain_identifier(scoped->right);
+                const auto value =
+                    package.empty() || member.empty()
+                        ? std::nullopt
+                        : owner.design_.package_value(std::string(package), std::string(member));
+                if (value && !value->signature.empty())
+                    pass(owner.keep(parse_formals(value->signature)));
+                else
+                    unresolved(compact_text(*node.left));
+                return;
+            }
+            if (!scoped) {
                 node.left->visit(*this);
-            arguments([&](size_t, std::string_view, const PropertyExprSyntax& expr) {
-                expr.visit(*this);
+                read_arguments();
+                return;
+            }
+            // `x.method(..)`: what it does with x depends on what x is.
+            static const std::set<std::string_view> changes{
+                "push_back", "push_front", "pop_back", "pop_front", "insert",
+                "delete",    "sort",       "rsort",    "reverse",   "shuffle"};
+            static const std::set<std::string_view> asks{
+                "size",  "num",   "name",   "next",       "prev",       "first", "last",
+                "len",   "exists", "sum",   "product",    "and",        "or",    "xor",
+                "min",   "max",   "unique", "find",       "find_index", "find_first",
+                "find_first_index", "find_last", "find_last_index", "getc", "substr",
+                "toupper", "tolower", "compare", "icompare", "atoi", "atohex", "atobin"};
+            std::vector<NamePart> parts;
+            if (!split(*scoped->left, parts)) {
+                owner.note_scoped(*scoped->left);
+                read_arguments();
+                return;
+            }
+            for (const auto& part : parts)
+                if (part.selects)
+                    for (const auto* select : part.selects->selectors)
+                        select->visit(*this);
+            const auto method = plain_identifier(scoped->right);
+            const auto nets = owner.nets_of(parts, *scope, false);
+            const bool plain = std::none_of(nets.begin(), nets.end(), [&](int net) {
+                return owner.interfaces_.contains(net);
             });
+            if (plain && (changes.contains(method) || asks.contains(method))) {
+                access.reads.insert(nets.begin(), nets.end());
+                if (changes.contains(method))
+                    access.writes.insert(nets.begin(), nets.end());
+                read_arguments();
+            } else {
+                access.unknown.insert(nets.begin(), nets.end());
+                if (!nets.empty())
+                    owner.unknown_calls_.insert(compact_text(*node.left));
+                unresolved(compact_text(*node.left));
+            }
         }
     };
 
@@ -1252,12 +1570,66 @@ private:
         }
     }
 
-    static std::vector<std::pair<std::string_view, PortDir>>
-    formals(const FunctionDeclarationSyntax& subroutine) {
-        std::vector<std::pair<std::string_view, PortDir>> out;
+    using Formals = std::vector<std::pair<std::string_view, PortDir>>;
+
+    /// The arguments in the text of `task t(input a, output [3:0] b = 1)`.
+    static std::vector<std::pair<std::string, PortDir>> parse_formals(std::string_view text) {
+        std::vector<std::pair<std::string, PortDir>> out;
+        const auto open = text.find('(');
+        if (open == std::string_view::npos)
+            return out;
         auto dir = PortDir::In;
-        if (subroutine.prototype->portList) {
-            for (const auto* base : subroutine.prototype->portList->ports) {
+        std::vector<std::string> words{{}}; // of one argument, up to its default
+        int depth = 0;
+        bool named = false;
+        for (size_t i = open + 1; i < text.size(); ++i) {
+            const char c = text[i];
+            const bool ends = depth == 0 && (c == ',' || c == ')');
+            if (ends) {
+                std::erase(words, "");
+                if (!words.empty()) {
+                    if (const auto own = port_dir(words[0]); own != PortDir::Unknown)
+                        dir = own;
+                    else if (words.size() > 1 && words[0] == "const")
+                        dir = PortDir::In; // const ref
+                    out.emplace_back(words.back(), dir);
+                }
+                words = {{}};
+                named = false;
+                if (c == ')')
+                    break;
+                continue;
+            }
+            if (c == '(' || c == '[' || c == '{')
+                ++depth;
+            if (depth == 0 && c == '=')
+                named = true;
+            const bool word = c == '_' || c == '$' || c == ':' ||
+                              std::isalnum(static_cast<unsigned char>(c));
+            if (depth == 0 && !named) {
+                if (word)
+                    words.back() += c;
+                else if (!words.back().empty())
+                    words.emplace_back();
+            }
+            if (c == ')' || c == ']' || c == '}')
+                --depth;
+        }
+        return out;
+    }
+
+    Formals keep(const std::vector<std::pair<std::string, PortDir>>& formals) {
+        Formals out;
+        for (const auto& [name, dir] : formals)
+            out.emplace_back(names_.emplace_back(name), dir);
+        return out;
+    }
+
+    static Formals formals(const FunctionPrototypeSyntax& prototype) {
+        Formals out;
+        auto dir = PortDir::In;
+        if (prototype.portList) {
+            for (const auto* base : prototype.portList->ports) {
                 const auto* port = base->as_if<FunctionPortSyntax>();
                 if (!port)
                     continue;
@@ -1266,6 +1638,12 @@ private:
                 out.emplace_back(port->declarator->name.valueText(), dir);
             }
         }
+        return out;
+    }
+
+    static Formals formals(const FunctionDeclarationSyntax& subroutine) {
+        auto out = formals(*subroutine.prototype);
+        auto dir = PortDir::In;
         for (const auto* item : subroutine.items) {
             const auto* port = item->as_if<PortDeclarationSyntax>();
             if (!port)
@@ -1280,18 +1658,44 @@ private:
 
     /// The nets of the module a call of @p symbol reads and writes by itself.
     const Access& effects(const Symbol& symbol) {
-        const auto& subroutine = *symbol.subroutine;
-        const auto [it, added] = effects_.try_emplace(&subroutine);
+        const auto [it, added] = effects_.try_emplace(symbol.subroutine);
         if (!added)
-            return it->second; // also a call from within itself
+            return it->second;
+        // Everything it reaches, itself and each other subroutine once.
+        Access all;
+        std::set<const FunctionDeclarationSyntax*> seen{symbol.subroutine};
+        std::vector<const Symbol*> open{&symbol};
+        while (!open.empty()) {
+            const auto& [access, calls] = own_effects(*open.back());
+            open.pop_back();
+            all.add(access);
+            for (const auto* call : calls)
+                if (seen.insert(call->subroutine).second)
+                    open.push_back(call);
+        }
+        return effects_[symbol.subroutine] = std::move(all);
+    }
+
+    struct OwnEffects {
+        Access access;
+        std::vector<const Symbol*> calls;
+    };
+
+    /// Without those of the subroutines it calls.
+    const OwnEffects& own_effects(const Symbol& symbol) {
+        const auto& subroutine = *symbol.subroutine;
+        const auto [it, added] = own_effects_.try_emplace(&subroutine);
+        if (!added)
+            return it->second;
         Scope local;
         local.parent = symbol.scope;
         if (const auto name = plain_identifier(subroutine.prototype->name); !name.empty())
             local.names.try_emplace(name);
         for (const auto& [name, dir] : formals(subroutine))
             local.names.try_emplace(name);
-        Access found;
-        CodeReader reader(*this, local, found);
+        OwnEffects found;
+        CodeReader reader(*this, local, found.access);
+        reader.calls = &found.calls;
         for (const auto* item : subroutine.items) {
             if (const auto* declaration = item->as_if<DataDeclarationSyntax>())
                 reader.declare_locals(local, *declaration);
@@ -1300,7 +1704,7 @@ private:
             else if (!item->as_if<MemberSyntax>())
                 item->visit(reader);
         }
-        return effects_[&subroutine] = std::move(found);
+        return own_effects_[&subroutine] = std::move(found);
     }
 
     // ── Blocks and pins ──────────────────────────────────────────────────────
@@ -1335,8 +1739,11 @@ private:
     }
 
     void add_access(int block, const Access& access) {
+        for (const int net : access.unknown)
+            add_pin({.block = block, .net = net, .dir = PinDir::Unknown});
         for (const int net : access.reads)
-            add_pin({.block = block, .net = net, .dir = PinDir::In});
+            if (!access.unknown.contains(net))
+                add_pin({.block = block, .net = net, .dir = PinDir::In});
         for (const int net : access.writes)
             add_pin({.block = block, .net = net, .dir = PinDir::Out});
     }
@@ -1469,6 +1876,18 @@ private:
             case SyntaxKind::BindDirective: not_drawn("bind", member); return;
             case SyntaxKind::NetAlias: not_drawn("alias", member); return;
             case SyntaxKind::CheckerInstantiation: not_drawn("checker", member); return;
+            case SyntaxKind::ClockingDeclaration: not_drawn("clocking block", member); return;
+            case SyntaxKind::ModuleDeclaration:
+            case SyntaxKind::InterfaceDeclaration:
+            case SyntaxKind::ProgramDeclaration:
+                not_drawn("what a nested module shares with this one", member);
+                return;
+            case SyntaxKind::UserDefinedNetDeclaration:
+                for (const auto* declarator :
+                     member.as<UserDefinedNetDeclarationSyntax>().declarators)
+                    if (declarator->initializer)
+                        initialize(*declarator, scope, false);
+                return;
             default: return;
         }
     }
@@ -1516,7 +1935,8 @@ private:
         const auto* select = expr.as_if<IdentifierSelectNameSyntax>();
         if (select) { // clk[i]: the index is no clock
             const NamePart part{select->identifier.valueText(), nullptr};
-            return net_of({&part, 1}, scope, false);
+            const auto nets = nets_of({&part, 1}, scope, false);
+            return nets.size() == 1 ? nets[0] : -1;
         }
         expr.visit(reader);
         return found.reads.size() == 1 ? *found.reads.begin() : -1;
@@ -1555,11 +1975,18 @@ private:
         std::string type = "@(";
         for (const auto& edge : clocking.edges)
             type += std::string(type.size() > 2 ? ", " : "") +
-                    (edge.posedge ? "posedge " : "negedge ") + compact_text(*edge.expr);
+                    (edge.posedge && edge.negedge ? "edge "
+                     : edge.posedge               ? "posedge "
+                                                  : "negedge ") +
+                    compact_text(*edge.expr);
+        for (const auto* condition : clocking.conditions) {
+            type += " iff " + compact_text(*condition);
+            condition->visit(reader);
+        }
         type += ")";
         // Two generate branches may each have a `clk` of their own.
         std::string key = type;
-        std::vector<std::pair<int, uint8_t>> edges;
+        std::vector<Pin> edges;
         for (const auto& edge : clocking.edges) {
             const int net = event_net(*edge.expr, scope);
             key += "#" + std::to_string(net);
@@ -1567,13 +1994,20 @@ private:
                 continue;
             uint8_t role = 0;
             if (clocking.clock && clocking.clock->expr == edge.expr)
-                role = edge.posedge ? kClockPosedge : kClockNegedge;
+                role = uint8_t((edge.posedge ? kClockPosedge : 0) |
+                               (edge.negedge ? kClockNegedge : 0));
             for (const auto& reset : clocking.resets)
                 if (reset.expr == edge.expr) {
-                    role = edge.posedge ? kResetHigh : kResetLow;
-                    reader.resets.insert(net);
+                    role = uint8_t((edge.posedge ? kResetHigh : 0) |
+                                   (edge.negedge ? kResetLow : 0));
+                    reader.resets.insert(compact_text(*edge.expr));
                 }
-            edges.emplace_back(net, role);
+            // `bus.clk` leaves the rest of bus to be read as data.
+            edges.push_back({.net = net,
+                             .dir = PinDir::In,
+                             .text = plain_identifier(edge.expr).empty() ? compact_text(*edge.expr)
+                                                                         : std::string{},
+                             .roles = role});
         }
         const int block = logic_block(BlockKind::Registers, "regs", key, line);
         auto& entry = out_.blocks[size_t(block)];
@@ -1583,12 +2017,14 @@ private:
             if (!clocking.clock)
                 entry.marks.push_back("which edge is the clock is not clear");
         }
-        for (const auto& [net, role] : edges)
-            add_pin({.block = block, .net = net, .dir = PinDir::In, .roles = role});
+        for (auto& pin : edges) {
+            pin.block = block;
+            add_pin(std::move(pin));
+        }
         reader.clocking = &clocking;
         if (clocking.body)
             clocking.body->visit(reader);
-        // A clock that is also read as data keeps its one pin: same net.
+        // A whole net that is clock and data too keeps its one pin.
         add_access(block, access);
     }
 
@@ -1619,6 +2055,14 @@ private:
 
     // ── Instances ────────────────────────────────────────────────────────────
 
+    /// std::all_of is ambiguous over slang's separated lists with libstdc++.
+    template <typename List, typename Fn> static bool every(const List& list, Fn&& fn) {
+        for (const auto* item : list)
+            if (!fn(*item))
+                return false;
+        return true;
+    }
+
     static bool can_be_driven(const ExpressionSyntax& expr) {
         if (expr.as_if<NameSyntax>() || expr.as_if<MemberAccessExpressionSyntax>() ||
             expr.as_if<ElementSelectExpressionSyntax>() ||
@@ -1627,8 +2071,14 @@ private:
         if (const auto* paren = expr.as_if<ParenthesizedExpressionSyntax>())
             return can_be_driven(*paren->expression);
         if (const auto* list = expr.as_if<ConcatenationExpressionSyntax>())
-            return std::all_of(list->expressions.begin(), list->expressions.end(),
-                               [](const auto* part) { return can_be_driven(*part); });
+            return every(list->expressions, [](const auto& part) { return can_be_driven(part); });
+        if (const auto* pattern = expr.as_if<AssignmentPatternExpressionSyntax>()) {
+            if (const auto* items = pattern->pattern->as_if<SimpleAssignmentPatternSyntax>())
+                return every(items->items, [](const auto& part) { return can_be_driven(part); });
+            if (const auto* keyed = pattern->pattern->as_if<StructuredAssignmentPatternSyntax>())
+                return every(keyed->items,
+                             [](const auto& item) { return can_be_driven(*item.expr); });
+        }
         return false;
     }
 
@@ -1637,7 +2087,8 @@ private:
         const auto* value = connection_expression(&expr);
         const auto text = compact_text(expr);
         const bool whole = !plain_identifier(value).empty();
-        const bool select = value && value->as_if<IdentifierSelectNameSyntax>();
+        const bool select = value && (value->as_if<IdentifierSelectNameSyntax>() ||
+                                      value->as_if<ScopedNameSyntax>());
         // Only a signal can be driven, so `a & b` tells the direction.
         if (value && dir != PinDir::In && !can_be_driven(*value))
             dir = PinDir::In;
@@ -1678,10 +2129,10 @@ private:
         const auto* symbol = lookup(pin, &scope);
         if (!symbol && !must_exist && !imported(pin))
             return false;
-        const int net = net_of({&part, 1}, scope, dir != PinDir::In);
-        if (net < 0)
+        const auto nets = nets_of({&part, 1}, scope, dir != PinDir::In);
+        if (nets.empty())
             out_.blocks[size_t(block)].tied.push_back(pin + "=" + pin);
-        else
+        for (const int net : nets)
             add_pin({.block = block, .net = net, .dir = dir, .name = pin, .roles = roles});
         return true;
     }
@@ -1754,6 +2205,11 @@ private:
             return;
         for (const auto& port : child->ports) {
             if (connected.contains(port.name))
+                continue;
+            // The inner name of a port that has another one outside.
+            if (ordered_known &&
+                std::none_of(child->order.slots.begin(), child->order.slots.end(),
+                             [&](const auto& slot) { return bare_port_name(slot.name) == port.name; }))
                 continue;
             const auto dir = pin_dir(port.dir);
             if (wildcard && connect_by_name(block, port.name, dir, scope,
@@ -1855,7 +2311,8 @@ private:
             const auto& pin = out_.pins[size_t(index)];
             if (pin.dir == PinDir::In)
                 continue;
-            if (out_.blocks[size_t(pin.block)].kind != BlockKind::Registers)
+            if (pin.dir != PinDir::Out ||
+                out_.blocks[size_t(pin.block)].kind != BlockKind::Registers)
                 return -1;
             const int own = clock_of(pin.block);
             if (own < 0 || (driven && own != clock))
@@ -1878,7 +2335,7 @@ private:
         std::map<std::tuple<int, int, PinDir>, size_t> seen;
         std::vector<Pin> pins;
         for (auto& pin : out_.pins) {
-            if (pin.name.empty()) {
+            if (pin.name.empty() && pin.text.empty()) {
                 const auto [it, added] =
                     seen.try_emplace({pin.block, out_.root(pin.net), pin.dir}, pins.size());
                 if (!added) {
@@ -1900,10 +2357,17 @@ private:
         }
     }
 
+    /// Whether a clock comes from outside.  One made here, by a gate, a
+    /// divider or a PLL, may be another clock or the same one with another name.
+    bool independent(int clock) const {
+        return clock >= 0 && (out_.nets[size_t(clock)].port == PortDir::In ||
+                              out_.nets[size_t(clock)].port == PortDir::InOut);
+    }
+
     /// "synchronizer" only where the source is registered on another clock.
     std::string chain_mark(const std::string& depth, int source, int clock) const {
         const int from = source < 0 ? -1 : domain_of(source);
-        if (from >= 0 && clock >= 0 && from != clock)
+        if (independent(from) && independent(clock) && from != clock)
             return "synchronizer, " + depth + " flops: " + out_.nets[size_t(from)].name + " -> " +
                    out_.nets[size_t(clock)].name;
         return depth + " flops in a row";
@@ -1954,9 +2418,13 @@ private:
             const int source = net_named(chain.in);
             if (clock < 0 || source < 0)
                 continue;
-            for (size_t i = 0; i < out_.blocks.size(); ++i) {
-                auto& block = out_.blocks[i];
-                if (block.kind == BlockKind::Registers && clock_of(int(i)) == out_.root(clock)) {
+            const int last = net_named(chain.last);
+            if (last < 0)
+                continue;
+            for (const int index : pins_of_[size_t(out_.root(last))]) { // where the chain ends
+                const auto& pin = out_.pins[size_t(index)];
+                auto& block = out_.blocks[size_t(pin.block)];
+                if (block.kind == BlockKind::Registers && pin.dir == PinDir::Out) {
                     block.marks.push_back(chain_mark(chain.depth, source, out_.root(clock)) +
                                           " (" + chain.in + " to " + chain.out + ")");
                     break;
@@ -2002,6 +2470,17 @@ private:
             out_.notes.push_back("not declared in this file or an indexed package: " +
                                  join(unknown_names_));
 
+        if (!outside_.empty())
+            out_.notes.push_back("signals from outside the module, not drawn: " + join(outside_));
+        if (!unknown_calls_.empty())
+            out_.notes.push_back("what these do with their arguments is not known (-?-): " +
+                                 join(unknown_calls_));
+        for (const SyntaxNode* around = node_.parent; around; around = around->parent)
+            if (around->as_if<ModuleDeclarationSyntax>()) {
+                out_.notes.push_back("nested: names of the module around it are not resolved");
+                break;
+            }
+
         std::vector<int> skipped;
         bool first = true;
         for (auto it = node_.tokens_begin(); it != node_.tokens_end(); ++it) {
@@ -2040,10 +2519,15 @@ private:
     std::unordered_map<const SyntaxNode*, const Scope*> scope_of_;
     std::vector<std::pair<int, const ExpressionSyntax*>> inner_ports_;
     std::vector<std::string> packages_; ///< imported with `*`
+    std::unordered_map<std::string_view, std::string> imported_from_; ///< by name
+    std::set<int> interfaces_; ///< nets that are interface ports
+    std::set<std::string> outside_;
+    std::set<std::string> unknown_calls_;
     std::unordered_map<const HierarchicalInstanceSyntax*, int> block_of_;
     std::map<std::string, int> instance_nets_;
     std::map<std::string, int> undeclared_;
     std::unordered_map<const FunctionDeclarationSyntax*, Access> effects_;
+    std::unordered_map<const FunctionDeclarationSyntax*, OwnEffects> own_effects_;
     std::map<std::tuple<int, int, PinDir, std::string, std::string>, size_t> pin_index_;
     std::map<std::pair<BlockKind, std::string>, int> logic_;
     std::map<std::string, int> comb_items_;
@@ -2087,12 +2571,20 @@ std::vector<Module> read_modules(const Analyzer& analyzer, const DocumentState& 
                     for (const auto* name : list->members)
                         unit.names.try_emplace(name->name.valueText());
             } else if (const auto* function = member->as_if<FunctionDeclarationSyntax>()) {
-                unit.names.try_emplace(plain_identifier(function->prototype->name));
+                unit.names.try_emplace(plain_identifier(function->prototype->name),
+                                       Symbol{.kind = Symbol::Kind::Subroutine,
+                                              .scope = &unit,
+                                              .subroutine = function});
             } else if (const auto* import = member->as_if<PackageImportDeclarationSyntax>()) {
                 imports.push_back(import);
             } else if (const auto* data = member->as_if<DataDeclarationSyntax>()) {
+                const bool is_const = std::any_of(
+                    data->modifiers.begin(), data->modifiers.end(),
+                    [](const Token& token) { return token.kind == TokenKind::ConstKeyword; });
                 for (const auto* declarator : data->declarators)
-                    unit.names.try_emplace(declarator->name.valueText());
+                    unit.names.try_emplace(
+                        declarator->name.valueText(),
+                        Symbol{.kind = is_const ? Symbol::Kind::Other : Symbol::Kind::Outside});
             }
         }
     }

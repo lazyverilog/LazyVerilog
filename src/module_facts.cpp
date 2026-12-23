@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <deque>
+#include <functional>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -40,12 +42,16 @@ const StatementSyntax* only_statement(const StatementSyntax* statement) {
     return statement;
 }
 
-void add_edges(const EventExpressionSyntax& event, std::vector<EdgeEvent>& out) {
+void add_edges(const EventExpressionSyntax& event, Clocking& out) {
     if (const auto* signal = event.as_if<SignalEventExpressionSyntax>()) {
-        if (signal->edge.kind == TokenKind::PosEdgeKeyword ||
-            signal->edge.kind == TokenKind::NegEdgeKeyword)
-            out.push_back({strip_parens(signal->expr),
-                           signal->edge.kind == TokenKind::PosEdgeKeyword});
+        const auto edge = signal->edge.kind;
+        if (edge != TokenKind::PosEdgeKeyword && edge != TokenKind::NegEdgeKeyword &&
+            edge != TokenKind::EdgeKeyword)
+            return;
+        out.edges.push_back({strip_parens(signal->expr), edge != TokenKind::NegEdgeKeyword,
+                             edge != TokenKind::PosEdgeKeyword});
+        if (signal->iffClause)
+            out.conditions.push_back(signal->iffClause->expr);
     } else if (const auto* list = event.as_if<BinaryEventExpressionSyntax>()) {
         add_edges(*list->left, out);
         add_edges(*list->right, out);
@@ -133,6 +139,7 @@ struct ModuleScan {
     std::vector<ClockedBlock> clocked;
     std::vector<Assignment> assignments;
     std::vector<PortHandOver> handed_over;
+    std::vector<std::vector<Name>> connected; ///< the names each instance is connected to
     int instances{0};
     int other_items{0}; ///< anything but declarations, assigns and edge-triggered blocks
 
@@ -147,6 +154,8 @@ struct ModuleScan {
         for (const auto name : twice)
             alias.erase(name);
         std::erase_if(alias, [&](const auto& entry) { return twice.contains(entry.second); });
+        for (auto& block : clocked) // `wire ck = clk;` is no second clock
+            block.clock = source(block.clock);
     }
 
     void declare(Name name, std::string dims, bool in_generate) {
@@ -290,6 +299,8 @@ struct ModuleScan {
         const int index = int(clocked.size());
         if (clocking.running) {
             AssignmentReader reader(assignments, index);
+            for (const auto* condition : clocking.conditions)
+                reader.conditions += compact_text(*condition) + ";";
             clocking.running->visit(reader);
         }
         ClockedBlock entry;
@@ -310,11 +321,28 @@ struct ModuleScan {
     void add_instances(const HierarchyInstantiationSyntax& statement) {
         for (const auto* instance : statement.instances) {
             ++instances;
+            auto& names = connected.emplace_back();
+            int position = 0;
             for (const auto* connection : instance->connections) {
-                const auto* named = connection->as_if<NamedPortConnectionSyntax>();
-                if (named && !named->openParen)
+                Occurrences used;
+                connection->visit(used);
+                for (const auto& [name, count] : used.count)
+                    names.push_back(name);
+                if (const auto* named = connection->as_if<NamedPortConnectionSyntax>()) {
+                    if (named->openParen)
+                        continue;
+                    names.push_back(named->name.valueText());
                     handed_over.push_back({std::string(named->name.valueText()),
                                            std::string(statement.type.valueText())});
+                } else if (const auto* ordered = connection->as_if<OrderedPortConnectionSyntax>()) {
+                    if (const auto name = plain_identifier(connection_expression(ordered->expr));
+                        !name.empty())
+                        handed_over.push_back({std::string(name),
+                                               std::string(statement.type.valueText()), position});
+                    ++position;
+                } else {
+                    ++position; // left open
+                }
             }
         }
     }
@@ -400,7 +428,8 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 return false;
             const auto& other = scan.clocked[size_t(process)];
             return other.clock == block.clock &&
-                   other.clocking.clock->posedge == block.clocking.clock->posedge;
+                   other.clocking.clock->posedge == block.clocking.clock->posedge &&
+                   other.clocking.clock->negedge == block.clocking.clock->negedge;
         };
         const auto first_of_clock = [&] {
             for (size_t i = 0; i < index; ++i)
@@ -480,7 +509,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                     reader.conditions.empty() && !plain_identifier(reader.left).empty())
                     out.push_back({std::string(from),
                                    std::string(plain_identifier(reader.left)), width_of(top),
-                                   std::string(block.clock)});
+                                   std::string(block.clock), std::string(to)});
             }
         }
 
@@ -510,7 +539,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 });
             if (depth >= 2 && !registered)
                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
-                               std::string(block.clock)});
+                               std::string(block.clock), std::string(last)});
         }
     }
     return out;
@@ -594,9 +623,11 @@ private:
             std::optional<std::string> found;
             void handle(const ConditionalExpressionSyntax& node) {
                 const auto saved = choice;
-                choice += compact_text(*node.predicate) + "?";
+                // Written as AssignmentReader writes an `if`, to be compared.
+                const auto text = compact_text(*node.predicate) + ";";
+                choice = saved + text;
                 node.left->visit(*this);
-                choice += "!";
+                choice = saved + "!" + text;
                 node.right->visit(*this);
                 choice = saved;
             }
@@ -621,7 +652,115 @@ private:
     const ModuleScan& scan_;
 };
 
-ModulePattern read_fifo(const ModuleScan& scan) {
+/// Whether the module works out how far two pointers are apart: something that
+/// comes from one is compared with or subtracted from something that comes from
+/// the other, or a register counts up and down.  A memory that is filled and
+/// then scanned has two pointers too, but nothing like that.
+bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, Name write,
+                 Name read) {
+    std::unordered_set<Name> clocks;
+    for (const auto& block : scan.clocked)
+        for (const auto& edge : block.clocking.edges)
+            clocks.insert(plain_identifier(edge.expr));
+    std::unordered_map<Name, std::vector<Name>> leads_to;
+    for (const auto& assignment : scan.assignments) {
+        std::vector<Name> targets;
+        const std::function<void(const ExpressionSyntax*)> add = [&](const ExpressionSyntax* expr) {
+            expr = strip_parens(expr);
+            if (const auto name = plain_identifier(expr); !name.empty())
+                targets.push_back(name);
+            else if (const auto* select = expr->as_if<IdentifierSelectNameSyntax>())
+                targets.push_back(select->identifier.valueText());
+            else if (const auto* list = expr->as_if<ConcatenationExpressionSyntax>())
+                for (const auto* part : list->expressions)
+                    add(part);
+        };
+        add(assignment.left);
+        Occurrences used;
+        assignment.right->visit(used);
+        for (const auto& [name, count] : used.count)
+            for (const auto target : targets)
+                leads_to[name].push_back(target);
+    }
+    // A pointer crosses clocks through a synchronizer's instance.
+    std::deque<std::string> instances;
+    for (const auto& names : scan.connected) {
+        const Name instance = instances.emplace_back("#" + std::to_string(instances.size()));
+        for (const auto name : names) {
+            if (clocks.contains(name))
+                continue;
+            leads_to[name].push_back(instance);
+            leads_to[instance].push_back(name);
+        }
+    }
+    const auto reached = [&](Name from) {
+        std::unordered_set<Name> found{from};
+        std::vector<Name> open{from};
+        while (!open.empty()) {
+            const auto name = open.back();
+            open.pop_back();
+            if (const auto it = leads_to.find(name); it != leads_to.end())
+                for (const auto next : it->second)
+                    if (found.insert(next).second)
+                        open.push_back(next);
+        }
+        return found;
+    };
+
+    struct Finder : SyntaxVisitor<Finder> {
+        std::unordered_set<Name> from_write, from_read, up, down;
+        bool met{false};
+        void handle(const BinaryExpressionSyntax& node) {
+            Occurrences left, right;
+            switch (node.kind) {
+                case SyntaxKind::AddExpression:
+                    node.left->visit(left);
+                    for (const auto& [name, count] : left.count)
+                        up.insert(name);
+                    break;
+                case SyntaxKind::SubtractExpression:
+                    node.left->visit(left);
+                    for (const auto& [name, count] : left.count)
+                        down.insert(name);
+                    [[fallthrough]];
+                case SyntaxKind::EqualityExpression:
+                case SyntaxKind::InequalityExpression:
+                case SyntaxKind::CaseEqualityExpression:
+                case SyntaxKind::CaseInequalityExpression:
+                case SyntaxKind::LessThanExpression:
+                case SyntaxKind::LessThanEqualExpression:
+                case SyntaxKind::GreaterThanExpression:
+                case SyntaxKind::GreaterThanEqualExpression: {
+                    Occurrences a, b;
+                    node.left->visit(a);
+                    node.right->visit(b);
+                    const auto any = [](const Occurrences& names, const auto& set) {
+                        return std::any_of(names.count.begin(), names.count.end(),
+                                           [&](const auto& entry) { return set.contains(entry.first); });
+                    };
+                    met = met || (any(a, from_write) && any(b, from_read)) ||
+                          (any(a, from_read) && any(b, from_write));
+                    break;
+                }
+                default: break;
+            }
+            visitDefault(node);
+        }
+    } finder;
+    finder.from_write = reached(write);
+    finder.from_read = reached(read);
+    for (const auto* member : module.members)
+        member->visit(finder);
+    if (finder.met)
+        return true;
+    return std::any_of(scan.assignments.begin(), scan.assignments.end(), [&](const auto& a) {
+        const auto name = plain_identifier(a.left);
+        return a.process >= 0 && !name.empty() && name != write && name != read &&
+               finder.up.contains(name) && finder.down.contains(name);
+    });
+}
+
+ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& module) {
     if (scan.arrays.empty() || scan.clocked.empty())
         return ModulePattern::Other;
 
@@ -699,7 +838,8 @@ ModulePattern read_fifo(const ModuleScan& scan) {
         const auto write = only(indices.written);
         const auto read = only(indices.read);
         // The same condition for both is a delay line, not a queue.
-        if (write && read && write->name != read->name && write->when != read->when)
+        if (write && read && write->name != read->name && write->when != read->when &&
+            tracks_fill(scan, module, write->name, read->name))
             return write->clock == read->clock ? ModulePattern::Fifo : ModulePattern::AsyncFifo;
     }
     return ModulePattern::Other;
@@ -759,7 +899,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block) {
         timed ? timed->timingControl->as_if<EventControlWithExpressionSyntax>() : nullptr;
     if (!control)
         return out;
-    add_edges(*control->expr, out.edges);
+    add_edges(*control->expr, out);
     if (out.edges.empty())
         return out;
     out.body = timed->statement;
@@ -901,7 +1041,7 @@ ModuleFacts read_module_facts(const ModuleDeclarationSyntax& module) {
         if (scan.ports.contains(hand_over.port) && !scan.twice.contains(hand_over.port))
             facts.handed_over.push_back(hand_over);
     std::sort(facts.handed_over.begin(), facts.handed_over.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.port, a.module) < std::tie(b.port, b.module);
+        return std::tie(a.port, a.module, a.position) < std::tie(b.port, b.module, b.position);
     });
     facts.handed_over.erase(std::unique(facts.handed_over.begin(), facts.handed_over.end()),
                             facts.handed_over.end());
@@ -911,7 +1051,7 @@ ModuleFacts read_module_facts(const ModuleDeclarationSyntax& module) {
         const auto* select = edge.expr->as_if<IdentifierSelectNameSyntax>();
         const auto name = select ? select->identifier.valueText() : plain_identifier(edge.expr);
         if (const auto port = scan.input_port(name); !port.empty() && !scan.twice.contains(name))
-            roles[port] |= edge.posedge ? on_posedge : on_negedge;
+            roles[port] |= uint8_t((edge.posedge ? on_posedge : 0) | (edge.negedge ? on_negedge : 0));
     };
     for (const auto& block : scan.clocked) {
         if (block.clocking.clock)
@@ -922,7 +1062,7 @@ ModuleFacts read_module_facts(const ModuleDeclarationSyntax& module) {
     for (const auto& [port, role] : roles)
         facts.edges.push_back({std::string(port), role});
 
-    facts.pattern = read_fifo(scan);
+    facts.pattern = read_fifo(scan, module);
     if (facts.pattern != ModulePattern::Other)
         return facts;
 

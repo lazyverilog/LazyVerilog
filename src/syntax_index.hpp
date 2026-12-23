@@ -153,6 +153,7 @@ struct PortEdge {
 struct PortHandOver {
     std::string port;
     std::string module;
+    int position{-1}; ///< in a positional list; -1: handed to the port of its name
 
     bool operator==(const PortHandOver&) const = default;
 };

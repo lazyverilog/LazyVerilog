@@ -28,10 +28,11 @@ std::string_view plain_identifier(const slang::syntax::ExpressionSyntax* expr);
 const slang::syntax::ExpressionSyntax*
 connection_expression(const slang::syntax::PropertyExprSyntax* expr);
 
-/// One `posedge x` or `negedge x` of an event list.
+/// One `posedge x`, `negedge x` or `edge x` of an event list.
 struct EdgeEvent {
     const slang::syntax::ExpressionSyntax* expr{nullptr};
     bool posedge{true};
+    bool negedge{false};
 };
 
 /// The event list of a procedural block, told apart into clock and resets.
@@ -39,6 +40,8 @@ struct Clocking {
     std::vector<EdgeEvent> edges; ///< as written; empty: not an edge-triggered block
     std::optional<EdgeEvent> clock;
     std::vector<EdgeEvent> resets;
+    /// The `iff` conditions of the edges.
+    std::vector<const slang::syntax::ExpressionSyntax*> conditions;
     /// The statement under the event control.
     const slang::syntax::StatementSyntax* body{nullptr};
     /// The `if` conditions that test the resets; reading a reset there is what
@@ -66,6 +69,7 @@ struct FlopChainFact {
     std::string out;
     std::string depth;
     std::string clock;
+    std::string last; ///< the last register; `out` may be an assign of its last bit
 };
 
 /// The chains of two flops and more in @p module.

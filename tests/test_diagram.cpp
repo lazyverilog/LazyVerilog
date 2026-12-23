@@ -95,10 +95,14 @@ void matches_model(const std::vector<diagram::Module>& modules) {
         REQUIRE(traced.blocks.size() == module.blocks.size());
 
         std::multiset<std::string> want, have;
-        std::set<std::pair<int, int>> written;
+        std::map<int, std::set<int>> drivers;
         for (const auto& pin : module.pins)
-            if (pin.dir == diagram::PinDir::Out)
-                written.emplace(pin.block, module.root(pin.net));
+            if (pin.dir != diagram::PinDir::In)
+                drivers[module.root(pin.net)].insert(pin.block);
+        const auto outside = [&](int net) {
+            const auto port = module.nets[size_t(net)].port;
+            return port != diagram::PortDir::None && port != diagram::PortDir::Out;
+        };
         const auto is_logic = [&](int block) {
             const auto kind = module.blocks[size_t(block)].kind;
             return kind != diagram::BlockKind::Instance && kind != diagram::BlockKind::Interface;
@@ -107,8 +111,9 @@ void matches_model(const std::vector<diagram::Module>& modules) {
             if (pin.roles && is_logic(pin.block))
                 continue; // in the title of the block
             if (pin.dir == diagram::PinDir::In && is_logic(pin.block) &&
-                written.contains({pin.block, module.root(pin.net)}))
-                continue;
+                !outside(module.root(pin.net)) &&
+                drivers[module.root(pin.net)] == std::set<int>{pin.block})
+                continue; // a register that reads itself
             const auto dir = pin.dir == diagram::PinDir::In      ? 'i'
                              : pin.dir == diagram::PinDir::Out   ? 'o'
                              : pin.dir == diagram::PinDir::InOut ? 'b'
@@ -800,4 +805,185 @@ TEST_CASE("diagram: drawing scales with the size of the module", "[diagram][scal
         return double(best.count());
     };
     CHECK(time(2000) / time(500) < 12);
+}
+
+// ── Found in review: each was drawn wrong, or left out without a word ────────
+
+TEST_CASE("diagram: a block that drives a part of a net still reads the rest", "[diagram]") {
+    CHECK_WIRES("module m (input clk, a, output reg q);\n  logic [1:0] s;\n  assign s[0] = a;\n"
+                "  always_ff @(posedge clk) begin s[1] <= s[0]; q <= s[1]; end\nendmodule\n",
+                ({"comb i a", "comb o s[1:0]", "regs i s[1:0]", "regs o s[1:0]", "regs o q => q"}));
+    CHECK(wires("module m (inout pad, input d, oe, output i);\n  assign pad = oe ? d : 1'bz;\n"
+                "  assign i = pad & oe;\nendmodule\n")
+              .contains("comb i pad"));
+    CHECK(wires("interface b_if; logic d, r; endinterface\n"
+                "module m (b_if b, input a, output y);\n  assign b.d = a;\n  assign y = !b.r;\n"
+                "endmodule\n", 1)
+              .contains("comb i b:b_if"));
+}
+
+TEST_CASE("diagram: data beside a clock of the same net", "[diagram]") {
+    const std::string text = "interface b_if; logic clk, rst_n, data; endinterface\n"
+                             "module m (b_if b, output reg q);\n"
+                             "  always_ff @(posedge b.clk or negedge b.rst_n)\n"
+                             "    if (!b.rst_n) q <= 0; else q <= b.data;\nendmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(has(picture, "b.clk: clock, rising edge -> regs"));
+    CHECK(has(picture, "b.rst_n: async reset, active low -> regs"));
+    CHECK(wires(text, 1).contains("regs i b:b_if"));
+    // The reset alone is no use of the interface as data.
+    CHECK_FALSE(wires("interface b_if; logic clk, rst_n; endinterface\n"
+                      "module m (b_if b, input d, output reg q);\n"
+                      "  always_ff @(posedge b.clk or negedge b.rst_n)\n"
+                      "    if (!b.rst_n) q <= 0; else q <= d;\nendmodule\n", 1)
+                    .contains("regs i b:b_if"));
+    CHECK(wires("module m (input [1:0] v, output reg q);\n"
+                "  always @(posedge v[0]) q <= v[1];\nendmodule\n")
+              .contains("regs i v[1:0]"));
+}
+
+TEST_CASE("diagram: arguments go the way the subroutine declares", "[diagram]") {
+    const std::string package =
+        "package p;\n  task split(input [7:0] a, output [3:0] hi, lo); endtask\n"
+        "  function automatic logic f(logic x); return x; endfunction\nendpackage\n";
+    for (const std::string call : {"p::split(a, hi, lo);", "split(a, hi, lo);",
+                                   "split(.lo(lo), .a(a), .hi(hi));"}) {
+        INFO(call);
+        CHECK_WIRES(package + "module m import p::*; (input [7:0] a, output logic [3:0] hi, lo);\n"
+                              "  always_comb " + call + "\nendmodule\n",
+                    ({"comb i a[7:0]", "comb o hi[3:0] => hi[3:0]", "comb o lo[3:0] => lo[3:0]"}));
+    }
+    CHECK_WIRES("module m (input a, output logic y);\n"
+                "  import \"DPI-C\" function void c_fn(input bit a, output bit y);\n"
+                "  always_comb c_fn(a, y);\nendmodule\n",
+                ({"comb i a", "comb o y => y"}));
+
+    // Not known is said, never guessed.
+    const auto unknown = draw("module m (input a, output logic y);\n"
+                              "  always_comb nowhere::go(a, y);\nendmodule\n");
+    INFO(joined(unknown));
+    CHECK(has(unknown, "what these do with their arguments is not known (-?-): nowhere::go"));
+    CHECK_FALSE(has(unknown, "outputs without a driver"));
+    CHECK(wires("interface b_if; logic d; task wr(input x); d = x; endtask endinterface\n"
+                "module m (b_if b, input v);\n  always_comb b.wr(v);\nendmodule\n", 1)
+              .contains("comb ? b:b_if"));
+    CHECK(wires("module m (input clk, input [7:0] d);\n  logic [7:0] q[$];\n"
+                "  always @(posedge clk) q.push_back(d);\nendmodule\n")
+              .contains("regs i d[7:0]"));
+}
+
+TEST_CASE("diagram: generate branches with one label", "[diagram]") {
+    const std::string leaf = "module leaf (input a, output y); assign y = a; endmodule\n";
+    const std::string text =
+        "module m #(A = 1) (input x, y, output o);\n"
+        "  if (A) begin : g logic t; leaf u(.a(x), .y(t)); end\n"
+        "  else begin : g logic t; leaf u(.a(y), .y(t)); end\n"
+        "  leaf v(.a(g.t), .y(o));\nendmodule\n" + leaf;
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK_FALSE(has(picture, "not read"));
+    size_t reads = 0;
+    const auto traced = diagram_trace::trace(picture, 0);
+    for (const auto& block : traced.blocks)
+        if (block.name == "v")
+            reads = size_t(std::count_if(block.wires.begin(), block.wires.end(),
+                                         [](const auto& wire) { return wire.pin == "a"; }));
+    CHECK(reads == 2);
+}
+
+TEST_CASE("diagram: event controls with iff and edge", "[diagram]") {
+    const auto gated = draw("module m (input clk, en, d, output reg q);\n"
+                            "  always_ff @(posedge clk iff en) q <= d;\nendmodule\n");
+    INFO(joined(gated));
+    CHECK(has(gated, "iff en"));
+    CHECK_FALSE(has(gated, "ports no block uses"));
+    CHECK(wires("module m (input clk, en, d, output reg q);\n"
+                "  always_ff @(posedge clk iff en) q <= d;\nendmodule\n")
+              .contains("regs i en"));
+    const auto both = draw("module m (input clk, d, output reg q);\n"
+                           "  always @(edge clk) q <= d;\nendmodule\n");
+    INFO(joined(both));
+    CHECK(has(both, "clock, both edges -> regs"));
+}
+
+TEST_CASE("diagram: an output connected to an assignment pattern", "[diagram]") {
+    CHECK_WIRES("module m (input clk, output a, b);\n  two u (.clk(clk), .q('{a, b}));\nendmodule\n"
+                "module two (input clk, output logic q [2]);\n"
+                "  always_ff @(posedge clk) q <= q;\nendmodule\n",
+                ({"u.clk clk clk", "u.q o a* => a", "u.q o b* => b"}));
+}
+
+TEST_CASE("diagram: the synchronizer is where its last flop is", "[diagram]") {
+    const std::string text =
+        "module m (input clk, clkb, rst_n, d, n, output q, output reg k);\n  reg src, s1, s2;\n"
+        "  always @(posedge clk) k <= n;\n  always @(posedge clkb) src <= d;\n"
+        "  always @(posedge clk or negedge rst_n)\n"
+        "    if (!rst_n) {s2, s1} <= 0; else begin s1 <= src; s2 <= s1; end\n"
+        "  assign q = s2;\nendmodule\n";
+    const auto modules = model(text);
+    INFO(joined(draw(text)));
+    REQUIRE(modules[0].blocks.size() >= 3);
+    CHECK(modules[0].blocks[0].marks.empty());
+    REQUIRE(modules[0].blocks[2].marks.size() == 1);
+    CHECK(modules[0].blocks[2].marks[0] == "synchronizer, 2 flops: clkb -> clk (src to s2)");
+
+    // One clock under two names, or one made of the other, is no crossing.
+    for (const std::string made : {"wire ck = clk;", "wire ck; assign ck = ~clk;",
+                                   "wire ck; buf (ck, clk);", "wire ck; pll u (clk, ck);"}) {
+        const auto picture =
+            draw("module m (input clk, d, output reg s2);\n  " + made + "\n  reg src, s1;\n"
+                 "  always @(posedge clk) src <= d;\n"
+                 "  always @(posedge ck) begin s1 <= src; s2 <= s1; end\nendmodule\n");
+        INFO(joined(picture));
+        CHECK_FALSE(has(picture, "synchronizer"));
+    }
+}
+
+TEST_CASE("diagram: signals from outside the module are named", "[diagram]") {
+    const auto picture =
+        draw("logic glob;\npackage p; logic v; parameter K = 1; endpackage\n"
+             "module m (input a, output [5:0] y);\n  assign y[0] = a & glob;\n"
+             "  assign y[1] = $root.tb.sig;\n  assign y[2] = $unit::glob;\n"
+             "  assign y[3] = cfg::en;\n  assign y[4] = p::v;\n  assign y[5] = p::K;\nendmodule\n");
+    INFO(joined(picture));
+    CHECK(has(picture, "signals from outside the module, not drawn:"));
+    for (const auto* name : {"glob", "$root.tb.sig", "$unit::glob", "cfg::en (package not found)", "p::v"})
+        CHECK(has(picture, name));
+    CHECK_FALSE(has(picture, "p::K"));
+    CHECK(wires("module m (input a, en, output y);\n  let f(x) = x & en;\n  assign y = f(a);\n"
+                "endmodule\n") == Set{"comb i a", "comb i en", "comb o y => y"});
+    CHECK(has(draw("module m (input clk, a);\n  clocking c @(posedge clk); input a; endclocking\n"
+                   "endmodule\n"),
+              "clocking block is not drawn: line 2"));
+    const auto nested = draw("module m (output t);\n  module inner; assign t = 1; endmodule\n"
+                             "  inner u();\nendmodule\n");
+    INFO(joined(nested));
+    CHECK(has(nested, "what a nested module shares with this one is not drawn: line 2"));
+    CHECK(has(nested, "nested: names of the module around it are not resolved"));
+}
+
+TEST_CASE("diagram: outside names of ports, and clocks through positional lists", "[diagram]") {
+    CHECK_WIRES("module m (input x, output y);\n  oldp u (.p(x), .o(y));\nendmodule\n"
+                "module oldp (.p(a), .o(b)); input a; output b; assign b = a; endmodule\n",
+                ({"u.p i x", "u.o o y => y"}));
+    CHECK_WIRES("module m (input clk, d, output q);\n  mid u (.clk(clk), .d(d), .q(q));\nendmodule\n"
+                "module mid (input clk, d, output q); leaf l (clk, d, q); endmodule\n"
+                "module leaf (input ck, d, output reg q); always @(posedge ck) q <= d; endmodule\n",
+                ({"u.clk clk clk", "u.d i d", "u.q o q => q"}));
+}
+
+TEST_CASE("diagram: subroutines that call each other", "[diagram]") {
+    CHECK_WIRES("module m (input a, b, input [1:0] n, output logic x, z);\n"
+                "  function automatic logic f(int k); return k ? g(k - 1) : a; endfunction\n"
+                "  function automatic logic g(int k); return k ? f(k - 1) : b; endfunction\n"
+                "  always_comb x = f(n);\n  always_latch z = g(n);\nendmodule\n",
+                ({"comb i a", "comb i b", "comb i n[1:0]", "comb o x => x", "latches i a",
+                  "latches i b", "latches i n[1:0]", "latches o z => z"}));
+}
+
+TEST_CASE("diagram: a signal inside an instance has a dot before its name", "[diagram]") {
+    CHECK(wires("module m (input x, output y, z);\n  leaf u (.a(x), .y(y));\n  assign z = u.a;\n"
+                "endmodule\nmodule leaf (input a, output y); assign y = a; endmodule\n")
+              .contains("u..a o u.a"));
 }

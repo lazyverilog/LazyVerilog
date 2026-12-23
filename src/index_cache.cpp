@@ -431,6 +431,7 @@ void write_module(Writer& w, const ModuleEntry& m) {
     w.seq(m.facts.handed_over, [&](const PortHandOver& hand_over) {
         w.str(hand_over.port);
         w.str(hand_over.module);
+        w.i32(hand_over.position);
     });
     w.u8(static_cast<uint8_t>(m.facts.pattern));
     w.str(m.facts.depth);
@@ -473,6 +474,7 @@ ModuleEntry read_module(Reader& r) {
         PortHandOver hand_over;
         hand_over.port = r.str();
         hand_over.module = r.str();
+        hand_over.position = r.i32();
         return hand_over;
     });
     m.facts.pattern = static_cast<ModulePattern>(r.u8());
@@ -810,7 +812,7 @@ static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kForm
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
 static_assert(sizeof(PortEdge) == 40, "PortEdge changed: update codec + kFormatVersion");
-static_assert(sizeof(PortHandOver) == 64, "PortHandOver changed: update codec + kFormatVersion");
+static_assert(sizeof(PortHandOver) == 72, "PortHandOver changed: update codec + kFormatVersion");
 static_assert(sizeof(ModuleFacts) == 184, "ModuleFacts changed: update codec + kFormatVersion");
 static_assert(sizeof(ModuleEntry) == 384, "ModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");

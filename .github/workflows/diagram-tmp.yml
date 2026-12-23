@@ -24,17 +24,19 @@ jobs:
       - name: Unit tests
         run: ./build/lazyverilog-tests "[diagram],[module-facts],[index-cache]"
       - name: Corpora
-        if: always()
+        if: ${{ !cancelled() }}
         run: scripts/fetch-corpora.sh ibex cv32e40p cva6 opentitan
       - name: Drawn wires against elaboration
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
+          bad=0
           for c in ibex cv32e40p cva6 opentitan; do
-            scripts/check-diagram-corpora.sh build/lazyverilog-diagram-check $c > $c.txt 2>&1 || echo "FAILED $c"
+            scripts/check-diagram-corpora.sh build/lazyverilog-diagram-check $c > $c.txt 2>&1 || { echo "FAILED $c"; bad=1; }
             head -60 $c.txt | cut -c1-240; tail -1 $c.txt
           done
+          exit $bad
       - name: Index cost against main
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           git worktree add -q "$RUNNER_TEMP/main" origin/main
           cmake -S "$RUNNER_TEMP/main" -B "$RUNNER_TEMP/main/build" -DCMAKE_BUILD_TYPE=Release > /dev/null

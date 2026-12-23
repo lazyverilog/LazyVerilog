@@ -175,15 +175,23 @@ private:
         for (const int port : m_.ports)
             if (net(port).port == PortDir::Out)
                 outputs_of_[size_t(root_[size_t(port)])].push_back(port);
-        std::set<std::pair<int, int>> written;
-        for (const auto& pin : m_.pins)
-            if (pin.dir == PinDir::Out && is_logic(pin.block))
-                written.emplace(pin.block, root_[size_t(pin.net)]);
+        // The one block that drives a net; kNobody and kSeveral say otherwise.
+        constexpr int kNobody = -1, kSeveral = -2;
+        std::vector<int> driver(nets, kNobody);
+        for (const auto& pin : m_.pins) {
+            auto& block = driver[size_t(root_[size_t(pin.net)])];
+            if (pin.dir != PinDir::In)
+                block = pin.dir == PinDir::Out && (block == kNobody || block == pin.block)
+                            ? pin.block
+                            : kSeveral;
+        }
         for (size_t i = 0; i < m_.pins.size(); ++i) {
             const auto& pin = m_.pins[i];
             const int root = root_[size_t(pin.net)];
-            // Registers that read themselves: true of nearly every one.
-            if (pin.dir == PinDir::In && !pin.roles && written.contains({pin.block, root}))
+            // Registers that read themselves: true of nearly every one.  Not
+            // when another block, or the outside, drives a part of the net.
+            if (pin.dir == PinDir::In && !pin.roles && is_logic(pin.block) && !from_left(root) &&
+                driver[size_t(root)] == pin.block)
                 continue;
             pins_of_[size_t(root)].push_back(int(i));
             pins_on_[size_t(pin.block)].push_back(int(i));
@@ -477,23 +485,28 @@ private:
     };
 
     void make_clock_rows() {
-        std::vector<char> seen(m_.nets.size(), 0);
+        // `b.clk` and `b.rst_n` of one interface are a row each.
+        std::set<std::pair<int, std::string>> seen;
         for (const auto& pin : m_.pins) {
             const int root = root_[size_t(pin.net)];
-            if (!pin.roles || std::exchange(seen[size_t(root)], 1))
+            if (!pin.roles || !seen.emplace(root, pin.text).second)
                 continue;
             uint8_t roles = 0;
             std::vector<std::string> users, drivers;
             std::set<std::pair<int, bool>> named;
             for (const int index : pins_of_[size_t(root)]) {
                 const auto& other = m_.pins[size_t(index)];
+                if (other.roles && other.text != pin.text)
+                    continue;
                 roles |= other.roles;
                 if ((other.roles || other.dir != PinDir::In) &&
                     named.emplace(other.block, other.roles != 0).second)
                     (other.roles ? users : drivers).push_back(short_name(other.block));
             }
             const bool port = from_left(root);
-            std::string text = port ? "" : net(root).name + net(root).range + ": ";
+            std::string text = !pin.text.empty() ? clip(pin.text) + ": "
+                               : port            ? ""
+                                                 : net(root).name + net(root).range + ": ";
             text += role_words(roles);
             if (!port)
                 text += drivers.empty() ? (net(root).port == PortDir::None && !net(root).constant
