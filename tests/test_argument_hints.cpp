@@ -1373,6 +1373,192 @@ TEST_CASE("definition: X::type_id::create with the file of X open too", "[defini
     check(analyzer);
 }
 
+TEST_CASE("definition: p_sequencer.x with the base sequence and the sequencer open", "[definition][signature][arguments]") {
+    // `p_sequencer` is written by a macro into the base class.  Parsed alone,
+    // the header of that class does not know the macro, and once it has been
+    // open the index may hold what such a parse saw.
+    const std::string base = "class base_seq extends lib_seq;\n  `DECLARE_P(top_sqr)\n  int other;\nendclass\n";
+    const std::string sqr = "class sub_sqr; endclass\nclass top_sqr;\n  sub_sqr read_h;\n"
+                            "  function void go(int p_len, int p_gap); endfunction\nendclass\n"
+                            "class new_sqr;\n  sub_sqr read_h;\n"
+                            "  function void go(int n_len, int n_gap); endfunction\nendclass\n";
+    const std::string use = "class seq extends base_seq;\n  function void f();\n"
+                            "    start(p_sequencer.read_h);\n    p_sequencer.go(1, 2);\n"
+                            "  endfunction\nendclass\n";
+    const ClosedFiles files(
+        {{"macros.svh", "`define DECLARE_P(T) \\\n  T p_sequencer; \\\n"
+                        "  virtual function void m_set(); endfunction\n"},
+         {"lib.sv", "package lib;\nclass sub_base; endclass\nclass lib_seq;\n"
+                    "  function void start(sub_base s); endfunction\nendclass\nendpackage\n"},
+         {"env_pkg.sv", "package env_pkg;\n`include \"sqr.svh\"\nendpackage\n"},
+         {"base_pkg.sv", "`include \"macros.svh\"\npackage base_pkg;\nimport lib::*;\n"
+                         "import env_pkg::*;\n`include \"base.svh\"\nendpackage\n"},
+         {"seq_pkg.sv", "package seq_pkg;\nimport lib::*;\nimport env_pkg::*;\n"
+                        "import base_pkg::*;\n`include \"seq.svh\"\nendpackage\n"},
+         {"sqr.svh", sqr},
+         {"base.svh", base},
+         {"seq.svh", use}});
+    const auto uri = files.uri("seq.svh");
+    // @p line is where the sequencer's class starts, @p formal one of its `go`.
+    const auto check = [&](Analyzer& analyzer, int line, const std::string& formal) {
+        const auto found =
+            analyzer.definition_of(uri, 2, (int)std::string("    start(p_sequencer.re").size());
+        REQUIRE(found.has_value());
+        CHECK(found->uri == files.uri("sqr.svh"));
+        CHECK(found->line == line + 1);
+        const auto method =
+            analyzer.definition_of(uri, 3, (int)std::string("    p_sequencer.g").size());
+        REQUIRE(method.has_value());
+        CHECK(method->uri == files.uri("sqr.svh"));
+        CHECK(method->line == line + 2);
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position.line = 3;
+        params.position.character = (int)std::string("    p_sequencer.go(").size();
+        const auto help = provide_signature_help(analyzer, params);
+        REQUIRE(help.has_value());
+        REQUIRE(help->signatures.size() == 1);
+        CHECK(help->signatures[0].label.find(formal) != std::string::npos);
+    };
+    // Waits for the parse of a buffer, which is not the publishing of its index.
+    const auto open = [&](Analyzer& analyzer, const char* name, const std::string& text) {
+        analyzer.open(files.uri(name), text);
+        analyzer.definition_of(files.uri(name), 0, 0);
+        analyzer.reparse_open_headers_missing_includer();
+        analyzer.definition_of(files.uri(name), 0, 0);
+    };
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    // The packages alone in the filelist, then the base's header too: its own
+    // shard then comes before the package's.
+    const bool listed = GENERATE(false, true);
+    CAPTURE(listed);
+    std::vector<std::string> filelist{files.paths[1], files.paths[2], files.paths[3],
+                                      files.paths[4]};
+    if (listed)
+        filelist.push_back(files.paths[6]);
+    analyzer.set_extra_files(filelist);
+    analyzer.wait_for_background_index_idle();
+    open(analyzer, "seq.svh", use);
+    check(analyzer, 1, "p_gap");
+    // Closed before it got the macros: only the package's copy has the member.
+    analyzer.open(files.uri("base.svh"), base);
+    analyzer.definition_of(files.uri("base.svh"), 0, 0);
+    analyzer.wait_for_background_index_idle();
+    analyzer.close(files.uri("base.svh"));
+    analyzer.wait_for_background_index_idle();
+    {
+        INFO("closed without its macros");
+        check(analyzer, 1, "p_gap");
+    }
+    open(analyzer, "base.svh", base);
+    open(analyzer, "sqr.svh", sqr);
+    analyzer.wait_for_background_index_idle();
+    check(analyzer, 1, "p_gap");
+    analyzer.close(files.uri("base.svh"));
+    analyzer.close(files.uri("sqr.svh"));
+    analyzer.wait_for_background_index_idle();
+    {
+        INFO("closed again");
+        check(analyzer, 1, "p_gap");
+    }
+    // From here on the published index stays as the closing left it.
+    analyzer.set_project_index_publish_debounce_ms(600000);
+    open(analyzer, "base.svh", base);
+    open(analyzer, "sqr.svh", sqr);
+    {
+        INFO("open again");
+        check(analyzer, 1, "p_gap");
+    }
+    auto edited = base;
+    edited.replace(edited.find("top_sqr"), 7, "new_sqr");
+    open(analyzer, "base.svh", edited);
+    {
+        INFO("edited, not saved");
+        check(analyzer, 5, "n_gap");
+    }
+}
+
+TEST_CASE("definition: a macro's member of a closed header indexed without the macro", "[definition][signature][arguments]") {
+    // The header parses without an error on its own, so its shard is of that
+    // parse and has no `p_sequencer`.  Only the package's copy, which comes
+    // after it, does.  The header is the nearer of the two to the caller, so the
+    // lookup by name does not find it either.
+    const std::string base = "class base_seq;\n`ifdef DECLARE_P\n  `DECLARE_P(top_sqr)\n`endif\nendclass\n";
+    const std::string use = "class seq extends base_seq;\n  function void f();\n"
+                            "    p_sequencer.go(1, 2);\n  endfunction\nendclass\n";
+    const ClosedFiles files(
+        {{"macros.svh", "`define DECLARE_P(T) T p_sequencer;\n"},
+         {"base_pkg.sv", "`include \"macros.svh\"\npackage base_pkg;\n"
+                         "class top_sqr; function void go(int p_len, int p_gap); endfunction endclass\n"
+                         "`include \"seqs/base.svh\"\nendpackage\n"},
+         {"seq_pkg.sv", "package seq_pkg;\nimport base_pkg::*;\n`include \"seqs/seq.svh\"\nendpackage\n"},
+         {"seqs/base.svh", base},
+         {"seqs/seq.svh", use}});
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({files.paths[1], files.paths[2]});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("seqs/seq.svh"), use);
+    analyzer.wait_for_background_index_idle();
+    const std::string before = "    p_sequencer.go(";
+    const auto found = analyzer.definition_of(files.uri("seqs/seq.svh"), 2, (int)before.size() - 2);
+    REQUIRE(found.has_value());
+    CHECK(found->uri == files.uri("base_pkg.sv"));
+    CHECK(found->line == 2);
+    lsTextDocumentPositionParams params;
+    params.textDocument.uri.raw_uri_ = files.uri("seqs/seq.svh");
+    params.position.line = 2;
+    params.position.character = (int)before.size();
+    const auto help = provide_signature_help(analyzer, params);
+    REQUIRE(help.has_value());
+    REQUIRE(help->signatures.size() == 1);
+    CHECK(help->signatures[0].label.find("p_gap") != std::string::npos);
+}
+
+TEST_CASE("definition: what only the lookup by name finds is still found", "[definition][signature][arguments]") {
+    // The package defines what the header asks for.  The header's own shard has
+    // no `sqr` once it was parsed alone, and no macro writes it, so the class is
+    // known and has no such member.
+    const std::string base = "class base_seq;\n`ifdef WITH_SQR\n  top_sqr sqr;\n`endif\nendclass\n";
+    const std::string use = "class seq extends base_pkg::base_seq;\n  function void f();\n"
+                            "    sqr.go(1, 2);\n    sqr = new(1, 2);\n  endfunction\nendclass\n";
+    const ClosedFiles files(
+        {{"base_pkg.sv", "`define WITH_SQR\npackage base_pkg;\n"
+                         "class top_sqr; function void go(int p_len, int p_gap); endfunction"
+                         " function new(int n_len, int n_gap); endfunction endclass\n"
+                         "`include \"base.svh\"\nendpackage\n"},
+         {"seq_pkg.sv", "package seq_pkg;\n`include \"seq.svh\"\nendpackage\n"},
+         {"base.svh", base},
+         {"seq.svh", use}});
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({files.paths[0], files.paths[1]});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("base.svh"), base);
+    analyzer.wait_for_background_index_idle();
+    analyzer.close(files.uri("base.svh"));
+    analyzer.open(files.uri("seq.svh"), use);
+    analyzer.wait_for_background_index_idle();
+    const auto found =
+        analyzer.definition_of(files.uri("seq.svh"), 2, (int)std::string("    sqr.g").size());
+    REQUIRE(found.has_value());
+    CHECK(found->uri == files.uri("base_pkg.sv"));
+    CHECK(found->line == 2);
+    for (const auto& [line, before, formal] :
+         {std::tuple{2, "    sqr.go(", "p_gap"}, std::tuple{3, "    sqr = new(", "n_gap"}}) {
+        CAPTURE(line);
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = files.uri("seq.svh");
+        params.position.line = line;
+        params.position.character = (int)std::string(before).size();
+        const auto help = provide_signature_help(analyzer, params);
+        REQUIRE(help.has_value());
+        REQUIRE(help->signatures.size() == 1);
+        CHECK(help->signatures[0].label.find(formal) != std::string::npos);
+    }
+}
+
 TEST_CASE("argument hints: a header open beside the file that uses it", "[inlay][arguments]") {
     // Alone it knows neither its package nor the macros that write its `new`.
     // The `new` of its base, which the header does show, is another one.
