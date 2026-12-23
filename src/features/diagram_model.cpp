@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -611,6 +613,7 @@ struct Symbol {
     const LetDeclarationSyntax* let{nullptr};
     /// Generate: the block of that name, or one for each branch that has it.
     std::vector<const Scope*> branches{};
+    const ExpressionSyntax* value{nullptr}; ///< of a `localparam`
 };
 
 struct Scope {
@@ -618,6 +621,662 @@ struct Scope {
     std::string prefix;  ///< `g_lane.`
     std::string context; ///< Block::context of what is declared here
     std::unordered_map<std::string_view, Symbol> names;
+    const LoopGenerateSyntax* loop{nullptr}; ///< whose body this is
+    const CaseGenerateSyntax* choice{nullptr};   ///< the `case` this is a branch of
+    const ExpressionSyntax* condition{nullptr}; ///< of the `if` this is a branch of
+    bool holds{true}; ///< false: the `else`
+    bool passing{false}; ///< of a statement: gone once that is read
+};
+
+// ── Subscripts ───────────────────────────────────────────────────────────────
+
+/// `2*i + N - 1`: a sum of names, each taken some number of times.
+struct Sum {
+    int64_t number{0};
+    std::map<std::string, int64_t> names;
+
+    void add(const Sum& other, int64_t times) {
+        number += other.number * times;
+        for (const auto& [name, count] : other.names)
+            if ((names[name] += count * times) == 0)
+                names.erase(name);
+    }
+    Sum minus(const Sum& other) const {
+        Sum out = *this;
+        out.add(other, -1);
+        return out;
+    }
+    bool sane() const {
+        const auto small = [](int64_t value) { return value > -(1LL << 31) && value < (1LL << 31); };
+        return small(number) && names.size() < 16 &&
+               std::all_of(names.begin(), names.end(),
+                           [&](const auto& name) { return small(name.second); });
+    }
+};
+
+/// What a subscript may be, from the source alone.
+struct Subscript {
+    Sum low, high;     ///< the same, but for a range and `A ? 1 : 0`
+    bool known{true};
+    bool loops{false}; ///< takes the variable of a loop
+};
+
+/// Tells whether two subscripts can be the same element.  The numbers of the
+/// loops are followed; a parameter is a name without a value.
+class SubscriptReader {
+public:
+    /// @p own is where the array is declared: loops around that number the
+    /// arrays, not the elements of one.  @p budget is how many steps the module
+    /// has left, for constants made of constants; without any, nothing meets.
+    SubscriptReader(const Scope* own, int& budget) : own_(own), budget_(budget) {}
+
+    /// Whether a reader is to be told that @p a and @p b may be one: not when
+    /// they cannot be, nor when only the value of a parameter would tell.
+    bool may_meet(const SelectorSyntax& a, const Scope& at, const SelectorSyntax& b,
+                  const Scope& bt) {
+        // Both uses are there, so what the branches around them ask for is so.
+        facts_.clear();
+        if (cases_differ(at, bt) || !assume_branches(at) || !assume_branches(bt))
+            return false;
+        return meet(a, at, b, bt);
+    }
+
+private:
+    /// may_meet() with facts_; a condition without a value is tried both ways.
+    bool meet(const SelectorSyntax& a, const Scope& at, const SelectorSyntax& b, const Scope& bt,
+              int depth = 0) {
+        open_.reset();
+        if (!compare(a, at, b, bt) || budget_ < 0)
+            return false;
+        if (!open_ || depth == 3)
+            return true;
+        const auto key = *open_;
+        const auto facts = facts_;
+        for (const bool holds : {true, false}) {
+            facts_[key] = holds;
+            const bool found = meet(a, at, b, bt, depth + 1);
+            facts_ = facts;
+            if (found)
+                return true;
+        }
+        return false;
+    }
+
+    bool compare(const SelectorSyntax& a, const Scope& at, const SelectorSyntax& b,
+                 const Scope& bt) {
+        const auto one = all_of(a, at), other = all_of(b, bt);
+        if ((one && one->empty()) || (other && other->empty()))
+            return false; // not there at all
+        if (one && other) {
+            for (const auto& [low, high] : *one)
+                for (const auto& [first, last] : *other)
+                    if (low <= last && first <= high)
+                        return true;
+            return false;
+        }
+        const auto x = read(a, at), y = read(b, bt);
+        if (!x.known || !y.known)
+            return false;
+        if (!x.loops && !y.loops) {
+            const auto low = x.low.minus(y.low), high = x.high.minus(y.high);
+            return is_number(low) && is_number(high) && low.number == 0 && high.number == 0;
+        }
+        if (strides_miss(x, y))
+            return false;
+        bool compared = false;
+        const auto below = [&](const Subscript& p, const Scope& ps, const Subscript& q,
+                               const Scope& qs) {
+            for (const auto& top : ends(p.high, ps, true))
+                for (const auto& bottom : ends(q.low, qs, false)) {
+                    const auto gap = top.minus(bottom);
+                    compared = compared || is_number(gap);
+                    if (is_number(gap) && gap.number < 0)
+                        return true;
+                }
+            return false;
+        };
+        if (below(x, at, y, bt) || below(y, bt, x, at))
+            return false;
+        return compared || (x.loops && y.loops);
+    }
+
+    static bool is_number(const Sum& sum) { return sum.names.empty(); }
+
+    static std::string key_of(const Scope& scope) {
+        return "#" + std::to_string(reinterpret_cast<uintptr_t>(&scope));
+    }
+
+    bool is_fixed(const Scope& loop) const {
+        for (const auto* scope = own_; scope; scope = scope->parent)
+            if (scope == &loop)
+                return true;
+        return false;
+    }
+
+    static Subscript unknown() { return {.known = false}; }
+
+    Subscript read(const SelectorSyntax& selector, const Scope& scope) {
+        if (const auto* bit = selector.as_if<BitSelectSyntax>())
+            return read(*bit->expr, scope);
+        const auto* range = selector.as_if<RangeSelectSyntax>();
+        if (!range)
+            return unknown();
+        auto left = read(*range->left, scope);
+        auto right = read(*range->right, scope);
+        if (!left.known || !right.known)
+            return unknown();
+        left.loops = left.loops || right.loops;
+        if (range->kind == SyntaxKind::AscendingRangeSelect) {
+            left.high.add(right.high, 1);
+            left.high.number -= 1;
+        } else if (range->kind == SyntaxKind::DescendingRangeSelect) {
+            left.low.add(right.high, -1);
+            left.low.number += 1;
+        } else {
+            const auto width = right.low.minus(left.high);
+            if (!is_number(width))
+                return unknown();
+            if (width.number >= 0)
+                left.high = right.high;
+            else
+                left.low = right.low;
+        }
+        return left;
+    }
+
+    Subscript read(const ExpressionSyntax& written, const Scope& scope, int depth = 0) {
+        const auto* expr = strip_parens(&written);
+        if (depth > 12 || --budget_ < 0)
+            return unknown();
+        if (const auto value = number_value(*expr))
+            return {.low = {.number = *value}, .high = {.number = *value}};
+        if (const auto* name = expr->as_if<IdentifierNameSyntax>())
+            return read_name(name->identifier.valueText(), scope, depth);
+        if (const auto* choice = expr->as_if<ConditionalExpressionSyntax>()) {
+            if (const auto way = decided(*choice->predicate, scope, depth))
+                return read(*way ? *choice->left : *choice->right, scope, depth + 1);
+            auto a = read(*choice->left, scope, depth + 1);
+            const auto b = read(*choice->right, scope, depth + 1);
+            if (!a.known || !b.known)
+                return unknown();
+            const auto low = a.low.minus(b.low), high = a.high.minus(b.high);
+            if (!is_number(low) || !is_number(high))
+                return unknown();
+            a.low.number -= std::max<int64_t>(low.number, 0);
+            a.high.number -= std::min<int64_t>(high.number, 0);
+            return a;
+        }
+        if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
+            const bool plus = expr->kind == SyntaxKind::AddExpression;
+            const bool minus = expr->kind == SyntaxKind::SubtractExpression;
+            const bool times = expr->kind == SyntaxKind::MultiplyExpression;
+            if (plus || minus || times) {
+                auto a = read(*binary->left, scope, depth + 1);
+                auto b = read(*binary->right, scope, depth + 1);
+                if (!a.known || !b.known)
+                    return unknown();
+                if (times)
+                    return product(a, b);
+                Subscript out{.low = a.low, .high = a.high, .loops = a.loops || b.loops};
+                out.low.add(plus ? b.low : b.high, plus ? 1 : -1);
+                out.high.add(plus ? b.high : b.low, plus ? 1 : -1);
+                return checked(out);
+            }
+        }
+        // `$clog2(N)`: a constant without a value, unless a loop is in it.
+        const auto key = constant_key(*expr, scope, depth);
+        return key ? named(*key) : unknown();
+    }
+
+    /// @p expr as text that is the same for the same value; none when a loop
+    /// changes it.
+    std::optional<std::string> constant_key(const ExpressionSyntax& expr, const Scope& scope,
+                                            int depth) {
+        struct Names : SyntaxVisitor<Names> {
+            std::vector<std::string_view> found;
+            void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
+            void handle(const IdentifierNameSyntax& node) {
+                found.push_back(node.identifier.valueText());
+            }
+        } names;
+        if (--budget_ < 0)
+            return std::nullopt;
+        expr.visit(names);
+        auto key = compact_text(expr);
+        for (const auto name : names.found) {
+            const auto part = read_name(name, scope, depth + 1);
+            if (!part.known || part.loops)
+                return std::nullopt;
+            for (const auto* at = &scope; at; at = at->parent)
+                if (at->names.contains(name)) {
+                    key += key_of(*at);
+                    break;
+                }
+        }
+        return key;
+    }
+
+    /// Takes as given that @p written is @p holds; false: it is known not to be.
+    bool assume(const ExpressionSyntax& written, bool holds, const Scope& scope, int depth = 0) {
+        const auto* expr = strip_parens(&written);
+        if (depth > 12)
+            return true;
+        if (expr->kind == SyntaxKind::UnaryLogicalNotExpression)
+            return assume(*expr->as<PrefixUnaryExpressionSyntax>().operand, !holds, scope,
+                          depth + 1);
+        if (expr->kind == (holds ? SyntaxKind::LogicalAndExpression
+                                 : SyntaxKind::LogicalOrExpression)) {
+            const auto& both = expr->as<BinaryExpressionSyntax>();
+            if (!assume(*both.left, holds, scope, depth + 1) ||
+                !assume(*both.right, holds, scope, depth + 1))
+                return false;
+        }
+        const auto key = constant_key(*expr, scope, 0);
+        return !key || facts_.try_emplace(*key, holds).first->second == holds;
+    }
+
+    /// The same for all branches around @p scope.
+    bool assume_branches(const Scope& scope) {
+        for (const auto* at = &scope; at; at = at->parent)
+            if (at->condition && !assume(*at->condition, at->holds, *at->parent))
+                return false;
+        return true;
+    }
+
+    /// The way `A ? .. : ..` goes where the subscripts are used.
+    std::optional<bool> decided(const ConditionalPredicateSyntax& predicate, const Scope& scope,
+                                int depth) {
+        if (predicate.conditions.size() != 1)
+            return std::nullopt;
+        const auto* expr = strip_parens(predicate.conditions[0]->expr);
+        bool holds = true;
+        for (; expr->kind == SyntaxKind::UnaryLogicalNotExpression; holds = !holds)
+            expr = strip_parens(expr->as<PrefixUnaryExpressionSyntax>().operand);
+        const auto key = constant_key(*expr, scope, depth);
+        const auto fact = key ? facts_.find(*key) : facts_.end();
+        if (fact == facts_.end()) {
+            if (key)
+                open_ = key;
+            return std::nullopt;
+        }
+        return fact->second == holds;
+    }
+
+    static Subscript named(const std::string& name) {
+        return {.low = {.names = {{name, 1}}}, .high = {.names = {{name, 1}}}};
+    }
+    static Subscript checked(Subscript value) {
+        return value.low.sane() && value.high.sane() ? value : unknown();
+    }
+
+    Subscript product(const Subscript& a, const Subscript& b) {
+        const auto is_plain = [](const Subscript& value) {
+            return is_number(value.low) && is_number(value.high) &&
+                   value.low.number == value.high.number;
+        };
+        if (!is_plain(a) && !is_plain(b)) {
+            // `i*WIDTH` goes up with the loop, by steps that are not known.
+            if (a.loops == b.loops)
+                return unknown();
+            auto out = named("*" + std::to_string(++products_)); // equal to no other
+            out.loops = true;
+            return out;
+        }
+        const auto& value = is_plain(b) ? a : b;
+        const auto times = (is_plain(b) ? b : a).low.number;
+        Subscript out{.loops = value.loops && times != 0};
+        out.low.add(times < 0 ? value.high : value.low, times);
+        out.high.add(times < 0 ? value.low : value.high, times);
+        return checked(out);
+    }
+
+    Subscript read_name(std::string_view name, const Scope& from, int depth) {
+        for (const auto* scope = &from; scope; scope = scope->parent) {
+            const auto symbol = scope->names.find(name);
+            if (symbol == scope->names.end())
+                continue;
+            if (scope->loop && scope->loop->identifier.valueText() == name) {
+                auto out = named(key_of(*scope));
+                out.loops = !is_fixed(*scope);
+                if (out.loops)
+                    loops_[key_of(*scope)] = scope;
+                return out;
+            }
+            if (symbol->second.value && depth < 12)
+                return read(*symbol->second.value, *scope, depth + 1);
+            return named(std::string(name) + key_of(*scope));
+        }
+        return named(std::string(name));
+    }
+
+    /// `2*i` and `2*j + 1`: steps of two from places one apart.
+    bool strides_miss(const Subscript& a, const Subscript& b) {
+        int64_t step = 0;
+        Sum rest;
+        for (const auto* side : {&a, &b}) {
+            if (const auto width = side->high.minus(side->low);
+                !is_number(width) || width.number != 0)
+                return false;
+            Sum fixed = side->low;
+            for (const auto& [name, count] : side->low.names) {
+                const auto loop = loops_.find(name);
+                if (loop == loops_.end())
+                    continue;
+                const auto [first, by] = start_of(*loop->second);
+                if (!by || !first.known)
+                    return false;
+                step = std::gcd(step, count * by);
+                fixed.names.erase(name);
+                fixed.add(first.low, count);
+            }
+            rest.add(fixed, side == &a ? 1 : -1);
+        }
+        return is_number(rest) && step != 0 && rest.number % step != 0;
+    }
+
+    /// Where a loop starts and how far each round goes; 0: not known.
+    std::pair<Subscript, int64_t> start_of(const Scope& scope) {
+        const auto& loop = *scope.loop;
+        auto first = read(*loop.initialExpr, *scope.parent);
+        if (first.loops || first.low.minus(first.high).number != 0)
+            first.known = false;
+        const auto kind = loop.iterationExpr->kind;
+        if (kind == SyntaxKind::PostincrementExpression ||
+            kind == SyntaxKind::UnaryPreincrementExpression)
+            return {first, 1};
+        if (kind == SyntaxKind::PostdecrementExpression ||
+            kind == SyntaxKind::UnaryPredecrementExpression)
+            return {first, -1};
+        const auto* step = loop.iterationExpr->as_if<BinaryExpressionSyntax>();
+        if (!step)
+            return {first, 0};
+        const auto by = read(*step->right, scope);
+        if (!by.known)
+            return {first, 0};
+        auto change = by.low;
+        if (kind == SyntaxKind::AssignmentExpression)
+            change.add({.names = {{key_of(scope), 1}}}, -1);
+        else if (kind == SyntaxKind::SubtractAssignmentExpression)
+            change.number = -change.number;
+        else if (kind != SyntaxKind::AddAssignmentExpression)
+            return {first, 0};
+        return {first, is_number(change) ? change.number : 0};
+    }
+
+    struct Limits {
+        std::vector<Sum> low, high;
+    };
+
+    /// `i < N` or `i != 0`, or that it is not so, as limits of the loop @p key.
+    void limit(const ExpressionSyntax& written, bool holds, const Scope& scope,
+               const std::string& key, Limits& out, int depth = 0) {
+        const auto* expr = strip_parens(&written);
+        if (depth > 12)
+            return;
+        if (expr->kind == SyntaxKind::UnaryLogicalNotExpression) {
+            limit(*expr->as<PrefixUnaryExpressionSyntax>().operand, !holds, scope, key, out, depth + 1);
+            return;
+        }
+        const auto* binary = expr->as_if<BinaryExpressionSyntax>();
+        if (!binary)
+            return;
+        if (expr->kind == (holds ? SyntaxKind::LogicalAndExpression
+                                 : SyntaxKind::LogicalOrExpression)) {
+            limit(*binary->left, holds, scope, key, out, depth + 1);
+            limit(*binary->right, holds, scope, key, out, depth + 1);
+            return;
+        }
+        enum { Less, LessEqual, Greater, GreaterEqual, Equal, Differs } is;
+        switch (expr->kind) {
+            case SyntaxKind::LessThanExpression: is = holds ? Less : GreaterEqual; break;
+            case SyntaxKind::LessThanEqualExpression: is = holds ? LessEqual : Greater; break;
+            case SyntaxKind::GreaterThanExpression: is = holds ? Greater : LessEqual; break;
+            case SyntaxKind::GreaterThanEqualExpression: is = holds ? GreaterEqual : Less; break;
+            case SyntaxKind::EqualityExpression: is = holds ? Equal : Differs; break;
+            case SyntaxKind::InequalityExpression: is = holds ? Differs : Equal; break;
+            default: return;
+        }
+        const auto left = read(*binary->left, scope), right = read(*binary->right, scope);
+        if (!left.known || !right.known)
+            return;
+        // `i - rest`, or `rest - i`.
+        auto low = right.low.minus(left.high), high = right.high.minus(left.low);
+        const auto count = low.names.contains(key) ? low.names[key] : 0;
+        if ((count != 1 && count != -1) || !high.names.contains(key) || high.names[key] != count)
+            return;
+        low.names.erase(key);
+        high.names.erase(key);
+        if (count == 1) { // `rest < i`: turned round
+            std::swap(low, high);
+            low = Sum{}.minus(low);
+            high = Sum{}.minus(high);
+            is = is == Less           ? Greater
+                 : is == LessEqual    ? GreaterEqual
+                 : is == Greater      ? Less
+                 : is == GreaterEqual ? LessEqual
+                                      : is;
+        }
+        const auto moved = [](Sum sum, int by) {
+            sum.number += by;
+            return sum;
+        };
+        if (is == Less || is == LessEqual || is == Equal)
+            out.high.push_back(moved(high, is == Less ? -1 : 0));
+        if (is == Greater || is == GreaterEqual || is == Equal)
+            out.low.push_back(moved(low, is == Greater ? 1 : 0));
+        if (is == Differs) {
+            const auto trim = [&](std::vector<Sum>& ends, int by) {
+                for (size_t i = 0, count = ends.size(); i < count; ++i)
+                    for (const auto* value : {&low, &high})
+                        if (const auto gap = ends[i].minus(*value);
+                            is_number(gap) && gap.number == 0) {
+                            ends.push_back(moved(ends[i], by));
+                            break;
+                        }
+            };
+            if (const auto gap = low.minus(high); is_number(gap) && gap.number == 0) {
+                trim(out.low, 1);
+                trim(out.high, -1);
+            }
+        }
+    }
+
+    /// The limits of the loop @p key for code in @p at.
+    Limits limits_of(const std::string& key, const Scope& at) {
+        Limits out;
+        const auto& scope = *loops_.at(key);
+        const auto [first, by] = start_of(scope);
+        if (first.known && by != 0)
+            (by > 0 ? out.low : out.high).push_back(first.low);
+        if (scope.loop->stopExpr->kind == SyntaxKind::InequalityExpression) {
+            // `i != N` ends a loop that goes by one just before.
+            const auto& stop = scope.loop->stopExpr->as<BinaryExpressionSyntax>();
+            const auto end = read(*stop.right, scope);
+            if (end.known && !end.loops && (by == 1 || by == -1)) {
+                auto last = by > 0 ? end.high : end.low;
+                last.number -= by;
+                (by > 0 ? out.high : out.low).push_back(last);
+            }
+        } else {
+            limit(*scope.loop->stopExpr, true, scope, key, out);
+        }
+        // From the outside in: `i != 0` tells something once 0 is the lowest.
+        std::vector<const Scope*> branches;
+        for (const auto* branch = &at; branch && branch != &scope; branch = branch->parent)
+            if (branch->condition)
+                branches.push_back(branch);
+        for (auto it = branches.rbegin(); it != branches.rend(); ++it)
+            limit(*(*it)->condition, (*it)->holds, *(*it)->parent, key, out);
+        return out;
+    }
+
+    using Places = std::optional<std::set<std::pair<int64_t, int64_t>>>;
+
+    /// Every place @p selector gets to in code in @p at, as first and last; none
+    /// where a number is not known or the loops are long.
+    Places all_of(const SelectorSyntax& selector, const Scope& at) {
+        const auto [it, added] = places_.try_emplace({&selector, &at});
+        if (added) { // without facts, it is the same for whatever it is compared with
+            const auto facts = std::exchange(facts_, {});
+            const auto open = std::exchange(open_, std::nullopt);
+            it->second = walk_all(selector, at);
+            if (open_)
+                it->second.reset();
+            facts_ = facts;
+            open_ = open;
+        }
+        return it->second ? it->second : walk_all(selector, at);
+    }
+
+    Places walk_all(const SelectorSyntax& selector, const Scope& at) {
+        std::vector<const Scope*> around; // from the outside in
+        for (const auto* scope = &at; scope; scope = scope->parent)
+            around.insert(around.begin(), scope);
+        std::map<std::string, int64_t> round;
+        std::set<std::pair<int64_t, int64_t>> found;
+        int left = 64;
+        const std::function<bool(size_t)> walk = [&](size_t next) {
+            if (next == around.size()) {
+                const auto place = read(selector, at);
+                const auto low = number_in(place.low, round), high = number_in(place.high, round);
+                // `Z ? 1 : 0` is one of two places, and not both.
+                const bool range = selector.kind != SyntaxKind::BitSelect;
+                if (!place.known || !low || !high || (!range && low != high))
+                    return false;
+                found.emplace(*low, *high);
+                return true;
+            }
+            const auto& scope = *around[next];
+            if (scope.condition && is_so(*scope.condition, *scope.parent, round) == !scope.holds)
+                return true;
+            if (!scope.loop || is_fixed(scope))
+                return walk(next + 1);
+            const auto [first, by] = start_of(scope);
+            const auto start = number_in(first.low, round);
+            if (!first.known || !start || by == 0)
+                return false;
+            const auto key = key_of(scope);
+            loops_[key] = &scope;
+            for (round[key] = *start;; round[key] += by) {
+                const auto goes_on = is_so(*scope.loop->stopExpr, scope, round);
+                if (!goes_on || (*goes_on && --left < 0))
+                    return false;
+                if (!*goes_on)
+                    break;
+                if (!walk(next + 1))
+                    return false;
+            }
+            round.erase(key);
+            return true;
+        };
+        return walk(0) ? Places(std::move(found)) : std::nullopt;
+    }
+
+    static std::optional<int64_t> number_in(Sum sum, const std::map<std::string, int64_t>& round) {
+        for (const auto& [name, value] : round)
+            if (const auto it = sum.names.find(name); it != sum.names.end()) {
+                sum.number += it->second * value;
+                sum.names.erase(it);
+            }
+        return is_number(sum) ? std::optional(sum.number) : std::nullopt;
+    }
+
+    /// Whether @p written holds in this round of the loops.
+    std::optional<bool> is_so(const ExpressionSyntax& written, const Scope& scope,
+                              const std::map<std::string, int64_t>& round, int depth = 0) {
+        const auto* expr = strip_parens(&written);
+        if (depth > 12)
+            return std::nullopt;
+        if (const auto so = computed(*expr, scope, round, depth))
+            return so;
+        const auto key = constant_key(*expr, scope, 0);
+        if (!key)
+            return std::nullopt;
+        if (const auto fact = facts_.find(*key); fact != facts_.end())
+            return fact->second;
+        open_ = key;
+        return std::nullopt;
+    }
+
+    std::optional<bool> computed(const ExpressionSyntax& written, const Scope& scope,
+                                 const std::map<std::string, int64_t>& round, int depth) {
+        const auto* expr = &written;
+        if (expr->kind == SyntaxKind::UnaryLogicalNotExpression) {
+            const auto inner = is_so(*expr->as<PrefixUnaryExpressionSyntax>().operand, scope, round,
+                                     depth + 1);
+            return inner ? std::optional(!*inner) : std::nullopt;
+        }
+        const auto* binary = expr->as_if<BinaryExpressionSyntax>();
+        const bool all = expr->kind == SyntaxKind::LogicalAndExpression;
+        if (all || expr->kind == SyntaxKind::LogicalOrExpression) {
+            const auto a = is_so(*binary->left, scope, round, depth + 1);
+            const auto b = is_so(*binary->right, scope, round, depth + 1);
+            if (a == !all || b == !all)
+                return !all;
+            return a && b ? std::optional(all) : std::nullopt;
+        }
+        const auto value = [&](const ExpressionSyntax& side) -> std::optional<int64_t> {
+            const auto read_side = read(side, scope);
+            const auto low = number_in(read_side.low, round), high = number_in(read_side.high, round);
+            return read_side.known && low == high ? low : std::nullopt;
+        };
+        if (!binary) {
+            const auto number = value(*expr);
+            return number ? std::optional(*number != 0) : std::nullopt;
+        }
+        const auto a = value(*binary->left), b = value(*binary->right);
+        if (!a || !b)
+            return std::nullopt;
+        switch (expr->kind) {
+            case SyntaxKind::LessThanExpression: return *a < *b;
+            case SyntaxKind::LessThanEqualExpression: return *a <= *b;
+            case SyntaxKind::GreaterThanExpression: return *a > *b;
+            case SyntaxKind::GreaterThanEqualExpression: return *a >= *b;
+            case SyntaxKind::EqualityExpression: return *a == *b;
+            case SyntaxKind::InequalityExpression: return *a != *b;
+            default: return std::nullopt;
+        }
+    }
+
+    /// The highest or lowest @p sum gets in code in @p at, without loops.
+    std::vector<Sum> ends(const Sum& sum, const Scope& at, bool highest, int depth = 0) {
+        for (const auto& [name, count] : sum.names) {
+            if (!loops_.contains(name))
+                continue;
+            std::vector<Sum> out;
+            if (depth > 4 || --budget_ < 0)
+                return out;
+            const auto limits = limits_of(name, at);
+            for (const auto& end : (count > 0) == highest ? limits.high : limits.low) {
+                Sum next = sum;
+                next.names.erase(name);
+                next.add(end, count);
+                if (next.sane() && out.size() < 16)
+                    for (auto& found : ends(next, at, highest, depth + 1))
+                        out.push_back(std::move(found));
+            }
+            return out;
+        }
+        return {sum};
+    }
+
+    /// Whether @p a and @p b are in two branches of one `case` that goes the
+    /// same way in every round.
+    bool cases_differ(const Scope& a, const Scope& b) {
+        for (const auto* x = &a; x; x = x->parent)
+            for (const auto* y = &b; x->choice && y; y = y->parent)
+                if (x != y && x->choice == y->choice)
+                    return constant_key(*x->choice->condition, *x->parent, 0).has_value();
+        return false;
+    }
+
+    const Scope* own_;
+    std::map<std::string, const Scope*> loops_; ///< by the name they have in a Sum
+    std::map<std::string, bool> facts_; ///< conditions, by constant_key()
+    std::map<std::pair<const SelectorSyntax*, const Scope*>, Places> places_;
+    std::optional<std::string> open_; ///< a condition in what was read that has no value
+    int products_{0};
+    int& budget_;
 };
 
 /// The nets a piece of code reads and writes.
@@ -724,8 +1383,13 @@ private:
 
     void declare_parameters(Scope& scope, const ParameterDeclarationBaseSyntax& base) {
         if (const auto* values = base.as_if<ParameterDeclarationSyntax>()) {
-            for (const auto* declarator : values->declarators)
+            for (const auto* declarator : values->declarators) {
                 declare_other(scope, declarator->name);
+                if (values->keyword.kind == TokenKind::LocalParamKeyword && declarator->initializer)
+                    if (const auto it = scope.names.find(declarator->name.valueText());
+                        it != scope.names.end())
+                        it->second.value = declarator->initializer->expr;
+            }
         } else if (const auto* types = base.as_if<TypeParameterDeclarationSyntax>()) {
             for (const auto* declarator : types->declarators)
                 declare_other(scope, declarator->name);
@@ -912,14 +1576,20 @@ private:
                         "; " + compact_text(*loop.stopExpr) + "; " +
                         compact_text(*loop.iterationExpr));
                 declare_other(branch, loop.identifier);
+                branch.loop = &loop;
                 return;
             }
             case SyntaxKind::IfGenerate: {
                 const auto& conditional = member.as<IfGenerateSyntax>();
                 const auto condition = "if (" + compact_text(*conditional.condition) + ")";
-                declare_branch(*conditional.block, scope, condition);
+                const auto branch = [&](const SyntaxNode& body, const std::string& context, bool holds) {
+                    auto& inner = declare_branch(body, scope, context);
+                    inner.condition = conditional.condition;
+                    inner.holds = holds;
+                };
+                branch(*conditional.block, condition, true);
                 if (conditional.elseClause)
-                    declare_branch(*conditional.elseClause->clause, scope, "else of " + condition);
+                    branch(*conditional.elseClause->clause, "else of " + condition, false);
                 return;
             }
             case SyntaxKind::CaseGenerate: {
@@ -929,9 +1599,10 @@ private:
                     if (const auto* standard = item->as_if<StandardCaseItemSyntax>())
                         declare_branch(*standard->clause, scope,
                                        head + compact_text(*standard->expressions[0]) +
-                                           (standard->expressions.size() > 1 ? ".." : ""));
+                                           (standard->expressions.size() > 1 ? ".." : ""))
+                            .choice = &choice;
                     else if (const auto* fallback = item->as_if<DefaultCaseItemSyntax>())
-                        declare_branch(*fallback->clause, scope, head + "default");
+                        declare_branch(*fallback->clause, scope, head + "default").choice = &choice;
                 }
                 return;
             }
@@ -967,6 +1638,8 @@ private:
             if (block.name.empty())
                 block.name = "(no name)";
             const int index = int(out_.blocks.size());
+            block_scopes_.resize(size_t(index) + 1);
+            block_scopes_.back() = &scope;
             out_.blocks.push_back(std::move(block));
             block_of_[instance] = index;
             if (name && !name.valueText().empty())
@@ -1022,9 +1695,9 @@ private:
             it->second = add_net(std::move(net));
             if (whole)
                 interfaces_.insert(it->second);
-            if (!key.empty())
-                elements_[block].push_back({name, whole ? "" : member, subscripts(path)});
         }
+        if (!key.empty())
+            note_element(block, it->second, name, whole ? "" : member, path);
         const auto dir = target.kind == BlockKind::Interface ? PinDir::InOut
                          : !target.resolved || member.empty() ? PinDir::Unknown
                          : written                            ? PinDir::In
@@ -1034,40 +1707,110 @@ private:
         return it->second;
     }
 
-    static std::vector<std::string> subscripts(std::span<const NamePart> path) {
-        std::vector<std::string> out;
-        for (const auto& part : path)
-            if (part.selects)
-                for (const auto* select : part.selects->selectors)
-                    out.push_back(compact_text(*select));
+    /// An element of an array that the module names.
+    struct Element {
+        std::string name;
+        std::string member; ///< of the instance; empty: all of it
+        std::vector<const SelectorSyntax*> subscripts{};
+        std::vector<const Scope*> scopes{}; ///< where it is used
+    };
+
+    /// `arr[i] in 2 loops, arr[j] and arr[0]`.
+    static std::string group_text(const std::vector<Element>& elements,
+                                  const std::vector<size_t>& group) {
+        std::vector<std::pair<std::string, int>> names;
+        for (const auto one : group) {
+            const auto& name = elements[one].name;
+            const auto it = std::find_if(names.begin(), names.end(),
+                                         [&](const auto& seen) { return seen.first == name; });
+            if (it == names.end())
+                names.emplace_back(name, 1);
+            else
+                ++it->second;
+        }
+        std::string out;
+        for (size_t i = 0; i < names.size(); ++i) {
+            out += i == 0 ? "" : i + 1 == names.size() ? " and " : ", ";
+            out += names[i].first;
+            if (names[i].second > 1)
+                out += " in " + std::to_string(names[i].second) + " loops";
+        }
         return out;
     }
 
+    /// Keeps where the element @p net is used, for note_shared_elements().
+    void note_element(int block, int net, const std::string& name, const std::string& member,
+                      std::span<const NamePart> path) {
+        auto& elements = elements_[block];
+        const auto [at, added] = element_of_.try_emplace(net, elements.size());
+        if (added) {
+            Element element{.name = name, .member = member};
+            for (const auto& part : path)
+                if (part.selects)
+                    for (const auto* select : part.selects->selectors)
+                        if (select->selector)
+                            element.subscripts.push_back(select->selector);
+            elements.push_back(std::move(element));
+        }
+        const auto* scope = path_scope_;
+        while (scope->passing)
+            scope = scope->parent;
+        auto& scopes = elements[at->second].scopes;
+        if (scopes.size() < 4 && std::find(scopes.begin(), scopes.end(), scope) == scopes.end())
+            scopes.push_back(scope);
+    }
+
     /// Lines that may stand for one thing: `arr[i]` of one loop and `arr[j]` of
-    /// the next, but not `arr[0]` and `arr[1]`.
+    /// the next.  Each group has only what may be the same as all others in it.
     void note_shared_elements() {
-        const auto apart = [](const auto& a, const auto& b) {
-            const auto number = [](const std::string& text) {
-                return text.find_first_not_of("[]0123456789") == std::string::npos;
-            };
-            for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
-                if (a[i] != b[i] && number(a[i]) && number(b[i]))
-                    return true;
-            return false;
-        };
+        constexpr size_t kMost = 32;     // each is compared with each
+        constexpr size_t kLongest = 120; // a longer line helps nobody
+        int budget = 200'000;
         for (const auto& [block, elements] : elements_) {
-            if (elements.size() > 200) // each is compared with each
+            const size_t count = elements.size();
+            if (count < 2 || count > kMost)
                 continue;
-            std::vector<std::string> names;
-            for (size_t i = 0; i < elements.size(); ++i)
-                for (size_t k = 0; k < elements.size(); ++k)
-                    if (i != k && elements[i].member == elements[k].member &&
-                        !apart(elements[i].subscripts, elements[k].subscripts)) {
-                        names.push_back(elements[i].name);
-                        break;
+            SubscriptReader reader(block_scopes_[size_t(block)], budget);
+            const auto meet = [&](const Element& a, const Element& b) {
+                if (a.member != b.member || a.subscripts.size() != b.subscripts.size())
+                    return false;
+                for (const auto* at : a.scopes)
+                    for (const auto* bt : b.scopes) {
+                        bool all = true;
+                        for (size_t i = 0; all && i < a.subscripts.size(); ++i)
+                            all = reader.may_meet(*a.subscripts[i], *at, *b.subscripts[i], *bt);
+                        if (all)
+                            return true;
                     }
-            if (!names.empty())
-                out_.notes.push_back("may be the same: " + join(names));
+                return false;
+            };
+            std::vector<std::vector<bool>> edge(count, std::vector<bool>(count)), said = edge;
+            for (size_t i = 0; i < count; ++i)
+                for (size_t k = i + 1; k < count; ++k)
+                    edge[i][k] = edge[k][i] = meet(elements[i], elements[k]);
+            std::vector<std::string> groups;
+            for (size_t i = 0; i < count; ++i)
+                for (size_t k = i + 1; k < count; ++k) {
+                    if (!edge[i][k] || said[i][k])
+                        continue;
+                    std::vector<size_t> group{i, k};
+                    for (size_t next = 0; next < count; ++next)
+                        if (std::all_of(group.begin(), group.end(),
+                                        [&](size_t one) { return edge[one][next]; }))
+                            group.push_back(next);
+                    for (const auto a : group)
+                        for (const auto b : group)
+                            said[a][b] = true;
+                    const auto words = group_text(elements, group);
+                    if (std::find(groups.begin(), groups.end(), words) == groups.end())
+                        groups.push_back(words);
+                }
+            auto text = std::string("these lines may be one ") +
+                        (elements[0].member.empty() ? "element: " : "signal: ");
+            for (size_t i = 0; i < groups.size(); ++i)
+                text += (i ? "; " : "") + groups[i];
+            if (!groups.empty() && text.size() <= kLongest)
+                out_.notes.push_back(std::move(text));
         }
     }
 
@@ -1076,6 +1819,7 @@ private:
     std::string index_scopes(std::span<const NamePart> path) const {
         struct Reader : SyntaxVisitor<Reader> {
             std::vector<std::string_view> names;
+            void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
             void handle(const IdentifierNameSyntax& node) {
                 names.push_back(node.identifier.valueText());
             }
@@ -1286,7 +2030,7 @@ private:
             if (lets.size() > 16)
                 return; // a let cannot be recursive; broken code can
             lets.push_back(&symbol);
-            Scope local;
+            Scope local{.passing = true};
             local.parent = symbol.scope;
             if (symbol.let->portList)
                 for (const auto* port : symbol.let->portList->ports)
@@ -1359,7 +2103,7 @@ private:
         }
 
         template <typename Fn> void in_scope(Fn&& fn) {
-            Scope local;
+            Scope local{.passing = true};
             local.parent = scope;
             const auto* outer = std::exchange(scope, &local);
             fn(local);
@@ -1762,7 +2506,7 @@ private:
         const auto [it, added] = own_effects_.try_emplace(&subroutine);
         if (!added)
             return it->second;
-        Scope local;
+        Scope local{.passing = true};
         local.parent = symbol.scope;
         if (const auto name = plain_identifier(subroutine.prototype->name); !name.empty())
             local.names.try_emplace(name);
@@ -2634,13 +3378,9 @@ private:
     std::set<std::string> unknown_calls_;
     std::unordered_map<const HierarchicalInstanceSyntax*, int> block_of_;
     std::map<std::string, int> instance_nets_;
-    /// By block: the elements of an array that the module names.
-    struct Element {
-        std::string name;
-        std::string member; ///< of the instance; empty: all of it
-        std::vector<std::string> subscripts;
-    };
-    std::map<int, std::vector<Element>> elements_;
+    std::map<int, std::vector<Element>> elements_; ///< by block
+    std::unordered_map<int, size_t> element_of_;   ///< by net: its place in there
+    std::vector<const Scope*> block_scopes_;       ///< where each block is declared
     std::unordered_map<int, std::string> array_names_; ///< by block, without the dimensions
     std::span<const NamePart> path_; ///< the name nets_of() looks up, and from where
     const Scope* path_scope_{nullptr};

@@ -79,7 +79,7 @@ These come from the code, never from a signal's name:
 | `clock` | The signal's edge triggers an always block, here or inside an instance |
 | `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;` |
 | `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load |
-| `edge and test contradict` | The constants are where the reset is not active: `negedge rst` with `if (rst) q <= 0; else q <= d;`, or the other way round. Also `negedge rst` with `if (rst)` and no `else` |
+| `edge and test contradict` | The constants are where the reset is not active: `negedge rst` with `if (rst) q <= 0; else q <= d;`, or the other way round. Also `negedge rst` with `if (rst)` and no `else`. When both branches take only constants, as in a state machine, the `else` is taken as the reset and no contradiction is shown |
 | `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries, in a module that does little else |
 | `has a FIFO` | The same in a module that does more, such as a UART or a cache |
 | `N flops in a row` | Flops that only pass a signal on, one to the next |
@@ -113,12 +113,19 @@ The diagram is made from the syntax and the project's index, without elaboration
 Each element of an array of interfaces (`bus[0]`, `bus[1]`) has a line of its own. Elements are told
 apart by how they are written, and lines that may be one element meet only at the block of the array:
 
-- two loops over one array, `bus[i]` for the drivers and `bus[j]` for the readers, are two lines, so
-  there is no line from a driver to its reader
+- two loops over one array, such as `bus[i]` for the drivers and `bus[j]` for the readers, are two
+  lines, so there is no line from a driver to its reader. With `i` in both loops there are two lines
+  named `bus[i]`
 - `bus[i]` in a loop and `bus[0]` are two lines, and so are `bus[0]` and `bus[N]`
 - the whole array, `.b(bus)`, is a line of its own
 
-For the first two, a line below the module says so: `may be the same: bus[i], bus[j]`.
+Where a loop reaches an element that another line stands for, a line below the module says so:
+
+- `these lines may be one element: bus[i] and bus[j]`
+- `these lines may be one element: bus[i] in 2 loops`, for two loops with the same `i`
+
+It is left out when it would be long, and when the file does not give the numbers to tell, as for
+`bus[0]` and `bus[N]`.
 
 Known limits:
 
