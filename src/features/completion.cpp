@@ -4114,13 +4114,12 @@ CompletionContext CompletionEngine::detect_context(const DocumentState& state, i
                     type = std::move(base.base);
                     written = std::move(base.written);
                 }
-                if (!type.empty()) {
-                    ctx.kind = CompletionContextKind::MemberAccess;
-                    ctx.scope_name = std::move(type);
-                    ctx.receiver_type = std::move(written);
-                    ctx.member_chain = std::move(dot_ctx->member_chain);
-                    return ctx;
-                }
+                // Empty for `super.` in a class with no base: nothing to offer.
+                ctx.kind = CompletionContextKind::MemberAccess;
+                ctx.scope_name = std::move(type);
+                ctx.receiver_type = std::move(written);
+                ctx.member_chain = std::move(dot_ctx->member_chain);
+                return ctx;
             }
 
             // bare '.' (no preceding identifier) → NamedPort or Parameter.
@@ -4798,6 +4797,10 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
             }
             if (value_type && !receiver.is_class && receiver.elsewhere.empty())
                 follow(class_of(*value_type));
+            // `this.k.`: scope_name is the class itself, whose members are no
+            // answer when `k` is a constraint, a method or misspelt.
+            if (!ctx.receiver_type.empty() && !ctx.member_chain.empty())
+                indexed_ctx.scope_name.clear();
             if (value_type) {
                 std::string base = completion_base_type_name(*value_type);
                 // `bus_sb_t sb;` -- the handle's type is a typedef in this
@@ -4860,7 +4863,9 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
             }
         }
 
-        std::vector<CompletionContext> shard_contexts{indexed_ctx};
+        std::vector<CompletionContext> shard_contexts;
+        if (ctx.kind != CompletionContextKind::MemberAccess || !indexed_ctx.scope_name.empty())
+            shard_contexts.push_back(indexed_ctx);
         inherited_scopes.push_back(aliased_scope_name);
         for (const auto& alias : inherited_scopes) {
             if (alias.empty())
