@@ -1234,8 +1234,9 @@ private:
     // binary-only one (`@*`).  After an operand `-`, `&`, ... are binary and
     // `++`/`--` postfix.  A `<=` that would assign takes PrefixOperator there
     // too (`q = 1;` then `<= d;`, half-written): it still assigns, but
-    // continues no line.  One that compares keeps RelationalLessEqual.  A
-    // stream's `<<` keeps its own role.
+    // continues no line.  So does one inside a delimiter or after another
+    // assignment (`{a; <= b}`): with no left operand there is nothing to
+    // compare.  A stream's `<<` keeps its own role.
     void operators() {
         bool assigned = false;
         size_t prev = npos;
@@ -1245,9 +1246,9 @@ private:
                 const SyntaxFacts& s = t_[i].immutable.syntax;
                 const bool nested = s.paren_depth > 0 || s.bracket_depth > 0 || s.brace_depth > 0;
                 const bool prefix = prev == npos || !ends_operand(prev);
-                set_role(i, nested || assigned ? TokenRole::RelationalLessEqual
-                            : prefix           ? TokenRole::PrefixOperator
-                                               : TokenRole::NonblockingAssign);
+                set_role(i, prefix             ? TokenRole::PrefixOperator
+                            : nested || assigned ? TokenRole::RelationalLessEqual
+                                                 : TokenRole::NonblockingAssign);
             } else if ((is_unary_op(k) || is_sign_or_reduction_op(k) || is_binary_op(k)) &&
                        role(i) == TokenRole::None && (prev == npos || !ends_operand(prev))) {
                 set_role(i, TokenRole::PrefixOperator);

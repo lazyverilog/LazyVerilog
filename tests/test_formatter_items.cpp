@@ -471,6 +471,12 @@ TEST_CASE("items: operator roles", "[formatter][items]") {
     // in prefix position; it still assigns, but continues nothing.
     v = items(in_module("always_ff @(posedge c) begin q = 1; <= d; end"));
     CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    // No left operand wins over a delimiter or an earlier assignment: there
+    // is nothing for the `<=` to compare.
+    v = items(in_module("initial x = {a; <= b};"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    v = items(in_module("always_comb if (<= b) x = 1;"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
     // So is one a branch run leaves after a `;` (run 0 takes `ifdef A); the
     // merged stream takes the role from that run.
     {
