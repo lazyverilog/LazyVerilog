@@ -2049,6 +2049,156 @@ TEST_CASE("completion: a base whose qualifier only passes it on keeps its member
     std::filesystem::remove(file);
 }
 
+// `this.k.` where `k` has no members to offer must not list the class instead.
+TEST_CASE("completion: a hop after this. or super. that is no handle offers nothing",
+          "[completion][handle]") {
+    const std::string members = "  int marker;\n  rand int r;\n"
+                                "  constraint legal_c { r > 0; }\n"
+                                "  covergroup cg;\n    coverpoint r;\n  endgroup\n"
+                                "  function int fn();\n  endfunction\n";
+    const auto expect_nothing = [&](const std::string& base, const std::string& text,
+                                    const std::string& typed) {
+        INFO("after " << typed << (base.empty() ? ", one file" : ", two files"));
+        CompletionEngine engine;
+        Analyzer analyzer;
+        std::vector<std::filesystem::path> files;
+        const auto list = [&](const std::string& name, const std::string& code) {
+            files.push_back(write_temp_sv_file("completion_hop_" + name + ".sv", code));
+        };
+        if (!base.empty())
+            list("base", base);
+        list("user", text);
+        std::vector<std::string> names;
+        for (const auto& file : files)
+            names.push_back(file.string());
+        analyzer.set_extra_files(names);
+        analyzer.wait_for_background_index_idle();
+        const std::string uri = uri_from_path(files.back());
+        analyzer.open(uri, text);
+        analyzer.wait_for_background_index_idle();
+        auto [line, col] = pos_after(text, typed);
+        const auto result = complete_at(engine, analyzer, uri, line, col);
+        CHECK(result.items.empty());
+        for (const auto& file : files)
+            std::filesystem::remove(file);
+    };
+    const auto method = [](const std::string& use) {
+        return "  function void f();\n    " + use + "\n  endfunction\nendclass\n";
+    };
+    const std::string base = "class base_c;\n" + members + "endclass\n";
+    const std::string derived = "class user_c extends base_c;\n  int own;\n";
+
+    for (const std::string x : {"legal_c", "cg", "fn", "typo"}) {
+        expect_nothing("", "class user_c;\n" + members + method("this." + x + "."),
+                       "this." + x + ".");
+        for (const std::string handle : {"this.", "super."}) {
+            const std::string typed = handle + x + ".";
+            expect_nothing("", base + derived + method(typed), typed);
+            expect_nothing(base, derived + method(typed), typed);
+        }
+    }
+    // As written in OpenTitan's sequences.
+    expect_nothing("", "class user_c;\n" + members + method("this.legal_c.constraint_mode(0);"),
+                   "this.legal_c.");
+    // No base: neither a list nor keywords.
+    expect_nothing("", "class user_c;\n" + members + method("super.typo."), "super.typo.");
+    expect_nothing("", "class user_c;\n" + members + method("super."), "super.");
+}
+
+namespace {
+
+/// Labels offered after @p typed in @p asked, a file of the project like
+/// @p files.
+CompletionList complete_in_project(const std::vector<std::string>& files, const std::string& asked,
+                                   const std::string& typed) {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    std::vector<std::string> paths;
+    for (const auto& code : files)
+        paths.push_back(write_temp_sv_file("completion_project_" + std::to_string(paths.size()) +
+                                               ".sv",
+                                           code)
+                            .string());
+    const auto file = write_temp_sv_file("completion_project_asked.sv", asked);
+    paths.push_back(file.string());
+    analyzer.set_extra_files(paths);
+    analyzer.wait_for_background_index_idle();
+    const std::string uri = uri_from_path(file);
+    analyzer.open(uri, asked);
+    analyzer.wait_for_background_index_idle();
+    auto [line, col] = pos_after(asked, typed);
+    auto result = complete_at(engine, analyzer, uri, line, col);
+    for (const auto& path : paths)
+        std::filesystem::remove(path);
+    return result;
+}
+
+const std::string kRootPackage = "package r;\nclass root;\n  int rr;\nendclass\nendpackage\n";
+
+} // namespace
+
+TEST_CASE("completion: a listed file's own index entry adds no other class of the base's name",
+          "[completion][handle]") {
+    const auto result = complete_in_project(
+        {},
+        "class cfg;\n  int z;\nendclass\npackage pa;\nclass cfg;\n  int a;\nendclass\nendpackage\n"
+        "package p;\nimport pa::*;\nclass my extends cfg;\n  int b;\n  task t(my x);\n    x.\n"
+        "  endtask\nendclass\nendpackage\n",
+        "    x.");
+    CHECK(has_label(result, "a"));
+    CHECK(has_label(result, "b"));
+    CHECK_FALSE(has_label(result, "z"));
+}
+
+TEST_CASE("completion: super. in a listed file past a base of the class's own name",
+          "[completion][handle]") {
+    const auto result = complete_in_project({kVendAgent}, kMineAgent, "    super.");
+    CHECK(has_label(result, "a"));
+    CHECK_FALSE(has_label(result, "b"));
+    CHECK_FALSE(has_label(result, "t"));
+}
+
+TEST_CASE("completion: the package written for an argument picks its class", "[completion][handle]") {
+    // Two agents; only zz's has a base, in a third file.
+    const std::string task = "task f(zz::agent h);\n    h.\nendtask\n";
+    std::string text;
+    SECTION("in a module") { text = "module t;\n" + task + "endmodule\n"; }
+    SECTION("at file level") { text = task; }
+    const auto result = complete_in_project(
+        {"package aa;\nclass agent;\n  int a;\nendclass\nendpackage\n", kRootPackage,
+         "package zz;\nclass agent extends r::root;\n  int z;\nendclass\nendpackage\n"},
+        text, "    h.");
+    CHECK(has_label(result, "z"));
+    CHECK(has_label(result, "rr"));
+}
+
+TEST_CASE("completion: an inherited field's type is read where the field is declared",
+          "[completion][handle]") {
+    // `cfg_c cfg;` of vend::agent is vend's cfg_c, though mine has one too.
+    const auto result = complete_in_project(
+        {kRootPackage, "package vend;\nclass cfg_c extends r::root;\n  int k;\nendclass\n"
+                       "class agent;\n  cfg_c cfg;\nendclass\nendpackage\n"},
+        "package mine;\nclass cfg_c;\n  int own;\nendclass\n"
+        "class my_agent extends vend::agent;\n  task t();\n    cfg.\n  endtask\nendclass\n"
+        "endpackage\n",
+        "    cfg.");
+    CHECK(has_label(result, "k"));
+    CHECK(has_label(result, "rr"));
+}
+
+TEST_CASE("completion: an explicit import counts before a wildcard in another file",
+          "[completion][handle]") {
+    const auto result = complete_in_project(
+        {"package qa;\nclass cfg;\n  int a;\nendclass\nendpackage\n", kRootPackage,
+         "package qb;\nclass cfg extends r::root;\n  int c;\nendclass\nendpackage\n",
+         "package p;\nimport qa::*;\nimport qb::cfg;\nclass my extends cfg;\n  int b;\nendclass\n"
+         "endpackage\n"},
+        "module t;\n  p::my h;\n  initial begin\n    h.\n  end\nendmodule\n", "    h.");
+    CHECK(has_label(result, "b"));
+    CHECK(has_label(result, "c"));
+    CHECK(has_label(result, "rr"));
+}
+
 // Broken code, not a reason to recurse for ever.
 TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
     CompletionEngine engine;
