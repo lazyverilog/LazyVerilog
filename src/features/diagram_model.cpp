@@ -1710,6 +1710,10 @@ private:
     // ── Blocks and pins ──────────────────────────────────────────────────────
 
     void add_pin(Pin pin) {
+        // An output that its module also uses as a clock is where the clock
+        // comes from, not one more user of it.
+        if (pin.dir == PinDir::Out)
+            pin.roles = 0;
         const auto key = std::tuple(pin.block, pin.net, pin.dir, pin.name, pin.text);
         const auto [it, added] = pin_index_.try_emplace(key, out_.pins.size());
         if (added)

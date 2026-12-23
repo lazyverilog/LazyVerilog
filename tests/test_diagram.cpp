@@ -1112,3 +1112,18 @@ TEST_CASE("diagram: a file the parser gives up on says so", "[diagram]") {
     }
     CHECK(json.find("module m2") != std::string::npos);
 }
+
+TEST_CASE("diagram: an output that is a clock inside its module drives the wire", "[diagram]") {
+    // Found on OpenTitan: the pin was listed as one more user of the clock.
+    const std::string text = "module osc (input en, output clk_o); reg q; assign clk_o = en;\n"
+                             "  always @(posedge clk_o) q <= !q;\nendmodule\n"
+                             "module use_clk (input c, output reg q); always @(posedge c) q <= !q; endmodule\n"
+                             "module top (input en, output clk_out, q);\n"
+                             "  wire inner;\n  osc u_a (.en(en), .clk_o(clk_out));\n"
+                             "  osc u_b (.en(en), .clk_o(inner));\n  use_clk u_c (.c(inner), .q(q));\nendmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    CHECK(wires(text, 2) == Set{"u_a.en clk en", "u_a.clk_o o clk_out => clk_out", "u_b.en clk en",
+                                "u_b.clk_o o inner", "u_c.c clk inner", "u_c.q o q => q"});
+    CHECK(has(picture, "inner: clock, rising edge, from u_b -> u_c"));
+}

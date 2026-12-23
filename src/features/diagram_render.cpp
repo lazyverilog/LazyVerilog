@@ -24,7 +24,7 @@ namespace {
 constexpr size_t kLeftRows = 12;      ///< inputs drawn beside a block, overview
 constexpr size_t kBundle = 4;         ///< wires with equal ends drawn as one, overview
 constexpr size_t kBlocks = 60;        ///< blocks drawn, overview
-constexpr size_t kBlocksFull = 1000;  ///< blocks drawn, full
+constexpr size_t kBlocksFull = 4000;  ///< blocks drawn, full
 constexpr size_t kItem = 60;          ///< longest expression or condition written out
 constexpr int kLanes = 12;
 constexpr int kLanesFull = 24;

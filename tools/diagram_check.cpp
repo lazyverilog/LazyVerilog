@@ -90,11 +90,11 @@ std::string relative_name(const Symbol& symbol, const InstanceBodySymbol& body) 
         if (parent.kind == SymbolKind::InstanceBody || parent.kind == SymbolKind::CompilationUnit)
             return {}; // not of this module
         if (parent.kind == SymbolKind::GenerateBlock || parent.kind == SymbolKind::GenerateBlockArray) {
-            const auto name = std::string(parent.name);
-            if (!name.empty() && parent.kind == SymbolKind::GenerateBlock)
-                out = name + "." + out;
-            else if (!name.empty())
-                out = name + "." + out;
+            const auto* block = parent.as_if<GenerateBlockSymbol>();
+            const auto* array = parent.as_if<GenerateBlockArraySymbol>();
+            const bool unnamed = block ? block->isUnnamed : array->isUnnamed;
+            if (!parent.name.empty() && !unnamed)
+                out = std::string(parent.name) + "." + out;
         }
         scope = parent.getParentScope();
     }
@@ -154,7 +154,8 @@ struct Uses : ASTVisitor<Uses, kEverything> {
                     // The rest of the path, as it is written.
                     bool below = false;
                     for (const auto& part : node.ref.path) {
-                        if (below)
+                        // The blocks of a generate loop have no name of their own.
+                        if (below && !part.symbol->name.empty())
                             name += "." + std::string(part.symbol->name);
                         below = below || part.symbol == element.symbol;
                     }
@@ -195,6 +196,11 @@ struct Uses : ASTVisitor<Uses, kEverything> {
         as(false, node.operand());
     }
     void handle(const CallExpression& node) {
+        // The type of its argument is all that is used.
+        for (const std::string_view query : {"$bits", "$size", "$left", "$right", "$high", "$low",
+                                             "$increment", "$dimensions", "$unpacked_dimensions"})
+            if (node.getSubroutineName() == query)
+                return;
         visitDefault(node);
         if (const auto* target = std::get_if<const SubroutineSymbol*>(&node.subroutine))
             if (called.insert(*target).second)
@@ -591,6 +597,8 @@ public:
                 for (std::string word; words >> word;) {
                     if (word == "posedge" || word == "negedge" || word == "edge")
                         continue;
+                    while (word.starts_with('!') || word.starts_with('~'))
+                        word.erase(0, 1);
                     const auto name = drawn_net(word.substr(0, word.find_first_of(",)")));
                     drawn_reads.insert(name);
                     own_reads.insert(name);
@@ -684,9 +692,11 @@ private:
         }
         for (const auto& [pin, have] : drawn)
             if (!expected.contains(pin) && !(pin.starts_with('.') && body.hierarchical.contains(name + pin)) &&
+                // One that slang could not follow either is counted, not compared.
+                !(pin.starts_with('.') && (body.bad || !body.unknown_instances.empty()) && ++skipped) &&
                 pin != "(all)" && notes.find(" has no port " + pin) == std::string::npos &&
                 // A signal used by name in a branch that is not elaborated.
-                !(body.partial && dirs[pin] == std::set<char>{'o'}))
+                !(body.partial && (pin.starts_with('.') || dirs[pin] == std::set<char>{'o'})))
                 fail(block.name + "." + pin + ": no such port");
     }
 };

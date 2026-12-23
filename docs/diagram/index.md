@@ -90,7 +90,7 @@ A synchronous reset cannot be told from an enable, so it is drawn as an ordinary
 The diagram fits the width of the window (at least 80 columns), so a large module is summed up:
 wires with the same ends become one line, long names are cut with `..`, and only the first 60 blocks
 are drawn. The lines below each module say what was left out. `:Diagram full` draws every wire on
-its own, with whole names and up to 1000 blocks. A wire with many ends that has no line of its own
+its own, with whole names and up to 4000 blocks. A wire with many ends that has no line of its own
 shows six of them beside a block, and all of them below the module.
 
 Those lines also name everything that could not be resolved:
