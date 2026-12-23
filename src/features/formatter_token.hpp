@@ -376,8 +376,8 @@ constexpr bool is_paren_list(BracketKind k) {
 // have no role; each has at most one.
 //
 // A role and a BracketKind can describe the same `(`: MacroArguments,
-// ArrayNewInit, LoopHeaderOpen and CaseHeaderOpen are roles on a `(` that also
-// has a bracket kind.  Both stay.  The role says what the token does in its
+// ArrayNewInit, LoopHeaderOpen, ForHeaderOpen, IfHeaderOpen and
+// CaseHeaderOpen are roles on a `(` that also has a bracket kind.  Both stay.  The role says what the token does in its
 // item (what it follows, so how it spaces and aligns); the kind says what the
 // list is (what its contents are).  A consumer reads the one it asks about.
 enum class TokenRole : uint8_t {

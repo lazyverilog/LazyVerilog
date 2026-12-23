@@ -174,18 +174,30 @@ inline int precedence_at(const TokenStream& t, size_t i) {
     return precedence_of(t[i].lex.kind);
 }
 
-// The index of this `<<` among the `<<` before it in its expression (clang
-// OperatorIndex): those at its own bracket depth, from the later of its
-// item's first token and its enclosing bracket.
+// The index of this `<<` among the shift operators before it in its operand
+// (clang OperatorIndex).  clang's ExpressionParser::parse(Precedence)
+// (TokenAnnotator.cpp, class ExpressionParser) numbers the operators of one
+// precedence level within one call, and returns at "an operator with lower
+// precedence" -- so a `,`, a conditional's `?`/`:`, `&&`, `||`, a comparison,
+// an assignment or a for header's `;` starts the count again, and in
+// `f(a) << b, g(c) << d` the second `<<` is index 0.  Counted forward over
+// the tokens at the `<<`'s own bracket level, from the later of its item's
+// first token and its enclosing bracket (facts).
 inline int shift_operator_index(const TokenStream& t, size_t i) {
     const SyntaxFacts& s = t[i].immutable.syntax;
-    size_t from = s.item_first == npos ? 0 : s.item_first;
-    if (s.enclosing_open != npos && s.enclosing_open + 1 > from)
-        from = s.enclosing_open + 1;
+    size_t j = s.item_first == npos ? 0 : s.item_first;
+    if (s.enclosing_open != npos && s.enclosing_open > j)
+        j = s.enclosing_open; // itself at the level outside: skipped below
     int n = 0;
-    for (size_t j = from; j < i; ++j) {
-        const TK k = t[j].lex.kind;
-        n += t[j].immutable.syntax.enclosing_open == s.enclosing_open && (k == TK::LeftShift || k == TK::TripleLeftShift);
+    for (; j < i; ++j) {
+        const Tok& x = t[j];
+        if (x.immutable.syntax.enclosing_open != s.enclosing_open || is_comment_tok(x))
+            continue;
+        const int level = is_conditional(x) ? kConditional : precedence_at(t, j);
+        if (level == kShift)
+            ++n;
+        else if ((level != kUnknown && level < kShift) || x.lex.kind == TK::Semicolon)
+            n = 0;
     }
     return n;
 }

@@ -247,6 +247,36 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
     // So a break before or after a ternary colon costs a conditional's 3.
     CHECK(penalty_at("x = c ? a[3:0] : b;", ":", true, 1) == svfmt::BreakCost::kConditional);
     CHECK(penalty_at("x = c ? a[3:0] : b;", ":", false, 1) == svfmt::BreakCost::kConditional);
+    // A lone `$` is an operand (clang's DollarIdents lexes it tok::identifier),
+    // so the `-` after it is binary: Additive 13, not a unary's 60.
+    CHECK(penalty_at("x = q[$ - 1];", "-") == 13);
+    // A digit `?` of `4'b1?0` is no conditional: no TernaryQuestion role, no
+    // precedence.
+    {
+        const auto toks = lex_tokens("x = 4'b1?0;");
+        size_t q = 0;
+        while (q < toks.size() && toks[q].lex.text != "?")
+            ++q;
+        REQUIRE(q < toks.size());
+        CHECK(toks[q].immutable.syntax.role != TokenRole::TernaryQuestion);
+        CHECK(svfmt::line_breaker_detail::precedence_at(toks, q) == svfmt::line_breaker_detail::kUnknown);
+        const auto cond = lex_tokens("x = c ? a : b;");
+        size_t c = 0;
+        while (cond[c].lex.text != "?")
+            ++c;
+        CHECK(svfmt::line_breaker_detail::precedence_at(cond, c) == svfmt::line_breaker_detail::kConditional);
+    }
+    // clang OperatorIndex restarts in each operand of a lower-precedence
+    // operator (ExpressionParser::parse): after `,`, `?`, `:`, `&&`, `||`
+    // the next `<<` after `)` is index 0 again, so the break before it costs 1.
+    CHECK(penalty_at("x = {f(a) << b, g(c) << d};", "<<", true, 1) == 1);
+    CHECK(penalty_at("f(f(a) << b, g(c) << d);", "<<", true, 1) == 1);
+    CHECK(penalty_at("x = c ? f(a) << b : g(c) << d;", "<<", true, 1) == 1);
+    CHECK(penalty_at("x = f(a) << b && g(c) << d;", "<<", true, 1) == 1);
+    CHECK(penalty_at("x = f(a) << b || g(c) << d;", "<<", true, 1) == 1);
+    // Within one operand the count goes on: `>>` is a Shift operator too.
+    CHECK(penalty_at("x = a >> b | f(a) << d;", "<<", true) == 1);
+    CHECK(penalty_at("x = a >> f(a) << d;", "<<", true) == 2);
     // `while (` is no condition paren to clang (4665 is kw_for / isIf only).
     CHECK(penalty_at("while (a) b;", "(") == 19);
     CHECK(penalty_at("for (i = 0; j = 1; i++) begin a = b; end", "=", false, 1) == 4);

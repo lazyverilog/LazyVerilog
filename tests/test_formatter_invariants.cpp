@@ -1655,12 +1655,16 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     }
 
     // The line breaker's cost model (formatter_line_breaker.hpp) is a
-    // consumer too: it runs inside WrapPass and reads what SyntaxPass
-    // decided -- the ternary, `<=` and prefix roles, the header `(` roles,
-    // the item facts -- so every function in it is checked.  Its own
-    // classifiers, which the facts replaced, stay listed so they do not
-    // come back; and it walks no raw neighbour backwards (`j-- > 0`), as
-    // those classifiers did.
+    // consumer too: it will run inside WrapPass (Task 3 wires it in) and
+    // reads what SyntaxPass decided -- the ternary, `<=` and prefix roles,
+    // the header `(` roles, the item facts -- so every function in it is
+    // checked, with the checks the consumer regions above get (the banned
+    // calls, a layout neighbour's kind) and the breaker's own retired
+    // classifiers.  It walks no raw neighbour either, in any loop form: a
+    // walk needs index arithmetic, so any `++`/`--`, `+= N`/`-= N`, `x - N` /
+    // `x + N`, `std::prev`/`std::next`/`std::advance` or range-for over the
+    // stream fails, except the occurrences listed below, each a fact-bounded
+    // count or the break's own two tokens.
     {
         const std::string lb_path =
             std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_line_breaker.hpp";
@@ -1675,29 +1679,55 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                               "is_nonblocking_assignment", "in_for_header", "is_condition_paren"})
             lb_banned.push_back(n);
         const std::regex lb_call("\\b(" + alternation(lb_banned) + ")\\s*\\(");
-        const std::regex back_walk("\\b(\\w+)\\s*--\\s*>\\s*0");
+        const std::regex walk("\\+\\+\\s*\\w+|\\w+\\s*\\+\\+|--\\s*\\w+|\\w+\\s*--|"
+                              "[-+]=\\s*\\d|\\b\\w+\\s*[-+]\\s*\\d|"
+                              "\\bstd\\s*::\\s*(prev|next|advance)\\s*\\(|"
+                              "\\bfor\\s*\\([^;()]*[^:]:[^:]");
+        // (function, the exact text matched): why each is no neighbour walk.
+        const std::vector<std::pair<std::string, std::string>> sanctioned = {
+            // splitPenalty(Left, Right): the break's own two tokens, clang's input.
+            {"split_penalty", "right - 1"},
+            // clang OperatorIndex: a forward count from item_first /
+            // enclosing_open (facts) to the `<<`, over one bracket level.
+            {"shift_operator_index", "++j"},
+            {"shift_operator_index", "++n"},
+        };
+        std::vector<std::pair<std::string, std::string>> unused_sanctioned = sanctioned;
         const std::vector<Span> lb_bodies = function_bodies(lb_text);
-        auto lb_where = [&](size_t pos) {
+        auto lb_inner = [&](size_t pos) {
             const Span* inner = nullptr;
             for (const Span& b : lb_bodies)
                 if (pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
                     inner = &b;
-            return std::string("formatter_line_breaker.hpp::") + (inner ? inner->name : "?");
+            return inner ? inner->name : std::string("?");
         };
         auto is_definition = [&](size_t pos) {
             return std::any_of(lb_bodies.begin(), lb_bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
         };
-        for (const std::regex* re : {&lb_call, &back_walk}) {
+        for (const std::regex* re : {&lb_call, &neighbour_kind, &walk}) {
             for (std::sregex_iterator it(lb_text.begin(), lb_text.end(), *re), end; it != end; ++it) {
                 const size_t pos = static_cast<size_t>(it->position(0));
                 if (re == &lb_call && is_definition(pos))
                     continue;
-                const std::string fn = lb_where(pos);
+                const std::string inner = lb_inner(pos);
+                if (re == &walk) {
+                    const std::pair<std::string, std::string> hit{inner, it->str(0)};
+                    if (std::find(sanctioned.begin(), sanctioned.end(), hit) != sanctioned.end()) {
+                        unused_sanctioned.erase(
+                            std::remove(unused_sanctioned.begin(), unused_sanctioned.end(), hit),
+                            unused_sanctioned.end());
+                        continue;
+                    }
+                }
+                const std::string fn = "formatter_line_breaker.hpp::" + inner;
                 ++offenders_by_function[fn];
                 offenders.push_back(fn + ": " + it->str(0) + " -- line " + std::to_string(line_of(lb_text, pos)) +
                                     ": " + source_line(lb_original, pos));
             }
         }
+        // A sanctioned entry the file no longer has is stale.
+        for (const auto& [fn, text] : unused_sanctioned)
+            missing.push_back("sanctioned breaker walk " + fn + ": " + text);
     }
 
     std::cout << "[consumer guard] free functions checked (reached from consumers): " << guarded_functions << "\n";
