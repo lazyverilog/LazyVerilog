@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build and run
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=ON
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=address,undefined
           cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-diagram-check
           ./build/lazyverilog-tests "[diagram],[module-facts],[index-cache]~[scaling]"
           scripts/fetch-corpora.sh ibex
