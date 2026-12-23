@@ -490,6 +490,11 @@ TEST_CASE("autoinst positional: refuses a port list with synthesis pragmas",
     refuses("module sub (input a /* pragma translate_off */ , input b\n"
             "/* pragma translate_on */ );\nendmodule\n",
             "sub @@u ();", "its port list has a translate_off or translate_on comment");
+    // In any case, as tools read them.
+    for (const std::string word : {"SYNOPSYS TRANSLATE_OFF", "synthesis RTL_SYNTHESIS OFF",
+                                   "ambit Synthesis_Off"})
+        refuses("module sub (input a,\n// " + word + "\ninput dbg, input b);\nendmodule\n",
+                "sub @@u ();", "its port list has a translate_off or translate_on comment");
     // In the body they enclose no port.
     expands("module sub (input a, input b);\n// synopsys translate_off\ninitial $display;\n"
             "// synopsys translate_on\nendmodule\n",
@@ -584,6 +589,8 @@ TEST_CASE("autoinst positional: refuses connections it cannot place",
             "// synopsys translate_on\n.d(dd),\n.rst_n(y)\n);",
             pragma);
     refuses(kSub, "sub @@u (x, /* synthesis synthesis_off */ y, /* synthesis synthesis_on */ dd);",
+            pragma);
+    refuses(kSub, "sub @@u (x, /* SYNOPSYS TRANSLATE_OFF */ y, /* SYNOPSYS TRANSLATE_ON */ dd);",
             pragma);
 }
 
@@ -900,4 +907,55 @@ TEST_CASE("lint: a full positional instance misses no port", "[lint][autoinst-po
     CHECK(one_port("sub u (.zz(x));") == 2);
     CHECK(one_port("sub u (x);") == 0);
     CHECK(one_port("sub u ();") == 1);
+}
+
+TEST_CASE("lint: positional connections are counted against the header",
+          "[lint][autoinst-positional]") {
+    LintConfig cfg;
+    cfg.instance.enable = true;
+    cfg.instance.stale_instance_diagnostic = true;
+    TempTree tree("lint-header");
+    // The same answer with the module in the linted file and in a closed one.
+    const auto check = [&](const std::string& module, const std::string& instance,
+                           const std::vector<std::string>& expected) {
+        INFO(module << instance);
+        const auto messages = [](const std::vector<ParseDiagInfo>& diags) {
+            std::vector<std::string> out;
+            for (const auto& diag : diags)
+                out.push_back(diag.message);
+            return out;
+        };
+        Analyzer here;
+        here.open(kUri, module + top_with(instance));
+        CHECK(messages(run_lint(*here.get_state(kUri), cfg)) == expected);
+
+        Analyzer project;
+        project.set_project_index_publish_debounce_ms(0);
+        project.set_extra_files({tree.write("sub.sv", module)});
+        project.wait_for_background_index_idle();
+        project.open(kUri, top_with(instance));
+        const auto snapshot = project.project_index_snapshot();
+        REQUIRE(snapshot != nullptr);
+        CHECK(messages(run_lint(*project.get_state(kUri), cfg, snapshot.get())) == expected);
+    };
+    // More positions than ports the body declares.
+    const std::string body = "  input [1:0] a;\nendmodule\n";
+    check("module sub (.p(a[0]), .r(a[1]));\n" + body, "sub u (x, y);", {});
+    check("module sub (a[0], a[1]);\n" + body, "sub u (x, y);", {});
+    check("module sub (a, , b);\n  input a, b;\nendmodule\n", "sub u (x, , y);", {});
+    check("module sub (a[0], a[1]);\n" + body, "sub u (x, y, d);",
+          {"[instance] 3 positional connections for 2 ports"});
+    // Fewer: one port of two signals.
+    check("module sub ({a, b});\n  input a, b;\nendmodule\n", "sub u (dd[1:0]);", {});
+    check("module sub ({a, b});\n  input a, b;\nendmodule\n", "sub u (x, y);",
+          {"[instance] 2 positional connections for 1 ports"});
+
+    // The header does not say how many there are.
+    check("module sub (input a `NO_SUCH_MACRO);\nendmodule\n", "sub u (x, y);", {});
+    check("module sub (input a\n`ifdef DFT\n, input b\n`endif\n);\nendmodule\n", "sub u (x, y);",
+          {});
+    check("`define PWR , input b\nmodule sub (input a `PWR);\nendmodule\n", "sub u (x);", {});
+
+    // Half typed: the next line is not a connection.
+    check("module sub (input a);\nendmodule\n", "sub u (x, y\n    assign x = y;", {});
 }
