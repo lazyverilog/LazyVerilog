@@ -46,6 +46,8 @@ std::string uri_from_source_location(const slang::SourceManager& sm,
                                      slang::SourceLocation location);
 
 
+class PortOrderReader;
+
 /// Per-index-build cache for SourceLocation buffer -> SourceFileID.
 ///
 /// SourceManager lookups eventually normalize filesystem paths, and reference
@@ -321,6 +323,11 @@ std::string simple_identifier_from_expr(const slang::syntax::ExpressionSyntax* e
 std::string simple_identifier_from_expr(const slang::syntax::PropertyExprSyntax* expr);
 std::vector<std::string> collect_include_dependency_uris(const slang::SourceManager& sm,
                                                          const std::string& owning_uri);
+
+/// Record the module names @p port_orders found in `ifdef branches that were
+/// not taken, each with the file it is written in.
+void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
+                         SourceFileIdResolver& resolver, const slang::SourceManager& sm);
 
 /// Identifier-shaped words a build scoped to a single file could possibly
 /// resolve.

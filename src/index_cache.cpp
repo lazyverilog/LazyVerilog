@@ -37,8 +37,10 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 19: a macro-body declaration in an unnamed generate block has the block's identity.
 // 20: an unterminated `include name keeps its last character (slang patch).
 // 21: built by slang v12.2, with the macro argument concat loop patched.
-// 22: a constructor written by a macro is named `new`, not the invocation.
-constexpr uint32_t kFormatVersion = 22;
+// 22: only used on a branch, never on main.
+// 23: modules carry their header port order, files the modules an `ifdef skips.
+// 24: a constructor written by a macro is named `new`, not the invocation.
+constexpr uint32_t kFormatVersion = 24;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -416,6 +418,11 @@ void write_module(Writer& w, const ModuleEntry& m) {
     w.i32(m.port_list_close_col);
     w.seq(m.ports, [&](const PortEntry& p) { write_port(w, p); });
     w.seq(m.modports, [&](const ModportEntry& mp) { write_modport(w, mp); });
+    w.u8(static_cast<uint8_t>(m.port_order.status));
+    w.seq(m.port_order.slots, [&](const PortSlot& slot) {
+        w.str(slot.name);
+        w.boolean(slot.has_default);
+    });
     // port_by_name is rebuilt on load: it is a lookup over `ports`, so storing
     // it would let the file disagree with itself.
 }
@@ -435,6 +442,13 @@ ModuleEntry read_module(Reader& r) {
     m.port_list_close_col = r.i32();
     m.ports = r.seq<PortEntry>([&] { return read_port(r); });
     m.modports = r.seq<ModportEntry>([&] { return read_modport(r); });
+    m.port_order.status = static_cast<PortOrderStatus>(r.u8());
+    m.port_order.slots = r.seq<PortSlot>([&] {
+        PortSlot slot;
+        slot.name = r.str();
+        slot.has_default = r.boolean();
+        return slot;
+    });
     for (size_t i = 0; i < m.ports.size(); ++i)
         m.port_by_name.try_emplace(m.ports[i].name, i);
     return m;
@@ -763,7 +777,9 @@ static_assert(sizeof(void*) == 8, "the entry sizes below are 64-bit libstdc++");
 
 static_assert(sizeof(PortEntry) == 208, "PortEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ModportEntry) == 48, "ModportEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ModuleEntry) == 168, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(PortSlot) == 40, "PortSlot changed: update codec + kFormatVersion");
+static_assert(sizeof(ModuleEntry) == 200, "ModuleEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(SkippedModuleEntry) == 40, "SkippedModuleEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(NamedPortConn) == 80, "NamedPortConn changed: update codec + kFormatVersion");
 static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
@@ -780,7 +796,7 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 // sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
 // hand; the assert catches a layout change, not every field change.
 static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 800, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1263,6 +1279,10 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.source_files, [&](const std::string& s) { w.str(s); });
     w.seq(index.include_dependencies, [&](const std::string& s) { w.str(s); });
     w.seq(index.modules, [&](const ModuleEntry& m) { write_module(w, m); });
+    w.seq(index.skipped_modules, [&](const SkippedModuleEntry& m) {
+        w.str(m.name);
+        w.u32(m.file_id);
+    });
     w.seq(index.instances, [&](const InstanceEntry& i) { write_instance(w, i); });
 
     w.u32(static_cast<uint32_t>(index.interface_names.size()));
@@ -1339,6 +1359,12 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     r.set_file_table_size(index.source_files.size());
     index.include_dependencies = r.seq<std::string>([&] { return std::string(r.str()); });
     index.modules = r.seq<ModuleEntry>([&] { return read_module(r); });
+    index.skipped_modules = r.seq<SkippedModuleEntry>([&] {
+        SkippedModuleEntry m;
+        m.name = r.str();
+        m.file_id = r.file_id();
+        return m;
+    });
     index.instances = r.seq<InstanceEntry>([&] { return read_instance(r); });
 
     const auto read_name_set = [&](std::unordered_set<std::string>& out) {

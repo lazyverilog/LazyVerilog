@@ -1,4 +1,5 @@
 #include "dynamic_file_index.hpp"
+#include "port_order.hpp"
 #include "syntax_index_shared.hpp"
 #include "string_utils.hpp"
 
@@ -924,15 +925,18 @@ SyntaxIndex build_structural_index(const DocumentState& state, std::string_view 
         resolver.set_mentions_provider(ensure_mentions);
     }
 
+    const PortOrderReader port_orders(*state.tree);
     auto process_member = [&](const MemberSyntax& member) {
         if (const auto* mod = member.as_if<ModuleDeclarationSyntax>()) {
             if (member.kind == SyntaxKind::InterfaceDeclaration) {
                 process_module(*mod, index, resolver, sm, state.text);
+                index.modules.back().port_order = port_orders.read(*mod);
                 index.interface_names.insert(token_value_text(mod->header->name));
             } else if (member.kind == SyntaxKind::PackageDeclaration) {
                 process_package(*mod, index, resolver, sm);
             } else {
                 process_module(*mod, index, resolver, sm, state.text);
+                index.modules.back().port_order = port_orders.read(*mod);
             }
         } else if (const auto* cls = member.as_if<ClassDeclarationSyntax>()) {
             // Same rule as SyntaxIndex::build(): a header's class is the header's.
@@ -951,6 +955,7 @@ SyntaxIndex build_structural_index(const DocumentState& state, std::string_view 
         process_member(*member);
     }
 
+    add_skipped_modules(port_orders, index, resolver, sm);
     collect_combined_occurrences(*state.tree, root, index, sm, restrict_to_uri,
                                  mentions_ready ? &mentioned_names : nullptr);
     index.include_dependencies = collect_include_dependency_uris(sm, state.uri);

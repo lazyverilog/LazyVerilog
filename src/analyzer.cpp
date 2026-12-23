@@ -12233,6 +12233,8 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
                 candidates.push_back(slot->second);
             candidates.push_back(std::move(ref));
         }
+        for (const auto& skipped : index.skipped_modules)
+            snapshot->skipped_module_paths[skipped.name].push_back(shard.path);
     }
     return snapshot;
 }

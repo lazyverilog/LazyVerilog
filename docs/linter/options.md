@@ -428,7 +428,7 @@ m_fifo u_fifo (
 
 ### `stale_instance_diagnostic`
 
-Flags port connections that no longer match the instantiated module's port list — missing ports, duplicate connections, or connections to ports that no longer exist.
+Flags port connections that no longer match the instantiated module's port list — missing ports, duplicate connections, or connections to ports that no longer exist. A positional instance is checked for the number of its connections only, and not at all when the port list may differ from build to build (an `` `ifdef `` or a macro that writes ports).
 
 ```toml
 [lint.instance]

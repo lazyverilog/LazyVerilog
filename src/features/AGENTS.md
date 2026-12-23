@@ -12,6 +12,7 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 |------|-------------|
 | `formatter.cpp/.hpp` | Token-based, idempotent source formatter — core logic in `format_source()` |
 | `lint.cpp/.hpp` | Linting/diagnostics engine — publishes `textDocument/publishDiagnostics` |
+| `autoinst_positional.cpp/.hpp` | AutoInst with `[autoinst].use_named_arguments = false`: refuses with a reason instead of guessing a port order (`src/port_order.cpp`) |
 | `autoinst.cpp/.hpp` | Auto-instantiate module instances (`lazyverilog.autoinst*`) |
 | `autowire.cpp/.hpp` | Auto-connect wires (`lazyverilog.autowire`, `lazyverilog.autowirepreview`) |
 | `autoff.cpp/.hpp` | Auto-connect flip-flops (`lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, etc.) |

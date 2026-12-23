@@ -518,6 +518,9 @@ register_pattern = false
 [autofunc]
 indent_size = 0
 use_named_arguments = "yes"
+
+[autoinst]
+use_named_arguments = 0
 )");
 
     std::string warning;
@@ -573,6 +576,24 @@ use_named_arguments = "yes"
     CHECK(cfg.autoff.register_pattern.empty());
     CHECK(cfg.autofunc.indent_size == 4);
     CHECK(cfg.autofunc.use_named_arguments == true);
+    CHECK(has_error("[autoinst].use_named_arguments: expected boolean, got integer"));
+    CHECK(cfg.autoinst.use_named_arguments == true);
+}
+
+TEST_CASE("config: [autoinst].use_named_arguments", "[config][autoinst-positional]") {
+    ConfigWarning detail;
+    std::string warning;
+    const auto cfg = load_config(make_temp_toml("[autoinst]\nuse_named_arguments = false\n"),
+                                 &warning, &detail);
+    CHECK(detail.validation_errors.empty());
+    CHECK(cfg.autoinst.use_named_arguments == false);
+    CHECK(cfg.autofunc.use_named_arguments == true);
+
+    // A section that is not a table is reported like every other one.
+    CHECK(load_config(make_temp_toml("autoinst = false\n"), &warning, &detail)
+              .autoinst.use_named_arguments == true);
+    REQUIRE(detail.validation_errors.size() == 1);
+    CHECK(detail.validation_errors[0].find("[autoinst]: expected table") == 0);
 }
 
 TEST_CASE("config: [design].vcode takes a filelist path or a list of filelist lines",
