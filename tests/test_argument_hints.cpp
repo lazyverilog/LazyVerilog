@@ -11,6 +11,7 @@
 #include "string_utils.hpp"
 #include <algorithm>
 #include <atomic>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
@@ -1296,6 +1297,80 @@ TEST_CASE("definition: the `type_id` a macro writes, not the one of the base", "
         analyzer.definition_of(kUri, 1, (int)std::string("  function void f(); h = lib::part::ty").size());
     REQUIRE(found.has_value());
     CHECK(found->uri == files.uri("macros.svh"));
+}
+
+TEST_CASE("definition: X::type_id::create with the file of X open too", "[definition][signature][arguments]") {
+    // As UVM writes it: the base has a `type_id` of its own, with another
+    // `create`, which is what is found when that of the class itself is not.
+    const std::string item = "class item extends base_item;\n  `UTILS(item)\nendclass\n";
+    const std::string macros = "`define UTILS(T) `M_UTILS(T,T)\n"
+                               "`define M_UTILS(T,S) \\\n  typedef reg_c #(T,`\"S`\") type_id; \\\n"
+                               "  static function type_id get_type(); return type_id::get(); endfunction\n"
+                               "`define NAMED_UTILS(T) `M_UTILS(T,other)\n";
+    const std::string use = "class seq;\n  function void f();\n"
+                            "    item i = item::type_id::create(\"i\", 2);\n"
+                            "  endfunction\nendclass\n";
+    const ClosedFiles files(
+        {{"macros.svh", macros},
+         {"lib.sv", "`include \"macros.svh\"\npackage lib;\n"
+                    "class reg_c #(type T = int, string N = \"\");\n"
+                    "  static function T create(string label, int depth); endfunction\nendclass\n"
+                    "class abs_c #(type T = int); static function T create(string other); endfunction endclass\n"
+                    "class base_item; typedef abs_c #(base_item) type_id; endclass\n"
+                    "endpackage\n"},
+         {"agent_pkg.sv", "`include \"macros.svh\"\npackage agent_pkg;\nimport lib::*;\n"
+                          "`include \"item.svh\"\n`include \"seq.svh\"\nendpackage\n"},
+         {"item.svh", item},
+         {"seq.svh", use}});
+    const auto check = [&](Analyzer& analyzer) {
+        const auto uri = files.uri("seq.svh");
+        const std::string line = "    item i = item::type_id::cr";
+        const auto found = analyzer.definition_of(uri, 2, (int)line.size());
+        REQUIRE(found.has_value());
+        CHECK(found->uri == files.uri("lib.sv"));
+        CHECK(found->line == 3);
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = uri;
+        params.position.line = 2;
+        params.position.character = (int)(line + "eate(").size();
+        const auto help = provide_signature_help(analyzer, params);
+        REQUIRE(help.has_value());
+        REQUIRE(help->signatures.size() == 1);
+        CHECK(help->signatures[0].label.find("depth") != std::string::npos);
+    };
+    // The package alone in the filelist, then its headers too.
+    const bool listed = GENERATE(false, true);
+    CAPTURE(listed);
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    std::vector<std::string> filelist{files.paths[1], files.paths[2]};
+    if (listed)
+        filelist.push_back(files.paths[3]);
+    analyzer.set_extra_files(filelist);
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("seq.svh"), use);
+    analyzer.wait_for_background_index_idle();
+    check(analyzer);
+    analyzer.open(files.uri("item.svh"), item);
+    check(analyzer);
+    // The buffer gets the macros of the package that includes it.  Both know the
+    // `type_id` then, and do not space its type alike.
+    analyzer.reparse_open_headers_missing_includer();
+    analyzer.wait_for_background_index_idle();
+    check(analyzer);
+    check_open(analyzer,
+               "class seq;\n  function void f();\n"
+               "    item i = item::type_id::create(«label:»\"i\", «depth:»2);\n"
+               "  endfunction\nendclass\n",
+               files.uri("seq.svh"));
+    // An edit not saved yet: now the two really differ.
+    auto edited = item;
+    edited.replace(edited.find("`UTILS"), 6, "`NAMED_UTILS");
+    analyzer.open(files.uri("item.svh"), edited);
+    check(analyzer);
+    analyzer.close(files.uri("item.svh"));
+    analyzer.wait_for_background_index_idle();
+    check(analyzer);
 }
 
 TEST_CASE("argument hints: a header open beside the file that uses it", "[inlay][arguments]") {

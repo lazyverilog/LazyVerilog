@@ -8477,8 +8477,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     const auto find_class_alias = [&](const ClassDecl& decl,
                                       const std::string& alias) -> std::optional<std::string> {
         std::optional<std::string> own;
-        std::set<std::string> loose; // written outside every class of that name
-        bool shared = false;         // and another class of that name may be meant
+        std::vector<std::string> loose; // written outside every class of that name, nearest first
+        bool shared = false;            // and another class of that name may be meant
         const auto collect = [&](const SyntaxIndex& index, const std::string& shard_uri) {
             if (!index.package_type_by_scoped_name.contains(
                     package_scoped_key(decl.cls->name, alias)))
@@ -8509,7 +8509,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     continue;
                 if (!ours || others)
                     shared = true;
-                loose.insert(text);
+                if (std::find(loose.begin(), loose.end(), text) == loose.end())
+                    loose.push_back(text);
             }
         };
         collect(*decl.index, decl.shard_uri);
@@ -8518,7 +8519,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         // The index the class is in knows best what a macro wrote into it; another
         // one may spell the same type in another way.
         if (loose.size() == 1 && !shared)
-            return *loose.begin();
+            return loose.front();
         nearest_alias_answer(alias, [&](const ExtraFileInfo& extra) {
             if (&extra.index_ref() != decl.index)
                 collect(extra.index_ref(), extra.uri);
@@ -8527,13 +8528,14 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         if (loose.empty())
             return std::nullopt;
         // `type_id` is registry #(this class) in every class that has one.
-        const auto& text = *loose.begin();
+        const auto& text = loose.front();
         const bool sure = loose.size() == 1 &&
                           (!shared || classes_named(decl.cls->name).size() < 2 ||
                            contains_identifier(text, decl.cls->name));
-        if (sure || (!hints && loose.size() == 1))
-            return text;
-        return hints ? std::optional<std::string>(std::in_place) : std::nullopt;
+        // Asked for, the nearest will do: the class has a typedef of that name,
+        // so its base's is another one.  Two texts are mostly one type, which an
+        // open buffer's index and a shard space differently.
+        return sure || !hints ? text : std::string{};
     };
     const auto class_alias_text = [&](const ClassDecl& decl, const std::string& alias) {
         const auto [known, added] = scopes.class_aliases.try_emplace({decl.cls, alias});
