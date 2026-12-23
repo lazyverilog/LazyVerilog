@@ -507,6 +507,13 @@ Declarations are not statements: `int a = 1;` and its qualified forms
 lines are aligned here. A `<=` that compares (`size <= 8;` in a constraint) is not
 an assignment and is not aligned.
 
+A labelled statement (`l1: x = 1;`) stays out of the group, and the group
+splits around it. A scoped target (`pkg::x = 1;`, `local::x = 1;`) and a
+statement after a timing control (`@e l : x = 1;`) join it. A declaration the
+formatter sees inside another item (after an unconfigured macro that leaves
+the item open, `` x = `FOO `` / `logic y;`) is not aligned by
+`[format.var_declaration]`.
+
 ```toml
 [format.statement]
 align = true
