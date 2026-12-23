@@ -70,10 +70,11 @@ struct ElabModule {
     std::map<std::string, std::string> types;
     Names unknown_instances; ///< of modules slang does not have either
     Names reads, writes;
-    std::map<char, Names> reads_of; ///< by kind of logic: clocked, comb or other
+    std::map<char, Names> reads_of; ///< by kind of logic: clocked, comb, other, or `assign a = b;`
     Names nets; ///< every variable and net, ports included
     std::set<std::pair<std::string, std::string>> assigns;
     Names interfaces;
+    Names outputs; ///< of the module itself
     Names hierarchical; ///< `u_a.count`: signals of an instance used by name
     bool partial{false}; ///< a generate branch is not elaborated
     bool bad{false};     ///< slang could not resolve some of the logic
@@ -342,6 +343,10 @@ struct Collector : ASTVisitor<Collector, kEverything> {
         out.reads_of[kind].insert(reads.begin(), reads.end());
     }
     void handle(const InterfacePortSymbol& port) { add_net(port); }
+    void handle(const PortSymbol& port) {
+        if (port.direction == ArgumentDirection::Out)
+            out.outputs.insert(std::string(port.name));
+    }
     void assign(const std::string& target, const Expression& value) {
         Names writes;
         Uses uses(body, out.reads, writes);
@@ -358,7 +363,13 @@ struct Collector : ASTVisitor<Collector, kEverything> {
             out.bad = true;
             return;
         }
-        logic(*pair);
+        // `assign a = b;` is no block of logic: one wire with two names.
+        const auto* from = &pair->right();
+        while (from->kind == ExpressionKind::Conversion)
+            from = &from->as<ConversionExpression>().operand();
+        const bool alias = pair->left().kind == ExpressionKind::NamedValue &&
+                           from->kind == ExpressionKind::NamedValue;
+        logic(*pair, alias ? '=' : 'c');
         if (const auto* target = pair->left().as_if<NamedValueExpression>())
             assign(relative_name(target->symbol, body), pair->right());
     }
@@ -467,6 +478,20 @@ public:
             return root(diagram_trace::net_name(label, known));
         };
 
+        for (const auto& wrong : diagram_trace::wrong_ends(drawn, drawn_net))
+            fail(wrong);
+        Names leaving;
+        for (const auto& block : drawn.blocks)
+            for (const auto& wire : block.wires)
+                for (const auto& name : diagram_trace::split_list(wire.exit))
+                    leaving.insert(diagram_trace::net_name(name, known));
+        for (const auto& [input, output] : drawn.passes)
+            leaving.insert(diagram_trace::net_name(output, known));
+        for (const auto& body : bodies)
+            for (const auto& output : body.outputs)
+                if (!leaving.contains(output) && drawn.notes.find(output) == std::string::npos)
+                    fail("output not drawn: " + output);
+
         // Rails.
         std::map<int, Names> on_rail;
         std::map<std::string, std::set<int>> rails_of;
@@ -569,6 +594,10 @@ public:
                     const auto name = drawn_net(word.substr(0, word.find_first_of(",)")));
                     drawn_reads.insert(name);
                     own_reads.insert(name);
+                    // As written in its generate block; the row on top has it whole.
+                    for (const auto& read : reads_of['r'])
+                        if (read.ends_with("." + word.substr(0, word.find_first_of(",)"))))
+                            own_reads.insert(read);
                     if (word.find(')') != std::string::npos)
                         break;
                 }
@@ -598,6 +627,11 @@ public:
         for (const auto& name : drawn_reads)
             if (!reads.contains(name) && !partial)
                 fail("drawn as read by logic, is not: " + name);
+    }
+
+    void fail_overview(const std::string& path, int width, const std::string& what) {
+        ++errors;
+        std::cout << path << " at " << width << ": " << what << "\n";
     }
 
 private:
@@ -753,6 +787,16 @@ int main(int argc, char* argv[]) {
 
     size_t unused = 0;
     for (const auto& path : vcode.files) {
+        // The overviews: nothing over a wire or a text, and inside the window.
+        for (const int width : {80, 100, 120, 200}) {
+            const auto overview = picture_of(path, {.width = width});
+            for (const auto& line : overview.lines)
+                if (line.size() > size_t(width))
+                    checker.fail_overview(path, width, "too wide: " + line);
+            for (size_t i = 0; i < overview.modules.size(); ++i)
+                for (const auto& error : diagram_trace::trace(overview, i).errors)
+                    checker.fail_overview(path, width, error);
+        }
         const auto picture = picture_of(path, {.width = 120, .full = true});
         for (size_t i = 0; i < picture.modules.size(); ++i) {
             const auto it = design.find({normalize_filesystem_path(path).string(), picture.modules[i].name});

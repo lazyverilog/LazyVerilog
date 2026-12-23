@@ -41,8 +41,12 @@ std::string provide_diagram(const Analyzer& analyzer, const std::string& uri,
     const auto state = analyzer.get_state(uri);
     if (!state)
         return "null";
-    if (!state->tree)
-        return "{\"pending\":true}";
+    if (!state->tree) {
+        if (!analyzer.parse_failed(uri))
+            return "{\"pending\":true}";
+        return "{\"lines\":[\"This file could not be parsed: its code is nested too deeply.\"],"
+               "\"modules\":[],\"blocks\":[]}";
+    }
 
     auto modules = read_modules(analyzer, *state);
     if (analyzer.background_index_busy())

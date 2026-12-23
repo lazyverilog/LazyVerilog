@@ -138,6 +138,7 @@ struct ModuleScan {
     std::unordered_map<Name, Name> alias; ///< `assign a = b;`: a -> b
     std::vector<ClockedBlock> clocked;
     std::vector<Assignment> assignments;
+    std::vector<std::pair<Name, const ExpressionSyntax*>> net_values; ///< `wire a = b ^ c;`
     std::vector<PortHandOver> handed_over;
     std::vector<std::vector<Name>> connected; ///< the names each instance is connected to
     int instances{0};
@@ -239,9 +240,11 @@ struct ModuleScan {
                 const auto dims = packed(*declaration.type);
                 for (const auto* declarator : declaration.declarators) {
                     add_declarator(*declarator, dims, in_generate);
-                    if (declarator->initializer)
-                        add_assign(declarator->name.valueText(),
-                                   strip_parens(declarator->initializer->expr));
+                    if (declarator->initializer) {
+                        const auto* value = strip_parens(declarator->initializer->expr);
+                        add_assign(declarator->name.valueText(), value);
+                        net_values.emplace_back(declarator->name.valueText(), value);
+                    }
                 }
                 return;
             }
@@ -681,6 +684,12 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
         for (const auto& [name, count] : used.count)
             for (const auto target : targets)
                 leads_to[name].push_back(target);
+    }
+    for (const auto& [target, value] : scan.net_values) {
+        Occurrences used;
+        value->visit(used);
+        for (const auto& [name, count] : used.count)
+            leads_to[name].push_back(target);
     }
     // A pointer crosses clocks through a synchronizer's instance.
     std::deque<std::string> instances;

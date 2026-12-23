@@ -154,6 +154,7 @@ void matches_model(const std::vector<diagram::Module>& modules) {
                 have.insert(std::to_string(b) + ". o " + root(name));
         }
         CHECK(have == want);
+        CHECK(diagram_trace::wrong_ends(traced, root) == std::vector<std::string>{});
         for (const auto& [rail, on] : on_rail)
             CHECK(on.size() == 1);
         for (const auto& [name, on] : rails) {
@@ -163,6 +164,19 @@ void matches_model(const std::vector<diagram::Module>& modules) {
         for (const auto& line : picture.lines)
             CHECK(std::all_of(line.begin(), line.end(),
                               [](char c) { return c >= 0x20 && c < 0x7f; }));
+    }
+}
+
+/// Overviews: inside the window, and no text or wire over another.
+void overviews_fit(const std::string& text) {
+    const auto modules = model(text);
+    for (const int width : {0, 80, 90, 100, 120, 200}) {
+        const auto picture = diagram::render(modules, {.width = width});
+        INFO(width << "\n" << joined(picture));
+        for (const auto& line : picture.lines)
+            CHECK(line.size() <= size_t(std::max(width, diagram::kMinWidth)));
+        for (size_t i = 0; i < picture.modules.size(); ++i)
+            CHECK(diagram_trace::trace(picture, i).errors == std::vector<std::string>{});
     }
 }
 
@@ -560,13 +574,13 @@ TEST_CASE("diagram: a synchronizer needs two clocks", "[diagram]") {
 
 TEST_CASE("diagram: a FIFO is a memory with two pointers", "[diagram]") {
     const std::string fifo =
-        "module q1 (input clk, rst_n, push, pop, input [7:0] di, output [7:0] dout);\n"
+        "module q1 (input clk, rst_n, push, pop, input [7:0] di, output [7:0] dout, output empty);\n"
         "  reg [7:0] mem [0:3]; reg [1:0] wp, rp;\n"
         "  always @(posedge clk or negedge rst_n)\n"
         "    if (!rst_n) begin wp <= 0; rp <= 0; end\n"
         "    else begin if (push) wp <= wp + 1; if (pop) rp <= rp + 1; end\n"
         "  always @(posedge clk) if (push) mem[wp] <= di;\n"
-        "  assign dout = mem[rp];\nendmodule\n";
+        "  assign dout = mem[rp];\n  assign empty = wp == rp;\nendmodule\n";
     const std::string top = "module top (input c, r, a, b, input [7:0] d, output [7:0] q);\n"
                             "  q1 u (c, r, a, b, d, q);\n  not_a_fifo v (c, d);\nendmodule\n";
     const auto picture = draw(top + fifo + "module not_a_fifo (input clk, input [7:0] d);\n"
@@ -986,4 +1000,115 @@ TEST_CASE("diagram: a signal inside an instance has a dot before its name", "[di
     CHECK(wires("module m (input x, output y, z);\n  leaf u (.a(x), .y(y));\n  assign z = u.a;\n"
                 "endmodule\nmodule leaf (input a, output y); assign y = a; endmodule\n")
               .contains("u..a o u.a"));
+}
+
+// ── Found in review: the overview and full ───────────────────────────────────
+
+TEST_CASE("diagram: remarks on a wire have room in every window", "[diagram]") {
+    std::string text = "module src (output a_rather_long_pin_name_o); endmodule\n"
+                       "module dst (input a_rather_long_pin_name_i); endmodule\n"
+                       "module a_module_with_quite_a_long_name_for_a_narrow_window (input clk_i, d, output q);\n"
+                       "  logic a_signal_that_nothing_reads, a_signal_that_nothing_drives;\n"
+                       "  logic a_signal_with_a_value = 1'b1;\n"
+                       "  src u_source_1 (a_signal_that_nothing_reads);\n"
+                       "  dst u_sink_1 (a_signal_that_nothing_drives), u_sink_2 (a_signal_that_nothing_drives);\n"
+                       "  dst u_sink_3 (a_signal_with_a_value);\n  assign q = d;\n";
+    for (int i = 0; i < 8; ++i)
+        text += "  logic net_" + std::to_string(i) + ";\n  gate g" + std::to_string(i) + " (net_" +
+                std::to_string((i * 5 + 3) % 8) + ", d, net_" + std::to_string(i) + ");\n";
+    text += "endmodule\n" + kGate;
+    overviews_fit(text);
+    const auto picture = draw(text, {.width = 80});
+    INFO(joined(picture));
+    CHECK((has(picture, "(not read)") || has(picture, "(unread)")));
+    CHECK((has(picture, "(no driver)") || has(picture, "(undriven)")));
+    CHECK((has(picture, "(initial value)") || has(picture, "(init)")));
+}
+
+TEST_CASE("diagram: a wire without a driver says so with many readers", "[diagram]") {
+    // More shared wires than rails: some are named at their ends instead.
+    std::string text = "module rd (input a); endmodule\nmodule top;\n";
+    for (int i = 0; i < 40; ++i)
+        text += "  wire w" + std::to_string(i) + ";\n";
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 40; ++i)
+            text += "  rd u" + std::to_string(k) + "_" + std::to_string(i) + " (w" + std::to_string(i) + ");\n";
+    text += "endmodule\n";
+    const auto picture = draw(text);
+    INFO(joined(picture));
+    size_t said = 0;
+    for (const auto& line : picture.lines)
+        said += line.find("(no driver)") != std::string::npos;
+    CHECK(said == 80);
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: constants drawn as one wire keep their remark", "[diagram]") {
+    std::string text = "module k (input a, b, c, d, e, f); endmodule\nmodule top;\n";
+    for (const char c : std::string("abcdef"))
+        text += std::string("  logic v") + c + " = 1'b0;\n";
+    text += "  k u (va, vb, vc, vd, ve, vf);\nendmodule\n";
+    const auto picture = draw(text, {.width = 120});
+    INFO(joined(picture));
+    CHECK(has(picture, "(initial value)"));
+    CHECK_FALSE(has(picture, "(no driver)"));
+}
+
+TEST_CASE("diagram: ports of blocks that are not drawn are all named", "[diagram]") {
+    std::string text = "module six (input i, output a, b, c, d, e, f); endmodule\n"
+                       "module top (input x, only_hidden, output oa, ob, oc, od, oe, of);\n";
+    for (int i = 0; i < 100; ++i)
+        text += "  six u" + std::to_string(i) + " (.i(x));\n";
+    text += "  six last (only_hidden, oa, ob, oc, od, oe, of);\nendmodule\n";
+    const auto picture = draw(text, {.width = 120});
+    INFO(joined(picture));
+    const auto notes = diagram_trace::trace(picture, 1).notes; // unwrapped
+    for (const std::string name : {"oa", "ob", "oc", "od", "oe", "of"})
+        CHECK(notes.find(name + " from last") != std::string::npos);
+    CHECK(has(picture, "ports only those blocks use: only_hidden"));
+}
+
+TEST_CASE("diagram: full stays readable with nets that go everywhere", "[diagram]") {
+    // Growth with the blocks, not with their square.
+    const auto size_of = [](int blocks) {
+        std::string text = "module rd (input ";
+        for (int i = 0; i < 30; ++i)
+            text += (i ? ", p" : "p") + std::to_string(i);
+        text += "); endmodule\nmodule top;\n";
+        for (int i = 0; i < 30; ++i)
+            text += "  wire w" + std::to_string(i) + ";\n";
+        for (int b = 0; b < blocks; ++b) {
+            text += "  rd u" + std::to_string(b) + " (";
+            for (int i = 0; i < 30; ++i)
+                text += (i ? ", w" : "w") + std::to_string(i);
+            text += ");\n";
+        }
+        return joined(draw(text + "endmodule\n")).size();
+    };
+    CHECK(double(size_of(80)) / double(size_of(20)) < 6);
+    // A title is never cut in full.
+    const std::string name(150, 'n');
+    CHECK(has(draw("module " + name + "; endmodule\n"), "module " + name));
+}
+
+TEST_CASE("diagram: a file the parser gives up on says so", "[diagram]") {
+    Analyzer analyzer;
+    analyzer.open(kUri, "module m; endmodule\n");
+    CHECK_FALSE(analyzer.parse_failed(kUri));
+    analyzer.enqueue_parse(kUri, "module m (output y); assign y = " + std::string(20000, '(') + "1" +
+                              std::string(20000, ')') + "; endmodule\n");
+    std::string json;
+    for (int i = 0; i < 100; ++i) {
+        json = diagram::provide_diagram(analyzer, kUri, {});
+        if (json != "{\"pending\":true}")
+            break;
+    }
+    CHECK(json.find("could not be parsed") != std::string::npos);
+    analyzer.enqueue_parse(kUri, "module m2; endmodule\n"); // and draws again afterwards
+    for (int i = 0; i < 100; ++i) {
+        json = diagram::provide_diagram(analyzer, kUri, {});
+        if (json != "{\"pending\":true}")
+            break;
+    }
+    CHECK(json.find("module m2") != std::string::npos);
 }

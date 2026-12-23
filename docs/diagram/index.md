@@ -59,7 +59,9 @@ i_valid ------------>|----->| valid                 we |--- we -------|-----+   
 | `>u_alu`, `<u_alu` | The wire goes to, or comes from, that block. It is named because there was no room to draw it |
 | `name*` | The signal is part of an expression in the connection |
 | `+3` after a wire | Three more wires between the same blocks |
-| `&3` after a block name | Three more blocks on this wire |
+| `&3` after a block name | Three more ends on this wire |
+| `(no driver)`, `(not read)` | Nothing in this module drives, or reads, the wire. In a narrow window: `(undriven)`, `(unread)` |
+| `.name` in a block | A signal inside the instance that this module uses by its hierarchical name |
 
 - Input ports are on the left, and are repeated beside every block that reads them. All other wires
   are on the right.
@@ -76,9 +78,9 @@ These come from the code, never from a signal's name:
 |-------|------|
 | `clock` | The signal's edge triggers an always block, here or inside an instance |
 | `reset` | An asynchronous reset: its edge is in the event list and the block tests it first |
-| `FIFO` | A memory with a write and a read pointer that each step themselves under their own condition |
-| `synchronizer` | A chain of flops whose input is registered on another clock |
-| `N flops in a row` | The same chain when the input's clock is not known |
+| `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries |
+| `synchronizer` | A chain of flops whose input is registered on another clock, where both clocks come from outside the module |
+| `N flops in a row` | The same chain when the input's clock is not known, or a clock is made inside the module |
 
 Clocks and resets are listed at the top of the module and in each block, and are not drawn as wires.
 A synchronous reset cannot be told from an enable, so it is drawn as an ordinary wire.
@@ -88,12 +90,15 @@ A synchronous reset cannot be told from an enable, so it is drawn as an ordinary
 The diagram fits the width of the window (at least 80 columns), so a large module is summed up:
 wires with the same ends become one line, long names are cut with `..`, and only the first 60 blocks
 are drawn. The lines below each module say what was left out. `:Diagram full` draws every wire on
-its own, with whole names and up to 1000 blocks.
+its own, with whole names and up to 1000 blocks. A wire with many ends that has no line of its own
+shows six of them beside a block, and all of them below the module.
 
 Those lines also name everything that could not be resolved:
 
 - modules that were not found, whose ports have no known direction
 - outputs that nothing drives, and names that are not declared
+- signals of other modules, and arguments of subroutines that were not found
+- what a module inside this one shares with it
 - code that an `` `ifdef `` leaves out
 - syntax errors, after which parts may be missing
 

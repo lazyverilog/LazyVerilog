@@ -107,12 +107,30 @@ local function main()
 	vim.cmd("Diagram full wide")
 	if not wait_for("(full)") then return fail(":Diagram full") end
 
+	-- In the diagram itself: another module, and one there is not.
+	vim.api.nvim_set_current_win(vim.fn.win_findbuf(vim.fn.bufnr("^Diagram$"))[1])
+	shown = {}
+	vim.cmd("Diagram nowhere")
+	if not vim.wait(20000, function() return (shown[1] or ""):find("no module nowhere", 1, true) ~= nil end, 20) then
+		return fail("an unknown module is not told: " .. vim.inspect(shown))
+	end
+
+	-- In another tab the diagram opens there, not in the first tab.
+	vim.cmd("tabnew " .. vim.fn.fnameescape(dir .. "/wide.sv"))
+	vim.cmd("Diagram")
+	if not vim.wait(20000, function() return #vim.api.nvim_tabpage_list_wins(0) == 2 end, 20) then
+		return fail("no diagram in the second tab")
+	end
+	vim.cmd("tabonly")
+
 	shown = {}
 	vim.cmd("Diagram full a b")
 	if not (shown[1] or ""):find("Usage: :Diagram", 1, true) then return fail("no usage: " .. vim.inspect(shown)) end
 
 	vim.api.nvim_set_current_win(vim.fn.win_findbuf(vim.fn.bufnr("^Diagram$"))[1])
+	press("r")
 	press("q")
+	vim.wait(1500, function() return false end, 50) -- the answer to r arrives
 	if vim.fn.bufnr("^Diagram$") > 0 then return fail("q did not close it") end
 
 	print("nvim-diagram-smoke: ok")

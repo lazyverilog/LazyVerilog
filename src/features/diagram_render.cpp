@@ -28,6 +28,7 @@ constexpr size_t kBlocksFull = 1000;  ///< blocks drawn, full
 constexpr size_t kItem = 60;          ///< longest expression or condition written out
 constexpr int kLanes = 12;
 constexpr int kLanesFull = 24;
+constexpr size_t kPeersFull = 6; ///< ends named beside a block; all are below
 
 /// Keeps both ends of a name: RTL names differ in either.
 std::string cut(const std::string& text, size_t width) {
@@ -85,7 +86,7 @@ class Drawing {
 public:
     Drawing(const Module& module, const RenderOptions& options, Picture& picture)
         : m_(module), full_(options.full), width_(std::max(options.width, kMinWidth)),
-          gap_(!options.full && width_ < 100 ? 4 : 6), picture_(picture) {}
+          gap_(!options.full && width_ < 90 ? 3 : !options.full && width_ < 100 ? 4 : 6), picture_(picture) {}
 
     void draw() {
         sort_pins();
@@ -223,6 +224,10 @@ private:
             if (key.first.empty())
                 continue;
             key.second = outputs_of_[size_t(root)].size();
+            if (net(root).constant && std::all_of(key.first.begin(), key.first.end(), [](const auto& end) {
+                    return end.second == PinDir::In;
+                }))
+                key.second += 500; // an initial value is no missing driver
             // Used by one block of logic only: a detail of that block.
             if (key.first.size() == 1 && !clocked && !key.second && is_logic(key.first[0].first) &&
                 key.first[0].second == PinDir::Out && reads_itself(root, key.first[0].first)) {
@@ -230,7 +235,7 @@ private:
                 continue;
             }
             if (clocked) // never bundled
-                key.second += 1000 + size_t(root);
+                key.second += 1000 + 1000 * size_t(root);
             std::sort(key.first.begin(), key.first.end());
             alike[key].push_back(root);
             order.emplace_back(std::move(key), root);
@@ -521,7 +526,7 @@ private:
     // ── Rails ────────────────────────────────────────────────────────────────
 
     void allocate_lanes() {
-        const int budget = full_ ? kLanesFull : std::clamp((width_ - 80) / 10 + 3, 3, kLanes);
+        const int budget = full_ ? kLanesFull : std::clamp((width_ - 80) / 8 + 2, 2, kLanes);
         std::vector<int> order;
         for (size_t i = 0; i < wires_.size(); ++i)
             // An end that is not drawn has to be named, which a rail does not.
@@ -558,35 +563,42 @@ private:
 
     // ── Labels ───────────────────────────────────────────────────────────────
 
+    /// What is said behind the name of a wire: how many more it stands for, and
+    /// that nothing drives or reads it.  @p brief where there is little room.
+    std::string tail_of(const Wire& wire, const End& end, bool brief) const {
+        std::string tail;
+        if (wire.nets.size() > 1)
+            tail = " " + plus_more(wire.nets.size() - 1);
+        const auto all = [&](auto&& test) {
+            return std::all_of(wire.ends.begin(), wire.ends.end(),
+                               [&](const End& e) { return test(e.dir); }) &&
+                   std::all_of(wire.hidden.begin(), wire.hidden.end(),
+                               [&](const auto& e) { return test(e.second); });
+        };
+        if (all([](PinDir dir) { return dir == PinDir::In; })) {
+            if (net(wire.nets[0]).constant) // bundled only with its like
+                tail += brief ? " (init)" : " (initial value)";
+            else
+                tail += brief ? " (undriven)" : " (no driver)";
+        } else if (wire.reach() == 1 && end.dir == PinDir::Out && wire.outputs.empty() &&
+                   !wire.clocked) {
+            tail += brief ? " (unread)" : " (not read)";
+        }
+        if (wire.clocked && end.dir != PinDir::In)
+            tail += brief ? " (clk/rst)" : " (clock/reset)";
+        return tail;
+    }
+
     /// What is written on a wire beside a block, in at most @p width columns.
     std::string label(const Wire& wire, const End& end, size_t width) const {
         const auto& pin = m_.pins[size_t(end.pin)];
         const Label full = wire_name(pin);
-        std::string tail;
-        if (wire.nets.size() > 1)
-            tail = " " + plus_more(wire.nets.size() - 1);
-        const bool ends_known = std::none_of(wire.ends.begin(), wire.ends.end(), [](const End& e) {
-            return e.dir == PinDir::Unknown || e.dir == PinDir::InOut;
-        });
+        std::string tail = tail_of(wire, end, false);
+        if (width < tail.size() + std::min<size_t>(full.name.size(), 8))
+            tail = tail_of(wire, end, true);
         Peers all_peers;
-        if (wire.lane < 0) {
-            if (wire.reach() > 1) {
-                all_peers = peers_of(wire, end);
-            } else if (ends_known && wire.outputs.empty() && !wire.clocked) {
-                if (end.dir == PinDir::Out)
-                    tail += " (not read)";
-                else if (wire.nets.size() == 1)
-                    tail += net(wire.nets[0]).constant ? " (initial value)" : " (no driver)";
-                else
-                    tail += " (no driver)";
-            }
-        } else if (ends_known && std::none_of(wire.ends.begin(), wire.ends.end(),
-                                              [](const End& e) { return e.dir == PinDir::Out; })) {
-            tail += wire.nets.size() == 1 && net(wire.nets[0]).constant ? " (initial value)"
-                                                                        : " (no driver)";
-        }
-        if (wire.clocked && end.dir != PinDir::In)
-            tail += " (clock/reset)";
+        if (wire.lane < 0 && wire.reach() > 1)
+            all_peers = peers_of(wire, end);
         const auto& peers = all_peers.names;
         if (peers.empty())
             return fit(full, int(width > tail.size() + 4 ? width - tail.size() : 4)) + tail;
@@ -594,6 +606,13 @@ private:
         std::string all;
         for (const auto& peer : peers)
             all += " " + peer;
+        if (full_) {
+            if (peers.size() == all_peers.count)
+                return name + tail + all;
+            uncounted_ = true;
+            many_ends_.insert(&wire);
+            return name + tail + all + " &" + std::to_string(all_peers.count - peers.size());
+        }
         if (peers.size() == all_peers.count && name.size() + tail.size() + all.size() <= width)
             return name + tail + all;
         // Half for the name, the rest for as many of the others as fit.
@@ -645,7 +664,7 @@ private:
             if (!seen.emplace(block, dir).second)
                 continue;
             ++out.count;
-            if (!full_ && out.names.size() == 32)
+            if (out.names.size() == (full_ ? kPeersFull : 32))
                 continue;
             const char* mark = dir == PinDir::In      ? ">"
                                : dir == PinDir::Out   ? "<"
@@ -710,9 +729,13 @@ private:
             for (const auto& row : entry.left)
                 left = std::max(left, row.name.size());
         }
+        size_t brief = 0; // what the shortest label with its remark takes
         for (const auto& wire : wires_) {
-            for (const auto& end : wire.ends)
+            for (const auto& end : wire.ends) {
                 zone = std::max(zone, label(wire, end, 1000).size());
+                brief = std::max(brief, tail_of(wire, end, true).size() +
+                                            std::min<size_t>(wire_name(m_.pins[size_t(end.pin)]).size(), 4));
+            }
             if (wire.exit >= 0)
                 right = std::max(right, outer_name(wire).first.size() + outer_name(wire).second.size());
         }
@@ -730,18 +753,19 @@ private:
         const auto total = [&] {
             return left_ + 1 + gap_ + box_ + zone_ + 2 * lanes_ + 2 + 1 + right_;
         };
+        const int zone_least = std::max(17, int(brief) + 5);
         while (total() > width_) {
             // The column that is widest above what it needs to stay readable.
             const int box_least = width_ >= 100 ? 28 : 20;
             const std::pair<int, int*> columns[] = {
-                {left_ - 13, &left_}, {box_ - box_least, &box_}, {zone_ - 17, &zone_}, {right_ - 13, &right_}};
+                {left_ - 13, &left_}, {box_ - box_least, &box_}, {zone_ - zone_least, &zone_}, {right_ - 13, &right_}};
             const auto widest = std::max_element(std::begin(columns), std::end(columns),
                                                  [](const auto& a, const auto& b) {
                                                      return a.first < b.first;
                                                  });
-            if (widest->first < 4)
+            if (widest->first <= 0)
                 break;
-            *widest->second -= 4;
+            *widest->second -= std::min({4, widest->first, total() - width_});
         }
     }
 
@@ -805,8 +829,13 @@ private:
         const int lane_left = zone_left + zone_;
         const int inner = box_ - 4;
         border_ = lane_left + 2 * lanes_ + 2;
-        const auto title_width = m_.keyword.size() + m_.name.size() + 40;
-        border_ = std::max(border_, left_ + int(std::min<size_t>(title_width, 60)));
+        std::string title = m_.keyword + " " + m_.name;
+        for (const auto& mark : m_.marks)
+            title += " [" + mark + "]";
+        title = ascii(title);
+        // Room for the title and for the clocks below it, inside the window.
+        const int wanted = left_ + int(std::max(title.size() + 3, std::min<size_t>(title.size() + 40, 60)));
+        border_ = std::max(border_, full_ ? wanted : std::min(wanted, width_ - 1 - right_));
 
         canvas_.assign(size_t(last_) + 1, std::string(size_t(border_) + 1, ' '));
         for (int row = 1; row < last_; ++row) {
@@ -816,10 +845,7 @@ private:
         const std::string frame = "+" + std::string(size_t(border_ - left_ - 1), '-') + "+";
         put(0, left_, frame);
         put(last_, left_, frame);
-        std::string title = m_.keyword + " " + m_.name;
-        for (const auto& mark : m_.marks)
-            title += " [" + mark + "]";
-        put(1, left_ + 2, fit(ascii(title), border_ - left_ - 3));
+        put(1, left_ + 2, fit(title, border_ - left_ - 3));
 
         for (size_t i = 0; i < clocks_.size(); ++i) {
             const int row = 2 + int(i);
@@ -970,6 +996,21 @@ private:
     void write_notes() {
         for (const auto& line : long_lines_)
             note(line);
+        std::vector<const Wire*> many;
+        for (const auto& wire : wires_)
+            if (many_ends_.contains(&wire))
+                many.push_back(&wire);
+        for (const auto* wire : many) {
+            std::string text = net(wire->nets[0]).name + " is on:";
+            std::set<int> named;
+            for (const auto& end : wire->ends)
+                if (named.insert(end.block).second)
+                    text += (named.size() > 1 ? ", " : " ") + m_.blocks[size_t(end.block)].name;
+            for (const auto& [block, dir] : wire->hidden)
+                if (named.insert(block).second)
+                    text += (named.size() > 1 ? ", " : " ") + m_.blocks[size_t(block)].name;
+            note(text);
+        }
         std::vector<std::string> same, unused, undriven;
         for (size_t i = 0; i < m_.nets.size(); ++i)
             if (net(int(i)).source >= 0)
@@ -1004,10 +1045,25 @@ private:
                     if (dir != PinDir::In && from.empty())
                         from = m_.blocks[size_t(block)].name;
                 if (!from.empty())
-                    elsewhere.push_back(port_text(wire.outputs[0]) + " from " + from);
+                    for (const int root : wire.nets)
+                        for (const int port : outputs_of_[size_t(root)])
+                            elsewhere.push_back(port_text(port) + " from " + from);
+            }
+        std::vector<std::string> unseen; // inputs only such blocks use
+        if (!hidden.empty())
+            for (const int port : m_.ports) {
+                const auto& pins = pins_of_[size_t(root_[size_t(port)])];
+                if (from_left(root_[size_t(port)]) && net(port).port != PortDir::Out && !pins.empty() &&
+                    std::all_of(pins.begin(), pins.end(), [&](int pin) {
+                        return !m_.pins[size_t(pin)].roles &&
+                               size_t(m_.pins[size_t(pin)].block) >= shown_;
+                    }))
+                    unseen.push_back(port_text(port));
             }
         if (!elsewhere.empty())
             note(list("outputs of blocks that are not drawn:", elsewhere, 12));
+        if (!unseen.empty())
+            note(list("ports only those blocks use:", unseen, 12));
         if (!undriven.empty())
             note(list("outputs without a driver:", undriven, 12));
         if (!unused.empty())
@@ -1061,6 +1117,7 @@ private:
 
     // What the picture used, for the notes below it.
     mutable bool part_{false};
+    mutable std::set<const Wire*> many_ends_; ///< named in full below the picture
     mutable bool uncounted_{false}; ///< other ends of a wire are left out
     mutable bool shortened_{false};
     mutable bool left_out_{false};

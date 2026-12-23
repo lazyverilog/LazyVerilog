@@ -20,9 +20,12 @@ local function notify(msg, level)
 	vim.notify("[LazyVerilog] Diagram: " .. msg, level or vim.log.levels.WARN)
 end
 
+-- The window of the diagram in this tab.
 local function diagram_win()
 	if not (state.bufnr and vim.api.nvim_buf_is_valid(state.bufnr)) then return nil end
-	return vim.fn.win_findbuf(state.bufnr)[1]
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		if vim.api.nvim_win_get_buf(win) == state.bufnr then return win end
+	end
 end
 
 -- The region of `regions` that row `row` (0-based, of the picture) is in.
@@ -117,7 +120,16 @@ local function start_row(target)
 end
 
 local function show(result, target)
+	if target.refresh and not (state.bufnr and vim.api.nvim_buf_is_valid(state.bufnr)) then
+		return -- closed while the answer was on its way
+	end
+	state.source_buf, state.full = target.source, target.full
 	state.modules, state.blocks = result.modules, result.blocks
+	if target.module and not target.refresh then
+		local found = false
+		for _, module in ipairs(state.modules) do found = found or module.name == target.module end
+		if not found then notify(("no module %s in this buffer"):format(target.module)) end
+	end
 	local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(state.source_buf), ":t")
 	local lines = {
 		("Diagram of %s%s"):format(name, state.full and " (full)" or ""),
@@ -128,7 +140,13 @@ local function show(result, target)
 	vim.list_extend(lines, result.lines)
 
 	local win = diagram_win()
-	if not win then
+	if not win and target.refresh then
+		win = vim.fn.win_findbuf(state.bufnr)[1] -- in another tab; the user has moved on
+		if not win then return end
+	elseif not win then
+		if state.bufnr and vim.api.nvim_buf_is_valid(state.bufnr) then -- in another tab
+			vim.api.nvim_buf_delete(state.bufnr, { force = true })
+		end
 		vim.cmd("botright split")
 		win = vim.api.nvim_get_current_win()
 		local buf = vim.api.nvim_create_buf(false, true)
@@ -151,7 +169,10 @@ local function show(result, target)
 		map("d", jump_definition, "Go to the module of the instance")
 		map("f", function() M.refresh(not state.full) end, "Toggle every wire on its own")
 		map("r", function() M.refresh() end, "Draw again")
-		map("q", function() vim.api.nvim_buf_delete(buf, { force = true }) end, "Close")
+		map("q", function()
+			state.request = state.request + 1 -- no answer opens it again
+			vim.api.nvim_buf_delete(buf, { force = true })
+		end, "Close")
 	end
 	if target.focus then vim.api.nvim_set_current_win(win) end
 	vim.bo[state.bufnr].modifiable = true
@@ -167,7 +188,7 @@ end
 -- `tries`: the server answers `pending` while it parses the newest text.
 local function request(target, tries, id)
 	if id ~= state.request then return end
-	local source = state.source_buf
+	local source = target.source
 	if not (source and vim.api.nvim_buf_is_valid(source)) then
 		return notify("no source buffer")
 	end
@@ -176,12 +197,14 @@ local function request(target, tries, id)
 		vim.defer_fn(function() request(target, tries - 1, id) end, 200)
 	end
 	if not client then
-		if tries > 0 then return again() end
+		-- One that just opened gets its client in a moment; other files never do.
+		local filetype = vim.bo[source].filetype
+		if tries > 0 and (filetype == "verilog" or filetype == "systemverilog") then return again() end
 		return notify("no LSP client attached")
 	end
 	client:request("workspace/executeCommand", {
 		command   = "lazyverilog.diagram",
-		arguments = { vim.uri_from_bufnr(source), vim.o.columns, state.full and 1 or 0 },
+		arguments = { vim.uri_from_bufnr(source), vim.o.columns, target.full and 1 or 0 },
 	}, function(err, result)
 		if id ~= state.request then return end
 		if err then
@@ -204,9 +227,12 @@ end
 --- Draw again what is shown, on the same block.
 ---@param full? boolean  nil keeps the current form
 function M.refresh(full)
-	if full ~= nil then state.full = full end
+	if full == nil then full = state.full end
 	local module, block = under_cursor()
-	ask({ module = module and module.name, block = block and block.name })
+	ask({
+		refresh = true, source = state.source_buf, full = full,
+		module = module and module.name, block = block and block.name,
+	})
 end
 
 --- Draw the current buffer.
@@ -215,12 +241,12 @@ end
 ---  the module under the cursor by default.
 function M.open(opts)
 	opts = opts or {}
-	if vim.api.nvim_get_current_buf() == state.bufnr then
-		return M.refresh(opts.full == true)
+	local source, line = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)[1]
+	if source == state.bufnr then -- run in the diagram: the same source again
+		if not opts.module then return M.refresh(opts.full == true) end
+		source, line = state.source_buf, nil
 	end
-	state.source_buf = vim.api.nvim_get_current_buf()
-	state.full = opts.full == true
-	ask({ focus = true, module = opts.module, line = vim.api.nvim_win_get_cursor(0)[1] })
+	ask({ focus = true, source = source, full = opts.full == true, module = opts.module, line = line })
 end
 
 function M.setup_command()

@@ -24,6 +24,8 @@ struct Connection {
     int row{0};
     int rail{-1};      ///< connections with the same rail are joined
     std::string exit;  ///< output of the module it runs to
+    std::vector<std::string> peers; ///< `>u_alu`: ends named instead of drawn
+    size_t more_peers{0};           ///< `&3`
     bool left{false};
 };
 
@@ -177,7 +179,12 @@ private:
             std::vector<std::string> names;
             std::istringstream words(inside);
             for (std::string word; words >> word;)
-                names.push_back(word);
+                if (!names.empty() && word.size() > 1 && word[0] == '+' && std::isdigit(uint8_t(word[1])))
+                    names.back() += " " + word; // stands for more pins
+                else if (word == "more" && !names.empty() && names.back()[0] == '+')
+                    names.back() += " more";
+                else
+                    names.push_back(word);
             if (!block.logic && names.size() != size_t(left) + size_t(right))
                 error(row, "expected a pin name for each wire: " + inside);
             if (left) {
@@ -231,6 +238,19 @@ private:
             ++col;
         }
         wire.name = label.substr(0, label.find(' '));
+        for (size_t from = label.find(' '); from != std::string::npos;) {
+            // A name may be `(no name)`: a peer runs to the next mark.
+            const auto next = label.find_first_of("<>?&", from + 1);
+            if (next == std::string::npos)
+                break;
+            auto end = label.find_first_of("<>?&", label.find_first_not_of("<>?&", next));
+            const auto peer = trim(label.substr(next, end == std::string::npos ? end : end - next));
+            if (peer.starts_with('&'))
+                wire.more_peers = std::stoul(peer.substr(1));
+            else
+                wire.peers.push_back(peer);
+            from = end == std::string::npos ? end : end - 1;
+        }
         ++col;
         if (at(row, col) != '-' && at(row, col) != '=')
             return wire;
@@ -283,6 +303,51 @@ private:
     int border_right_{0};
     Module out_;
 };
+
+/// Wires that leave by an output of another net, and ends that are named and
+/// not there or there and not named.  @p root maps a label to its net.
+template <typename Root>
+std::vector<std::string> wrong_ends(const Module& module, Root&& root) {
+    std::vector<std::string> out;
+    std::map<std::string, std::set<std::pair<const Block*, char>>> ends;
+    for (const auto& block : module.blocks)
+        for (const auto& wire : block.wires)
+            if (!wire.left)
+                ends[root(wire.name)].emplace(&block, wire.dir);
+    for (const auto& [input, output] : module.passes)
+        if (root(input) != root(output))
+            out.push_back(input + " leaves as " + output);
+    for (const auto& block : module.blocks) {
+        for (const auto& wire : block.wires) {
+            for (const auto& name : split_list(wire.exit))
+                if (root(name) != root(wire.name))
+                    out.push_back(wire.name + " leaves as " + name);
+            if (wire.left || wire.rail >= 0)
+                continue;
+            // A reader names only the drivers, where there are any.
+            auto others = ends[root(wire.name)];
+            others.erase({&block, wire.dir});
+            const bool driven = std::any_of(others.begin(), others.end(),
+                                            [](const auto& end) { return end.second != 'i'; });
+            std::multiset<std::string> want;
+            for (const auto& [other, dir] : others)
+                if (wire.dir != 'i' || !driven || dir != 'i')
+                    want.insert((dir == 'i' ? ">" : dir == 'o' ? "<" : dir == 'b' ? "<>" : "?") +
+                                other->name);
+            std::multiset<std::string> have(wire.peers.begin(), wire.peers.end());
+            have.erase((wire.dir == 'i'   ? ">"
+                        : wire.dir == 'o' ? "<"
+                        : wire.dir == 'b' ? "<>"
+                                          : "?") +
+                       block.name); // its own other pin
+            const bool part = std::includes(want.begin(), want.end(), have.begin(), have.end());
+            if (!part || (!wire.more_peers && have != want))
+                out.push_back(block.name + "." + wire.pin + " " + wire.name +
+                              ": the ends named are not the ends there are");
+        }
+    }
+    return out;
+}
 
 inline Module trace(const diagram::Picture& picture, size_t module) {
     return Reader(picture, module).read();
