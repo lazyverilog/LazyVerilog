@@ -461,6 +461,10 @@ enum class TokenRole : uint8_t {
                          // declarators, instances, modport items, case labels (`logic a, b;`,
                          // `sub u1 (...), u2 (...);`)
     ListComma,           // any other `,`: between the elements of the bracket it is in (`f(a, b)`)
+    DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
+                         // declares variables var_declaration lines up: `logic [7:0] a;`,
+                         // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
+    PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

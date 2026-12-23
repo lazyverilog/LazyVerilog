@@ -136,8 +136,6 @@ inline bool can_begin_unary_expression(TK k) {
            k == TK::DoublePlus || k == TK::DoubleMinus;
 }
 inline bool is_type_keyword(TK k) { return has_trait(k, TypeKeyword); }
-// `rand`/`randc` qualify a class property the way `static` does.
-inline bool is_var_decl_leading_keyword(TK k) { return has_trait(k, DeclarationLeading); }
 // The net types `wire` is not: `tri0 t;`, `supply0 gnd;`, `wand w;`.
 inline bool is_net_type_keyword(TK k) { return has_trait(k, NetType); }
 
@@ -681,30 +679,6 @@ inline size_t innermost_open(const TokenStream& tokens, size_t idx) {
     return idx < tokens.size() ? tokens[idx].immutable.syntax.enclosing_open : npos;
 }
 
-// Can [first, end) open a variable declaration?  A leading type keyword is
-// not enough: `void'(...)` and `int'(x) ...` are casts,
-// `static function base #(T) create();` is a subroutine header, and
-// `int W = 8)` inside parentheses is a later line of a wrapped parameter or
-// argument list, which the list's own layout places.
-inline bool starts_variable_declaration(const TokenStream& tokens, size_t first, size_t end) {
-    if (first == npos || end <= first)
-        return false;
-    // A struct member is a declaration inside parentheses too:
-    // `parameter type t = struct packed { logic a; }`.
-    const size_t open = innermost_open(tokens, first);
-    if (tokens[first].immutable.syntax.paren_depth > 0 &&
-        !(open != npos && tokens[open].immutable.syntax.bracket == BracketKind::StructBody))
-        return false;
-    const size_t nx = next_code(tokens, first + 1, end);
-    if (nx != npos && kind_is(tokens[nx], TK::Apostrophe))
-        return false;
-    for (size_t k = first; k < end; ++k)
-        if (is_code_token(tokens[k]) &&
-            (kind_is(tokens[k], TK::FunctionKeyword) || kind_is(tokens[k], TK::TaskKeyword)))
-            return false;
-    return true;
-}
-
 // The statement's top-level `;` in [first, end), npos when it goes on past
 // `end`; `eq_out` is its first top-level `=`.
 inline size_t var_decl_semicolon(const TokenStream& tokens, size_t first, size_t end, size_t& eq_out) {
@@ -781,182 +755,6 @@ inline size_t first_top_level_delim(const TokenStream& tokens, size_t begin, siz
         }
     }
     return end;
-}
-
-// Is the line [first, end) -- `first` past any leading attribute -- a
-// declaration `var_declaration.align` takes?  `continued_ok` also takes the
-// first line of a declaration whose initializer WrapPass broke onto later
-// lines.
-inline bool is_var_decl_line(const TokenStream& tokens, size_t first, size_t end, int indent,
-                             VarDeclLine& out, bool continued_ok = false) {
-    if (first == npos || end <= first)
-        return false;
-    if (is_port_direction(tokens[first].lex.kind))
-        return false;
-    if (!starts_variable_declaration(tokens, first, end))
-        return false;
-    size_t eq = npos;
-    size_t semi = var_decl_semicolon(tokens, first, end, eq);
-    const bool continued = semi == npos;
-    if (continued && (!continued_ok || eq == npos))
-        return false;
-    if (continued)
-        semi = end;
-
-    // `tri0 t;`, `genvar g;`, `local int b;`, `virtual my_if vif;`.
-    // These are accepted here and not in is_var_decl_leading_keyword,
-    // which also feeds spacing: `virtual` and `local` lead a method
-    // as readily as a property, and starts_variable_declaration has
-    // already turned away a line holding `function`/`task`.
-    const TK lead = tokens[first].lex.kind;
-    bool plausible_start = is_var_decl_leading_keyword(lead) ||
-                           lead == TK::VarKeyword || is_net_type_keyword(lead) ||
-                           lead == TK::GenVarKeyword || lead == TK::LocalKeyword ||
-                           lead == TK::ProtectedKeyword;
-    if (lead == TK::VirtualKeyword) {
-        // `virtual class base;` declares a class, not a handle.
-        const size_t nx = next_code(tokens, first + 1, semi);
-        plausible_start = nx != npos && !kind_is(tokens[nx], TK::ClassKeyword);
-    }
-    // Last token of a leading type name: `pkg::cfg_t cfg;` -- a
-    // scoped type name is one type, and the declarator follows it.
-    size_t type_last = first;
-    if (!plausible_start && is_identifier_like(tokens[first])) {
-        for (;;) {
-            const size_t sep = next_code(tokens, type_last + 1, semi);
-            // `mailbox #(item_c) mbx;` -- the parameter assignment is
-            // part of the type, and `base_c #(int)::this_t h;` goes on
-            // from it.
-            if (sep != npos && kind_is(tokens[sep], TK::Hash)) {
-                const size_t open = next_code(tokens, sep + 1, semi);
-                const size_t close = open != npos && kind_is(tokens[open], TK::OpenParenthesis)
-                                         ? tokens[open].immutable.syntax.matching_token
-                                         : npos;
-                if (close == npos || close >= semi)
-                    break;
-                type_last = close;
-                continue;
-            }
-            // `my_if.mp ifp;` -- an interface with its modport is
-            // one type.  Only with a declarator right after it: a
-            // member select never has a name following.
-            if (sep != npos && type_last == first && kind_is(tokens[sep], TK::Dot)) {
-                const size_t modport = next_code(tokens, sep + 1, semi);
-                const size_t declarator =
-                    modport == npos ? npos : next_code(tokens, modport + 1, semi);
-                if (modport == npos || declarator == npos ||
-                    !kind_is(tokens[modport], TK::Identifier) ||
-                    !kind_is(tokens[declarator], TK::Identifier))
-                    break;
-                type_last = modport;
-                break;
-            }
-            if (sep == npos || !kind_is(tokens[sep], TK::DoubleColon))
-                break;
-            const size_t part = next_code(tokens, sep + 1, semi);
-            if (part == npos || !is_identifier_like(tokens[part]))
-                break;
-            type_last = part;
-        }
-        size_t nx = next_code(tokens, type_last + 1, semi);
-        plausible_start = nx != npos &&
-            (is_identifier_like(tokens[nx]) || kind_is(tokens[nx], TK::OpenBracket));
-    }
-    if (!plausible_start)
-        return false;
-    // `arr[i] <= d;` / `cnt[i] += 1;` -- a declaration's only
-    // top-level assignment is its initializer `=`; any other
-    // assignment operator before it makes the line a statement,
-    // or `arr` reads as the type, `[i]` as its packed dimension
-    // and `d` as the declarator.
-    {
-        const size_t stop = eq == npos ? semi : eq;
-        // `x[0]: y = 1;` -- a case label with a select.  No
-        // declaration holds a case item's colon; without this
-        // `x` reads as the type and `[0]` as its dimension.
-        for (size_t k = first; k < stop; ++k)
-            if (is_code_token(tokens[k]) && tokens[k].immutable.syntax.role == TokenRole::CaseItemColon)
-                return false;
-        bool after_select = false;
-        for (size_t k = first; k < stop; ++k) {
-            if (!is_code_token(tokens[k])) continue;
-            if (opens_group(tokens[k])) {
-                const bool select = kind_is(tokens[k], TK::OpenBracket);
-                k = group_close_before(tokens, k, stop);
-                if (k == npos)
-                    break;
-                after_select = after_select || select;
-            }
-            else if (is_assignment_op(tokens[k].lex.kind))
-                return false;
-            // `data[0] < data[1];` in a constraint, `a[0] ##1 b[1];`
-            // in a sequence -- an expression statement that starts
-            // with a select reads as type, dimension and declarator
-            // just as the assignments above do.
-            else if (is_expression_operator(tokens[k].lex.kind))
-                return false;
-            // `ifs[i].ready = r;` -- a member select (#237): `ifs`
-            // would read as the type, `[i]` as its dimension and
-            // `ready` as the declarator.  No declaration has a `.`
-            // past a dimension and before its `=`; the `.` of
-            // `virtual my_if #(8).mp vif;` or `wire #top.d w;` comes
-            // before any.
-            else if (after_select && kind_is(tokens[k], TK::Dot))
-                return false;
-        }
-    }
-
-    size_t first_delim = first_top_level_delim(tokens, first + 1, eq == npos ? semi : eq);
-    size_t first_name = previous_decl_name(tokens, first + 1, first_delim);
-    if (first_name == npos || first_name <= type_last)
-        return false;
-    // A user-defined type declaration and a module/interface instance can
-    // both begin with two identifier-like tokens:
-    //
-    //   packet_t value;    // declaration
-    //   memory   u_mem();  // zero-port instance
-    //
-    // Treat an immediate top-level parenthesized tail after the candidate
-    // name as an instantiation/call, not as a variable declaration.  This
-    // keeps the declaration aligner from rewriting `memory u_mem();` into
-    // a fake declaration with a padded semicolon.
-    // A macro call named as the declarator (`logic `CAT(foo, _q);`)
-    // is one unit; its argument list is not an instance's ports.
-    // `sub u_c [3:0] (...)` is an instance array.
-    const size_t name_end = kind_is(tokens[first_name], TK::MacroUsage)
-                                ? macro_invocation_end(tokens, first_name)
-                                : first_name;
-    if (name_end >= semi)
-        return false;
-    // The first code token after the name and its `[...]` dimensions.
-    size_t after_name = next_code(tokens, name_end + 1, tokens.size());
-    while (after_name != npos && kind_is(tokens[after_name], TK::OpenBracket) &&
-           tokens[after_name].immutable.syntax.matching_token != npos)
-        after_name = next_code(tokens, tokens[after_name].immutable.syntax.matching_token + 1, tokens.size());
-    if (after_name != npos && after_name < semi &&
-        kind_is(tokens[after_name], TK::OpenParenthesis))
-        return false;
-
-    size_t packed_dim = npos;
-    for (size_t k = type_last + 1; k < first_name; ++k) {
-        if (kind_is(tokens[k], TK::OpenBracket)) {
-            packed_dim = k;
-            break;
-        }
-    }
-    // If first_name sits inside the packed_dim brackets, this is a
-    // subscript LHS (e.g. arr[p.value] = 3;), not a var declaration.
-    if (packed_dim != npos) {
-        size_t close_dim = tokens[packed_dim].immutable.syntax.matching_token;
-        if (close_dim != npos && first_name > packed_dim && first_name < close_dim)
-            return false;
-    }
-    // The name field runs to the `=` (`a, b = f(x)` too) or the `;`.  It
-    // ends before the `=` whether or not WrapPass broke the initializer,
-    // so a broken line's columns are the ones WrapPass measured with.
-    const size_t field_end = std::max(name_end, prev_code(tokens, eq != npos ? eq : semi));
-    out = {first, end, semi, eq, first_name, first_delim, packed_dim, indent, name_end, field_end, continued};
-    return true;
 }
 
 // The widest fields of a group of declarations `var_declaration.align`
@@ -1077,20 +875,50 @@ inline size_t skip_attribute_instances(const TokenStream& tokens, size_t first, 
     return first;
 }
 
-// The line [start, end), `start` its first token that is not passed through.
-inline VarDeclItem var_decl_item(const TokenStream& tokens, size_t start, size_t end, int indent) {
+// The line [start, end), `start` its first token that is not passed through,
+// as var_declaration.align groups it.  The item parser says where a
+// declaration starts (DeclarationStart, past a leading attribute) and where
+// its packed dimension does (PackedDimensionOpen); the line gives its
+// columns.  A declaration WrapPass broke past its `=` still has its header
+// aligned (`continued`).  `BUSY[2]} state;` -- the rest of an enum's body a
+// comment split, which closes a brace it did not open, declares nothing.
+// Nor does one that runs to the end of the file, its `;` swallowed by an
+// unclosed `/*`.
+inline VarDeclItem read_var_decl_line(const TokenStream& tokens, size_t start, size_t end, int indent) {
     VarDeclItem item;
     item.start = start;
     const size_t first = skip_attribute_instances(tokens, start, end);
     if (first == npos)
         return item;
     item.comment = tokens[first].lex.comment_kind != CommentLexemeKind::None;
-    // A declaration WrapPass broke still has its header aligned.
-    // `BUSY[2]} state;` -- the rest of an enum's body a comment split, which
-    // closes a brace it did not open, declares nothing.  Nor does one that
-    // runs to the end of the file, its `;` swallowed by an unclosed `/*`.
-    item.decl = is_var_decl_line(tokens, first, end, indent, item.vl, true) && item.vl.semi < tokens.size() &&
-                tokens[first].immutable.syntax.brace_depth == tokens[item.vl.semi].immutable.syntax.brace_depth;
+    if (first >= end || tokens[first].immutable.syntax.role != TokenRole::DeclarationStart)
+        return item;
+    size_t eq = npos;
+    size_t semi = var_decl_semicolon(tokens, first, end, eq);
+    const bool continued = semi == npos;
+    if (continued && eq == npos)
+        return item;
+    if (continued)
+        semi = end;
+    const size_t first_delim = first_top_level_delim(tokens, first + 1, eq == npos ? semi : eq);
+    const size_t first_name = previous_decl_name(tokens, first + 1, first_delim);
+    if (first_name == npos)
+        return item;
+    // `` logic `CAT(foo, _q); `` -- a macro call named as the declarator is
+    // one unit.
+    const size_t name_end =
+        kind_is(tokens[first_name], TK::MacroUsage) ? macro_invocation_end(tokens, first_name) : first_name;
+    size_t packed_dim = npos;
+    for (size_t k = first + 1; k < first_name && packed_dim == npos; ++k)
+        if (tokens[k].immutable.syntax.role == TokenRole::PackedDimensionOpen)
+            packed_dim = k;
+    // The name field runs to the `=` (`a, b = f(x)` too) or the `;`.  It
+    // ends before the `=` whether or not WrapPass broke the initializer, so
+    // a broken line's columns are the ones WrapPass measured with.
+    const size_t field_end = std::max(name_end, layout_prev(tokens, eq != npos ? eq : semi));
+    item.vl = {first, end, semi, eq, first_name, first_delim, packed_dim, indent, name_end, field_end, continued};
+    item.decl = semi < tokens.size() &&
+                tokens[first].immutable.syntax.brace_depth == tokens[semi].immutable.syntax.brace_depth;
     return item;
 }
 
@@ -4543,34 +4371,6 @@ public:
 private: const FormatOptions& opts_;
 };
 
-// A line from `first` (before `end`) that a declaration keyword or qualifier
-// starts: `const int c = 1;`, `automatic int e = 1;`, `rand`, `static`,
-// `var`, `local`, `protected` -- but not `local::x = 1;`, which assigns.
-// Whether a line is a declaration is the item parser's to say (part 3).
-inline bool starts_qualified_declaration(const TokenStream& tokens, size_t first, size_t end) {
-    if (first == npos)
-        return false;
-    const TK k = tokens[first].lex.kind;
-    if (is_var_decl_leading_keyword(k) || k == TK::VarKeyword)
-        return true;
-    if (k != TK::LocalKeyword && k != TK::ProtectedKeyword)
-        return false;
-    const size_t next = next_code(tokens, first + 1, end);
-    return !kind_is(tokens[next == npos ? first : next], TK::DoubleColon);
-}
-
-// An identifier at `k` on the left of an assignment that names a variable:
-// not a member (`cb.data`) or a timing control's operand (`#dly`, `@e`,
-// `##n`) -- `from` is where the left side starts.  Which names a line
-// declares is the item parser's to say (part 3).
-inline bool counts_as_declared_name(const TokenStream& tokens, size_t k, size_t from) {
-    const size_t before = prev_code(tokens, k);
-    if (before == npos || before < from)
-        return true;
-    const TK b = tokens[before].lex.kind;
-    return b != TK::Dot && b != TK::Hash && b != TK::At && b != TK::DoubleHash;
-}
-
 // AlignPass owns AlignMetadata.  Groups consecutive lines with assignment
 // operators at the same indent level and aligns them.
 class AlignPass final {
@@ -4687,10 +4487,11 @@ public:
             // A declaration's columns belong to var_declaration.align, its
             // qualified forms (`const int c = 1;`, `automatic int e = 1;`,
             // `rand`, `static`, `var`, `local`, `protected`) included --
-            // but not `local::x = 1;`, which assigns.
-            const bool qualified_declaration = starts_qualified_declaration(tokens, cur_first, end_idx);
+            // but not `local::x = 1;`, which assigns.  The item parser
+            // says where one starts (DeclarationStart).
+            const size_t decl_first = cur_first == npos ? npos : skip_attribute_instances(tokens, cur_first, end_idx);
             if (cur_first != npos &&
-                (qualified_declaration ||
+                ((decl_first != npos && tokens[decl_first].immutable.syntax.role == TokenRole::DeclarationStart) ||
                  is_port_direction(tokens[cur_first].lex.kind) ||
                  ((kind_is(tokens[cur_first], TK::ParameterKeyword) ||
                    kind_is(tokens[cur_first], TK::LocalParamKeyword) ||
@@ -4790,37 +4591,13 @@ public:
                 if (ln.assign_idx > scan_start && prints_inline(tokens[ln.assign_idx - 1]))
                     ln.lhs_width += tokens[ln.assign_idx].mutable_.space.spaces_before -
                                     (wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0);
-                // Count identifiers at bracket depth 0 only: arr[b] has one
-                // top-level identifier (arr), so it should not be treated like
-                // a two-identifier user-defined-type declaration (packet_t v).
-                // A member select names one variable too: `cb.data <= d` has
-                // one top-level name, while `bus_if.master m = ...` still
-                // has two.  A timing control names no variable either:
-                // `#5 a = b`, `#dly a = b` and `@(posedge clk) a = b` all
-                // align like `a = b`, the control counted in the LHS field.
-                // A concatenation is one target however many names it
-                // holds: `{p, q} = r` aligns like `x = r`.
-                int identifiers_before_assign = 0;
-                for (size_t k = scan_start; k < ln.assign_idx; ++k) {
-                    if (is_passthrough(tokens[k]) || !is_code_token(tokens[k]))
-                        continue;
-                    if (kind_is(tokens[k], TK::OpenBracket) || kind_is(tokens[k], TK::OpenParenthesis) ||
-                        kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) {
-                        k = group_close_before(tokens, k, ln.assign_idx);
-                        if (k == npos)
-                            break;
-                        continue;
-                    }
-                    if (is_identifier_like(tokens[k]) && counts_as_declared_name(tokens, k, scan_start))
-                        ++identifiers_before_assign;
-                }
-                // `localparam my_t B = 2;` holds two names as well, but its
-                // keyword already says what it is, and `localparam int B`
-                // beside it is aligned; skipping it split the group.
-                const bool parameter_decl = kind_is(tokens[scan_start], TK::ParameterKeyword) ||
-                                            kind_is(tokens[scan_start], TK::LocalParamKeyword);
-                if (identifiers_before_assign >= 2 && !parameter_decl)
-                    ln.disabled = true;
+                // `l1: x = 1;` -- a labelled statement (LabelColon) keeps
+                // out of the group; a statement whose target is scoped or
+                // follows a timing control joins it (`p::x = 1;`, `#5 a =
+                // b;`, `@e l : x = 3;`).
+                for (size_t k = scan_start; k < ln.assign_idx; ++k)
+                    if (tokens[k].immutable.syntax.role == TokenRole::LabelColon)
+                        ln.disabled = true;
             }
             lines.push_back(ln);
             cur_first = npos;
@@ -4905,7 +4682,7 @@ public:
             // A line that gives way is neither a declaration of the group
             // nor a comment it continues past.
             for (const Line& ln : lines)
-                items.push_back(ln.yields ? VarDeclItem{} : var_decl_item(tokens, ln.first, ln.end, ln.indent));
+                items.push_back(ln.yields ? VarDeclItem{} : read_var_decl_line(tokens, ln.first, ln.end, ln.indent));
 
             auto rendered = [&](size_t a, size_t b) { return rendered_width(tokens, a, b); };
 

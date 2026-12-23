@@ -1295,10 +1295,8 @@ TEST_CASE("every option changes only the aspects it owns", "[formatter][contract
 // classes and every free function of that file they reach.  It is a lexical
 // check, not a proof: a neighbour's kind read through a variable passes.
 //
-// The ITEM allowlist names the predicates that ask where an item or a
-// statement starts or ends.  The item parser (spec part 3) replaces them;
-// until then calls to them are allowed, their bodies are not checked, and
-// the test prints how many calls are left.
+// The predicates that asked where an item or a statement starts or ends are
+// the item parser's facts now (spec part 3): no allowlist exempts one.
 
 namespace consumer_guard {
 
@@ -1484,28 +1482,16 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "continues_from_prev", "continuation_context",
         // Macro rows (part 3): TokenRole::ExpressionMacroEnd.
         "macro_row_in_expression", "macro_in_expression",
-    };
-    // Part 3 (the item parser) replaces these: they ask where an item or a
-    // statement starts or ends.  The list is closed: never add a name to it
-    // (a new question a consumer needs answered is a SyntaxPass fact); an
-    // entry leaves it only when no question of that kind is left in it,
-    // deleted or answered from parser facts.
-    const std::vector<std::string> item_allowlist = {
-        // What a declaration is to the aligners: var_declaration's line
-        // reader, and the statement aligner's declaration and name-count
-        // exclusions, still read each rendered line.  One parser fact for
-        // both (where a declaration var_declaration lines up starts) aligns
-        // differently from them: a line the items put inside another item
-        // (`` x = `FOO `` / `logic y;`, a template's `% endif` / `bit b =
-        // 1;`), a net declaration beside statements (`tri0 t = 1'b0;`), and
-        // a statement with two names (`pkg::x = 1;`, `@e l: x = 1;`).  The
-        // owner's call.
+        // Declarations (part 3): TokenRole::DeclarationStart and
+        // PackedDimensionOpen, which var_declaration's line reader and the
+        // statement aligner read; a labelled statement's LabelColon.
         "starts_variable_declaration", "is_var_decl_line", "var_decl_item", "starts_qualified_declaration",
-        "counts_as_declared_name",
+        "counts_as_declared_name", "is_var_decl_leading_keyword",
     };
-
-    // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 5);
+    // Part 3 (the item parser) answered every question of where an item or
+    // a statement starts or ends that a consumer asked; there is no
+    // allowlist of item predicates left, and a new question a consumer needs
+    // answered is a SyntaxPass fact.
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {
@@ -1513,8 +1499,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     };
     std::vector<Span> exempt;
     for (const Span& b : bodies)
-        if (listed(item_allowlist, b.name) || listed(shared_with_syntax_pass, b.name) ||
-            listed(layout_walks, b.name))
+        if (listed(shared_with_syntax_pass, b.name) || listed(layout_walks, b.name))
             exempt.push_back(b);
     // A definition's own name is no call; an exempt body is not read.
     auto skipped = [&](size_t pos) {
@@ -1540,34 +1525,32 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             free_names.insert(b.name);
     // The free functions called in [begin, end).  Calls inside a shared
     // helper or a layout walk are not followed (those bodies are
-    // SyntaxPass's); calls inside an allowlisted predicate only when
-    // `through_allowlist`.
+    // SyntaxPass's).
     auto inside = [&](size_t pos, const std::vector<std::string>& names) {
         return std::any_of(bodies.begin(), bodies.end(), [&](const Span& b) {
             return pos > b.begin && pos < b.end && listed(names, b.name);
         });
     };
     const std::regex call("\\b(\\w+)\\s*\\(");
-    auto calls_in = [&](size_t begin, size_t end, bool through_allowlist) {
+    auto calls_in = [&](size_t begin, size_t end) {
         std::set<std::string> out;
         for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(begin),
                                      text.begin() + static_cast<std::ptrdiff_t>(end), call), e; it != e; ++it) {
             const size_t pos = begin + static_cast<size_t>(it->position(0));
             const std::string n = (*it)[1].str();
             if (free_names.count(n) && !inside(pos, shared_with_syntax_pass) && !inside(pos, layout_walks) &&
-                (through_allowlist || !inside(pos, item_allowlist)) &&
                 std::none_of(bodies.begin(), bodies.end(), [&](const Span& d) { return d.name_pos == pos; }))
                 out.insert(n);
         }
         return out;
     };
     // Every free function reached from `roots`, following calls.
-    auto reach = [&](std::vector<std::pair<size_t, size_t>> roots, bool through_allowlist) {
+    auto reach = [&](std::vector<std::pair<size_t, size_t>> roots) {
         std::set<std::string> seen;
         while (!roots.empty()) {
             const auto [b, e] = roots.back();
             roots.pop_back();
-            for (const std::string& n : calls_in(b, e, through_allowlist))
+            for (const std::string& n : calls_in(b, e))
                 if (seen.insert(n).second)
                     for (const Span& s : bodies)
                         if (s.name == n)
@@ -1589,24 +1572,18 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     }
     std::set<std::string> syntax_reach;
     if (auto span = class_body(text, "SyntaxPass"))
-        syntax_reach = reach({{span->begin, span->end}}, true);
+        syntax_reach = reach({{span->begin, span->end}});
     else
         missing.push_back("class SyntaxPass");
-    // What consumers call, and what that calls.  A helper reached only
-    // through an allowlisted predicate is checked too, unless SyntaxPass
-    // reaches it: then it is the item parser's to replace with the predicate
-    // (spec part 3).
-    std::set<std::string> consumer_reach = reach(consumer_roots, false);
-    for (const std::string& n : reach(consumer_roots, true))
-        if (!syntax_reach.count(n))
-            consumer_reach.insert(n);
+    // What consumers call, and what that calls.
+    const std::set<std::string> consumer_reach = reach(consumer_roots);
     std::vector<std::string> bad_shared;
     for (const std::string& n : shared_with_syntax_pass)
         if (!syntax_reach.count(n) || !consumer_reach.count(n))
             bad_shared.push_back(n);
     size_t guarded_functions = 0;
     for (const std::string& n : consumer_reach) {
-        if (listed(item_allowlist, n) || listed(shared_with_syntax_pass, n) || listed(layout_walks, n))
+        if (listed(shared_with_syntax_pass, n) || listed(layout_walks, n))
             continue;
         ++guarded_functions;
         for (const Span& b : bodies)
@@ -1630,7 +1607,6 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     std::vector<std::string> banned_names = {"prev_code", "next_code"};
     banned_names.insert(banned_names.end(), retired.begin(), retired.end());
     const std::regex banned("\\b(" + alternation(banned_names) + ")\\s*\\(");
-    const std::regex allowed("\\b(" + alternation(item_allowlist) + ")\\s*\\(");
     // A layout neighbour's role and facts may be read, never its kind or its
     // keyword traits: that would be the classification the helpers' names
     // hide.  (Only the inline form: a neighbour first stored in a variable
@@ -1640,8 +1616,6 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
 
     std::vector<std::string> offenders;
     std::map<std::string, int> offenders_by_function;
-    std::map<std::string, int> item_calls;
-    int item_total = 0;
     // Not checked, counted (spec part 3's checklist): a kind or trait read
     // through a variable, and those of them whose variable a layout walk set
     // somewhere in the same region (by name, so approximate).
@@ -1678,22 +1652,11 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- line " +
                                 std::to_string(line_of(text, pos)) + ": " + source_line(original, pos));
         }
-        for (std::sregex_iterator it(first, last, allowed), end; it != end; ++it) {
-            const size_t pos = r.begin + static_cast<size_t>(it->position(0));
-            if (skipped(pos))
-                continue;
-            ++item_calls[(*it)[1].str()];
-            ++item_total;
-        }
     }
 
     std::cout << "[consumer guard] free functions checked (reached from consumers): " << guarded_functions << "\n";
     std::cout << "[consumer guard] kind/trait reads through a variable (not checked): " << indirect_total
               << ", of a variable a layout walk set: " << indirect_walked << "\n";
-    std::cout << "[consumer guard] ITEM allowlist calls still in consumers (part 3 removes them): " << item_total
-              << "\n";
-    for (const auto& [name, n] : item_calls)
-        std::cout << "    " << name << ": " << n << "\n";
 
     std::string report;
     for (const auto& [fn, n] : offenders_by_function)

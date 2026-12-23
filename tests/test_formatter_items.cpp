@@ -503,9 +503,10 @@ TEST_CASE("items: operator roles", "[formatter][items]") {
     CHECK(tok(v, "++").role == TokenRole::None);
     CHECK(tok(v, "-").role == TokenRole::None);
 
-    // A declaration's unpacked dimension.
+    // A declaration's unpacked dimension (its packed one is
+    // PackedDimensionOpen).
     v = items(in_module("logic [7:0] m [4];"));
-    CHECK(tok(v, "[", 0).role == TokenRole::None);
+    CHECK(tok(v, "[", 0).role == TokenRole::PackedDimensionOpen);
     CHECK(tok(v, "[", 1).role == TokenRole::TrailingDimensionOpen);
     v = items(in_module("assign y = m[4];"));
     CHECK(tok(v, "[").role == TokenRole::None);
@@ -701,8 +702,43 @@ TEST_CASE("items: macro rows in an expression", "[formatter][items]") {
     CHECK(tok(v, ")", 1).role == TokenRole::ExpressionMacroEnd);
     CHECK(tok(v, "`Y").role == TokenRole::None);
     CHECK(tok(v, "`P").role == TokenRole::ExpressionMacroEnd);
-    CHECK(tok(v, "`REG").role == TokenRole::None);
+    CHECK(tok(v, "`REG").role != TokenRole::ExpressionMacroEnd);
     // A break the user wrote after one stays (MacroLineBreak).
     v = items(in_module("assign x = `X(a)\n`X(b);"));
     CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
+}
+
+TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") {
+    using svfmt::TokenRole;
+    auto starts = [](const std::vector<ItemFacts>& v, const std::string& text, int nth = 0) {
+        return tok(v, text, nth).role == TokenRole::DeclarationStart;
+    };
+    auto v = items(in_module("logic [7:0] a;\nconst int b = 1;\nmy_t c = 2;\npkg::cfg_t [3:0] d;\n"
+                             "virtual my_if vif;\n(* keep *) logic e;\ntri0 t;"));
+    CHECK(starts(v, "logic", 0));
+    CHECK(tok(v, "[", 0).role == TokenRole::PackedDimensionOpen);
+    CHECK(starts(v, "const"));
+    CHECK(starts(v, "my_t"));
+    CHECK(starts(v, "pkg"));
+    CHECK(tok(v, "[", 1).role == TokenRole::PackedDimensionOpen);
+    CHECK(starts(v, "virtual"));
+    CHECK(starts(v, "logic", 1));
+    CHECK(starts(v, "tri0"));
+    // Not one: a cast, a subroutine, a port, an instance, an assignment to
+    // a select, a member select, a comparison, a `local::` scope.
+    v = items(in_module("initial begin\nvoid'(f());\narr[i] <= d;\nifs[i].ready = r;\nlocal::x = 1;\n"
+                        "data[0] < data[1];\nend\nmemory u_mem();\ninput a;\n"
+                        "static function int f(); endfunction\nlocalparam P = 1;"));
+    for (const auto& f : v)
+        CHECK_FALSE(f.role == TokenRole::DeclarationStart);
+    // A struct body's members are read too.
+    v = items(in_module("typedef struct packed {\n  logic [3:0] a;\n  my_t b;\n} s_t;"));
+    CHECK_FALSE(starts(v, "typedef"));
+    CHECK(starts(v, "logic"));
+    CHECK(starts(v, "my_t"));
+    // A declaration the items put inside another item is none
+    // (`` x = `FOO `` / `logic y;`: the user's break after the macro carries
+    // the statement on).
+    v = items(in_module("initial begin\nx = `FOO\nlogic y;\nend"));
+    CHECK_FALSE(starts(v, "logic"));
 }

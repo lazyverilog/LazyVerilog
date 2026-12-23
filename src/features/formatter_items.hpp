@@ -800,6 +800,7 @@ private:
         members();
         commas();
         macro_rows();
+        declarations();
     }
 
     // ---- brace-body members --------------------------------------------------
@@ -918,6 +919,236 @@ private:
             k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
             return true;
         return k == TK::OpenBrace && !opens_brace_body(t_[before]);
+    }
+
+    // ---- declarations var_declaration lines up ---------------------------------
+
+    // At the first token of every item and brace-body member, past its
+    // attributes: does a declaration var_declaration lines up start there?
+    // Read up to the next item's or member's start.  Its first token takes
+    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen.
+    void declarations() {
+        std::vector<size_t> units;
+        for (size_t x = 0; x < size(); ++x)
+            if (code(t_[x]) && (t_[x].immutable.syntax.starts_item ||
+                                t_[x].immutable.syntax.member_kind != ItemKind::None))
+                units.push_back(x);
+        for (size_t u = 0; u < units.size(); ++u) {
+            const size_t end = u + 1 < units.size() ? units[u + 1] : size();
+            size_t first = units[u];
+            while (t_[first].lex.in_attribute_instance) {
+                const size_t n = next_code_before(first + 1, end);
+                if (n == npos)
+                    break;
+                first = n;
+            }
+            size_t packed = npos;
+            if (role(first) != TokenRole::None || !declares_variable(first, end, packed))
+                continue;
+            set_role(first, TokenRole::DeclarationStart);
+            if (packed != npos && role(packed) == TokenRole::None)
+                set_role(packed, TokenRole::PackedDimensionOpen);
+        }
+    }
+    static bool opens_group(TK k) {
+        return k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace || k == TK::ApostropheOpenBrace;
+    }
+    // The closer of the group `open` starts when it closes before `end`, else npos.
+    size_t close_before(size_t open, size_t end) const {
+        const size_t close = match(open);
+        return close == npos || close <= open || close >= end ? npos : close;
+    }
+    // The declaration's top-level `;` before `end`, npos when a group runs
+    // past `end` first or none comes; `eq` its first top-level `=`.
+    size_t declaration_semicolon(size_t first, size_t end, size_t& eq) const {
+        eq = npos;
+        for (size_t k = first; k < end; ++k) {
+            if (!code(t_[k]))
+                continue;
+            if (opens_group(kind(k))) {
+                k = close_before(k, end);
+                if (k == npos)
+                    break;
+                continue;
+            }
+            if (eq == npos && kind(k) == TK::Equals)
+                eq = k;
+            if (kind(k) == TK::Semicolon)
+                return k;
+        }
+        return npos;
+    }
+    // The first top-level `,` in [begin, end), else `end`.
+    size_t first_top_level_comma(size_t begin, size_t end) const {
+        for (size_t k = begin; k < end; ++k) {
+            if (!code(t_[k]))
+                continue;
+            if (opens_group(kind(k))) {
+                k = close_before(k, end);
+                if (k == npos)
+                    break;
+            } else if (kind(k) == TK::Comma) {
+                return k;
+            }
+        }
+        return end;
+    }
+    // The last top-level name in [begin, end), dimensions and groups skipped.
+    size_t last_top_level_name(size_t begin, size_t end) const {
+        for (size_t n = end; n > begin; --n) {
+            const size_t k = n - 1;
+            if (!code(t_[k]))
+                continue;
+            const TK kk = kind(k);
+            if (kk == TK::CloseParenthesis || kk == TK::CloseBrace) {
+                const size_t open = match(k);
+                if (open == npos || open >= k || open < begin)
+                    return npos;
+                n = open + 1;
+                continue;
+            }
+            if (kk == TK::CloseBracket) {
+                const size_t open = match(k);
+                if (open != npos && open > begin && open < k)
+                    n = open + 1;
+                continue;
+            }
+            if (is_identifier_like(t_[k]))
+                return k;
+        }
+        return npos;
+    }
+    // Does a variable declaration var_declaration lines up start at `first`
+    // (past attributes), read up to `end`?  `packed` gets its packed
+    // dimension's `[`.  A leading type keyword is not enough: `void'(...)`
+    // and `int'(x)` are casts, `static function base #(T) create();` is a
+    // subroutine header, `int W = 8)` inside parentheses a later line of a
+    // wrapped list, `input` a port's, `virtual class` a class; and a name
+    // before a name is not either: `arr[i] <= d;`, `x[0]: y = 1;`,
+    // `data[0] < data[1];`, `ifs[i].ready = r;` and `memory u_mem();` are no
+    // declarations.  A declaration broken past its `=` is one by what comes
+    // before the `=`.
+    bool declares_variable(size_t first, size_t end, size_t& packed) const {
+        packed = npos;
+        if (first == npos || end <= first || is_port_direction(kind(first)))
+            return false;
+        // A struct member is a declaration inside parentheses too:
+        // `parameter type t = struct packed { logic a; }`.
+        const size_t open = t_[first].immutable.syntax.enclosing_open;
+        if (t_[first].immutable.syntax.paren_depth > 0 && !(open != npos && bracket(open) == BracketKind::StructBody))
+            return false;
+        const size_t after_first = next_code_before(first + 1, end);
+        if (after_first != npos && kind(after_first) == TK::Apostrophe)
+            return false;
+        for (size_t k = first; k < end; ++k)
+            if (code(t_[k]) && (kind(k) == TK::FunctionKeyword || kind(k) == TK::TaskKeyword))
+                return false;
+        size_t eq = npos;
+        size_t semi = declaration_semicolon(first, end, eq);
+        if (semi == npos && eq == npos)
+            return false;
+        if (semi == npos)
+            semi = end;
+        // `tri0 t;`, `genvar g;`, `local int b;`, `virtual my_if vif;`.
+        const TK lead = kind(first);
+        bool plausible = has_trait(lead, DeclarationLeading) || lead == TK::VarKeyword || has_trait(lead, NetType) ||
+                         lead == TK::GenVarKeyword || lead == TK::LocalKeyword || lead == TK::ProtectedKeyword;
+        if (lead == TK::VirtualKeyword) {
+            // `virtual class base;` declares a class, not a handle.
+            const size_t nx = next_code_before(first + 1, semi);
+            plausible = nx != npos && kind(nx) != TK::ClassKeyword;
+        }
+        // `local::x = 1;` -- `local::` (in an inline constraint) scopes a
+        // name; it qualifies no declaration.
+        if (lead == TK::LocalKeyword) {
+            const size_t nx = next_code_before(first + 1, semi);
+            plausible = nx == npos || kind(nx) != TK::DoubleColon;
+        }
+        // The last token of a leading type name: `pkg::cfg_t`, `mailbox
+        // #(item_c)`, `base_c #(int)::this_t`, `my_if.mp` (with a
+        // declarator right after it).
+        size_t type_last = first;
+        if (!plausible && is_identifier_like(t_[first])) {
+            for (;;) {
+                const size_t sep = next_code_before(type_last + 1, semi);
+                if (sep != npos && kind(sep) == TK::Hash) {
+                    const size_t po = next_code_before(sep + 1, semi);
+                    const size_t close = po != npos && kind(po) == TK::OpenParenthesis ? match(po) : npos;
+                    if (close == npos || close >= semi)
+                        break;
+                    type_last = close;
+                    continue;
+                }
+                if (sep != npos && type_last == first && kind(sep) == TK::Dot) {
+                    const size_t modport = next_code_before(sep + 1, semi);
+                    const size_t declarator = modport == npos ? npos : next_code_before(modport + 1, semi);
+                    if (modport == npos || declarator == npos || kind(modport) != TK::Identifier ||
+                        kind(declarator) != TK::Identifier)
+                        break;
+                    type_last = modport;
+                    break;
+                }
+                if (sep == npos || kind(sep) != TK::DoubleColon)
+                    break;
+                const size_t part = next_code_before(sep + 1, semi);
+                if (part == npos || !is_identifier_like(t_[part]))
+                    break;
+                type_last = part;
+            }
+            const size_t nx = next_code_before(type_last + 1, semi);
+            plausible = nx != npos && (is_identifier_like(t_[nx]) || kind(nx) == TK::OpenBracket);
+        }
+        if (!plausible)
+            return false;
+        // A declaration's only top-level assignment is its initializer `=`,
+        // and it holds no case item's colon, no expression operator and no
+        // member select past a dimension.
+        const size_t stop = eq == npos ? semi : eq;
+        for (size_t k = first; k < stop; ++k)
+            if (code(t_[k]) && role(k) == TokenRole::CaseItemColon)
+                return false;
+        bool after_select = false;
+        for (size_t k = first; k < stop; ++k) {
+            if (!code(t_[k]))
+                continue;
+            const TK kk = kind(k);
+            if (opens_group(kk)) {
+                const bool select = kk == TK::OpenBracket;
+                k = close_before(k, stop);
+                if (k == npos)
+                    break;
+                after_select = after_select || select;
+            } else if (is_assignment_op(kk) || is_expression_operator(kk) || (after_select && kk == TK::Dot)) {
+                return false;
+            }
+        }
+        const size_t first_delim = first_top_level_comma(first + 1, stop);
+        const size_t first_name = last_top_level_name(first + 1, first_delim);
+        if (first_name == npos || first_name <= type_last)
+            return false;
+        // `memory u_mem();`, `sub u_c [3:0] (...)` -- a parenthesised tail
+        // after the name instantiates; a macro named as the declarator
+        // (`logic `CAT(foo, _q);`) is one unit.
+        const size_t name_end = kind(first_name) == TK::MacroUsage ? invocation_end(first_name) : first_name;
+        if (name_end >= semi)
+            return false;
+        size_t after_name = next_code(name_end + 1);
+        while (after_name != npos && kind(after_name) == TK::OpenBracket && match(after_name) != npos)
+            after_name = next_code(match(after_name) + 1);
+        if (after_name != npos && after_name < semi && kind(after_name) == TK::OpenParenthesis)
+            return false;
+        for (size_t k = type_last + 1; k < first_name; ++k)
+            if (kind(k) == TK::OpenBracket) {
+                packed = k;
+                break;
+            }
+        // `arr[p.value] = 3;` -- a name inside the dimension subscripts.
+        if (packed != npos) {
+            const size_t close = match(packed);
+            if (close != npos && first_name > packed && first_name < close)
+                return false;
+        }
+        return true;
     }
 
     ItemKind item_kind(size_t i) const { return t_[i].immutable.syntax.item_kind; }

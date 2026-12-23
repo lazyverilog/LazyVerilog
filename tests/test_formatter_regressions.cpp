@@ -11971,15 +11971,14 @@ TEST_CASE("a comment between else and if nests the if", "[formatter][regression]
 }
 
 TEST_CASE("align by item: what the aligners take as a declaration", "[formatter][regression][align]") {
-    // The aligners still read each rendered line as a declaration or not
-    // (starts_qualified_declaration(), counts_as_declared_name(),
-    // var_decl_item()): `const int c` and `local::x` (no declaration to the
-    // statement aligner) take var_declaration's columns, `pkg::y = 6;` and
-    // `@e l: z = 8;` keep out of the statement group, `tri0 t` joins it, and
-    // `logic y;`, which the items put inside `` x = `FOO ``'s statement,
-    // takes var_declaration's columns.  Pinned until the owner decides what
-    // the item parser's declaration fact changes here.
-    // Expected: the output before AlignPass read items.
+    // One parser fact says where a declaration starts (DeclarationStart):
+    // `const int c` and `tri0 t` take var_declaration's columns and keep
+    // out of the statement group; `local::x`, `pkg::y` and `@e l : z`
+    // assign, and join it; `logic y;`, which the items put inside
+    // `` x = `FOO ``'s statement, is no declaration of its own.
+    // Expected: the owner's decision (2026-12-23); before it, `local::x`
+    // took var_declaration's columns, `pkg::y` and `@e l : z` split the
+    // group, and `logic y;` was padded.
     FormatOptions opts;
     opts.statement.align = true;
     opts.var_declaration.align = true;
@@ -12009,18 +12008,18 @@ TEST_CASE("align by item: what the aligners take as a declaration", "[formatter]
         "    a = 1;\n"
         "    const int                               c                             = 2;\n"
         "    bbb      = 3;\n"
-        "    local::                               x                             = 4;\n"
+        "    local::x = 4;\n"
         "    cc       = 5;\n"
-        "    pkg::y = 6;\n"
-        "    dd = 7;\n"
+        "    pkg::y   = 6;\n"
+        "    dd       = 7;\n"
         "    @e l : z = 8;\n"
-        "    eee = 9;\n"
+        "    eee      = 9;\n"
         "  end\n"
         "  tri0                               t                             = 1'b0;\n"
         "  assign f = g;\n"
         "  always_comb begin\n"
         "    x = `FOO\n"
-        "      logic                             y                             ;\n"
+        "      logic y;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
@@ -12173,4 +12172,114 @@ TEST_CASE("continuation: a declarator after a nested struct body's `}` continues
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("align by item: a declaration inside another item is not var-aligned", "[formatter][regression][align]") {
+    // `` x = `FOO `` / `logic y;` -- the user's break after the macro carries
+    // the statement on (MacroLineBreak), so `logic y;` is part of it, no
+    // declaration var_declaration lines up (the owner's decision).
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.var_declaration.align = true;
+    const std::string input =
+        "module m;\n"
+        "always_comb begin\n"
+        "x = `FOO\n"
+        "logic y;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always_comb begin\n"
+        "    x = `FOO\n"
+        "      logic y;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}
+
+TEST_CASE("align by item: a scoped target joins the statement group", "[formatter][regression][align]") {
+    // `p::x = 2;` assigns: one group with the statements around it (the
+    // owner's decision; it used to split the group by counting two names).
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.var_declaration.align = true;
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "a = 1;\n"
+        "p::x = 2;\n"
+        "ccc = 3;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    a    = 1;\n"
+        "    p::x = 2;\n"
+        "    ccc  = 3;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}
+
+TEST_CASE("align by item: a statement after a timing control and label joins the group", "[formatter][regression][align]") {
+    // `@e l3 : x = 3;` -- no LabelColon (the label follows the event
+    // control): one group with the statements around it (the owner's
+    // decision).
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.var_declaration.align = true;
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "a = 1;\n"
+        "bb = 2;\n"
+        "@e l3 : x = 3;\n"
+        "dddd = 4;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    a         = 1;\n"
+        "    bb        = 2;\n"
+        "    @e l3 : x = 3;\n"
+        "    dddd      = 4;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}
+
+TEST_CASE("align by item: a declaration between statements keeps out of their group", "[formatter][regression][align]") {
+    // `packet_t v = x;` is a declaration (DeclarationStart): its columns are
+    // var_declaration's, and the statements on either side group apart.
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.var_declaration.align = true;
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "a = 1;\n"
+        "bb = 2;\n"
+        "packet_t v = x;\n"
+        "ccc = 3;\n"
+        "dddd = 4;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    a  = 1;\n"
+        "    bb = 2;\n"
+        "    packet_t                               v                             = x;\n"
+        "    ccc  = 3;\n"
+        "    dddd = 4;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
 }
