@@ -60,7 +60,7 @@ whole reason in a message. That happens when:
   declarations of the module, in one file or in two files of the project;
 - an `` `ifdef `` chooses the module the instance is of;
 - a macro writes a port, a port name or a comma of the port list, or stands there and writes nothing:
-  another build may define it with other ports. Macros for directions, types and widths are fine;
+  another build may define it with other ports;
 - a `translate_off` or `translate_on` comment (also `synthesis_off`, `synthesis_on`) is in the port list
   or between the connections;
 - the module's header has a syntax error or an unknown macro, lists a port twice, or does not list every
@@ -74,12 +74,15 @@ whole reason in a message. That happens when:
 - an input has a default value and `.port()` or `.*` would no longer mean the same: a blank position
   takes the default, `.port()` does not.
 
-Two things to look at yourself:
+Things to look at yourself:
 
 - An input with a default value that the instance does not mention is connected to the signal of its
   name, as with named connections. It no longer has its default then.
 - When an `` `ifdef `` chooses between two `` `include `` lines, only the file that is included is known. If
   the other one declares the module with another port order, AutoInst cannot tell.
+- A macro for a direction, type, width or default is accepted as it is in this build: AutoInst does not
+  notice if another build's version of it writes a whole port, or if a macro there hides the difference
+  in another way (an empty macro inside a macro, a module name or a whole module written by one).
 
 [AutoWire](../autowire/index.md), [Connect](../connect.md) and inlay hints read named connections
 only. Run AutoWire while the connections are still named. `[lint.instance].module_instantiation_style =

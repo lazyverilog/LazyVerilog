@@ -3,6 +3,7 @@
 #include "../lsp_position.hpp"
 #include "../analyzer.hpp"
 #include "../dynamic_file_index.hpp"
+#include "../port_order.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
 #include <slang/syntax/AllSyntax.h>
@@ -323,6 +324,7 @@ static bool has_latch_risk(const SyntaxNode& node) {
 struct CurrentModulePorts {
     std::vector<std::string> ports;
     std::unordered_set<std::string> port_by_name;
+    const ModuleDeclarationSyntax* module{nullptr};
 
     void add(std::string name) {
         if (name.empty() || !port_by_name.insert(name).second)
@@ -371,6 +373,7 @@ struct CurrentModulePortCollector : public SyntaxVisitor<CurrentModulePortCollec
             return;
 
         CurrentModulePorts ports;
+        ports.module = &node;
         if (node.header->ports && node.header->ports->kind == SyntaxKind::AnsiPortList)
             add_ansi_ports(node.header->ports->as_if<AnsiPortListSyntax>(), ports);
         add_port_declarations(node.members, ports);
@@ -385,6 +388,7 @@ struct CurrentModulePortCollector : public SyntaxVisitor<CurrentModulePortCollec
 
 struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     const LintConfig&          cfg;
+    const SyntaxTree&          tree;
     const CurrentModulePortMap& current_modules;
     const SyntaxIndex*         project_index;
     const ProjectIndexSnapshot* project_snapshot;
@@ -396,6 +400,8 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     bool in_always_ff_{false};
     bool in_always_comb_{false};
     int module_count_{0};
+    std::optional<PortOrderReader> port_orders_;
+    std::unordered_map<const ModuleDeclarationSyntax*, std::optional<size_t>> position_counts_;
     std::string file_stem_;
 
     // Shared pointers into a thread-local pattern cache.  Copying the pointer is
@@ -477,11 +483,11 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         SyntaxVisitor<LintVisitor>::visit(node);
     }
 
-    LintVisitor(const LintConfig& c, const CurrentModulePortMap& current,
+    LintVisitor(const LintConfig& c, const SyntaxTree& t, const CurrentModulePortMap& current,
                 const SyntaxIndex* project, const ProjectIndexSnapshot* snapshot,
                 std::string from, SourceManager& s, std::string file_stem,
                 std::span<const slang::BufferID> own_buffers)
-        : cfg(c), current_modules(current), project_index(project), project_snapshot(snapshot),
+        : cfg(c), tree(t), current_modules(current), project_index(project), project_snapshot(snapshot),
           from_path(std::move(from)), sm(s),
           file_stem_(std::move(file_stem)), own_buffers_(own_buffers) {
         if (cfg.naming.enable) {
@@ -670,8 +676,28 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
         return &project_index->modules[it->second];
     }
 
-    template <typename HasPort, typename ForEachPort>
+    /// How many positions a header's list has, which is not the number of ports
+    /// its body declares: `(.p(a[0]), .r(a[1]))`.  Nullopt when it is not certain.
+    static std::optional<size_t> position_count(const PortOrder& order) {
+        if (order.status != PortOrderStatus::Known)
+            return std::nullopt;
+        return order.slots.size();
+    }
+
+    /// position_count() of a module of this file, read when an instance needs it.
+    std::optional<size_t> current_position_count(const ModuleDeclarationSyntax& module) {
+        const auto [it, added] = position_counts_.try_emplace(&module);
+        if (added) {
+            if (!port_orders_)
+                port_orders_.emplace(tree);
+            it->second = position_count(port_orders_->read(module));
+        }
+        return it->second;
+    }
+
+    template <typename PositionCount, typename HasPort, typename ForEachPort>
     void check_stale_autoinst_connections(const HierarchyInstantiationSyntax& node,
+                                          PositionCount&& position_count_of_module,
                                           HasPort&& has_port,
                                           ForEachPort&& for_each_port) {
         for (uint32_t i = 0; i < node.instances.size(); ++i) {
@@ -707,14 +733,16 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 named_list = named_list || !position;
             }
             if (positional > 0 && !named_list) {
-                size_t ports = 0;
-                for_each_port([&](const std::string&) { ++ports; });
-                if (positional > ports && inst->decl)
+                const std::optional<size_t> ports = position_count_of_module();
+                if (!ports)
+                    continue;
+                // Without its `)` the list may have taken in the next line.
+                if (positional > *ports && inst->decl && !inst->closeParen.isMissing())
                     push_diag(diags, sm, inst->decl->name.location(), instance_sev(),
                         LintCode::InstanceStaleConnection,
                         "[instance] " + std::to_string(positional) +
-                            " positional connections for " + std::to_string(ports) + " ports");
-                if (positional >= ports)
+                            " positional connections for " + std::to_string(*ports) + " ports");
+                if (positional >= *ports)
                     continue;
             }
             for_each_port([&](const std::string& port_name) {
@@ -763,6 +791,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 // the project index so unsaved edits are reflected immediately.
                 check_stale_autoinst_connections(
                     node,
+                    [&] { return current_position_count(*current->module); },
                     [&](const std::string& port) { return current->port_by_name.count(port) != 0; },
                     [&](auto&& fn) {
                         for (const auto& port : current->ports)
@@ -774,6 +803,7 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
                 // merge project-wide indexes.
                 check_stale_autoinst_connections(
                     node,
+                    [&] { return position_count(project->port_order); },
                     [&](const std::string& port) { return project->port_by_name.count(port) != 0; },
                     [&](auto&& fn) {
                         for (const auto& port : project->ports) {
@@ -1060,7 +1090,7 @@ static std::vector<ParseDiagInfo> run_lint_impl(const DocumentState& state, cons
     // slang v12 lists every `include`d buffer after the tree's own; a document
     // is parsed from one buffer, so its own is the first.
     const auto buffers = state.tree->getSourceBufferIds();
-    LintVisitor v(config, current_modules, project_index, project_snapshot,
+    LintVisitor v(config, *state.tree, current_modules, project_index, project_snapshot,
                   state.normalized_path, sm, file_stem_from_uri(state.uri),
                   buffers.first(std::min<size_t>(buffers.size(), 1)));
     state.tree->root().visit(v);

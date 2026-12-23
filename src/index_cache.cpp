@@ -37,6 +37,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 19: a macro-body declaration in an unnamed generate block has the block's identity.
 // 20: an unterminated `include name keeps its last character (slang patch).
 // 21: built by slang v12.2, with the macro argument concat loop patched.
+// 22: only used on a branch, never on main.
 // 23: modules carry their header port order, files the modules an `ifdef skips.
 constexpr uint32_t kFormatVersion = 23;
 // Written and compared in native byte order, like every other number here --

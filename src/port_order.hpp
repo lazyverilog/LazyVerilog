@@ -38,8 +38,8 @@ bool follows_conditional_directive(const slang::parsing::Token& token);
 bool module_name_is_conditional(const slang::syntax::HierarchyInstantiationSyntax& statement,
                                 const slang::parsing::Token& end);
 
-/// Whether @p text has a comment that turns synthesis off or on.  What it
-/// encloses depends on the order of the lines around it.
+/// Whether @p text has a comment that turns synthesis off or on, in upper or
+/// lower case.  What it encloses depends on the order of the lines around it.
 bool has_synthesis_pragma(std::string_view text);
 
 /// File locations of the errors @p tree was parsed with, a macro's at its usage.

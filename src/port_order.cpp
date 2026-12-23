@@ -8,6 +8,7 @@
 #include <slang/text/SourceManager.h>
 
 #include <algorithm>
+#include <cctype>
 #include <unordered_set>
 #include <utility>
 
@@ -178,9 +179,11 @@ bool module_name_is_conditional(const HierarchyInstantiationSyntax& statement, c
 }
 
 bool has_synthesis_pragma(std::string_view text) {
-    for (const auto* word :
+    const auto same_letter = [](unsigned char a, unsigned char b) { return std::tolower(a) == b; };
+    for (const std::string_view word :
          {"translate_off", "translate_on", "synthesis_off", "synthesis_on", "rtl_synthesis"})
-        if (text.find(word) != std::string_view::npos)
+        if (std::search(text.begin(), text.end(), word.begin(), word.end(), same_letter) !=
+            text.end())
             return true;
     return false;
 }
