@@ -1061,6 +1061,7 @@ struct IncluderCandidate {
     std::string path;
     /// Its open buffer, or null to read it from disk.
     std::shared_ptr<const DocumentState> open_state;
+    std::string uri;
 };
 
 /// The macro names @p text uses and defines, by a token scan with no parse:
@@ -1450,7 +1451,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
                     const auto entry = extra_cache_.find(includer_uri);
                     if (includer_uri != uri && !docs_.contains(includer_uri) &&
                         entry != extra_cache_.end() && entry->second.path != normalized_current_path)
-                        includers.push_back({entry->second.path, nullptr});
+                        includers.push_back({entry->second.path, nullptr, includer_uri});
                 }
             }
         }
@@ -1467,13 +1468,41 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
             if (open_state->normalized_path == normalized_current_path)
                 continue;
             if (!includer_macros && open_state->include_dependency_set.contains(uri))
-                includers.push_back({open_state->normalized_path, open_state});
+                includers.push_back({open_state->normalized_path, open_state, open_uri});
             open_overlays.push_back(OpenTextOverlay{
                 .uri = open_uri,
                 .path = open_state->normalized_path,
                 .state = open_state,
             });
         }
+
+        // A candidate another candidate `include`s is a step on that one's way
+        // to this header, not an includer of its own: pkg.sv -> seq_list.sv ->
+        // this.  seq_list.sv is listed in a flat filelist, so it has a shard
+        // that names this header too -- and, being in the header's directory,
+        // it ranks nearest, so its macros won: none, since pkg.sv defines them
+        // before reaching it.  Whether its shard existed yet when the header
+        // was opened decided the parse.  The outer one's walk passes through
+        // the inner one, so it sees the inner one's macros as well.
+        const auto includes = [&](const std::string& outer, const std::string& inner) {
+            if (const auto it = extra_cache_includers_.find(inner);
+                it != extra_cache_includers_.end() && it->second.contains(outer))
+                return true;
+            const auto doc = docs_.find(outer);
+            return doc != docs_.end() && doc->second &&
+                   doc->second->include_dependency_set.contains(inner);
+        };
+        std::vector<IncluderCandidate> outermost;
+        for (const auto& candidate : includers) {
+            const bool inner = std::ranges::any_of(includers, [&](const IncluderCandidate& other) {
+                return other.uri != candidate.uri && includes(other.uri, candidate.uri);
+            });
+            if (!inner)
+                outermost.push_back(candidate);
+        }
+        // Each includes another only in a cycle; keep them all then.
+        if (!outermost.empty())
+            includers = std::move(outermost);
     }
 
     {

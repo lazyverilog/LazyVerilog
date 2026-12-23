@@ -464,6 +464,34 @@ TEST_CASE("a guarded header included through another header and then directly st
     CHECK(unknown_macro_count(*state) == 0);
 }
 
+TEST_CASE("a listed file between the package and a header does not hide the package's macros",
+          "[sync][includer-context]") {
+    // OpenTitan's push_pull agent: the package `include`s a sequence list,
+    // which `include`s each sequence, and with every .sv listed the list has a
+    // shard of its own.  Both then include the open header, and the list --
+    // in the header's own directory -- was the nearer of the two, so its
+    // macros were the header's: none, because the package defines them before
+    // it reaches the list.  Which of the two had a shard when the header was
+    // opened decided the parse, so a cold start and a warm one disagreed.
+    HeaderTree tree("listed-middle");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/seq_list.sv", "`include \"drv.svh\"\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"macros.svh\"\n`include \"seq_list.sv\"\n"
+                             "endpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
 TEST_CASE("a header included only through another header gets the package's macros",
           "[sync][includer-context]") {
     HeaderTree tree("nested");
