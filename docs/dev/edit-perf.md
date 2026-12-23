@@ -470,5 +470,5 @@ Server round trip on Windows, whole file, uvm-core indexed, a generated register
 | 200 registers, 2809 lines, 5203 names | 13 ms | 101 ms | 16 ms |
 | 800 registers, 11209 lines, 20803 names | 62 ms | 345 ms | 69 ms |
 
-Over the 411 files of OpenTitan's UVM code the slowest first answer was 46 ms.  Guard:
+Over the 411 files of OpenTitan's UVM code the slowest first answer was 46 to 82 ms, on a busy machine.  Guard:
 "argument hints: a register model costs what its length does" (`[scaling]`).

@@ -731,6 +731,54 @@ endclass
 )");
 }
 
+TEST_CASE("argument hints: a typedef only a closed file declares", "[inlay][arguments]") {
+    check_with({{"lib.sv", R"(
+package lib_pkg;
+  class leaf_c;
+    int depth[2][2];
+    task go(int leaf_len, int depth); endtask
+    static task all(int leaf_len, int leaf_gap); endtask
+  endclass
+  class agent_c; typedef leaf_c part_t; part_t part; endclass
+  typedef leaf_c leaf_t;
+endpackage
+)"}},
+               R"(
+package p;
+  import lib_pkg::*;
+  class c extends agent_c;
+    lib_pkg::leaf_t leaf;
+    part_t mine;
+    agent_c agent;
+    task f(string s);
+      leaf.go(«leaf_len:»1, «depth:»2);
+      part.go(«leaf_len:»1, «depth:»2);
+      mine.go(«leaf_len:»1, leaf.depth[0][1]);
+      agent.part.go(«leaf_len:»1, «depth:»2);
+      agent_c::part_t::all(«leaf_len:»1, «leaf_gap:»2);
+      $display("a \"// b.", s); mine.go(«leaf_len:»1, «depth:»2);
+    endtask
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: included files are not this one", "[inlay][arguments]") {
+    // The included call stands on line 3, column 4 of its own file, as one does here.
+    const std::string call = "class inc_c;\n  function void go(int inc_a, int inc_b); endfunction\n"
+                             "  function void f();\n    go(1, 2);\n  endfunction\nendclass\n";
+    const ClosedFiles files({{"inc.svh", call}});
+    Analyzer analyzer;
+    check_open(analyzer,
+               "`include \"inc.svh\"\n"
+               "class c; inc_c h; function void go(int own_a, int own_b); endfunction\n"
+               "  function void f();\n"
+               "    go(«own_a:»1, «own_b:»2);\n"
+               "    h.go(«inc_a:»1, «inc_b:»2);\n"
+               "  endfunction\nendclass\n",
+               files.uri("tb.sv"));
+}
+
 TEST_CASE("argument hints: a callee that is not known shows nothing", "[inlay][arguments]") {
     check(R"(
 class other_c; task go(int first, int second); endtask function new(int a_id, int a_kind); endfunction endclass
