@@ -492,6 +492,32 @@ TEST_CASE("a listed file between the package and a header does not hide the pack
     CHECK(unknown_macro_count(*state) == 0);
 }
 
+TEST_CASE("an inner includer still serves a header its package reaches too deep",
+          "[sync][includer-context]") {
+    // The other side of the rule above: the package is tried first, but it
+    // reaches the header through more headers than the walk follows, so the
+    // listed file nearest the header -- which defines what the header uses --
+    // must still be asked.  Dropping it lost 49 names in uvm-core.
+    HeaderTree tree("deep-outer");
+    tree.write("inc/l1.svh", "`include \"l2.svh\"\n");
+    tree.write("inc/l2.svh", "`include \"l3.svh\"\n");
+    tree.write("inc/l3.svh", "`include \"l4.sv\"\n");
+    tree.write("inc/l4.sv", "`define M_W 8\n`define LOG(x) $display(x)\n`include \"drv.svh\"\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"l1.svh\"\nendpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "l4.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
 TEST_CASE("a header included only through another header gets the package's macros",
           "[sync][includer-context]") {
     HeaderTree tree("nested");

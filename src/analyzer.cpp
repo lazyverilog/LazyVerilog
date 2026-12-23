@@ -1062,6 +1062,8 @@ struct IncluderCandidate {
     /// Its open buffer, or null to read it from disk.
     std::shared_ptr<const DocumentState> open_state;
     std::string uri;
+    /// Another candidate `include`s this one: tried after the outer ones.
+    bool inner{false};
 };
 
 /// The macro names @p text uses and defines, by a token scan with no parse:
@@ -1311,15 +1313,18 @@ static bool macros_where_included(const std::string& header_path, const std::str
 /// How many headers deep an includer is followed.  UVM agents are one or two.
 constexpr int kIncluderNestingDepth = 3;
 
-/// The macros of the first of @p includers that reaches @p header_path, nearest
-/// first and then by path -- the order find_module() ranks same-name modules
-/// in, so the choice is the same on every run.  Empty, not null, when none
-/// does: the caller keeps it so it is not looked for again.
+/// The macros of the first of @p includers that reaches @p header_path: outer
+/// ones (no other candidate includes them) first, then nearest first and by
+/// path -- the order find_module() ranks same-name modules in, so the choice is
+/// the same on every run.  Empty, not null, when none does: the caller keeps
+/// it so it is not looked for again.
 static std::shared_ptr<const IncluderMacros>
 find_includer_macros(const std::string& header_path, std::vector<IncluderCandidate> includers,
                      const ProjectParseInputs& inputs,
                      const std::vector<OpenTextOverlay>& overlays) {
     std::ranges::sort(includers, [&](const IncluderCandidate& a, const IncluderCandidate& b) {
+        if (a.inner != b.inner)
+            return b.inner;
         const auto score_a = path_proximity_score(header_path, a.path);
         const auto score_b = path_proximity_score(header_path, b.path);
         return score_a == score_b ? a.path < b.path : score_a > score_b;
@@ -1480,10 +1485,13 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         // to this header, not an includer of its own: pkg.sv -> seq_list.sv ->
         // this.  seq_list.sv is listed in a flat filelist, so it has a shard
         // that names this header too -- and, being in the header's directory,
-        // it ranks nearest, so its macros won: none, since pkg.sv defines them
+        // it ranked nearest, so its macros won: none, since pkg.sv defines them
         // before reaching it.  Whether its shard existed yet when the header
         // was opened decided the parse.  The outer one's walk passes through
-        // the inner one, so it sees the inner one's macros as well.
+        // the inner one, so it sees the inner one's macros as well; it is
+        // tried first.  The inner one stays, for an outer one whose chain is
+        // deeper than the walk follows (kIncluderNestingDepth): uvm_pkg.sv
+        // reaches some UVM headers only that way.
         const auto includes = [&](const std::string& outer, const std::string& inner) {
             if (const auto it = extra_cache_includers_.find(inner);
                 it != extra_cache_includers_.end() && it->second.contains(outer))
@@ -1492,17 +1500,11 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
             return doc != docs_.end() && doc->second &&
                    doc->second->include_dependency_set.contains(inner);
         };
-        std::vector<IncluderCandidate> outermost;
-        for (const auto& candidate : includers) {
-            const bool inner = std::ranges::any_of(includers, [&](const IncluderCandidate& other) {
+        for (auto& candidate : includers) {
+            candidate.inner = std::ranges::any_of(includers, [&](const IncluderCandidate& other) {
                 return other.uri != candidate.uri && includes(other.uri, candidate.uri);
             });
-            if (!inner)
-                outermost.push_back(candidate);
         }
-        // Each includes another only in a cycle; keep them all then.
-        if (!outermost.empty())
-            includers = std::move(outermost);
     }
 
     {
