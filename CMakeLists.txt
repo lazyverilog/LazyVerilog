@@ -675,6 +675,10 @@ add_library(lazyverilog-core STATIC
     src/features/code_action.cpp
     src/features/folding_range.cpp
 )
+if(MSVC)
+    # analyzer.cpp has more sections than the default object format can number.
+    target_compile_options(lazyverilog-core PRIVATE /bigobj)
+endif()
 target_include_directories(lazyverilog-core PUBLIC
     src
     ${lspcpp_SOURCE_DIR}/include
