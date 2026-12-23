@@ -492,6 +492,45 @@ TEST_CASE("a listed file between the package and a header does not hide the pack
     CHECK(unknown_macro_count(*state) == 0);
 }
 
+TEST_CASE("an open header takes the package's macros once the package's shard arrives",
+          "[sync][includer-context]") {
+    // core-v-verif's obi agent on a warm start: the guarded sequence list's
+    // shard was there when the header was opened, the package's came after.
+    // The list's macros -- only its guard -- were kept for good, because a
+    // non-empty answer was never looked for again.
+    HeaderTree tree("late-outer");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/seq_list.sv", "`ifndef SEQ_LIST_SV\n`define SEQ_LIST_SV\n"
+                                  "`include \"drv.svh\"\n`endif\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"macros.svh\"\n`include \"seq_list.sv\"\n"
+                             "endpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    const auto drv_uri = tree.uri("inc/drv.svh");
+    a.open(drv_uri, kDrvText);
+    const auto first = a.get_state(drv_uri);
+    REQUIRE(first != nullptr);
+    REQUIRE(unknown_macro_count(*first) == 2);
+
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    std::shared_ptr<const DocumentState> now;
+    for (int i = 0; i < 500; ++i) {
+        now = a.get_state(drv_uri);
+        if (now && now->tree && unknown_macro_count(*now) == 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    REQUIRE(now != nullptr);
+    CHECK(now->tree != nullptr);
+    CHECK(unknown_macro_count(*now) == 0);
+}
+
 TEST_CASE("an inner includer still serves a header its package reaches too deep",
           "[sync][includer-context]") {
     // The other side of the rule above: the package is tried first, but it

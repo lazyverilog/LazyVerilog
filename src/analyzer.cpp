@@ -1317,11 +1317,12 @@ constexpr int kIncluderNestingDepth = 3;
 /// ones (no other candidate includes them) first, then nearest first and by
 /// path -- the order find_module() ranks same-name modules in, so the choice is
 /// the same on every run.  Empty, not null, when none does: the caller keeps
-/// it so it is not looked for again.
+/// it so it is not looked for again.  @p outer_from is set to the includer
+/// they came from when it was an outer one.
 static std::shared_ptr<const IncluderMacros>
 find_includer_macros(const std::string& header_path, std::vector<IncluderCandidate> includers,
                      const ProjectParseInputs& inputs,
-                     const std::vector<OpenTextOverlay>& overlays) {
+                     const std::vector<OpenTextOverlay>& overlays, std::string& outer_from) {
     std::ranges::sort(includers, [&](const IncluderCandidate& a, const IncluderCandidate& b) {
         if (a.inner != b.inner)
             return b.inner;
@@ -1341,6 +1342,8 @@ find_includer_macros(const std::string& header_path, std::vector<IncluderCandida
             macros.reserve(table.size());
             for (auto& [name, macro] : table)
                 macros.push_back(std::move(macro));
+            if (!includer.inner)
+                outer_from = includer.uri;
             return std::make_shared<const IncluderMacros>(std::move(macros));
         }
     }
@@ -1421,6 +1424,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     std::vector<std::string> macro_hidden;
     std::shared_ptr<const std::string> includer_predefine;
     uint64_t graph_generation = 0;
+    std::string includer_outer_from;
     std::vector<IncluderCandidate> includers;
     const auto normalized_current_path = normalize_filesystem_path(path).string();
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
@@ -1439,10 +1443,15 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
             const auto& previous = *it->second;
             previous_dependencies = previous.include_dependencies;
-            // "No includer" holds until the include graph changes.
-            if (previous.includer_macros && (!previous.includer_macros->empty() ||
-                                             previous.includer_graph_generation == graph_generation)) {
+            // "No includer" holds until the include graph changes, and so does
+            // an outer includer that another includer has since turned out to
+            // include.
+            if (previous.includer_macros &&
+                (previous.includer_graph_generation == graph_generation ||
+                 (!previous.includer_macros->empty() &&
+                  !includer_now_inner_locked(uri, previous.includer_macros_outer_from)))) {
                 includer_macros = previous.includer_macros;
+                includer_outer_from = previous.includer_macros_outer_from;
                 previous_macro_names = previous.includer_macro_names;
                 macro_extras = previous.includer_macro_extras;
                 macro_hidden = previous.includer_macro_hidden;
@@ -1492,17 +1501,9 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         // tried first.  The inner one stays, for an outer one whose chain is
         // deeper than the walk follows (kIncluderNestingDepth): uvm_pkg.sv
         // reaches some UVM headers only that way.
-        const auto includes = [&](const std::string& outer, const std::string& inner) {
-            if (const auto it = extra_cache_includers_.find(inner);
-                it != extra_cache_includers_.end() && it->second.contains(outer))
-                return true;
-            const auto doc = docs_.find(outer);
-            return doc != docs_.end() && doc->second &&
-                   doc->second->include_dependency_set.contains(inner);
-        };
         for (auto& candidate : includers) {
             candidate.inner = std::ranges::any_of(includers, [&](const IncluderCandidate& other) {
-                return other.uri != candidate.uri && includes(other.uri, candidate.uri);
+                return other.uri != candidate.uri && includes_locked(other.uri, candidate.uri);
             });
         }
     }
@@ -1524,7 +1525,8 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         includer_macros = includers.empty()
                               ? std::make_shared<const IncluderMacros>()
                               : find_includer_macros(normalized_current_path, std::move(includers),
-                                                     *parse_inputs, open_overlays);
+                                                     *parse_inputs, open_overlays,
+                                                     includer_outer_from);
     // Only the ones this text uses: all of UVM is ~280 KB to lex per keystroke.
     std::vector<std::string> macro_names;
     if (!includer_macros->empty())
@@ -1603,6 +1605,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     state->normalized_path = normalized_current_path;
     state->includer_macros = std::move(includer_macros);
     state->includer_graph_generation = graph_generation;
+    state->includer_macros_outer_from = std::move(includer_outer_from);
     state->includer_macro_names = std::move(macro_names);
     state->includer_macro_extras = std::move(macro_extras);
     state->includer_macro_hidden = std::move(macro_hidden);
@@ -1721,6 +1724,32 @@ bool Analyzer::has_includer_locked(const std::string& uri, const std::string& no
     });
 }
 
+bool Analyzer::includes_locked(const std::string& outer, const std::string& inner) const {
+    if (const auto it = extra_cache_includers_.find(inner);
+        it != extra_cache_includers_.end() && it->second.contains(outer))
+        return true;
+    const auto doc = docs_.find(outer);
+    return doc != docs_.end() && doc->second && doc->second->include_dependency_set.contains(inner);
+}
+
+bool Analyzer::includer_now_inner_locked(const std::string& header_uri,
+                                         const std::string& from) const {
+    if (from.empty())
+        return false;
+    if (const auto it = extra_cache_includers_.find(header_uri); it != extra_cache_includers_.end()) {
+        for (const auto& includer_uri : it->second) {
+            if (includer_uri != from && includer_uri != header_uri &&
+                extra_cache_.contains(includer_uri) && includes_locked(includer_uri, from))
+                return true;
+        }
+    }
+    return std::ranges::any_of(docs_, [&](const auto& open) {
+        return open.second && open.first != from && open.first != header_uri &&
+               open.second->include_dependency_set.contains(header_uri) &&
+               includes_locked(open.first, from);
+    });
+}
+
 void Analyzer::note_open_include_graph_locked(const std::string& uri) const {
     const auto doc = docs_.find(uri);
     if (doc == docs_.end() || !doc->second) {
@@ -1746,10 +1775,13 @@ void Analyzer::reparse_open_headers_missing_includer() {
         includer_scan_generation_ = include_graph_generation_;
         for (const auto& [uri, state] : docs_) {
             if (!state || (state->includer_macros &&
-                           (!state->includer_macros->empty() ||
-                            state->includer_graph_generation == include_graph_generation_)))
+                           state->includer_graph_generation == include_graph_generation_))
                 continue;
-            if (has_includer_locked(uri, state->normalized_path))
+            // Macros from an outer includer that another one now includes are
+            // looked for again: that one's shard arrived after this parse.
+            const bool missing = !state->includer_macros || state->includer_macros->empty();
+            if (missing ? has_includer_locked(uri, state->normalized_path)
+                        : includer_now_inner_locked(uri, state->includer_macros_outer_from))
                 picked.push_back(state);
         }
     }
@@ -1792,6 +1824,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
                 const auto& previous = *it->second;
                 state->includer_macros = previous.includer_macros;
                 state->includer_graph_generation = previous.includer_graph_generation;
+                state->includer_macros_outer_from = previous.includer_macros_outer_from;
                 state->includer_macro_names = previous.includer_macro_names;
                 state->includer_macro_extras = previous.includer_macro_extras;
                 state->includer_macro_hidden = previous.includer_macro_hidden;
@@ -11758,6 +11791,7 @@ void Analyzer::background_index_loop() const {
                              build_start);
                 lock.lock();
                 std::function<void()> publish_callback;
+                bool installed = false;
                 if (!snapshot) {
                     project_index_layout_dirty_ = true;
                     schedule_background_project_publish_locked();
@@ -11769,6 +11803,7 @@ void Analyzer::background_index_loop() const {
                     project_index_snapshot_cache_.swap(snapshot);
                     project_index_installed_epoch_ = epoch;
                     publish_callback = project_index_publish_callback_;
+                    installed = true;
                 }
                 background_cv_.notify_all();
                 lock.unlock();
@@ -11791,6 +11826,11 @@ void Analyzer::background_index_loop() const {
                 background_header_texts_.clear();
                 if (publish_callback)
                     publish_callback();
+                // Shards that arrived may include a header that is open: one
+                // opened before any includer was known, or whose includer turned
+                // out to be a step on another one's way to it.
+                if (installed)
+                    reparse_open_headers_after_publish_();
                 // The burst is over and its index is published, so the shard
                 // writes it produced are no longer in anybody's way.  On a
                 // one-CPU slice this thread is the only one there is to do

@@ -1014,6 +1014,13 @@ class Analyzer {
     /// Whether anything make_state() looks through includes @p uri.  Requires
     /// map_mutex_.
     bool has_includer_locked(const std::string& uri, const std::string& normalized_path) const;
+    /// Whether @p outer `include`s @p inner, by its shard or its open buffer.
+    /// Requires map_mutex_.
+    bool includes_locked(const std::string& outer, const std::string& inner) const;
+    /// Whether another file that includes @p header_uri also includes @p from,
+    /// the includer its macros came from: @p from was then a step on that
+    /// file's way to the header, not where it is included.  Requires map_mutex_.
+    bool includer_now_inner_locked(const std::string& header_uri, const std::string& from) const;
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
@@ -1140,6 +1147,11 @@ class Analyzer {
     mutable std::vector<std::string> override_class_table_stale_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
     mutable std::function<void()> project_index_publish_callback_;
+    /// reparse_open_headers_missing_includer(), for the background loop: it
+    /// runs const, and a snapshot it installs can bring an open header's
+    /// includer.
+    const std::function<void()> reparse_open_headers_after_publish_{
+        [this] { reparse_open_headers_missing_includer(); }};
     // Moved by every publish as it gathers its shards and by every clear; a
     // publish installs its snapshot only if nothing moved it while it built.
     mutable uint64_t project_index_snapshot_epoch_{0};
