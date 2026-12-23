@@ -1,4 +1,5 @@
 #include "syntax_index_shared.hpp"
+#include "port_order.hpp"
 
 #include "lsp_position.hpp"
 
@@ -300,6 +301,19 @@ SourceFileID SourceFileIdResolver::for_location(SyntaxIndex& index, const slang:
     by_buffer_.emplace(buffer_id, file_id);
     by_expanded_buffer_.emplace(expanded_buffer.getId(), file_id);
     return file_id;
+}
+
+void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
+                         SourceFileIdResolver& resolver, const slang::SourceManager& sm) {
+    for (const auto& site : port_orders.skipped_modules()) {
+        if (!resolver.accepts(index, sm, site.location))
+            continue;
+        SkippedModuleEntry entry{std::string(site.name),
+                                 resolver.for_location(index, sm, site.location)};
+        auto& known = index.skipped_modules;
+        if (std::find(known.begin(), known.end(), entry) == known.end())
+            known.push_back(std::move(entry));
+    }
 }
 
 std::unordered_set<std::string_view> collect_mentioned_names(

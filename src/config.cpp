@@ -328,7 +328,7 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
 
         for (const auto* section : {"design", "compilation", "inlay_hint", "folding",
                                     "format", "lint", "rtltree", "autoarg", "autowire", "autoff",
-                                    "autofunc"}) {
+                                    "autofunc", "autoinst"}) {
             expect_table(&tbl, section, std::string("[") + section + "]");
         }
         if (auto f = tbl["format"].as_table()) {
@@ -771,6 +771,12 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                      cfg.autofunc.indent_size, value_errors);
             read_bool(af, "use_named_arguments", "[autofunc].use_named_arguments",
                       cfg.autofunc.use_named_arguments, value_errors);
+        }
+
+        // [autoinst]
+        if (auto ai = tbl["autoinst"].as_table()) {
+            read_bool(ai, "use_named_arguments", "[autoinst].use_named_arguments",
+                      cfg.autoinst.use_named_arguments, value_errors);
         }
 
         report_unknown_keys(tbl, "", value_errors);

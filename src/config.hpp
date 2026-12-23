@@ -269,6 +269,10 @@ struct AutowireOptions {
     bool sort_by_name{false};
 };
 
+struct AutoinstOptions {
+    bool use_named_arguments{true};
+};
+
 struct AutoFuncOptions {
     int indent_size{4};
     bool use_named_arguments{true};
@@ -300,6 +304,7 @@ struct Config {
     RtltreeOptions rtltree;
     AutoargOptions autoarg;
     AutowireOptions autowire;
+    AutoinstOptions autoinst;
     AutoFuncOptions autofunc;
     AutoffOptions autoff;
 };

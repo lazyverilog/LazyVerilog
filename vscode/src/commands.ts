@@ -402,6 +402,18 @@ export function registerCommands(
       },
     ),
 
+    // --- AutoInst without an edit: the server shows why ---
+    // Forwarded because extension.ts turns off the client's own registration
+    // of server commands.
+    vscode.commands.registerCommand(
+      "lazyverilog.autoinstRefused",
+      (reason: string) =>
+        client.sendRequest("workspace/executeCommand", {
+          command: "lazyverilog.autoinstRefused",
+          arguments: [reason],
+        }),
+    ),
+
     // --- AutoWire code-action command handler ---
     // Neovim ignores cmd args and reads cursor position directly.
     // We do the same: get active editor position, preview, confirm, apply.

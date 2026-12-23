@@ -1646,6 +1646,7 @@ void LazyVerilogServer::register_handlers() {
                 "lazyverilog.lint",
                 "lazyverilog.lintAll",
                 "lazyverilog.rescan",
+                "lazyverilog.autoinstRefused",
             };
             caps.executeCommandProvider = exec_opts;
         } catch (const std::exception& e) {
@@ -2642,6 +2643,10 @@ void LazyVerilogServer::register_handlers() {
                 const auto roots = std::exchange(implicit_considered_, {});
                 for (const auto& root : roots)
                     consider_implicit_root(std::filesystem::path(root));
+            } else if (cmd == "lazyverilog.autoinstRefused") {
+                // The code action's title, in full: menus cut long ones off.
+                if (const auto reason = get_string(0); !reason.empty())
+                    show_warning(reason);
             } else if (cmd == "lazyverilog.format") {
                 std::string uri = get_string(0);
                 std::string mode = get_string(1);

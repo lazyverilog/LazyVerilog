@@ -640,6 +640,7 @@ add_library(lazyverilog-core STATIC
     src/background_compiler.cpp
     src/syntax_index.cpp
     src/syntax_index_shared.cpp
+    src/port_order.cpp
     src/index_cache.cpp
     src/project_root.cpp
     src/implicit_project.cpp
@@ -663,6 +664,7 @@ add_library(lazyverilog-core STATIC
     src/features/lint.cpp
     src/features/lint_codes.cpp
     src/features/autoinst.cpp
+    src/features/autoinst_positional.cpp
     src/features/autoarg.cpp
     src/features/autowire.cpp
     src/features/autoff.cpp
@@ -732,6 +734,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp
+    tests/test_autoinst_positional.cpp
     tests/test_completion.cpp
     tests/test_folding_ranges.cpp
     tests/test_document_symbols.cpp
@@ -850,7 +853,7 @@ add_test(
 # installed.
 find_program(LAZYVERILOG_NVIM nvim)
 if(LAZYVERILOG_NVIM)
-    foreach(smoke client watch)
+    foreach(smoke client watch autoinst)
         add_test(
             NAME nvim-${smoke}-smoke
             COMMAND ${LAZYVERILOG_NVIM} --headless -u NONE -i NONE
@@ -930,4 +933,10 @@ if(Python3_Interpreter_FOUND)
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
     set_tests_properties(include-completion-smoke PROPERTIES TIMEOUT 120)
+    add_test(
+        NAME autoinst-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoinst_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(autoinst-smoke PROPERTIES TIMEOUT 120)
 endif()

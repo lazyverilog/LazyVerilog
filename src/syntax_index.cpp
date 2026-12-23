@@ -1,5 +1,6 @@
 #include "syntax_index.hpp"
 #include "perf_trace.hpp"
+#include "port_order.hpp"
 #include "syntax_index_shared.hpp"
 #include "string_utils.hpp"
 #include <algorithm>
@@ -1326,13 +1327,23 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
     if (!scoped_text.empty())
         resolver.set_mentions_provider(ensure_mentions);
 
+    // process_member() files a module, interface or program last.
+    const PortOrderReader port_orders(tree);
+    const auto add_port_order = [&](const MemberSyntax& member) {
+        const auto* module = member.as_if<ModuleDeclarationSyntax>();
+        if (module && member.kind != SyntaxKind::PackageDeclaration)
+            index.modules.back().port_order = port_orders.read(*module);
+    };
+
     if (const auto* compilation_unit = root.as_if<CompilationUnitSyntax>()) {
         // End of file is always in the file itself, unlike its first token.
         const auto file_buffer =
             sm.getFullyExpandedLoc(compilation_unit->endOfFile.location()).buffer();
         for (const auto* member : compilation_unit->members) {
-            if (member)
-                process_member(*member, index, resolver, sm, source, depth, file_buffer);
+            if (!member)
+                continue;
+            process_member(*member, index, resolver, sm, source, depth, file_buffer);
+            add_port_order(*member);
         }
     } else if (const auto* member = root.as_if<MemberSyntax>()) {
         // slang can expose a single-file design element directly as the
@@ -1351,7 +1362,10 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
         // otherwise live-open standalone files reached by go-to-definition can
         // be indexed differently from their disk extra-file snapshots.
         process_member(*member, index, resolver, sm, source, depth);
+        add_port_order(*member);
     }
+
+    add_skipped_modules(port_orders, index, resolver, sm);
 
     // Only filter the tables when collection already found something foreign to
     // drop.  If it did not, every value in the index is this file's own and
@@ -1549,6 +1563,10 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         shard.module_by_name.try_emplace(copy.name, shard.modules.size());
         shard.modules.push_back(std::move(copy));
     }
+
+    for (const auto& skipped : skipped_modules)
+        if (const auto slot = slot_of(skipped.file_id); slot != kNoSlot)
+            shards[slot].skipped_modules.push_back({skipped.name, map_id(slot, skipped.file_id)});
 
     for (const auto& instance : instances) {
         const auto slot = slot_of(instance.file_id);
