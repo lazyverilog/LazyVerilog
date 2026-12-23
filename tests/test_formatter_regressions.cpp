@@ -8415,14 +8415,20 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
 
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     // StructureParser (SyntaxPass's item step) is one forward pass.  Timed
-    // alone, on streams SyntaxPass has annotated, against a structurally
-    // identical input half the size, min of interleaved runs: linear is 2,
-    // quadratic 4.  Two shapes: brace-less `if (c)` / `else` nested 200
-    // deep (a body done pops every header above it, and each looks ahead for
-    // an `else`), and a 20k-line file of `assign`s.
-    auto nested = [](int depth) {
+    // alone, on streams SyntaxPass has annotated, min of interleaved runs,
+    // two shapes whose ratio does not hang on the cache:
+    // - depth: brace-less `if (c)` / `else` nested 25 deep (400 copies)
+    //   against 200 deep (50 copies), the same token count, so the cache is
+    //   the same on both sides.  A body done pops every header above it, and
+    //   each looks ahead for an `else`.  A linear parser is 1; a cost per item
+    //   that grows with the depth goes toward 8.  (A step of 2 in depth, 100
+    //   vs 200, let a per-item walk of the stack that tripled the parse pass
+    //   at 1.44.)
+    // - length: a file of `assign`s against one 8 times longer: linear is 8,
+    //   quadratic 64; a step out of the cache adds at most about 2.
+    auto nested = [](int depth, int copies) {
         std::string s = "module m;\ninitial begin\n";
-        for (int copy = 0; copy < 50; ++copy) {
+        for (int copy = 0; copy < copies; ++copy) {
             for (int d = 0; d < depth; ++d)
                 s += "if (c)\n";
             s += "x = 1;\n";
@@ -8447,8 +8453,12 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     struct Shape {
         const char* name;
         std::string small, large;
+        double limit;
     };
-    const Shape shapes[] = {{"nested if/else", nested(100), nested(200)}, {"assigns", assigns(10000), assigns(20000)}};
+    const Shape shapes[] = {
+        {"nested if/else, depth 25 vs 200 at equal size", nested(25, 400), nested(200, 50), 1.5},
+        {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 25.0},
+    };
     for (const Shape& shape : shapes) {
         CAPTURE(shape.name);
         svfmt::TokenStream small = annotated(shape.small), large = annotated(shape.large);
@@ -8466,7 +8476,7 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
         REQUIRE(large.back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
         const double ratio = large_best / small_best;
         INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        CHECK(ratio < 3.0);
+        CHECK(ratio < shape.limit);
     }
 }
 
