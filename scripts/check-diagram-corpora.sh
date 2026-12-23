@@ -38,6 +38,13 @@ list_cva6() {
         "$rtl/cva6/vendor/pulp-platform/axi/src" \
         "$rtl/cva6/vendor/pulp-platform/fpga-support/rtl"
 }
+list_opentitan() {
+    local hw=$rtl/opentitan/hw
+    echo "+incdir+$hw/ip/prim/rtl"
+    echo "+incdir+$hw/dv/sv/dv_utils"
+    files "$hw"/ip/*/rtl "$hw/ip/prim_generic/rtl" "$hw/top_earlgrey/rtl" \
+        "$hw"/top_earlgrey/ip_autogen/*/rtl "$hw"/top_earlgrey/ip/*/rtl
+}
 
 status=0
 for name in "$@"; do

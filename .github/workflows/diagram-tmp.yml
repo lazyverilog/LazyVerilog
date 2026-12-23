@@ -1,0 +1,73 @@
+# Temporary, for the :Diagram pull request only: removed before it is ready.
+name: diagram-tmp
+on:
+  pull_request:
+concurrency:
+  group: diagram-tmp-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: Neovim 0.11
+        run: |
+          curl -sL https://github.com/neovim/neovim/releases/download/v0.11.5/nvim-linux-x86_64.tar.gz | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4 --target lazyverilog-lsp lazyverilog-tests lazyverilog-diagram-check index-bench
+      - name: Real Neovim, real server
+        run: ctest --test-dir build -R "nvim|diagram" --output-on-failure
+      - name: Unit tests
+        run: ./build/lazyverilog-tests "[diagram],[module-facts],[index-cache]"
+      - name: Corpora
+        if: always()
+        run: scripts/fetch-corpora.sh ibex cv32e40p cva6 opentitan
+      - name: Drawn wires against elaboration
+        if: always()
+        run: |
+          for c in ibex cv32e40p cva6 opentitan; do
+            scripts/check-diagram-corpora.sh build/lazyverilog-diagram-check $c > $c.txt 2>&1 || echo "FAILED $c"
+            head -60 $c.txt | cut -c1-240; tail -1 $c.txt
+          done
+      - name: Index cost against main
+        if: always()
+        run: |
+          git worktree add -q "$RUNNER_TEMP/main" origin/main
+          cmake -S "$RUNNER_TEMP/main" -B "$RUNNER_TEMP/main/build" -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build "$RUNNER_TEMP/main/build" --parallel 4 --target index-bench > /dev/null
+          mkdir -p "$RUNNER_TEMP/cva6"
+          sed -n '/^list_cva6/,/^}/p' scripts/check-diagram-corpora.sh > "$RUNNER_TEMP/list.sh"
+          (rtl=$PWD/tests/rtl; files() { find "$@" -name '*.sv' -o -name '*.v' | sort; }; . "$RUNNER_TEMP/list.sh"; list_cva6) > "$RUNNER_TEMP/cva6/files.f"
+          printf '[design]\nvcode = "files.f"\n' > "$RUNNER_TEMP/cva6/lazyverilog.toml"
+          for run in 1 2; do
+            for b in "$RUNNER_TEMP/main/build/index-bench" build/index-bench; do
+              echo "== $b"; "$b" "$RUNNER_TEMP/cva6" 7 --cache off 2>/dev/null | tail -9
+            done
+          done
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and run
+        run: |
+          pipx install gcovr
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DLAZYVERILOG_COVERAGE=ON -DCMAKE_CXX_FLAGS="-fprofile-update=atomic"
+          cmake --build build --parallel 4 --target lazyverilog-tests
+          ./build/lazyverilog-tests "[diagram],[module-facts]~[scaling]"
+          gcovr -r . build --filter 'src/features/diagram.*' --filter 'src/module_facts.cpp' --gcov-ignore-errors=all --txt-metric branch --exclude-throw-branches | tail -20
+          gcovr -r . build --filter 'src/features/diagram.*' --filter 'src/module_facts.cpp' --gcov-ignore-errors=all | tail -12
+  asan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and run
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=ON
+          cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-diagram-check
+          ./build/lazyverilog-tests "[diagram],[module-facts],[index-cache]~[scaling]"
+          scripts/fetch-corpora.sh ibex
+          scripts/check-diagram-corpora.sh build/lazyverilog-diagram-check ibex | tail -3
