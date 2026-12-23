@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Tests for tools/lsp_client.py.  Run: python3 -I tools/test_lsp_client.py"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # -I drops the script dir
+
+import lsp_client  # noqa: E402
+
+
+def framed(body: bytes, extra_headers: bytes = b"") -> bytes:
+    """A frame built by hand, so reading is not tested against frame() itself."""
+    return b"Content-Length: %d\r\n%s\r\n%s" % (len(body), extra_headers, body)
+
+
+def note(method: str, params: dict | None = None) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", "method": method, "params": params or {}},
+                      ensure_ascii=False).encode()
+
+
+# Writes each chunk on its own, with a pause so that it arrives on its own.
+WRITE_CHUNKS = """
+import sys, time
+for chunk in {chunks!r}:
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.buffer.flush()
+    time.sleep({pause})
+"""
+
+# Reads `size` raw bytes from stdin and reports them in a notification.
+REPORT_STDIN = """
+import json, sys
+data = sys.stdin.buffer.read({size})
+body = json.dumps({{"jsonrpc": "2.0", "method": "got",
+                    "params": {{"raw": data.decode("latin-1")}}}}).encode()
+sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
+"""
+
+
+class Frame(unittest.TestCase):
+    def test_header_then_json_body(self):
+        data = lsp_client.frame({"id": 1})
+        self.assertEqual(data, b'Content-Length: 9\r\n\r\n{"id": 1}')
+
+    def test_content_length_is_the_body_size_in_bytes(self):
+        obj = {"text": "한글 \U0001F600\r\n"}
+        header, body = lsp_client.frame(obj).split(b"\r\n\r\n", 1)
+        self.assertEqual(header, b"Content-Length: %d" % len(body))
+        self.assertEqual(json.loads(body), obj)
+
+
+class ClientCase(unittest.TestCase):
+    def client(self, script: str) -> lsp_client.Client:
+        client = lsp_client.Client([sys.executable, "-I", "-c", script], cwd=str(HERE))
+        self.addCleanup(self.stop, client)
+        return client
+
+    def stop(self, client: lsp_client.Client):
+        client.proc.kill()
+        client.proc.wait()
+        with client.cv:
+            client.cv.wait_for(lambda: client.eof, timeout=10)
+        for pipe in (client.proc.stdin, client.proc.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass  # unflushed bytes for a dead child
+
+
+class Reading(ClientCase):
+    def read_all(self, *chunks: bytes, pause: float = 0) -> lsp_client.Client:
+        """A client that has read everything a server wrote before exiting."""
+        client = self.client(WRITE_CHUNKS.format(chunks=list(chunks), pause=pause))
+        with client.cv:
+            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=10),
+                            "the reader never reached the end of the stream")
+        return client
+
+    def methods(self, client: lsp_client.Client) -> list[str]:
+        return [method for _, method, _ in client.notifications]
+
+    def test_back_to_back_messages_in_one_write(self):
+        client = self.read_all(framed(note("a")) + framed(note("b")) + framed(note("c")))
+        self.assertEqual(self.methods(client), ["a", "b", "c"])
+        self.assertEqual(client.bad_messages, [])
+
+    def test_message_split_inside_header_and_body(self):
+        data = framed(note("a", {"n": 1}))
+        body_at = data.index(b"\r\n\r\n") + 4
+        client = self.read_all(data[:7], data[7:body_at - 1], data[body_at - 1:body_at + 5],
+                               data[body_at + 5:], pause=0.05)
+        self.assertEqual([n[1:] for n in client.notifications], [("a", {"n": 1})])
+
+    def test_content_length_counts_bytes_not_characters(self):
+        text = "한글 \U0001F600"
+        client = self.read_all(framed(note("a", {"text": text})) + framed(note("b")))
+        self.assertEqual(self.methods(client), ["a", "b"])
+        self.assertEqual(client.notifications[0][2], {"text": text})
+
+    def test_other_headers_are_ignored(self):
+        extra = b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n"
+        client = self.read_all(framed(note("a"), extra) + framed(note("b")))
+        self.assertEqual(self.methods(client), ["a", "b"])
+
+    def test_body_that_is_not_json_does_not_lose_the_next_message(self):
+        client = self.read_all(framed(b"{oops") + framed(b'"\xff"') + framed(note("a")))
+        self.assertEqual(client.bad_messages, [b"{oops", b'"\xff"'])
+        self.assertEqual(self.methods(client), ["a"])
+
+    def test_stream_ending_inside_a_header_is_eof(self):
+        client = self.read_all(framed(note("a")) + b"Content-Len")
+        self.assertEqual(self.methods(client), ["a"])
+        self.assertEqual(client.bad_messages, [])
+
+
+class Writing(ClientCase):
+    def test_messages_reach_the_server_framed_and_in_order(self):
+        sent = [{"jsonrpc": "2.0", "method": "a", "params": {"text": "한글\n"}},
+                {"jsonrpc": "2.0", "method": "b", "params": {}}]
+        expected = b"".join(lsp_client.frame(obj) for obj in sent)
+        client = self.client(REPORT_STDIN.format(size=len(expected)))
+        for obj in sent:
+            client.notify(obj["method"], obj["params"])
+        with client.cv:
+            self.assertTrue(client.cv.wait_for(lambda: client.notifications, timeout=10))
+        self.assertEqual(client.notifications[0][2]["raw"].encode("latin-1"), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
