@@ -6,11 +6,12 @@ mutant no test kills marks a decision the tests do not pin down.
     tools/mutate_formatter.py [--build build] [--jobs 6] [--only NAME...]
                               [--summary out.md]
 
-Each mutant replaces one exact snippet of src/features/formatter_passes.hpp
-(it must occur once).  The file is restored after every mutant, also on error
-or Ctrl-C; a copy is kept beside it while a mutant is in, so a run killed
-outright leaves formatter_passes.hpp.unmutated to restore from (the next run
-refuses to start until it is gone).  The test binary is left built from the
+Each mutant replaces one exact snippet of its source file -- the item parser
+src/features/formatter_items.hpp or the passes src/features/formatter_passes.hpp
+-- (it must occur once there).  The file is restored after every mutant, also
+on error or Ctrl-C; a copy is kept beside it while a mutant is in, so a run
+killed outright leaves e.g. formatter_items.hpp.unmutated to restore from (the
+next run refuses to start until it is gone).  The test binary is left built from the
 last mutant: rebuild before using it.  Killed: the tests failed.  Survived: they passed.  Invalid: it did
 not build.  Exit status 1 when a mutant survives or does not build.  Slow: one rebuild of the
 test binary per mutant.  See docs/dev/formatter-contracts.md.
@@ -22,70 +23,81 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "src/features/formatter_passes.hpp"
+ITEMS = "src/features/formatter_items.hpp"
+PASSES = "src/features/formatter_passes.hpp"
 
-# (name, what it breaks, old, new).  Left out as equivalent -- no output can
-# tell them from the original: dropping is_var_decl_line's port-direction
-# check, since `input` is no type keyword and no identifier, so the
-# plausible-start test turns the line away anyway.
+# (source, name, what it breaks, old, new).  The item parser decides what a
+# declaration is (StructureParser::declares_variable(), DeclarationStart);
+# AlignPass's var_declaration reader only takes the columns.  Left out as
+# equivalent -- no output can tell them from the original: dropping
+# declares_variable's port-direction check, since `input` is no type keyword
+# and no identifier, so the plausible-start test turns the item away anyway.
 MUTANTS = [
-    ("var-decl-genvar",
-     "is_var_decl_line drops `genvar g;`",
+    (ITEMS, "var-decl-genvar",
+     "declares_variable drops `genvar g;`",
      "lead == TK::GenVarKeyword || lead == TK::LocalKeyword ||",
      "lead == TK::LocalKeyword ||"),
-    ("var-decl-virtual-class",
-     "is_var_decl_line takes `virtual class c;` as a handle",
-     "plausible_start = nx != npos && !kind_is(tokens[nx], TK::ClassKeyword);",
-     "plausible_start = nx != npos;"),
-    ("var-decl-struct-member-in-parens",
-     "starts_variable_declaration turns away a struct member inside parentheses",
-     "    if (tokens[first].immutable.syntax.paren_depth > 0 &&\n"
-     "        !(open != npos && tokens[open].immutable.syntax.bracket == BracketKind::StructBody))",
-     "    (void)open;\n    if (tokens[first].immutable.syntax.paren_depth > 0)"),
-    ("decl-name-dimension",
+    (ITEMS, "var-decl-virtual-class",
+     "declares_variable takes `virtual class c;` as a handle",
+     "plausible = nx != npos && kind(nx) != TK::ClassKeyword;",
+     "plausible = nx != npos;"),
+    (ITEMS, "var-decl-struct-member-in-parens",
+     "declares_variable turns away a struct member inside parentheses",
+     "        if (t_[first].immutable.syntax.paren_depth > 0 && !(open != npos && bracket(open) == BracketKind::StructBody))",
+     "        (void)open;\n        if (t_[first].immutable.syntax.paren_depth > 0)"),
+    (ITEMS, "delim-in-parens",
+     "first_top_level_comma takes a `,` inside a net delay as a declarator's",
+     "            if (opens_group(kind(k))) {\n"
+     "                k = close_before(k, end);\n"
+     "                if (k == npos)\n"
+     "                    break;\n"
+     "            } else if (kind(k) == TK::Comma) {",
+     "            if (opens_group(kind(k)) && kind(k) != TK::OpenParenthesis) {\n"
+     "                k = close_before(k, end);\n"
+     "                if (k == npos)\n"
+     "                    break;\n"
+     "            } else if (kind(k) == TK::Comma) {"),
+    (PASSES, "decl-name-dimension",
      "previous_decl_name stops skipping a dimension",
      "            if (open != npos && open > begin && open < k)\n                n = open + 1;\n",
      "            (void)open;\n"),
-    ("delim-in-parens",
-     "first_top_level_delim takes a `,` inside a net delay as a declarator's",
-     "else if (bd == 0 && pd == 0 && brd == 0 && kind_is(tokens[k], TK::Comma))",
-     "else if (bd == 0 && brd == 0 && kind_is(tokens[k], TK::Comma))"),
-    ("decl-first-equals",
+    (PASSES, "decl-first-equals",
      "var_decl_semicolon keeps the last top-level `=`, not the first",
      "if (eq_out == npos && kind_is(tokens[k], TK::Equals))",
      "if (kind_is(tokens[k], TK::Equals))"),
-    ("pattern-key-conditional",
+    (PASSES, "pattern-key-conditional",
      "a conditional's `:` inside a pattern reads as a key's",
-     "if (opens.back().questions > 0) --opens.back().questions;",
-     "if (false) --opens.back().questions;"),
-    ("enclosing-open-after-close",
+     "if (opens.back().questions > 0) {",
+     "if (false) {"),
+    (PASSES, "enclosing-open-after-close",
      "enclosing_open forgets the bracket around a closed group",
      "enclosing = open == npos || open >= i - 1 ? npos : tokens[open].immutable.syntax.enclosing_open;",
      "enclosing = npos;"),
-    ("struct-body-union",
+    (PASSES, "struct-body-union",
      "StructBody misses a union body",
      "else if (kind_is(t, TK::StructKeyword) || kind_is(t, TK::UnionKeyword))",
      "else if (kind_is(t, TK::StructKeyword))"),
-    ("struct-body-macro-args",
+    (PASSES, "struct-body-macro-args",
      "a `struct` in a macro call's arguments leaks past the call",
      "                keyword = calls.back().second;\n",
      ""),
-    ("nested-call-in-struct-body",
+    (PASSES, "nested-call-in-struct-body",
      "a call in a struct member's initializer counts as nested in the list around the body",
      "nested = tokens[o].immutable.syntax.bracket != BracketKind::StructBody;",
      "nested = true;"),
-    ("formals-with-struct-body",
+    (PASSES, "formals-with-struct-body",
      "a function's formals holding a struct body no longer break",
      "} else if (comment_between || approx > opts_.line_limit() || has_body) {",
      "} else if (comment_between || approx > opts_.line_limit()) {"),
-    ("struct-close-empty-body",
+    (PASSES, "struct-close-empty-body",
      "an empty struct body's `}` is broken onto its own line",
      "                !is_empty_brace_pair(tokens, t.immutable.syntax.matching_token))\n",
      "                true)\n"),
 ]
 
 
-BACKUP = SOURCE.with_name(SOURCE.name + ".unmutated")
+def backup_of(source: Path) -> Path:
+    return source.with_name(source.name + ".unmutated")
 
 
 def run(cmd: list[str], timeout: int) -> tuple[int, str]:
@@ -107,31 +119,35 @@ def main() -> int:
     ap.add_argument("--summary", help="write a Markdown report here")
     args = ap.parse_args()
 
-    if BACKUP.exists():
-        print(f"error: {BACKUP} is left from a run that was killed: restore it over {SOURCE.name} "
-              "(or delete it if the source is already clean) first", file=sys.stderr)
-        return 2
-    unknown = sorted(set(args.only or []) - {m[0] for m in MUTANTS})
+    for source in sorted({ROOT / m[0] for m in MUTANTS}):
+        if backup_of(source).exists():
+            print(f"error: {backup_of(source)} is left from a run that was killed: restore it over {source.name} "
+                  "(or delete it if the source is already clean) first", file=sys.stderr)
+            return 2
+    unknown = sorted(set(args.only or []) - {m[1] for m in MUTANTS})
     if unknown:
         print(f"error: no such mutant: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    original = SOURCE.read_bytes()
-    text = original.decode("utf-8")
-    newline = "\r\n" if "\r\n" in text else "\n"
     exe = ROOT / args.build / ("lazyverilog-tests.exe" if sys.platform == "win32" else "lazyverilog-tests")
-    mutants = [m for m in MUTANTS if not args.only or m[0] in args.only]
-    for name, _, old, _ in mutants:
+    mutants = [m for m in MUTANTS if not args.only or m[1] in args.only]
+    originals = {m[0]: (ROOT / m[0]).read_bytes() for m in mutants}
+    for rel, name, _, old, _ in mutants:
+        text = originals[rel].decode("utf-8")
+        newline = "\r\n" if "\r\n" in text else "\n"
         n = text.count(old.replace("\n", newline))
         if n != 1:
-            print(f"error: mutant {name}: its snippet occurs {n} times; re-derive it", file=sys.stderr)
+            print(f"error: mutant {name}: its snippet occurs {n} times in {rel}; re-derive it", file=sys.stderr)
             return 2
 
     results = []
-    BACKUP.write_bytes(original)
+    for rel, original in originals.items():
+        backup_of(ROOT / rel).write_bytes(original)
     try:
-        for name, what, old, new in mutants:
+        for rel, name, what, old, new in mutants:
             start = time.time()
-            SOURCE.write_bytes(text.replace(old.replace("\n", newline), new.replace("\n", newline), 1).encode("utf-8"))
+            source, text = ROOT / rel, originals[rel].decode("utf-8")
+            newline = "\r\n" if "\r\n" in text else "\n"
+            source.write_bytes(text.replace(old.replace("\n", newline), new.replace("\n", newline), 1).encode("utf-8"))
             code, log = run(["cmake", "--build", args.build, "--target", "lazyverilog-tests", "-j", str(args.jobs)],
                             3600)
             if code != 0:
@@ -142,11 +158,13 @@ def main() -> int:
                 failed = [l for l in log.splitlines() if "FAILED" in l or "with expansion" in l]
                 status = "killed" if code != 0 else "survived"
                 detail = failed[:1]
+            source.write_bytes(originals[rel])
             results.append((name, what, status, detail[0].strip() if detail else "", time.time() - start))
             print(f"{status:9} {name} ({results[-1][4]:.0f} s)", flush=True)
     finally:
-        SOURCE.write_bytes(original)
-        BACKUP.unlink()
+        for rel, original in originals.items():
+            (ROOT / rel).write_bytes(original)
+            backup_of(ROOT / rel).unlink()
 
     print("note: the test binary is built from the last mutant; rebuild before running the tests", file=sys.stderr)
     survived = [r for r in results if r[2] == "survived"]

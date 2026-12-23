@@ -1453,7 +1453,8 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
         const auto picture = draw("module m (input clk, r, s, d, e, output reg q);\n"
                                   "  always @(posedge clk or " + edge + ") " + body + "\nendmodule\n");
         auto rows = clock_rows(picture);
-        CHECK(rows.at(0) == "clock, rising edge -> regs");
+        REQUIRE_FALSE(rows.empty());
+        CHECK(rows[0] == "clock, rising edge -> regs");
         rows.erase(rows.begin());
         return rows;
     };
@@ -1461,6 +1462,10 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     CHECK(of("negedge r", "if (r) q <= d; else q <= 0;") == low);
     CHECK(of("negedge r", "if (r == 1'b1) begin if (e) q <= d; end else q <= 0;") == low);
     CHECK(of("negedge r", "if (1'b1 == r) q <= d; else q <= 0;") == low);
+    for (const std::string one : {"1'h1", "1'd1", "1'o1", "'b1", "1 'B 1", "32'h0000_0001"})
+        CHECK(of("negedge r", "if (r == " + one + ") q <= d; else q <= 0;") == low);
+    for (const std::string zero : {"1'h0", "1'd0", "'h0"})
+        CHECK(of("posedge r", "if (r == " + zero + ") q <= d; else q <= 0;") == high);
     CHECK(of("negedge r", "if (r != 1'b0) q <= d; else q <= 0;") == low);
     CHECK(of("negedge r", "if (r && e) q <= d; else q <= 0;") == low);
     CHECK(of("posedge r", "if (!r) q <= d; else q <= 0;") == high);
@@ -1496,30 +1501,124 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
 }
 
 TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
-    const auto of = [](const std::string& body) {
-        return draw(kBus + "module m #(parameter Z = 0) (input clk, input [3:0] go, output [3:0] s);\n"
-                           "  bus_if arr [4] (.clk(clk));\n" + body + "endmodule\n");
+    // The line below the module, without its first words; empty: no line.
+    const auto line_of = [](const std::string& text, const std::string& start) {
+        const auto picture = draw(text);
+        for (const auto& line : picture.lines)
+            if (const auto at = line.find(start); at != std::string::npos)
+                return line.substr(at + start.size());
+        return std::string{};
     };
-    const std::string drive = "  for (genvar i = 0; i < 4; i++) begin : g drv d (.b(arr[i]), .go(go[i])); ";
-    const auto two = of(drive + "end\n  for (genvar j = 0; j < 4; j++) begin : h "
-                                "mon m (.b(arr[j]), .seen(s[j])); end\n");
-    INFO(joined(two));
-    CHECK(has(two, "may be the same: arr[i], arr[j]"));
-    CHECK(has(of(drive + "end\n  mon m (.b(arr[0]), .seen(s[0]));\n"),
-              "may be the same: arr[i], arr[0]"));
-    CHECK(has(of("  drv d (.b(arr[0]), .go(go[0]));\n  mon m (.b(arr[Z]), .seen(s[0]));\n"),
-              "may be the same: arr[0], arr[Z]"));
-    // One loop, or numbers: nothing to tell.
-    CHECK_FALSE(has(of(drive + "mon m (.b(arr[i]), .seen(s[i])); end\n"), "may be the same"));
-    CHECK_FALSE(has(of("  drv d (.b(arr[0]), .go(go[0]));\n  mon m (.b(arr[1]), .seen(s[0]));\n"),
-                    "may be the same"));
+    const auto of = [&](const std::string& body) {
+        return line_of(kBus + "module m #(parameter N = 4, Z = 0) (input clk, go, output [9:0] s);\n"
+                              "  bus_if arr [N] (.clk(clk));\n" + body + "endmodule\n",
+                       "these lines may be one element: ");
+    };
+    int count = 0;
+    const auto drive = [&](const std::string& index) {
+        return "drv d" + std::to_string(++count) + " (.b(arr[" + index + "]), .go(go)); ";
+    };
+    const auto loop = [&](const std::string& var, const std::string& stop, const std::string& body) {
+        return "  for (genvar " + var + " = 0; " + var + " < " + stop + "; " + var + "++) begin : g" +
+               std::to_string(++count) + " " + body + "end\n";
+    };
+
+    CHECK(of(loop("i", "4", drive("i")) + loop("j", "4", drive("j"))) == "arr[i] and arr[j]");
+    CHECK(of(loop("i", "N", drive("i")) + loop("j", "N", drive("j")) + drive("0")) ==
+          "arr[i], arr[j] and arr[0]");
+    // One name in several loops is said once.
+    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 loops");
+    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i")) + loop("i", "2", drive("i")) +
+             loop("k", "4", drive("k"))) == "arr[i] in 3 loops and arr[k]");
+    // A chain, from its first element to its last.
+    CHECK(of(drive("0") + loop("i", "N-1", drive("i") + drive("i+1")) + drive("N-1")) ==
+          "arr[0] and arr[i]; arr[i] and arr[i+1]; arr[i+1] and arr[N-1]");
+    CHECK(of(drive("0") + drive("1-1")) == "arr[0] and arr[1-1]");
+
+    // Two that cannot be the same are never in one group.
+    CHECK(of(drive("0") + drive("1") + loop("p", "2", drive("p"))) ==
+          "arr[0] and arr[p]; arr[1] and arr[p]");
+    CHECK(of("  localparam OFF = 2;\n" + drive("0") + drive("1") + loop("p", "2", drive("OFF+p"))) == "");
+    CHECK(of("  localparam OFF = Z ? 1 : 0;\n" + drive("0") + drive("3") +
+             loop("p", "2", drive("OFF+p"))) == "arr[0] and arr[OFF+p]");
+    CHECK(of(loop("i", "2", drive("2*i") + drive("2*i+1"))) == "");
+    CHECK(of(loop("i", "2", drive("2*i")) + loop("i", "2", drive("2*i+1"))) == "");
+    CHECK(of(loop("i", "2", drive("i")) + drive("2") + drive("2'd3")) == "");
+    CHECK(of("  localparam LAST = N;\n" + loop("i", "N", drive("i")) + drive("LAST")) == "");
+    CHECK(of(drive("0:1") + drive("2:3")) == "");
+    CHECK(of(drive("0:1") + drive("2+:2") + loop("i", "2", drive("i"))) == "arr[0:1] and arr[i]");
+    CHECK(of("  for (genvar i = 3; i >= 2; i--) begin : d " + drive("i") + "end\n" + drive("1")) == "");
+    // What the branches say.
+    CHECK(of(loop("i", "4", "if (i == 0) begin " + drive("0") + "end else begin " + drive("i") + "end ")) ==
+          "");
+    CHECK(of(loop("i", "4", "if (i > 0 && Z) begin " + drive("i-1") + "end ") + drive("3")) == "");
+    CHECK(of("  if (Z) begin " + loop("i", "4", drive("i")) + "end else begin " +
+             loop("i", "4", drive("i")) + "end\n") == "");
+    CHECK(of("  localparam OFF = Z ? 1 : 0;\n  if (Z) begin " + drive("0") + "end\n" +
+             loop("p", "2", drive("OFF+p"))) == "");
+    CHECK(of("  localparam OFF = !Z ? 0 : 1;\n  if (!Z || N > 9) begin end else begin " + drive("0") +
+             "end\n" + loop("p", "2", drive("OFF+p"))) == "");
+    CHECK(of("  localparam OFF = Z ? 1 : 0;\n  if (N > 2) begin " + drive("0") + "end\n" +
+             loop("p", "2", drive("OFF+p"))) == "arr[0] and arr[OFF+p]");
+    CHECK(of("  if (Z) begin " + loop("i", "4", drive("i")) + "end\n  if (!Z) begin " +
+             loop("j", "4", drive("j")) + "end\n") == "");
+    CHECK(of("  case (Z) 0: begin " + loop("i", "4", drive("i")) + "end\n  default: begin " +
+             loop("j", "4", drive("j")) + "end endcase\n") == "");
+    CHECK(of("  if (Z) begin " + loop("i", "4", drive("i")) + "end else begin " +
+             loop("i", "4", drive("i")) + "end\n" + drive("0")) == "arr[i] and arr[0]");
+    // Steps and branches together, and a loop without a round.
+    CHECK(of(loop("i", "3", "if (i != 0) begin " + drive("i+2'd2") + "end else begin " +
+                                drive("2*i+1") + "end ")) == "");
+    CHECK(of("  for (genvar j = 1; j < 4; j += 2) begin : e if (!(j < 2)) begin " + drive("j:j+1") +
+             "end end\n" + drive("2")) == "");
+    CHECK(of("  for (genvar j = 2; j < 2; j++) begin : e " + drive("j") + "end\n" +
+             loop("i", "4", drive("i"))) == "");
+    // A condition without a value: neither way lets these two meet.
+    CHECK(of("  localparam OFF = Z ? 1 : 3;\n" + drive("2") + loop("i", "1", drive("OFF+i"))) == "");
+    CHECK(of("  localparam OFF = Z ? 3 : 2;\n" + drive("OFF+0") +
+             loop("j", "2", "if (j == 1 || Z) begin " + drive("j+1") + "end ")) ==
+          "arr[OFF+0] and arr[j+1]");
+    CHECK(of("  localparam OFF = Z ? 2 : 3;\n" + drive("OFF+1") +
+             loop("j", "2", "if (j == 0 || Z) begin " + drive("j+1") + "end ")) == "");
+    CHECK(of("  localparam OFF = Z ? 4 : 3;\n" + loop("j", "4", "if (j == 0 || Z) begin " + drive("j+2") +
+             "end ") + loop("i", "1", drive("i+2+OFF"))) == "");
+    // The values are not known here, or there is nothing to tell.
+    CHECK(of(drive("0") + drive("Z")) == "");
+    CHECK(of(loop("i", "4", drive("i")) + drive("Z")) == "");
+    CHECK(of(loop("i", "4", drive("i") + drive("i"))) == "");
+    // An array in the loop that numbers it: one of its own for each round.
+    CHECK(line_of(kBus + "module m (input clk, go);\n  for (genvar i = 0; i < 2; i++) begin : g\n"
+                         "    bus_if a [4] (.clk(clk));\n    drv d (.b(a[i]), .go(go));\n"
+                         "    drv e (.b(a[i+1]), .go(go));\n  end\nendmodule\n",
+                  "may be one") == "");
+    // Used in always blocks, whose own names are gone when the line is written.
+    std::string blocks = "module m #(parameter N = 4) (input clk, output logic [3:0] s);\n"
+                         "  bus_if a [N+1] (.clk(clk));\n  for (genvar n = 0; n < N; n = n + 1) begin : g\n";
+    for (int k = 0; k < 20; ++k)
+        blocks += "    always_ff @(posedge clk) begin : b" + std::to_string(k) +
+                  "\n      logic x, y, z;\n      x = a[n].v;\n      if (x) begin logic w; w = a[n+1].v; "
+                  "s[n] <= w; end\n    end\n";
+    CHECK(line_of(kBus + blocks + "  end\n  if (N > 0) begin : last\n"
+                                  "    always_comb begin logic q; q = a[N].v; end\n  end\nendmodule\n",
+                  "these lines may be one element: ") == "a[n] and a[n+1]; a[n+1] and a[N]");
+    // A generated sum as a subscript, a condition and the end of a loop.
+    std::string sum;
+    for (int k = 0; k < 30000; ++k)
+        sum += "+Z";
+    CHECK(of(drive("0" + sum) + drive("1" + sum) + loop("i", "N" + sum, drive("i")) + "if (N" + sum +
+             ") begin " + drive("2") + "end\n") == "arr[i] and arr[2]");
+    // Too long to help.
+    const std::string longer = "a_rather_long_name_of_an_offset_that_goes_on";
+    CHECK(of("  localparam " + longer + " = 0;\n" + loop("i", "4", drive("i+" + longer)) +
+             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) == "");
+
     // Two signals of one element are two signals.
     const std::string pair = "module pair (output y, q);\n  assign y = 1; assign q = 0;\nendmodule\n"
-                             "module n #(parameter Z = 0) (output [2:0] o);\n  pair u [2] ();\n";
-    CHECK_FALSE(has(draw(pair + "  assign o = {u[0].y, u[0].q, u[1].y};\nendmodule\n"),
-                    "may be the same"));
-    CHECK(has(draw(pair + "  assign o = {u[0].y, u[Z].y, u[Z].q};\nendmodule\n"),
-              "may be the same: u[0].y, u[Z].y"));
+                             "module n (output [4:0] o);\n  pair u [2] ();\n"
+                             "  assign o[2:0] = {u[0].y, u[0].q, u[1].y};\n";
+    CHECK(line_of(pair + "endmodule\n", "may be one") == "");
+    CHECK(line_of(pair + "  for (genvar i = 0; i < 1; i++) assign o[3+i] = u[i].y;\nendmodule\n",
+                  "these lines may be one signal: ") == "u[0].y and u[i].y");
 }
 
 TEST_CASE("diagram: an expression is never driven, whatever the module is", "[diagram]") {

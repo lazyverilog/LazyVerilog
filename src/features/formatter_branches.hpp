@@ -190,27 +190,12 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
     return runs;
 }
 
-// Every formatting caller enters here: format_source() and the test
-// harnesses, so they all test what a user gets.
-//
-// A file with conditional directives is laid out once per branch run
-// (branch_runs()): each run's copy of the stream holds one branch of every
-// chain, so the layout passes see code as it compiles.  A token takes its
-// layout from the first run it is in.  Alignment and blank lines then run
-// once over the merged lines, after SyntaxPass has filled in the facts of the
-// whole stream again (the renderer and AlignPass read them).  `runs_out`, if
-// given, receives each run's laid-out stream (for --log).
-inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
-                          std::vector<TokenStream>* runs_out = nullptr) {
-    const std::vector<std::vector<bool>> runs = branch_runs(tokens);
-    if (runs.empty()) {
-        run_format_passes(tokens, opts);
-        return;
-    }
-    // A token's owner is the first run it is in.  A conditional directive's
-    // is the first run it is in together with the token after it, since the
-    // gap after it (`` `else // 32bit ``) is decided there: `` `else `` is in
-    // run 0 too, but followed by `` `endif ``.
+// The run that owns each token: the first run it is in.  A conditional
+// directive's is the first run it is in together with the token after it,
+// since the gap after it (`` `else // 32bit ``) is decided there: `` `else ``
+// is in run 0 too, but followed by `` `endif ``.  The merged stream takes a
+// token's layout and its non-index facts from its owner.
+inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const std::vector<std::vector<bool>>& runs) {
     std::vector<size_t> owner(tokens.size(), npos);
     for (size_t i = 0; i < tokens.size(); ++i) {
         const bool directive = is_conditional_preprocessor_directive(tokens[i]) && i + 1 < tokens.size();
@@ -221,10 +206,43 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             if (runs[r][i])
                 owner[i] = r;
     }
+    return owner;
+}
+
+// Every formatting caller enters here: format_source() and the test
+// harnesses, so they all test what a user gets.
+//
+// A file with conditional directives is laid out once per branch run
+// (branch_runs()): each run's copy of the stream holds one branch of every
+// chain, so the layout passes see code as it compiles.  A token takes its
+// layout from the first run it is in, and so do its facts that hold no token
+// index (roles, bracket kinds, depths, items).  Alignment and blank lines then run
+// once over the merged lines, after SyntaxPass has recomputed the facts that
+// hold indices for the whole stream (the renderer and AlignPass read them).
+// `runs_out`, if given, receives each run's laid-out stream (for --log).
+inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
+                          std::vector<TokenStream>* runs_out = nullptr) {
+    const std::vector<std::vector<bool>> runs = branch_runs(tokens);
+    if (runs.empty()) {
+        run_format_passes(tokens, opts);
+        return;
+    }
+    const std::vector<size_t> owner = branch_run_owners(tokens, runs);
     // For a continuation or list line: the line above it in its owning run,
     // and that line's column there.
     std::vector<size_t> above(tokens.size(), npos);
     std::vector<int> above_column(tokens.size(), -1);
+    // The facts each token's owning run gave it that hold no token index.
+    struct RunFacts {
+        TokenRole role;
+        BracketKind bracket;
+        int paren_depth, bracket_depth, brace_depth;
+        ItemKind item_kind, member_kind;
+        uint16_t item_level;
+        ItemBody item_body;
+        bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
+    };
+    std::vector<RunFacts> facts(tokens.size());
     for (size_t r = 0; r < runs.size(); ++r) {
         const std::vector<bool>& present = runs[r];
         TokenStream run;
@@ -263,6 +281,10 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             m.wrap.indent_anchor = remap(m.wrap.indent_anchor);
             m.indent.anchor_token = remap(m.indent.anchor_token);
             tokens[i].mutable_ = m;
+            const SyntaxFacts& s = run[k].immutable.syntax;
+            facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
+                        s.member_kind, s.item_level, s.item_body, s.starts_item, s.in_clocking_block,
+                        s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport};
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
@@ -294,8 +316,38 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         if (!moved)
             break;
     }
+    // The merged SyntaxPass recomputes the facts that hold token indices
+    // (matching tokens, enclosing opens, ...); every other fact is the
+    // owning run's, which saw one branch of each chain -- depths too: a `{`
+    // in each branch closed once after the chain would leave every later
+    // token one brace deeper.  An item starts where its run started it; no
+    // merged pass reads item_parent.
     SyntaxPass syntax;
-    syntax.run(tokens);
+    syntax.run(tokens, SyntaxPass::Items::Skip);
+    size_t item_first = npos;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const RunFacts& f = facts[i];
+        SyntaxFacts& s = tokens[i].immutable.syntax;
+        s.role = f.role;
+        s.bracket = f.bracket;
+        s.paren_depth = f.paren_depth;
+        s.bracket_depth = f.bracket_depth;
+        s.brace_depth = f.brace_depth;
+        s.item_kind = f.item_kind;
+        s.member_kind = f.member_kind;
+        s.item_level = f.item_level;
+        s.item_body = f.item_body;
+        s.starts_item = f.starts_item;
+        s.in_clocking_block = f.in_clocking_block;
+        s.in_property_expr = f.in_property_expr;
+        s.in_production = f.in_production;
+        s.in_covergroup = f.in_covergroup;
+        s.in_modport = f.in_modport;
+        if (f.starts_item)
+            item_first = i;
+        s.item_first = item_first;
+        s.item_parent = npos;
+    }
     run_finish_passes(tokens, opts);
 }
 

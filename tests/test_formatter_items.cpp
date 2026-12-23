@@ -1,0 +1,750 @@
+// Item facts: StructureParser (src/features/formatter_items.hpp), the item
+// step of SyntaxPass.  Each case asserts the facts of the tokens it names.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_message.hpp>
+
+#include "config.hpp"
+#include "features/formatter_lexer.hpp"
+#include "features/formatter_branches.hpp"
+#include "features/formatter_passes.hpp"
+#include "features/formatter_token.hpp"
+
+#include <string>
+#include <vector>
+
+namespace {
+
+using svfmt::ItemKind;
+
+// One token's item facts, the parent named by its token's text.
+struct ItemFacts {
+    std::string text;
+    bool code = false;
+    bool starts = false;
+    ItemKind kind = ItemKind::None;
+    svfmt::TokenRole role = svfmt::TokenRole::None;
+    svfmt::BracketKind bracket = svfmt::BracketKind::None;
+    int level = 0;
+    svfmt::ItemBody body = svfmt::ItemBody::None;
+    ItemKind member = ItemKind::None;
+    std::string parent;
+    size_t first = svfmt::npos;
+    size_t index = 0;
+};
+
+// collect + SyntaxPass, then each token's item facts.
+std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts = FormatOptions{}) {
+    svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+    svfmt::SyntaxPass{}.run(tokens);
+    std::vector<ItemFacts> out;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const auto& s = tokens[i].immutable.syntax;
+        ItemFacts f;
+        f.text = tokens[i].lex.text;
+        f.code = svfmt::is_code_token(tokens[i]);
+        f.starts = s.starts_item;
+        f.kind = s.item_kind;
+        f.role = s.role;
+        f.bracket = s.bracket;
+        f.level = s.item_level;
+        f.body = s.item_body;
+        f.member = s.member_kind;
+        f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
+        f.first = s.item_first;
+        f.index = i;
+        out.push_back(f);
+    }
+    return out;
+}
+
+// The `nth` (0-based) token spelled `text`.
+const ItemFacts& tok(const std::vector<ItemFacts>& v, const std::string& text, int nth = 0) {
+    for (const auto& f : v)
+        if (f.text == text && nth-- == 0)
+            return f;
+    FAIL("no token `" << text << "`");
+    static ItemFacts none;
+    return none;
+}
+
+// The token starting with `prefix` (directives: `` `ifdef X ``).
+const ItemFacts& tok_prefix(const std::vector<ItemFacts>& v, const std::string& prefix, int nth = 0) {
+    for (const auto& f : v)
+        if (f.text.rfind(prefix, 0) == 0 && nth-- == 0)
+            return f;
+    FAIL("no token starting `" << prefix << "`");
+    static ItemFacts none;
+    return none;
+}
+
+void check_start(const ItemFacts& f, ItemKind kind, int level, const std::string& parent = "") {
+    INFO("token `" << f.text << "` #" << f.index);
+    CHECK(f.starts);
+    CHECK(f.first == f.index);
+    CHECK(f.kind == kind);
+    CHECK(f.level == level);
+    CHECK(f.parent == parent);
+}
+
+std::string in_module(const std::string& body) { return "module m;\n" + body + "\nendmodule\n"; }
+
+} // namespace
+
+TEST_CASE("items: module items", "[formatter][items]") {
+    const auto v = items("module m; wire a; assign b = c; sub u (.a(a)); endmodule\n");
+    check_start(tok(v, "module"), ItemKind::BlockHeader, 0);
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "sub"), ItemKind::Instance, 1, "module");
+    check_start(tok(v, "endmodule"), ItemKind::BlockFooter, 0);
+    CHECK_FALSE(tok(v, "a").starts);
+    CHECK_FALSE(tok(v, "b").starts);
+    CHECK_FALSE(tok(v, "u").starts);
+}
+
+TEST_CASE("items: brace-less bodies", "[formatter][items]") {
+    const auto v = items(in_module("initial if (a) x = 1; else y = 2;"));
+    check_start(tok(v, "initial"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "if");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "else");
+    CHECK_FALSE(tok(v, "a").starts);
+    CHECK(tok(v, "a").first == tok(v, "if").index);
+}
+
+TEST_CASE("items: a comment between else and if makes the if the else's body", "[formatter][items]") {
+    // `else if (b)` is one header; `else` / `// c` / `if (b)` nests the `if`, as clang-format does.
+    auto v = items(in_module("initial if (a) x = 1; else if (b) y = 2;"));
+    CHECK_FALSE(tok(v, "if", 1).starts);
+    CHECK(tok(v, "if", 1).first == tok(v, "else").index);
+    v = items(in_module("initial if (a) x = 1; else // c\nif (b) y = 2;"));
+    check_start(tok(v, "if", 1), ItemKind::BlockHeader, 3, "else");
+    check_start(tok(v, "y"), ItemKind::Statement, 4, "if");
+}
+
+TEST_CASE("items: label prefix", "[formatter][items]") {
+    const auto v = items(in_module("initial begin l1: x = 1; end"));
+    const auto& l1 = tok(v, "l1");
+    CHECK(l1.starts);
+    CHECK(l1.kind == ItemKind::Label);
+    CHECK(tok(v, ":").kind == ItemKind::Label);
+    const auto& x = tok(v, "x");
+    CHECK_FALSE(x.starts);
+    CHECK(x.kind == ItemKind::Statement);
+    CHECK(x.first == l1.index);
+    CHECK(l1.level == 2);
+    CHECK(l1.parent == "initial");
+}
+
+TEST_CASE("items: timing control", "[formatter][items]") {
+    const auto v = items(in_module("initial begin #5 y = 1; @(posedge c) z = 2; end"));
+    CHECK(tok(v, "#").starts);
+    CHECK(tok(v, "@").starts);
+    CHECK(tok(v, "#").kind == ItemKind::Statement);
+    CHECK_FALSE(tok(v, "y").starts);
+    CHECK_FALSE(tok(v, "z").starts);
+    CHECK(tok(v, "y").first == tok(v, "#").index);
+    CHECK(tok(v, "z").first == tok(v, "@").index);
+}
+
+TEST_CASE("items: case items", "[formatter][items]") {
+    const auto v = items(in_module("always_comb case (s) A: x = 2; default: x = 0; endcase"));
+    const auto& a = tok(v, "A");
+    CHECK(a.starts);
+    CHECK(a.kind == ItemKind::CaseItem);
+    const auto& x = tok(v, "x");
+    check_start(x, ItemKind::Statement, a.level + 1, "A");
+    check_start(tok(v, "default"), ItemKind::CaseItem, a.level, "case");
+    check_start(tok(v, "x", 1), ItemKind::Statement, a.level + 1, "default");
+    check_start(tok(v, "endcase"), ItemKind::BlockFooter, tok(v, "case").level, "always_comb");
+}
+
+TEST_CASE("items: do-while", "[formatter][items]") {
+    const auto v = items(in_module("initial do x++; while (c);"));
+    const auto& d = tok(v, "do");
+    check_start(d, ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "do");
+    check_start(tok(v, "while"), ItemKind::Statement, d.level, d.parent);
+    CHECK(tok(v, "while").role == svfmt::TokenRole::DoWhileWhile);
+    CHECK_FALSE(tok(v, "c").starts);
+}
+
+TEST_CASE("items: colon roles", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("initial begin\n"
+                                   "  case (s)\n"
+                                   "    A: x = 1;\n"
+                                   "    c ? 1 : 2: x = 0;\n"
+                                   "    default ;\n"
+                                   "  endcase\n"
+                                   "  case (s) inside\n"
+                                   "    [1:2]: x = 2;\n"
+                                   "  endcase\n"
+                                   "  l1: y = 1;\n"
+                                   "  begin : b\n"
+                                   "  end\n"
+                                   "end"));
+    CHECK(tok(v, ":", 0).role == TokenRole::CaseItemColon);  // A:
+    CHECK(tok(v, ":", 1).role == TokenRole::TernaryColon);   // c ? 1 :
+    CHECK(tok(v, ":", 2).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(v, ":", 3).role == TokenRole::RangeColon);     // [1:2]
+    CHECK(tok(v, ":", 4).role == TokenRole::CaseItemColon);  // ]:
+    CHECK(tok(v, ":", 5).role == TokenRole::LabelColon);     // l1:
+    CHECK(tok(v, ":", 6).role == TokenRole::BlockNameColon); // begin : b
+    // `default ;` -- a default item whose body is the null statement.
+    const auto& d = tok(v, "default");
+    check_start(d, ItemKind::CaseItem, tok(v, "A").level, "case");
+    check_start(tok(v, ";", 3), ItemKind::Statement, d.level + 1, "default");
+    // A case inside an assertion's property: its labels' colons too.
+    const auto p = items(in_module("a: assert property (@(posedge c) case (s) 1: a; default: b; endcase);"));
+    CHECK(tok(p, ":", 0).role == TokenRole::LabelColon);
+    CHECK(tok(p, ":", 1).role == TokenRole::CaseItemColon);
+    CHECK(tok(p, ":", 2).role == TokenRole::CaseItemColon);
+}
+
+TEST_CASE("items: loose case colons", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A case in a macro's arguments: a label inside an item's `begin` block
+    // is no case item's colon; the next item's is.
+    const auto v = items(in_module("initial `M(case (s) 1: begin a = 1; l: b = c ? d : e; end default: c = 0; endcase)"));
+    CHECK(tok(v, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(v, ":", 1).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);
+    CHECK(tok(v, ":", 2).role == TokenRole::TernaryColon);   // d : e
+    CHECK(tok(v, ":", 3).role == TokenRole::CaseItemColon);  // default:
+    // A nested case is its own: its `endcase` leaves the enclosing case's
+    // item inside its `begin` block.
+    const auto n = items(in_module("initial `M(case (s) 1: begin case (t) 2: a = 1; endcase "
+                                   "l: b = c ? d : e; end default: c = 0; endcase)"));
+    CHECK(tok(n, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(n, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(n, ":", 2).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(n, ":", 3).role == TokenRole::TernaryColon);   // d : e
+    CHECK(tok(n, ":", 4).role == TokenRole::CaseItemColon);  // default:
+    // A `begin` inside the nested case's item.
+    const auto b = items(in_module("initial `M(case (s) 1: case (t) 2: begin a = 1; l: b = 0; end "
+                                   "3: x = 1; endcase default: c = 0; endcase)"));
+    CHECK(tok(b, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(b, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(b, ":", 2).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(b, ":", 3).role == TokenRole::CaseItemColon);  // 3:
+    CHECK(tok(b, ":", 4).role == TokenRole::CaseItemColon);  // default:
+    // Two levels of nesting, each inside a `begin`.
+    const auto t = items(in_module("initial `M(case (s) 1: begin case (t) 2: begin case (u) 3: a = 1; endcase "
+                                   "l: b = 0; end endcase m: c = 1; end default: d = 0; endcase)"));
+    CHECK(tok(t, ":", 0).role == TokenRole::CaseItemColon);  // 1:
+    CHECK(tok(t, ":", 1).role == TokenRole::CaseItemColon);  // 2:
+    CHECK(tok(t, ":", 2).role == TokenRole::CaseItemColon);  // 3:
+    CHECK(tok(t, ":", 3).role != TokenRole::CaseItemColon);  // l:
+    CHECK(tok(t, ":", 4).role != TokenRole::CaseItemColon);  // m:
+    CHECK(tok(t, ":", 5).role == TokenRole::CaseItemColon);  // default:
+}
+
+TEST_CASE("items: label rules kept from before items", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("initial begin\n"
+                                   "  @e l3: x = 3;\n"
+                                   "  @* l4: x = 4;\n"
+                                   "  ##1 l5: x = 5;\n"
+                                   "  #5 l6: x = 6;\n"
+                                   "  assert (c) l7: x = 7;\n"
+                                   "  randsequence (main)\n"
+                                   "    main: first;\n"
+                                   "    first: { l8: x = 8; };\n"
+                                   "  endsequence\n"
+                                   "end\n"
+                                   "always @e l9: x = 9;\n"
+                                   "always @(e) l10: x = 10;"));
+    CHECK(tok(v, ":", 0).role != TokenRole::LabelColon);  // @e l3:
+    CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);  // @* l4:
+    CHECK(tok(v, ":", 2).role != TokenRole::LabelColon);  // ##1 l5:
+    CHECK(tok(v, ":", 3).role == TokenRole::LabelColon);  // #5 l6:
+    CHECK(tok(v, ":", 4).role != TokenRole::LabelColon);  // assert (c) l7:
+    CHECK(tok(v, ":", 5).role == TokenRole::LabelColon);  // main:
+    CHECK(tok(v, ":", 6).role == TokenRole::LabelColon);  // first:
+    CHECK(tok(v, ":", 7).role != TokenRole::LabelColon);  // { l8:
+    CHECK(tok(v, ":", 8).role != TokenRole::LabelColon);  // always @e l9:
+    CHECK(tok(v, ":", 9).role == TokenRole::LabelColon);  // always @(e) l10:
+    // `4'b1???` holds digits, not conditionals.
+    const auto d = items(in_module("always_comb casez (s) 4'b1???: x = 1; default: x = 0; endcase"));
+    CHECK(tok(d, ":", 0).role == TokenRole::CaseItemColon);
+    CHECK(tok(d, ":", 1).role == TokenRole::CaseItemColon);
+}
+
+TEST_CASE("items: a do-while whose body is a macro", "[formatter][items]") {
+    const auto v = items(in_module("initial begin do `STEP(i) while (i < 4); x = 1; end"));
+    const auto& d = tok(v, "do");
+    check_start(tok(v, "`STEP"), ItemKind::MacroItem, d.level + 1, "do");
+    check_start(tok(v, "while"), ItemKind::Statement, d.level, d.parent);
+    CHECK(tok(v, "while").role == svfmt::TokenRole::DoWhileWhile);
+}
+
+TEST_CASE("items: directive inside an item does not split it", "[formatter][items]") {
+    const auto v = items("module m(input a,\n`ifdef X\n input b,\n`endif\n input c); endmodule\n");
+    for (const auto& f : v) {
+        if (!f.code)
+            continue;
+        INFO("token `" << f.text << "`");
+        CHECK(f.starts == (f.text == "module" || f.text == "endmodule"));
+    }
+    const size_t module = tok(v, "module").index;
+    CHECK(tok_prefix(v, "`ifdef").first == module);
+    CHECK_FALSE(tok_prefix(v, "`ifdef").starts);
+    CHECK(tok_prefix(v, "`endif").first == module);
+    CHECK_FALSE(tok_prefix(v, "`endif").starts);
+}
+
+TEST_CASE("items: directive between items", "[formatter][items]") {
+    const auto v = items(in_module("wire a;\n`ifdef X\nwire b;\n`endif"));
+    check_start(tok_prefix(v, "`ifdef"), ItemKind::DirectiveLine, 1, "module");
+    check_start(tok_prefix(v, "`endif"), ItemKind::DirectiveLine, 1, "module");
+    check_start(tok(v, "wire", 1), ItemKind::Declaration, 1, "module");
+}
+
+TEST_CASE("items: format-off region", "[formatter][items]") {
+    const auto v = items(in_module("assign a = b;\n// verilog_format: off\nwire   a ;\n// verilog_format: on\n"
+                                   "assign c = d;"));
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "assign", 1), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "endmodule"), ItemKind::BlockFooter, 0);
+    // The region's verbatim text is an item of its own between them.
+    for (const auto& f : v) {
+        if (f.code || f.text.find("wire") == std::string::npos)
+            continue;
+        CHECK(f.starts);
+        CHECK(f.level == 1);
+    }
+}
+
+TEST_CASE("items: recovery never fails", "[formatter][items]") {
+    const char* inputs[] = {
+        "module m;\nwire a;\nassign a = b;\n",
+        "module m;\nalways_comb case (s)\n1: x = 1;\nend\nendmodule\n",
+        "module m;\nassign x = (a + ;\nendmodule\n",
+        "module m;\nend\nwire a;\nendmodule\n",
+        "module m;\n`M(\nendmodule\n",
+        "module m(",
+    };
+    for (const char* src : inputs) {
+        INFO(src);
+        const auto v = items(src);
+        for (const auto& f : v) {
+            INFO("token `" << f.text << "` #" << f.index);
+            if (f.code)
+                CHECK(f.kind != ItemKind::None);
+            CHECK(f.first <= f.index);
+            CHECK(f.starts == (f.first == f.index));
+        }
+    }
+}
+
+TEST_CASE("items: blocks, else-if chains, assertions and macros", "[formatter][items]") {
+    // A block opener after a header joins it; its footer stands at the
+    // header's level.
+    auto v = items(in_module("always_ff @(posedge clk) begin\nif (a) begin\nx <= 1;\nend else if (b) begin\n"
+                             "x <= 2;\nend else\nx <= 3;\nend"));
+    check_start(tok(v, "always_ff"), ItemKind::BlockHeader, 1, "module");
+    CHECK_FALSE(tok(v, "@").starts);
+    CHECK_FALSE(tok(v, "begin").starts);
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "always_ff");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "if");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 2, "always_ff");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "always_ff");
+    CHECK_FALSE(tok(v, "if", 1).starts);
+    check_start(tok(v, "x", 1), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "else", 1), ItemKind::BlockHeader, 2, "always_ff");
+    check_start(tok(v, "x", 2), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "end", 2), ItemKind::BlockFooter, 1, "module");
+
+    v = items(in_module("a_x: assert property (@(posedge c) a) else $error(\"x\");\nwire w;"));
+    check_start(tok(v, "a_x"), ItemKind::Label, 1, "module");
+    CHECK(tok(v, "assert").first == tok(v, "a_x").index);
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 1, "module");
+    check_start(tok(v, "$error"), ItemKind::Statement, 2, "else");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+
+    // A macro statement end (MacroItemEnd) ends its item.
+    v = items(in_module("initial begin\n`uvm_info(\"a\", \"b\", UVM_LOW)\nx = 1;\nend"));
+    check_start(tok(v, "`uvm_info"), ItemKind::MacroItem, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "initial");
+
+    // Comments: own-line between items, trailing on the item they trail.
+    v = items(in_module("wire a; // t\n// own\nwire b;"));
+    const auto& t = tok(v, "// t");
+    CHECK_FALSE(t.starts);
+    CHECK(t.first == tok(v, "wire").index);
+    check_start(tok(v, "// own"), ItemKind::CommentLine, 1, "module");
+
+    // Class methods behind qualifiers, constraint blocks.
+    v = items("class c;\nrand bit x;\nconstraint k { x == 1; }\nvirtual function void f();\nendfunction\n"
+              "endclass\n");
+    check_start(tok(v, "class"), ItemKind::BlockHeader, 0);
+    check_start(tok(v, "rand"), ItemKind::Declaration, 1, "class");
+    check_start(tok(v, "constraint"), ItemKind::BlockHeader, 1, "class");
+    check_start(tok(v, "x", 1), ItemKind::Statement, 2, "constraint");
+    check_start(tok(v, "}"), ItemKind::BlockFooter, 1, "class");
+    check_start(tok(v, "virtual"), ItemKind::BlockHeader, 1, "class");
+    CHECK_FALSE(tok(v, "function").starts);
+    check_start(tok(v, "endfunction"), ItemKind::BlockFooter, 1, "class");
+    check_start(tok(v, "endclass"), ItemKind::BlockFooter, 0);
+}
+
+TEST_CASE("items: a block macro body, an assertion's action, a format-off block", "[formatter][items][body-extents]") {
+    // A block macro after a header is the header's body, a statement that
+    // opens a block: one level deeper, its items deeper still.
+    FormatOptions opts;
+    opts.macros.block_begin_like.push_back("MY_BEGIN");
+    opts.macros.block_end_like.push_back("MY_END");
+    auto v = items(in_module("always_comb `MY_BEGIN(b)\nx = 1;\n`MY_END\nwire w;"), opts);
+    check_start(tok(v, "always_comb"), ItemKind::Statement, 1, "module");
+    check_start(tok(v, "`MY_BEGIN"), ItemKind::BlockHeader, 2, "always_comb");
+    check_start(tok(v, "x"), ItemKind::Statement, 3, "`MY_BEGIN");
+    check_start(tok(v, "`MY_END"), ItemKind::BlockFooter, 2, "always_comb");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+
+    // An assertion's action stands at the assertion's level; its `else`'s
+    // body is one deeper, as an `if`'s.
+    v = items(in_module("initial begin\nassert (c) x = 1; else y = 2;\nend"));
+    check_start(tok(v, "assert"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "assert");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 2, "initial");
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "else");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 1, "module");
+
+    // A format-off region that leaves a `begin` open joins its header as the
+    // `begin` would: the block's items are the header's.
+    v = items(in_module("always_comb\n// verilog_format: off\nbegin\n// verilog_format: on\nz = 1;\nend\nwire w;"));
+    check_start(tok(v, "always_comb"), ItemKind::BlockHeader, 1, "module");
+    check_start(tok(v, "z"), ItemKind::Statement, 2, "always_comb");
+    check_start(tok(v, "end"), ItemKind::BlockFooter, 1, "module");
+    check_start(tok(v, "wire"), ItemKind::Declaration, 1, "module");
+    CHECK(tok(v, "always_comb").body == svfmt::ItemBody::Block);
+}
+
+TEST_CASE("items: what a header owns", "[formatter][items][body-extents]") {
+    using svfmt::ItemBody;
+    // Written on the header item's first token, where the parser opens the
+    // header's frame; IndentPass and WrapPass read it.
+    auto v = items(in_module("always_comb if (a) x = 1; else begin y = 2; end\nwire w;"));
+    CHECK(tok(v, "always_comb").body == ItemBody::BraceLess);
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    CHECK(tok(v, "else").body == ItemBody::Block);
+    CHECK(tok(v, "x").body == ItemBody::None);
+    CHECK(tok(v, "module").body == ItemBody::Block);
+    v = items(in_module("always_comb case (s) A: x = 1; endcase"));
+    CHECK(tok(v, "case").body == ItemBody::Block);
+    CHECK(tok(v, "A").body == ItemBody::BraceLess);
+    v = items(in_module("initial begin assert (c) x = 1; else y = 2; end"));
+    CHECK(tok(v, "assert").body == ItemBody::Action);
+    CHECK(tok(v, "else").body == ItemBody::BraceLess);
+    // A scope opened and closed inside the header is no block of its.
+    v = items(in_module("initial if (!x.randomize() with { a == 1; }) y = 1;"));
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "if");
+
+    // After a macro invocation that ends no item, a control keyword starts
+    // the next item; the macro carries no MacroItemEnd.
+    v = items(in_module("initial begin\nx = 3 `SEMI `FOO(a, b) if (a) y = 1;\nend"));
+    check_start(tok(v, "x"), ItemKind::Statement, 2, "initial");
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 2, "initial");
+    CHECK(tok(v, "if").body == ItemBody::BraceLess);
+    check_start(tok(v, "y"), ItemKind::Statement, 3, "if");
+    CHECK(tok(v, ")", 0).role != svfmt::TokenRole::MacroItemEnd);
+}
+
+TEST_CASE("items: operator roles", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A `<=` is a nonblocking assignment only as its item's assignment.
+    auto v = items(in_module("always_ff @(posedge c) a <= b;"));
+    CHECK(tok(v, "<=").role == TokenRole::NonblockingAssign);
+    v = items(in_module("always_comb if (a <= b) x = 1;"));
+    CHECK(tok(v, "<=").role == TokenRole::RelationalLessEqual);
+    v = items(in_module("always_comb x = a <= b;"));
+    CHECK(tok(v, "<=").role == TokenRole::RelationalLessEqual);
+    v = items(in_module("always_ff @(posedge c) begin q <= a <= b; r <= 1; end"));
+    CHECK(tok(v, "<=", 0).role == TokenRole::NonblockingAssign);
+    CHECK(tok(v, "<=", 1).role == TokenRole::RelationalLessEqual);
+    CHECK(tok(v, "<=", 2).role == TokenRole::NonblockingAssign);
+    // A `<=` with no left operand (half-written: `q = 1;` then `<= d;`) is
+    // in prefix position; it still assigns, but continues nothing.
+    v = items(in_module("always_ff @(posedge c) begin q = 1; <= d; end"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    // No left operand wins over a delimiter or an earlier assignment: there
+    // is nothing for the `<=` to compare.
+    v = items(in_module("initial x = {a; <= b};"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    v = items(in_module("always_comb if (<= b) x = 1;"));
+    CHECK(tok(v, "<=").role == TokenRole::PrefixOperator);
+    // So is one a branch run leaves after a `;` (run 0 takes `ifdef A); the
+    // merged stream takes the role from that run.
+    {
+        FormatOptions opts;
+        svfmt::TokenStream tokens = svfmt::TokenCollector(
+            in_module("initial begin\n`ifdef A\nq = 1;\n`else\nq = 1\n`endif\n<= d;\nend"), opts).collect();
+        std::vector<svfmt::TokenStream> runs;
+        svfmt::format_tokens(tokens, opts, &runs);
+        REQUIRE(runs.size() == 2);
+        auto le_role = [](const svfmt::TokenStream& ts) {
+            for (const auto& t : ts)
+                if (t.lex.text == "<=")
+                    return t.immutable.syntax.role;
+            return TokenRole::None;
+        };
+        CHECK(le_role(runs[0]) == TokenRole::PrefixOperator);
+        CHECK(le_role(runs[1]) == TokenRole::RelationalLessEqual);
+        CHECK(le_role(tokens) == TokenRole::PrefixOperator);
+    }
+
+    // An operator in prefix position is unary.
+    v = items(in_module("assign y = -a;"));
+    CHECK(tok(v, "-").role == TokenRole::PrefixOperator);
+    v = items(in_module("assign y = a - -b;"));
+    CHECK(tok(v, "-", 0).role == TokenRole::None);
+    CHECK(tok(v, "-", 1).role == TokenRole::PrefixOperator);
+    v = items(in_module("assign y = ~^x;"));
+    CHECK(tok(v, "~^").role == TokenRole::PrefixOperator);
+    v = items(in_module("always_comb y = x++ - a;"));
+    CHECK(tok(v, "++").role == TokenRole::None);
+    CHECK(tok(v, "-").role == TokenRole::None);
+
+    // A declaration's unpacked dimension (its packed one is
+    // PackedDimensionOpen).
+    v = items(in_module("logic [7:0] m [4];"));
+    CHECK(tok(v, "[", 0).role == TokenRole::PackedDimensionOpen);
+    CHECK(tok(v, "[", 1).role == TokenRole::TrailingDimensionOpen);
+    v = items(in_module("assign y = m[4];"));
+    CHECK(tok(v, "[").role == TokenRole::None);
+}
+
+TEST_CASE("items: a macro's line break continues its item or ends it, never both", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // `` st = en `SEMI `` / `if (...)`, `` x = `FOO `` / `end`: nothing
+    // carries the item on past the user's break, so the macro ends it
+    // (MacroItemEnd) and the next token starts an item; `` assign y = `A ``
+    // / `+ b;` goes on (MacroLineBreak), and `+` starts none.
+    auto v = items(in_module("always_comb begin\nst = en `SEMI\nif (!rst_n) st = '0;\nelse st = 1;\n"
+                             "x = `FOO\nend\nassign y = `A\n+ b;"));
+    CHECK(tok(v, "`SEMI").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "if"), ItemKind::BlockHeader, tok(v, "st").level, "always_comb");
+    CHECK(tok(v, "`FOO").role == TokenRole::MacroItemEnd);
+    CHECK(tok(v, "`A").role == TokenRole::MacroLineBreak);
+    CHECK_FALSE(tok(v, "+").starts);
+    // One fact per break: no MacroLineBreak is followed by an item start.
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].role != TokenRole::MacroLineBreak)
+            continue;
+        size_t n = i + 1;
+        while (n < v.size() && !v[n].code)
+            ++n;
+        CAPTURE(v[i].text);
+        CHECK((n == v.size() || !v[n].starts));
+    }
+}
+
+TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
+    using svfmt::BracketKind;
+    using svfmt::TokenRole;
+    auto v = items(in_module("sub #(.W(8)) u (.a(a));"));
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, ")", 1).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 1).bracket != BracketKind::InstanceParams);  // .W(
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+    CHECK(tok(v, "(", 3).bracket != BracketKind::InstancePorts);  // .a(
+    CHECK(tok(v, "#").role == TokenRole::ParameterHash);
+
+    v = items(in_module("sub #(2) u2 (a), u3 (b);"));
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 1).bracket == BracketKind::InstancePorts);
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+
+    v = items(in_module("and g1 (y, a, b);"));
+    CHECK(tok(v, "(").bracket == BracketKind::GateTerminals);
+    CHECK(tok(v, ")").bracket == BracketKind::GateTerminals);
+
+    v = items("bind fifo chk #(.D(4)) u_chk (.clk(clk));\n");
+    CHECK(tok(v, "(", 0).bracket == BracketKind::InstanceParams);
+    CHECK(tok(v, "(", 2).bracket == BracketKind::InstancePorts);
+
+    // A call is no instance.
+    v = items(in_module("initial foo(a);"));
+    CHECK(tok(v, "(").bracket != BracketKind::InstancePorts);
+
+    // A delay's `#(`.
+    v = items(in_module("initial #(d) x = 1;"));
+    CHECK(tok(v, "#").role == TokenRole::DelayHash);
+    CHECK(tok(v, "(").bracket == BracketKind::Grouping);
+    CHECK(tok(v, ")").bracket == BracketKind::Grouping);
+    for (const char* src : {"initial x <= #(5) y;", "always #(5) clk = ~clk;", "assign #(1, 2) y = a;",
+                            "initial #(1:2:3) x = 1;"}) {
+        INFO(src);
+        v = items(in_module(src));
+        CHECK(tok(v, "#").role == TokenRole::DelayHash);
+        CHECK(tok(v, "(").bracket == BracketKind::Grouping);
+        CHECK(tok(v, ")").bracket == BracketKind::Grouping);
+    }
+    // A type's parameters in a statement stay a parameter list.
+    v = items(in_module("initial x = cls#(8)::f();"));
+    CHECK(tok(v, "#").role == TokenRole::ParameterHash);
+    CHECK(tok(v, "(", 0).bracket == BracketKind::ParamList);
+}
+
+// Review Focus 2: an unconfigured macro on its own line keeps the item
+// boundary today's output puts after it (each shape's output checked with the
+// binary before the parser decided macro ends).  The decision is a role on the
+// invocation's last token: MacroItemEnd where the macro ends its item -- the
+// next token starts one, or the next list element -- and MacroLineBreak where
+// the line after it continues the item.
+TEST_CASE("items: unknown macro boundaries", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // (a) Inside an `assign`'s right-hand side the next line continues it.
+    auto v = items(in_module("assign y = `M(x)\n  + b;\nassign v = {`M(x)\n  , b};"));
+    CHECK_FALSE(tok(v, "`M").starts);
+    CHECK_FALSE(tok(v, "+").starts);
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
+    // A `,` after it is the formatter's to place.
+    CHECK(tok(v, ")", 1).role == TokenRole::None);
+    CHECK_FALSE(tok(v, ",").starts);
+
+    // (b) Between module items it is an item of its own.
+    v = items(in_module("wire a;\n`M(x)\nwire b;\n`N\nassign c = d;"));
+    check_start(tok(v, "`M"), ItemKind::MacroItem, 1, "module");
+    CHECK(tok(v, ")").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "wire", 1), ItemKind::Declaration, 1, "module");
+    check_start(tok(v, "`N"), ItemKind::MacroItem, 1, "module");
+    CHECK(tok(v, "`N").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "assign"), ItemKind::Statement, 1, "module");
+
+    // (c) In a port list it ends its list element; the list stays one item.
+    v = items("module m (\n  input a,\n  `M(x)\n  input b\n);\nsub u (.a(a),\n  `CONN\n  .c(c));\nendmodule\n");
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroItemEnd);
+    CHECK_FALSE(tok(v, "input", 1).starts);
+    CHECK(tok(v, "input", 1).first == tok(v, "module").index);
+    CHECK(tok(v, "`CONN").role == TokenRole::MacroItemEnd);
+    CHECK_FALSE(tok(v, ".", 1).starts);
+
+    // (d) As a case item's body it ends the case item; so does one standing
+    // where labels would (`` `INCLUDE_ITEMS(f) `` / `default:`).
+    v = items(in_module("always_comb case (s)\n  1: `M(x)\n  2: y = 0;\n  `INC(f)\n  default: y = 1;\nendcase"));
+    const auto& one = tok(v, "1");
+    check_start(tok(v, "`M"), ItemKind::MacroItem, one.level + 1, "1");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "2"), ItemKind::CaseItem, one.level, "case");
+    check_start(tok(v, "`INC"), ItemKind::MacroItem, one.level, "case");
+    CHECK(tok(v, ")", 2).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "default"), ItemKind::CaseItem, one.level, "case");
+    CHECK(tok(v, ":", 2).role == TokenRole::CaseItemColon);
+
+    // (e) Before an `else` it is the `if`'s whole body.
+    v = items(in_module("initial if (c) `M(x)\nelse y = 0;"));
+    const auto& i = tok(v, "if");
+    check_start(tok(v, "`M"), ItemKind::MacroItem, i.level + 1, "if");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "else"), ItemKind::BlockHeader, i.level, "initial");
+
+    // A macro after one its configured role ends stands where an item
+    // starts (the `y` line is no continuation).
+    FormatOptions opts;
+    opts.macros.statement_like = {"MY_STMT"};
+    v = items(in_module("initial begin\nx = 1 `MY_STMT(a) `M(b)\ny = 2;\nend"), opts);
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "`M"), ItemKind::MacroItem, tok(v, "x").level, "initial");
+    CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "y"), ItemKind::Statement, tok(v, "x").level, "initial");
+}
+
+TEST_CASE("items: brace-body members", "[formatter][items]") {
+    // A struct body's members are no items; each one's first token carries
+    // its kind: after the body's `{`, a member's `;`, a macro that ends one
+    // and a nested block's `}`.  The body's `}` starts none.
+    auto v = items(in_module("typedef struct packed {\n  logic [7:0] a;\n  `CSR(b)\n  my_t c;\n"
+                             "  union packed { logic x; } u;\n} s_t;"));
+    CHECK(tok(v, "typedef").starts);
+    CHECK(tok(v, "logic", 0).member == ItemKind::Declaration);
+    CHECK_FALSE(tok(v, "logic", 0).starts);
+    CHECK(tok(v, "`CSR").member == ItemKind::MacroItem);
+    CHECK(tok(v, "my_t").member == ItemKind::Declaration);
+    CHECK(tok(v, "union").member == ItemKind::Declaration);
+    CHECK(tok(v, "logic", 1).member == ItemKind::Declaration);
+    CHECK(tok(v, "u").member == ItemKind::None);
+    CHECK(tok(v, "}", 1).member == ItemKind::None);
+    CHECK(tok(v, "s_t").member == ItemKind::None);
+    // A statement block inside parentheses holds members; one the walk
+    // splits (`constraint c {`) holds items.
+    v = items("class k;\nfunction void f();\nif (!randomize() with { a < b; if (a) { b > 2; } c; }) x = 1;\n"
+              "endfunction\nconstraint cc { a < b; }\nendclass\n");
+    CHECK(tok(v, "a", 0).member == ItemKind::Statement);
+    CHECK(tok(v, "if", 1).member == ItemKind::Statement);
+    CHECK(tok(v, "b", 1).member == ItemKind::Statement);
+    CHECK(tok(v, "c").member == ItemKind::Statement);
+    CHECK(tok(v, "a", 2).starts);
+    CHECK(tok(v, "a", 2).member == ItemKind::None);
+}
+
+TEST_CASE("items: commas", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A `,` at its item's (or brace-body member's) own depth separates the
+    // item's parts; any other one its bracket's elements.
+    auto v = items(in_module("logic a, b;\nsub u1 (.a(a), .b(b)), u2 ();\nassign c = {d, e};\n"
+                             "typedef struct packed { logic x, y; } s_t;"));
+    CHECK(tok(v, ",", 0).role == TokenRole::ItemComma);
+    CHECK(tok(v, ",", 1).role == TokenRole::ListComma);
+    CHECK(tok(v, ",", 2).role == TokenRole::ItemComma);
+    CHECK(tok(v, ",", 3).role == TokenRole::ListComma);
+    CHECK(tok(v, ",", 4).role == TokenRole::ItemComma);
+    v = items(in_module("always_comb case (s)\n  A, B: x = 1;\nendcase"));
+    CHECK(tok(v, ",").role == TokenRole::ItemComma);
+}
+
+TEST_CASE("items: macro rows in an expression", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // An invocation right after another one in an expression: the one
+    // before it ends with ExpressionMacroEnd.  A row that starts its item
+    // is none.
+    auto v = items(in_module("assign x = `X(a) `X(b) `Y;\nassign y = a + `P `Q(c);\n"
+                             "initial begin\n`REG `NAME(x);\nend"));
+    CHECK(tok(v, ")", 0).role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, ")", 1).role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, "`Y").role == TokenRole::None);
+    CHECK(tok(v, "`P").role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, "`REG").role != TokenRole::ExpressionMacroEnd);
+    // A break the user wrote after one stays (MacroLineBreak).
+    v = items(in_module("assign x = `X(a)\n`X(b);"));
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
+}
+
+TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") {
+    using svfmt::TokenRole;
+    auto starts = [](const std::vector<ItemFacts>& v, const std::string& text, int nth = 0) {
+        return tok(v, text, nth).role == TokenRole::DeclarationStart;
+    };
+    auto v = items(in_module("logic [7:0] a;\nconst int b = 1;\nmy_t c = 2;\npkg::cfg_t [3:0] d;\n"
+                             "virtual my_if vif;\n(* keep *) logic e;\ntri0 t;"));
+    CHECK(starts(v, "logic", 0));
+    CHECK(tok(v, "[", 0).role == TokenRole::PackedDimensionOpen);
+    CHECK(starts(v, "const"));
+    CHECK(starts(v, "my_t"));
+    CHECK(starts(v, "pkg"));
+    CHECK(tok(v, "[", 1).role == TokenRole::PackedDimensionOpen);
+    CHECK(starts(v, "virtual"));
+    CHECK(starts(v, "logic", 1));
+    CHECK(starts(v, "tri0"));
+    // Not one: a cast, a subroutine, a port, an instance, an assignment to
+    // a select, a member select, a comparison, a `local::` scope.
+    v = items(in_module("initial begin\nvoid'(f());\narr[i] <= d;\nifs[i].ready = r;\nlocal::x = 1;\n"
+                        "data[0] < data[1];\nend\nmemory u_mem();\ninput a;\n"
+                        "static function int f(); endfunction\nlocalparam P = 1;"));
+    for (const auto& f : v)
+        CHECK_FALSE(f.role == TokenRole::DeclarationStart);
+    // A struct body's members are read too.
+    v = items(in_module("typedef struct packed {\n  logic [3:0] a;\n  my_t b;\n} s_t;"));
+    CHECK_FALSE(starts(v, "typedef"));
+    CHECK(starts(v, "logic"));
+    CHECK(starts(v, "my_t"));
+    // A declaration the items put inside another item is none
+    // (`` x = `FOO `` / `logic y;`: the user's break after the macro carries
+    // the statement on).
+    v = items(in_module("initial begin\nx = `FOO\nlogic y;\nend"));
+    CHECK_FALSE(starts(v, "logic"));
+}

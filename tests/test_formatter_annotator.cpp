@@ -258,7 +258,9 @@ TEST_CASE("annotator: class parameter ports and header owners", "[formatter][ann
     CHECK(kind_at(cls, "(", 1) == BracketKind::ParamList);
     CHECK(kind_at(cls, "(", 2) == BracketKind::ParamList);
     CHECK(svfmt::is_parameter_list(BracketKind::ClassParameterPorts));
-    CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::ParamList);
+    // An instance's overrides are an InstanceParams, a parameter list too.
+    CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::InstanceParams);
+    CHECK(svfmt::is_parameter_list(BracketKind::InstanceParams));
 
     // A header `import` and the header's `#` know their header keyword.
     const auto hdr = facts("module m import p::*; #(parameter W = 1) (input a);\nimport q::*;\nendmodule\n");
@@ -268,6 +270,33 @@ TEST_CASE("annotator: class parameter ports and header owners", "[formatter][ann
     CHECK(hdr[index_of(hdr, "import", 1)].immutable.topology.header_keyword == svfmt::npos);
     const auto delay = facts("module m;\ninitial #(5) x = 1;\nendmodule\n");
     CHECK(delay[index_of(delay, "#")].immutable.topology.header_keyword == svfmt::npos);
+}
+
+TEST_CASE("annotator: header_keyword has one writer", "[formatter][annotator]") {
+    // mark_header_keywords() alone answers for every `(`, `import` and `#`: no
+    // later step adds to what it wrote.
+    FormatOptions opts;
+    svfmt::TokenStream tokens = svfmt::TokenCollector(
+        "module m import p::*; #(parameter W = 1) (input a);\nimport q::*;\nendmodule\n", opts).collect();
+    svfmt::mark_header_keywords(tokens);
+    const size_t module_kw = index_of(tokens, "module");
+    CHECK(tokens[index_of(tokens, "import", 0)].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "#")].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "(", 0)].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "import", 1)].immutable.topology.header_keyword == svfmt::npos);
+}
+
+TEST_CASE("annotator: a demoted brace's semicolon is no block item", "[formatter][annotator]") {
+    // `{` first reads as a statement block at the `;` that follows it; an
+    // unclosed one, dropped at `endmodule`, takes its `;` back.
+    const auto cat = facts("module m;\nassign c = {a, b;\nendmodule\n");
+    CHECK(role_at(cat, ";", 1) == TokenRole::None);
+    CHECK(cat[index_of(cat, "{")].immutable.syntax.bracket == BracketKind::Concat);
+    // A closed block inside it keeps its own.
+    const auto inner = facts("module m;\nassign c = {a, b, {x; y;};\nendmodule\n");
+    CHECK(role_at(inner, ";", 1) == TokenRole::BlockItemSemicolon);
+    CHECK(role_at(inner, ";", 2) == TokenRole::BlockItemSemicolon);
+    CHECK(role_at(inner, ";", 3) == TokenRole::None);
 }
 
 TEST_CASE("annotator: macro arguments, array new, rand join and tagged members", "[formatter][annotator]") {
@@ -412,7 +441,6 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         const auto& x = a[i].immutable;
         const auto& y = b[i].immutable;
         CHECK(x.syntax.matching_token == y.syntax.matching_token);
-        CHECK(x.syntax.stmt_end == y.syntax.stmt_end);
         CHECK(x.syntax.enclosing_open == y.syntax.enclosing_open);
         CHECK(x.syntax.bracket == y.syntax.bracket);
         CHECK(x.syntax.role == y.syntax.role);
@@ -426,11 +454,7 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.syntax.in_production == y.syntax.in_production);
         CHECK(x.topology.header_keyword == y.topology.header_keyword);
         CHECK(x.topology.after_subroutine_keyword == y.topology.after_subroutine_keyword);
-        CHECK(x.topology.instance_chain_head == y.topology.instance_chain_head);
-        CHECK(x.topology.gate_chain_head == y.topology.gate_chain_head);
         CHECK(x.topology.named_item_list == y.topology.named_item_list);
-        CHECK(x.topology.may_end_macro_statement == y.topology.may_end_macro_statement);
-        CHECK(x.topology.macro_line_continues == y.topology.macro_line_continues);
         CHECK(x.comment.role == y.comment.role);
         CHECK(x.comment.ends_line == y.comment.ends_line);
         CHECK(x.comment.source_column == y.comment.source_column);
@@ -461,7 +485,7 @@ TEST_CASE("annotator: facts never read what a later pass wrote", "[formatter][an
         svfmt::TokenStream filled = svfmt::TokenCollector(src, opts).collect();
         for (auto& t : filled) {
             auto& m = t.mutable_.macro;
-            m.suppress_alignment = m.suppress_wrapping = m.ends_statement = m.keeps_line_break = true;
+            m.suppress_alignment = m.suppress_wrapping = true;
         }
         svfmt::SyntaxPass{}.run(filled);
         check_same_facts(fresh, filled);
