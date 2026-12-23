@@ -1709,6 +1709,132 @@ TEST_CASE("completion: member access climbs a hierarchy split across files",
     CHECK(has_label(aliased, "root_field"));
 }
 
+// `mine::agent extends vend::agent`: the base has the class's own name.  Taken
+// by that name alone it is the class itself, which never ended.
+static const std::string kVendAgent = "package vend;\n"
+                                      "class agent;\n  int a;\nendclass\n"
+                                      "endpackage\n";
+static const std::string kMineAgent = "package mine;\n"
+                                      "class agent extends vend::agent;\n"
+                                      "  int b;\n"
+                                      "  task t(agent x);\n"
+                                      "    x.\n"
+                                      "  endtask\n"
+                                      "  task u();\n"
+                                      "    this.\n"
+                                      "  endtask\n"
+                                      "  task v();\n"
+                                      "    super.\n"
+                                      "  endtask\n"
+                                      "endclass\n"
+                                      "endpackage\n";
+
+TEST_CASE("completion: a class extending another package's class of its name keeps its members",
+          "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_same_name_base.sv";
+    std::string text = kMineAgent;
+    std::filesystem::path vend;
+
+    SECTION("both packages in one file") { text = kVendAgent + kMineAgent; }
+    SECTION("the base's package after the class") { text = kMineAgent + kVendAgent; }
+    SECTION("the base in another open file") {
+        analyzer.open("file:///tmp/completion_same_name_vend.sv", kVendAgent);
+    }
+    SECTION("the base in a closed file") {
+        vend = write_temp_sv_file("completion_same_name_vend_closed.sv", kVendAgent);
+        analyzer.set_extra_files({vend.string()});
+        analyzer.wait_for_background_index_idle();
+    }
+    analyzer.open(uri, text);
+
+    for (const std::string receiver : {"    x.", "    this."}) {
+        INFO("after " << receiver);
+        auto [line, col] = pos_after(text, receiver);
+        auto result = complete_at(engine, analyzer, uri, line, col);
+        CHECK(count_label(result, "a") == 1);
+        CHECK(count_label(result, "b") == 1);
+        CHECK(count_label(result, "t") == 1);
+    }
+    auto [line, col] = pos_after(text, "    super.");
+    CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "a"));
+    if (!vend.empty())
+        std::filesystem::remove(vend);
+}
+
+// The base is the declaration `extends` names, not every class of that name.
+TEST_CASE("completion: a same-named base is the one its package qualifier picks",
+          "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_same_name_pick.sv";
+    const std::string text = "package other;\nclass agent;\n  int z;\nendclass\nendpackage\n" +
+                             kVendAgent +
+                             "package mine;\n"
+                             "class agent extends vend::agent;\n  int b;\nendclass\n"
+                             "class top_agent extends agent;\n  int c;\nendclass\n"
+                             "endpackage\n"
+                             "module m;\n  mine::top_agent h;\n  initial begin\n    h.\n  end\n"
+                             "endmodule\n";
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, "    h.");
+    auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(has_label(result, "a"));
+    CHECK(has_label(result, "b"));
+    CHECK(has_label(result, "c"));
+    CHECK_FALSE(has_label(result, "z"));
+}
+
+// Which package an import brings the base from is not decided here, so every
+// class of that name still counts, as it did before.
+TEST_CASE("completion: an imported base two packages of the file declare keeps its members",
+          "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_imported_base.sv";
+    const std::string text = "package pa;\nclass cfg;\n  int in_a;\nendclass\nendpackage\n"
+                             "package pb;\nclass cfg;\n  int in_b;\nendclass\nendpackage\n"
+                             "import pb::*;\n"
+                             "class my_cfg extends cfg;\n"
+                             "  function void f();\n    this.\n  endfunction\n"
+                             "endclass\n";
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, "    this.");
+    CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "in_b"));
+}
+
+// Broken code, not a reason to recurse for ever.
+TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/completion_base_cycle.sv";
+    std::string text;
+
+    SECTION("a class extends itself") {
+        text = "class x_c extends x_c;\n  int one;\n  int two;\n  x_c h;\n"
+               "  function void f();\n    h.\n  endfunction\nendclass\n";
+    }
+    SECTION("two classes extend each other") {
+        text = "class x_c extends y_c;\n  int one;\n  x_c h;\n"
+               "  function void f();\n    h.\n  endfunction\nendclass\n"
+               "class y_c extends x_c;\n  int two;\nendclass\n";
+    }
+    SECTION("two packages' classes of one name extend each other") {
+        text = "package pa;\nclass x_c extends pb::x_c;\n  int one;\n  x_c h;\n"
+               "  function void f();\n    h.\n  endfunction\nendclass\nendpackage\n"
+               "package pb;\nclass x_c extends pa::x_c;\n  int two;\nendclass\nendpackage\n";
+    }
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, "    h.");
+    auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(count_label(result, "one") == 1);
+    CHECK(count_label(result, "two") == 1);
+}
+
 // Two projects each declare `mid_c`, with different bases.  The climb takes the
 // `mid_c` nearest the asking file -- ranked, not filtered -- in both directions.
 TEST_CASE("completion: a split hierarchy climbs the asking project's same-name class",
