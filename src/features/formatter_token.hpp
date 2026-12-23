@@ -428,7 +428,10 @@ enum class TokenRole : uint8_t {
                          // (OuterClose), nor a PropertyOperator `endcase`.
     MacroArguments,      // the `(` right after a macro, opening its arguments: `` `M(a) ``
     ArrayNewInit,        // the `(` right after `new[n]`: an array's initializer, `new[10](a)`
-    LoopHeaderOpen,      // the `(` right after `for`/`foreach`/`while`/`repeat` (LoopWithHeader)
+    LoopHeaderOpen,      // the `(` right after `foreach`/`while`/`repeat` (LoopWithHeader)
+    ForHeaderOpen,       // the `(` right after `for`: a loop header too (opens_loop_header()),
+                         // the one whose clauses clang-format's line breaker treats apart
+    IfHeaderOpen,        // the `(` right after `if`, a property's and a constraint's too
     CaseHeaderOpen,      // the `(` right after `case`/`casex`/`casez`/`randsequence`
                          // (CaseHeaderBreak), whose header the items follow -- not a
                          // PropertyOperator `case`, nor one inside parentheses
@@ -470,6 +473,9 @@ enum class TokenRole : uint8_t {
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
 // ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
+
+// The `(` of a loop's header: `for`'s (ForHeaderOpen) or another's (LoopHeaderOpen).
+constexpr bool opens_loop_header(TokenRole r) { return r == TokenRole::LoopHeaderOpen || r == TokenRole::ForHeaderOpen; }
 
 // A `,` of either kind: ItemComma or ListComma.
 constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }

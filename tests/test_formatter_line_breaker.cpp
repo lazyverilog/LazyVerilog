@@ -8,6 +8,7 @@
 #include "config.hpp"
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_line_breaker.hpp"
+#include "features/formatter_passes.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
@@ -19,9 +20,12 @@
 
 namespace {
 
+// The tokens of `src` with SyntaxPass's facts, which split_penalty() reads.
 svfmt::TokenStream lex_tokens(const std::string& src) {
     FormatOptions opts;
-    return svfmt::TokenCollector(src, opts).collect();
+    svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
+    svfmt::SyntaxPass{}.run(tokens);
+    return tokens;
 }
 
 // split_penalty() of the break before the token that follows the `nth` token
@@ -207,38 +211,44 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
     CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "=", false, 0) == 4);
     CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "=", false, 1) == 2);
     CHECK(penalty_at("for (i = 0; i < n; i++) x = y;", "<") == 10);
-    // Colons: case-item and range colons are not ternary; a nested ternary's are.
-    auto colon_is_ternary = [](const std::string& src, int nth) {
+    // Colons: the breaker reads SyntaxPass's TernaryColon role
+    // (TT_ConditionalExpr).  Range and case-item colons are not ternary; a
+    // nested ternary's are.
+    auto colon_role = [](const std::string& src, int nth) {
         const auto toks = lex_tokens(src);
         for (size_t i = 0; i < toks.size(); ++i)
             if (toks[i].lex.text == ":" && nth-- == 0)
-                return svfmt::line_breaker_detail::is_ternary_colon(toks, i);
+                return toks[i].immutable.syntax.role;
         FAIL("no colon");
-        return false;
+        return svfmt::TokenRole::None;
     };
-    // Range colon inside a ternary: only the enclosing `[` stops the scan before the `?`.
-    CHECK_FALSE(colon_is_ternary("x = c ? a[3:0] : b;", 0));
-    CHECK(colon_is_ternary("x = c ? a[3:0] : b;", 1));
-    CHECK(colon_is_ternary("x = a[b ? 1 : 2];", 0));
-    // A colon after a `;` with no bracket around it: only the `;` stop keeps the
-    // earlier statement's `?` from making the case-item colon a ternary.
-    // (A complete earlier ternary cancels itself in the scan, so the earlier
-    // statement holds a dangling `?`, which only the `;` stop keeps out.)
-    CHECK_FALSE(colon_is_ternary("x = a ? b; case (s) 1: y = d;", 0));
-    CHECK(colon_is_ternary("x = a ? b : c; case (s) 1: y = d;", 0));
-    // The SyntaxPass colon facts decide on their own: same source, flag set or not.
-    using Flag = bool svfmt::TopologyFacts::*;
-    for (Flag flag : {&svfmt::TopologyFacts::is_case_item_colon, &svfmt::TopologyFacts::is_block_name_colon,
-                      &svfmt::TopologyFacts::is_item_label_colon, &svfmt::TopologyFacts::is_pattern_key_colon,
-                      &svfmt::TopologyFacts::is_use_clause_colon, &svfmt::TopologyFacts::is_min_typ_max_colon}) {
-        auto toks = lex_tokens("x = c ? a : b;");
-        size_t colon = 0;
-        while (toks[colon].lex.text != ":")
-            ++colon;
-        CHECK(svfmt::line_breaker_detail::is_ternary_colon(toks, colon));
-        toks[colon].immutable.topology.*flag = true;
-        CHECK_FALSE(svfmt::line_breaker_detail::is_ternary_colon(toks, colon));
-    }
+    using svfmt::TokenRole;
+    // A range colon inside a ternary: its `[` holds no `?`.
+    CHECK(colon_role("x = c ? a[3:0] : b;", 0) == TokenRole::RangeColon);
+    CHECK(colon_role("x = c ? a[3:0] : b;", 1) == TokenRole::TernaryColon);
+    CHECK(colon_role("x = a[b ? 1 : 2];", 0) == TokenRole::TernaryColon);
+    // A colon after a `;`: the earlier statement's dangling `?` does not
+    // reach the case-item colon; a complete earlier ternary keeps its own.
+    CHECK(colon_role("x = a ? b; case (s) 1: y = d;", 0) == TokenRole::CaseItemColon);
+    CHECK(colon_role("x = a ? b : c; case (s) 1: y = d;", 0) == TokenRole::TernaryColon);
+    // Every other colon role, each beside a ternary whose colon keeps its own.
+    CHECK(colon_role("initial begin : b x = c ? a : d; end : b", 0) == TokenRole::BlockNameColon);
+    CHECK(colon_role("initial begin : b x = c ? a : d; end : b", 1) == TokenRole::TernaryColon);
+    CHECK(colon_role("initial begin : b x = c ? a : d; end : b", 2) == TokenRole::BlockNameColon);
+    CHECK(colon_role("a_x: assert (c ? a : b);", 0) == TokenRole::LabelColon);
+    CHECK(colon_role("a_x: assert (c ? a : b);", 1) == TokenRole::TernaryColon);
+    CHECK(colon_role("x = c ? '{a: 1} : b;", 0) == TokenRole::PatternKeyColon);
+    CHECK(colon_role("x = c ? '{a: 1} : b;", 1) == TokenRole::TernaryColon);
+    CHECK(colon_role("config cfg; design lib.top; instance top.u use lib.cell:cfg; endconfig", 0) ==
+          TokenRole::UseClauseColon);
+    CHECK(colon_role("assign #(1:2:3) y = c ? a : b;", 0) == TokenRole::MinTypMaxColon);
+    CHECK(colon_role("assign #(1:2:3) y = c ? a : b;", 1) == TokenRole::MinTypMaxColon);
+    CHECK(colon_role("assign #(1:2:3) y = c ? a : b;", 2) == TokenRole::TernaryColon);
+    // So a break before or after a ternary colon costs a conditional's 3.
+    CHECK(penalty_at("x = c ? a[3:0] : b;", ":", true, 1) == svfmt::BreakCost::kConditional);
+    CHECK(penalty_at("x = c ? a[3:0] : b;", ":", false, 1) == svfmt::BreakCost::kConditional);
+    // `while (` is no condition paren to clang (4665 is kw_for / isIf only).
+    CHECK(penalty_at("while (a) b;", "(") == 19);
     CHECK(penalty_at("for (i = 0; j = 1; i++) begin a = b; end", "=", false, 1) == 4);
     CHECK(penalty_at("for (;;) begin a = b; end", "=") == 2);
     // `<=` in parentheses compares.

@@ -3,9 +3,10 @@
 // Cost model of the cost-based line breaker: a port of clang-format's
 // TokenAnnotator::splitPenalty (clang/lib/Format/TokenAnnotator.cpp), the
 // parts that apply to SystemVerilog tokens, with the LLVM style's penalties.
-// Standalone: it reads only the token stream of formatter_token.hpp and
-// needs no pass to have run (it uses the `is_*_colon` facts when SyntaxPass
-// has set them, and decides ternary-ness from the tokens when it has not).
+// It reads a token stream SyntaxPass has run on, and classifies no token
+// itself: what clang-format's annotator decides (TT_UnaryOperator,
+// TT_ConditionalExpr, a Verilog `<=` that assigns, a `for`/`if` header) is a
+// SyntaxPass fact here -- a TokenRole, the enclosing bracket, the item.
 //
 // Skipped on purpose, as C++/Java/JS/ObjC-only or needing facts SV lacks:
 //   * StartOfName / FunctionDeclarationName / PointerOrReference / lambda /
@@ -52,6 +53,8 @@ enum Prec {
 
 inline bool is_comment_tok(const Tok& t) { return t.lex.comment_kind != CommentLexemeKind::None; }
 
+inline TokenRole role_of(const Tok& t) { return t.immutable.syntax.role; }
+
 inline bool is_assignment_kind(TK k) {
     switch (k) {
     case TK::Equals: case TK::PlusEqual: case TK::MinusEqual: case TK::StarEqual:
@@ -66,144 +69,37 @@ inline bool is_assignment_kind(TK k) {
     }
 }
 
-// The nearest token before `i` that is not a comment (npos: none).
-inline size_t prev_code(const TokenStream& t, size_t i) {
-    while (i-- > 0)
-        if (!is_comment_tok(t[i]))
-            return i;
-    return npos;
-}
-
 inline bool is_open_scope(TK k) {
     return k == TK::OpenParenthesis || k == TK::OpenBracket || k == TK::OpenBrace ||
            k == TK::ApostropheOpenBrace;
 }
-inline bool is_close_scope(TK k) {
-    return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
+
+// clang's TT_UnaryOperator: SyntaxPass's PrefixOperator (an operator with no
+// left operand) on a kind that binds to its operand -- the role also goes on
+// a binary-only kind there (`@*`) and on a `<=` that still assigns, which
+// are no unary operators.
+inline bool binds_as_prefix(const Tok& t) {
+    return role_of(t) == TokenRole::PrefixOperator && (is_unary_op(t.lex.kind) || is_sign_or_reduction_op(t.lex.kind));
 }
 
-// The token ends an operand, so a following `+`/`-`/`&`... is binary.
-inline bool ends_operand(TK k) {
-    switch (k) {
-    case TK::Identifier: case TK::SystemIdentifier: case TK::MacroUsage:
-    case TK::IntegerLiteral: case TK::RealLiteral: case TK::TimeLiteral: case TK::StringLiteral:
-    case TK::UnbasedUnsizedLiteral: case TK::CloseParenthesis: case TK::CloseBracket:
-    case TK::CloseBrace: case TK::ThisKeyword: case TK::NullKeyword: case TK::SuperKeyword:
-        return true;
-    default:
-        return false;
-    }
+// clang's TT_ConditionalExpr: a conditional's `?` (not a digit of `4'b1?0`)
+// and the `:` answering it, inside `[...]` too.
+inline bool is_conditional(const Tok& t) {
+    return role_of(t) == TokenRole::TernaryQuestion || role_of(t) == TokenRole::TernaryColon;
 }
 
-// The token at `i` is a prefix (unary) operator -- clang's TT_UnaryOperator.
-inline bool is_unary_operator(const TokenStream& t, size_t i) {
-    switch (t[i].lex.kind) {
-    case TK::Tilde: case TK::Exclamation: case TK::TildeAnd: case TK::TildeOr:
-        return true;
-    case TK::Plus: case TK::Minus: case TK::And: case TK::Or: case TK::Xor: case TK::TildeXor:
-    case TK::XorTilde: case TK::DoublePlus: case TK::DoubleMinus: {
-        const size_t p = prev_code(t, i);
-        return p == npos || !ends_operand(t[p].lex.kind);
-    }
-    default:
-        return false;
-    }
-}
-
-// Walks back over the tokens of the statement that holds `i`.  `visit(j)` sees
-// each token at the statement's own nesting depth (paren groups before `i`
-// are skipped whole); returning true stops.  Returns false when `i` sits
-// inside an enclosing `(`/`[`/`{` (npos-style "not at depth 0").
-template <class F>
-inline bool scan_statement_back(const TokenStream& t, size_t i, F visit) {
-    int depth = 0;
-    for (size_t j = i; j-- > 0;) {
-        const TK k = t[j].lex.kind;
-        if (is_comment_tok(t[j]))
-            continue;
-        if (is_close_scope(k)) {
-            ++depth;
-        } else if (is_open_scope(k)) {
-            if (depth == 0)
-                return false;
-            --depth;
-        } else if (depth == 0) {
-            if (k == TK::Semicolon || k == TK::BeginKeyword || k == TK::EndKeyword)
-                return true;
-            if (visit(j))
-                return true;
-        }
-    }
-    return true;
-}
-
-// clang's TT_ConditionalExpr for the `?` / `:` of a ternary.  A `:` is the
-// ternary's when an unmatched `?` precedes it in the same expression; the
-// SyntaxPass facts exclude the other colons when they are present.
-inline bool is_ternary_colon(const TokenStream& t, size_t i) {
-    const auto& topo = t[i].immutable.topology;
-    if (topo.is_case_item_colon || topo.is_block_name_colon || topo.is_item_label_colon ||
-        topo.is_pattern_key_colon || topo.is_use_clause_colon || topo.is_min_typ_max_colon)
-        return false;
-    int pending = 0;
-    bool found = false;
-    scan_statement_back(t, i, [&](size_t j) {
-        if (t[j].lex.kind == TK::Colon) {
-            ++pending;
-        } else if (t[j].lex.kind == TK::Question) {
-            if (pending == 0) {
-                found = true;
-                return true;
-            }
-            --pending;
-        }
-        return false;
-    });
-    return found;
-}
-
-// A `<=` that ends a statement-level assignment, not a comparison.
-// TokenAnnotator.cpp:2514-2519: Verilog `<=` is an assignment when it is at
-// the statement's own level (Contexts.size() == 1) and no assignment came first.
-inline bool is_nonblocking_assignment(const TokenStream& t, size_t i) {
-    bool earlier = false;
-    const bool top = scan_statement_back(t, i, [&](size_t j) {
-        if (is_assignment_kind(t[j].lex.kind)) {
-            earlier = true;
+// The token is inside the `(...)` of a `for`, at any depth: clang's
+// `Line.startsWith(tok::kw_for)` (TokenAnnotator.cpp:4638), the loop's body
+// being a line of its own there.  Walks the enclosing brackets out.
+inline bool within_for_header(const TokenStream& t, size_t i) {
+    for (size_t o = t[i].immutable.syntax.enclosing_open; o != npos; o = t[o].immutable.syntax.enclosing_open)
+        if (role_of(t[o]) == TokenRole::ForHeaderOpen)
             return true;
-        }
-        return false;
-    });
-    return top && !earlier;
-}
-
-// The token is inside the `(...)` of a `for`.  TokenAnnotator.cpp:4638.
-inline bool in_for_header(const TokenStream& t, size_t i) {
-    int depth = 0;
-    int semicolons = 0; // a `for (...)` header holds at most two `;`
-    for (size_t j = i; j-- > 0;) {
-        const TK k = t[j].lex.kind;
-        if (is_close_scope(k)) {
-            ++depth;
-        } else if (is_open_scope(k)) {
-            if (depth > 0) {
-                --depth;
-                continue;
-            }
-            const size_t p = prev_code(t, j);
-            if (k == TK::OpenParenthesis && p != npos && t[p].lex.kind == TK::ForKeyword)
-                return true;
-        } else if (depth == 0) {
-            // Bounded by the statement: stop at its start.
-            if (k == TK::BeginKeyword || k == TK::EndKeyword || (k == TK::Semicolon && ++semicolons > 2))
-                return false;
-        }
-    }
     return false;
 }
 
 // FormatToken.h getPrecedence() with the Verilog lexing of FormatTokenLexer.cpp
-// (265-346); `i` is the token's index for the context-dependent `<=` and `:`.
+// (265-346), by kind; precedence_at() adds the `<=` that assigns.
 inline int precedence_of(TK kind) {
     switch (kind) {
     case TK::Comma:
@@ -211,7 +107,7 @@ inline int precedence_of(TK kind) {
     case TK::Question:
         return kConditional; // OperatorPrecedence.cpp: tok::question
     case TK::LessThanEquals:
-        return kRelational; // precedence_at() makes it an assignment at statement level
+        return kRelational; // precedence_at() makes the one that assigns an assignment
     case TK::OrMinusArrow: case TK::OrEqualsArrow:
         // `|->`, `|=>`: FormatTokenLexer.cpp:316-330 ForcedPrecedence = prec::Comma.
         return kComma;
@@ -265,27 +161,32 @@ inline int precedence_of(TK kind) {
     }
 }
 
-// With context: a `<=` at statement level assigns (TokenAnnotator.cpp:2514).
+// With context: a `<=` that is its item's assignment (NonblockingAssign, or
+// a PrefixOperator `<=`, which still assigns) is an assignment, any other
+// (RelationalLessEqual) compares -- TokenAnnotator.cpp:2514-2519, where a
+// Verilog `<=` assigns at the line's own level when no assignment came first.
+// A `?` is a conditional's only with its TernaryQuestion role.
 inline int precedence_at(const TokenStream& t, size_t i) {
     if (t[i].lex.kind == TK::LessThanEquals)
-        return is_nonblocking_assignment(t, i) ? kAssignment : kRelational;
+        return role_of(t[i]) == TokenRole::RelationalLessEqual ? kRelational : kAssignment;
+    if (t[i].lex.kind == TK::Question) // a digit of `4'b1?0` is no operator
+        return role_of(t[i]) == TokenRole::TernaryQuestion ? kConditional : kUnknown;
     return precedence_of(t[i].lex.kind);
 }
 
-inline bool is_condition_paren(const TokenStream& t, size_t open) {
-    const size_t p = prev_code(t, open);
-    // TokenAnnotator.cpp:4665 kw_for / isIf before `(`.
-    return p != npos && (t[p].lex.kind == TK::ForKeyword || t[p].lex.kind == TK::IfKeyword);
-}
-
-// The index of this `<<` among the `<<` of its expression (clang OperatorIndex).
+// The index of this `<<` among the `<<` before it in its expression (clang
+// OperatorIndex): those at its own bracket depth, from the later of its
+// item's first token and its enclosing bracket.
 inline int shift_operator_index(const TokenStream& t, size_t i) {
+    const SyntaxFacts& s = t[i].immutable.syntax;
+    size_t from = s.item_first == npos ? 0 : s.item_first;
+    if (s.enclosing_open != npos && s.enclosing_open + 1 > from)
+        from = s.enclosing_open + 1;
     int n = 0;
-    scan_statement_back(t, i, [&](size_t j) {
+    for (size_t j = from; j < i; ++j) {
         const TK k = t[j].lex.kind;
-        n += (k == TK::LeftShift || k == TK::TripleLeftShift);
-        return false;
-    });
+        n += t[j].immutable.syntax.enclosing_open == s.enclosing_open && (k == TK::LeftShift || k == TK::TripleLeftShift);
+    }
     return n;
 }
 
@@ -294,13 +195,14 @@ inline int shift_operator_index(const TokenStream& t, size_t i) {
 // clang-format prec::Level of a binary operator token, 0 if `kind` is none.
 // `,`, `?` and the assignments are included as clang's getPrecedence() has
 // them (Comma 1, Conditional 3, Assignment 2).  `<=` is reported as
-// Relational: whether it assigns depends on its place in the statement,
-// which split_penalty() decides.
+// Relational: whether it assigns is its TokenRole, which split_penalty()
+// reads.
 inline int binary_precedence(TK kind) {
     return line_breaker_detail::precedence_of(kind);
 }
 
 // Cost of a line break before `tokens[right]`: TokenAnnotator::splitPenalty.
+// `tokens` is a stream SyntaxPass has run on.
 inline int split_penalty(const TokenStream& tokens, size_t right) {
     using namespace line_breaker_detail;
     if (right == 0 || right >= tokens.size())
@@ -331,9 +233,10 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
         if (lk != TK::Comma && lk != TK::OpenBrace && lk != TK::ApostropheOpenBrace)
             return 150;
     }
-    if (lk == TK::Equals && in_for_header(tokens, left)) // 4638: for-loop `=`
+    if (lk == TK::Equals && within_for_header(tokens, left)) // 4638: for-loop `=`
         return 4;
-    if (lk == TK::OpenParenthesis && is_condition_paren(tokens, left)) // 4665
+    // 4665: `(` after kw_for or isIf().
+    if (role_of(L) == TokenRole::ForHeaderOpen || role_of(L) == TokenRole::IfHeaderOpen)
         return 1000;
     if (rk == TK::CloseBrace) // 4671
         return 1;
@@ -341,7 +244,7 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
         return 160;
     if (is_open_scope(lk)) // 4675: ParameterCount > 1 ? 19 (Format.cpp:2105) : 19
         return BreakCost::kBeforeFirstCallParameter;
-    if (is_unary_operator(tokens, left)) // 4693
+    if (binds_as_prefix(L)) // 4693
         return 60;
     if (lk == TK::Comma) // 4704
         return BreakCost::kComma;
@@ -350,12 +253,11 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
             return 2;
         return 1;
     }
-    if (lk == TK::Question || (lk == TK::Colon && is_ternary_colon(tokens, left))) // 4722 TT_ConditionalExpr
+    if (is_conditional(L)) // 4722 TT_ConditionalExpr
         return BreakCost::kConditional;
     int level = precedence_at(tokens, left); // 4724 Left.getPrecedence()
     if (level == kUnknown)
-        level = rk == TK::Colon && is_ternary_colon(tokens, right) ? kConditional
-                                                                    : precedence_at(tokens, right);
+        level = is_conditional(R) ? kConditional : precedence_at(tokens, right);
     if (level == kAssignment) // 4728 PenaltyBreakAssignment
         return BreakCost::kAssignment;
     if (level != kUnknown)

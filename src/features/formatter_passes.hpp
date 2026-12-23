@@ -2005,9 +2005,10 @@ class SyntaxPass final {
     // (`default clocking @(e);` has none), is a sampling event; any other `@`
     // an event control.  A named item's `.` follows a `(`, a `,`, a port
     // direction, a pattern key's `:` or `tagged Name`, never a member
-    // select's operand.  A `(` right after a loop or case keyword opens its
-    // header (LoopHeaderOpen, CaseHeaderOpen), which reads the keyword's
-    // PropertyOperator role, set before.
+    // select's operand.  A `(` right after a loop, `if` or case keyword
+    // opens its header (ForHeaderOpen, LoopHeaderOpen, IfHeaderOpen,
+    // CaseHeaderOpen); a case's reads the keyword's PropertyOperator role,
+    // set before.
     static void finish_roles(TokenStream& tokens) {
         bool after_covergroup = false;  // a `covergroup` since the last `;`
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -2044,8 +2045,12 @@ class SyntaxPass final {
                     const size_t owner = prev_code(tokens, tokens[p].immutable.syntax.matching_token);
                     if (owner != npos && kind_is(tokens[owner], TK::NewKeyword))
                         role = TokenRole::ArrayNewInit;
+                } else if (kind_is(tokens[p], TK::ForKeyword)) {
+                    role = TokenRole::ForHeaderOpen;
                 } else if (has_trait(tokens[p].lex.kind, LoopWithHeader)) {
                     role = TokenRole::LoopHeaderOpen;
+                } else if (kind_is(tokens[p], TK::IfKeyword)) {
+                    role = TokenRole::IfHeaderOpen;
                 } else if (has_trait(tokens[p].lex.kind, CaseHeaderBreak) &&
                            tokens[p].immutable.syntax.role != TokenRole::PropertyOperator &&
                            tokens[p].immutable.syntax.paren_depth == 0) {
@@ -4447,7 +4452,7 @@ public:
                 bool control_owned = false;
                 size_t close_paren = layout_prev(tokens, i);
                 size_t open_paren = close_paren == npos ? npos : tokens[close_paren].immutable.syntax.matching_token;
-                if (open_paren != npos && tokens[open_paren].immutable.syntax.role == TokenRole::LoopHeaderOpen)
+                if (open_paren != npos && opens_loop_header(tokens[open_paren].immutable.syntax.role))
                     control_owned = true;
                 begin_stack.push_back(control_owned);
                 if (control_owned)

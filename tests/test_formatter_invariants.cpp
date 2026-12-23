@@ -1654,6 +1654,52 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         }
     }
 
+    // The line breaker's cost model (formatter_line_breaker.hpp) is a
+    // consumer too: it runs inside WrapPass and reads what SyntaxPass
+    // decided -- the ternary, `<=` and prefix roles, the header `(` roles,
+    // the item facts -- so every function in it is checked.  Its own
+    // classifiers, which the facts replaced, stay listed so they do not
+    // come back; and it walks no raw neighbour backwards (`j-- > 0`), as
+    // those classifiers did.
+    {
+        const std::string lb_path =
+            std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_line_breaker.hpp";
+        std::ifstream lb_in(lb_path, std::ios::binary);
+        REQUIRE(lb_in.good());
+        std::stringstream lb_buf;
+        lb_buf << lb_in.rdbuf();
+        const std::string lb_original = lb_buf.str();
+        const std::string lb_text = strip_comments_and_literals(lb_original);
+        std::vector<std::string> lb_banned = banned_names;
+        for (const char* n : {"is_unary_operator", "ends_operand", "scan_statement_back", "is_ternary_colon",
+                              "is_nonblocking_assignment", "in_for_header", "is_condition_paren"})
+            lb_banned.push_back(n);
+        const std::regex lb_call("\\b(" + alternation(lb_banned) + ")\\s*\\(");
+        const std::regex back_walk("\\b(\\w+)\\s*--\\s*>\\s*0");
+        const std::vector<Span> lb_bodies = function_bodies(lb_text);
+        auto lb_where = [&](size_t pos) {
+            const Span* inner = nullptr;
+            for (const Span& b : lb_bodies)
+                if (pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
+                    inner = &b;
+            return std::string("formatter_line_breaker.hpp::") + (inner ? inner->name : "?");
+        };
+        auto is_definition = [&](size_t pos) {
+            return std::any_of(lb_bodies.begin(), lb_bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
+        };
+        for (const std::regex* re : {&lb_call, &back_walk}) {
+            for (std::sregex_iterator it(lb_text.begin(), lb_text.end(), *re), end; it != end; ++it) {
+                const size_t pos = static_cast<size_t>(it->position(0));
+                if (re == &lb_call && is_definition(pos))
+                    continue;
+                const std::string fn = lb_where(pos);
+                ++offenders_by_function[fn];
+                offenders.push_back(fn + ": " + it->str(0) + " -- line " + std::to_string(line_of(lb_text, pos)) +
+                                    ": " + source_line(lb_original, pos));
+            }
+        }
+    }
+
     std::cout << "[consumer guard] free functions checked (reached from consumers): " << guarded_functions << "\n";
     std::cout << "[consumer guard] kind/trait reads through a variable (not checked): " << indirect_total
               << ", of a variable a layout walk set: " << indirect_walked << "\n";

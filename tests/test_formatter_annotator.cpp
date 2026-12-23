@@ -318,10 +318,18 @@ TEST_CASE("annotator: macro arguments, array new, rand join and tagged members",
     // property's `case`.
     const auto loop = facts("module m;\ninitial begin for (i = 0; i < 4; i++) begin end\n"
                             "while (c) x = f(1); repeat (2) x = 1; end\nendmodule\n");
-    CHECK(role_at(loop, "(", 0) == TokenRole::LoopHeaderOpen);
+    CHECK(role_at(loop, "(", 0) == TokenRole::ForHeaderOpen);
+    CHECK(svfmt::opens_loop_header(role_at(loop, "(", 0)));
     CHECK(role_at(loop, "(", 1) == TokenRole::LoopHeaderOpen);
     CHECK(role_at(loop, "(", 2) == TokenRole::None);
     CHECK(role_at(loop, "(", 3) == TokenRole::LoopHeaderOpen);
+    // An `if`'s header `(`, a property's too; a `case`'s is not one.
+    const auto ifs = facts("module m;\ninitial begin if (a) x = 1; else if (b) x = 2; end\n"
+                           "a1: assert property (@(posedge c) if (r) s);\nendmodule\n");
+    CHECK(role_at(ifs, "(", 0) == TokenRole::IfHeaderOpen);
+    CHECK(role_at(ifs, "(", 1) == TokenRole::IfHeaderOpen);
+    CHECK(role_at(ifs, "(", 4) == TokenRole::IfHeaderOpen);
+    CHECK_FALSE(svfmt::opens_loop_header(TokenRole::IfHeaderOpen));
     const auto case_header = facts("module m;\ninitial case (s) 1: x = 1; endcase\nendmodule\n");
     CHECK(role_at(case_header, "(") == TokenRole::CaseHeaderOpen);
     const auto property_case =
