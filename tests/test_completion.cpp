@@ -1806,6 +1806,249 @@ TEST_CASE("completion: an imported base two packages of the file declare keeps i
     CHECK(has_label(complete_at(engine, analyzer, uri, line, col), "in_b"));
 }
 
+// The usual UVM layout: `mine::agent` extends `vend::agent`, which extends a
+// class of a third package.  Every level counts, wherever it is declared.
+TEST_CASE("completion: members from above a same-named base come from other files too",
+          "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string root = "package r;\nclass root;\n  int rr;\nendclass\nendpackage\n";
+    const std::string vend = "package vend;\nclass agent extends r::root;\n  int a;\nendclass\n"
+                             "endpackage\n";
+    const std::string uri = "file:///tmp/completion_above_same_name.sv";
+    std::string text = kMineAgent;
+    std::string at = "    x.";
+    std::vector<std::string> closed;
+    const auto close = [&](const std::string& name, const std::string& code) {
+        closed.push_back(write_temp_sv_file("completion_above_" + name + ".sv", code).string());
+    };
+
+    SECTION("three open files") {
+        analyzer.open("file:///tmp/completion_above_r.sv", root);
+        analyzer.open("file:///tmp/completion_above_v.sv", vend);
+    }
+    SECTION("the other two closed") {
+        close("r", root);
+        close("v", vend);
+    }
+    SECTION("the pair in one file, the root closed") {
+        text = vend + kMineAgent;
+        close("r", root);
+    }
+    SECTION("the pair in one file, the root open") {
+        text = vend + kMineAgent;
+        analyzer.open("file:///tmp/completion_above_r.sv", root);
+    }
+    SECTION("a handle in a test file, all classes closed") {
+        text = "module t;\n  mine::agent h;\n  initial begin\n    h.\n  end\nendmodule\n";
+        at = "    h.";
+        close("r", root);
+        close("v", vend);
+        close("m", kMineAgent);
+    }
+    SECTION("an argument in a test file, all classes closed") {
+        text = "module t;\n  task f(mine::agent h);\n    h.\n  endtask\nendmodule\n";
+        at = "    h.";
+        close("r", root);
+        close("v", vend);
+        close("m", kMineAgent);
+    }
+    SECTION("this.") {
+        at = "    this.";
+        close("r", root);
+        close("v", vend);
+    }
+    SECTION("super.") {
+        at = "    super.";
+        close("r", root);
+        close("v", vend);
+    }
+    if (!closed.empty()) {
+        analyzer.set_extra_files(closed);
+        analyzer.wait_for_background_index_idle();
+    }
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, at);
+    const auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(count_label(result, "rr") == 1);
+    CHECK(count_label(result, "a") == 1);
+    // `super.` reaches past the class's own members, though its base has its name.
+    const int own = at == "    super." ? 0 : 1;
+    CHECK(count_label(result, "b") == own);
+    CHECK(count_label(result, "t") == own);
+    for (const auto& path : closed)
+        std::filesystem::remove(path);
+}
+
+TEST_CASE("completion: an unqualified base is the one of its own package", "[completion][handle]") {
+    // `vend::agent extends base_c`: vend's, not the other package's.
+    CompletionEngine engine;
+    Analyzer analyzer;
+    analyzer.open("file:///tmp/completion_own_base_a.sv",
+                  "package other;\nclass base_c;\n  int z;\nendclass\nendpackage\n");
+    analyzer.open("file:///tmp/completion_own_base_v.sv",
+                  "package vend;\nclass top_c;\n  int tt;\nendclass\n"
+                  "class base_c extends top_c;\n  int vb;\nendclass\n"
+                  "class agent extends base_c;\n  int a;\nendclass\nendpackage\n");
+    const std::string uri = "file:///tmp/completion_own_base_m.sv";
+    analyzer.open(uri, kMineAgent);
+    auto [line, col] = pos_after(kMineAgent, "    x.");
+    const auto result = complete_at(engine, analyzer, uri, line, col);
+    for (const char* name : {"tt", "vb", "a", "b", "t"}) {
+        INFO(name);
+        CHECK(has_label(result, name));
+    }
+}
+
+TEST_CASE("completion: a handle inherited from a same-named base, after this. and super.",
+          "[completion][handle]") {
+    const std::string vend = "package vend;\nclass cfg_c;\n  int k;\nendclass\n"
+                             "class agent;\n  cfg_c cfg;\n  int a;\nendclass\nendpackage\n";
+    for (const bool same_file : {true, false})
+        for (const std::string receiver : {"this.cfg.", "super.cfg.", "cfg.", "x.cfg."}) {
+            INFO(receiver << " one file: " << same_file);
+            CompletionEngine engine;
+            Analyzer analyzer;
+            const std::string uri = "file:///tmp/completion_inherited_cfg.sv";
+            std::string text = "package mine;\nclass agent extends vend::agent;\n  int b;\n"
+                               "  task t(agent x);\n    " +
+                               receiver + "\n  endtask\nendclass\nendpackage\n";
+            if (same_file)
+                text = vend + text;
+            else
+                analyzer.open("file:///tmp/completion_inherited_cfg_v.sv", vend);
+            analyzer.open(uri, text);
+            auto [line, col] = pos_after(text, "    " + receiver);
+            const auto result = complete_at(engine, analyzer, uri, line, col);
+            CHECK(has_label(result, "k"));
+            CHECK_FALSE(has_label(result, "a"));
+        }
+}
+
+// The base an unqualified name means: an import counts before the file level.
+TEST_CASE("completion: a base class is looked up scope by scope", "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const std::string pa = "package pa;\nclass cfg;\n  int a;\nendclass\nendpackage\n";
+    const std::string z = "class cfg;\n  int z;\nendclass\n";
+    const std::string my = "class my extends cfg;\n  int b;\n  task t(my x);\n    x.\n"
+                           "  endtask\nendclass\n";
+    std::string text;
+    bool only_a = true;
+
+    SECTION("a wildcard import") {
+        text = z + pa + "package p;\nimport pa::*;\n" + my + "endpackage\n";
+    }
+    SECTION("an explicit import") {
+        text = z + pa + "package p;\nimport pa::cfg;\n" + my + "endpackage\n";
+    }
+    SECTION("an import in a module header") {
+        text = z + pa + "module p import pa::*; ();\n" + my + "endmodule\n";
+    }
+    SECTION("the imported package in another file") {
+        analyzer.open("file:///tmp/completion_scopes_pa.sv", pa);
+        text = z + "package p;\nimport pa::cfg;\n" + my + "endpackage\n";
+    }
+    SECTION("generate blocks") {
+        text = "module m;\nif (1) begin : g1\n" + z + "end\nif (1) begin : g2\n"
+               "class cfg;\n  int a;\nendclass\n" + my + "end\nendmodule\n";
+    }
+    SECTION("a generate block and its module") {
+        text = "module m;\n" + z + "if (1) begin : g2\nclass cfg;\n  int a;\nendclass\n" + my +
+               "end\nendmodule\n";
+    }
+    SECTION("$unit::") {
+        text = "package p;\n" + z + "class my extends $unit::cfg;\n  int b;\n"
+               "  task t(my x);\n    x.\n  endtask\nendclass\nendpackage\n";
+        text = "class cfg;\n  int a;\nendclass\n" + text;
+    }
+    SECTION("a class of the enclosing class's own base") {
+        only_a = false; // which one is not decided: both count
+        text = z + "class o0;\nclass cfg;\n  int a;\nendclass\nendclass\nclass outer extends o0;\n" +
+               my + "endclass\n";
+    }
+    const std::string uri = "file:///tmp/completion_scopes.sv";
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, "    x.");
+    const auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(has_label(result, "a"));
+    CHECK(has_label(result, "b"));
+    CHECK(has_label(result, "t"));
+    if (only_a)
+        CHECK_FALSE(has_label(result, "z"));
+}
+
+TEST_CASE("completion: a base at file level is found from inside a package",
+          "[completion][handle]") {
+    CompletionEngine engine;
+    Analyzer analyzer;
+    std::string text;
+    SECTION("$unit:: past the package's own class of that name") {
+        analyzer.open("file:///tmp/completion_unit_u.sv",
+                      "class cfg extends p::top_c;\n  int a;\nendclass\n");
+        text = "package p;\nclass top_c;\n  int k;\nendclass\nclass cfg extends $unit::cfg;\n";
+    }
+    SECTION("before a package nobody imports") {
+        // `q` sorts before the file-level class and is as near.
+        analyzer.open("file:///tmp/completion_unit_a.sv",
+                      "package q;\nclass base_c;\n  int z;\nendclass\nendpackage\n");
+        analyzer.open("file:///tmp/completion_unit_b.sv",
+                      "class base_c extends top_c;\n  int a;\nendclass\n"
+                      "class top_c;\n  int k;\nendclass\n");
+        analyzer.open("file:///tmp/completion_unit_v.sv",
+                      "package vend;\nclass cfg extends base_c;\n  int v;\nendclass\nendpackage\n");
+        text = "package p;\nclass cfg extends vend::cfg;\n";
+    }
+    text += "  int b;\n  task t(cfg x);\n    x.\n  endtask\nendclass\nendpackage\n";
+    const std::string uri = "file:///tmp/completion_unit.sv";
+    analyzer.open(uri, text);
+
+    auto [line, col] = pos_after(text, "    x.");
+    const auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(has_label(result, "k"));
+    CHECK(has_label(result, "a"));
+    CHECK(has_label(result, "b"));
+}
+
+// What stands before `::` does not declare the class itself: where it comes from
+// is not followed, so a class of that name in the file still counts.
+TEST_CASE("completion: a base whose qualifier only passes it on keeps its members",
+          "[completion][handle]") {
+    std::string text;
+    SECTION("a package that exports another's") {
+        text = "package p1;\nclass base;\n  int a;\nendclass\nendpackage\n"
+               "package p2;\nimport p1::*;\nexport p1::*;\nendpackage\n"
+               "package p3;\nclass d extends p2::base;\n";
+    }
+    SECTION("a class that inherits it") {
+        text = "class o0;\nclass in;\n  int a;\nendclass\nendclass\n"
+               "class outer extends o0;\nendclass\npackage p3;\nclass d extends outer::in;\n";
+    }
+    SECTION("a typedef of the class that declares it") {
+        text = "class o0 #(int W = 1);\nclass in;\n  int a;\nendclass\nendclass\n"
+               "typedef o0 #(2) o2;\npackage p3;\nclass d extends o2::in;\n";
+    }
+    text += "  int b;\n  task t(d x);\n    x.\n  endtask\nendclass\nendpackage\n";
+
+    CompletionEngine engine;
+    Analyzer analyzer;
+    const auto file = write_temp_sv_file("completion_passed_on.sv", text);
+    analyzer.set_extra_files({file.string()});
+    analyzer.wait_for_background_index_idle();
+    const std::string uri = uri_from_path(file);
+    analyzer.open(uri, text);
+    analyzer.wait_for_background_index_idle();
+
+    auto [line, col] = pos_after(text, "    x.");
+    const auto result = complete_at(engine, analyzer, uri, line, col);
+    CHECK(count_label(result, "a") == 1);
+    CHECK(count_label(result, "b") == 1);
+    CHECK(count_label(result, "t") == 1);
+    std::filesystem::remove(file);
+}
+
 // Broken code, not a reason to recurse for ever.
 TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
     CompletionEngine engine;
@@ -1826,6 +2069,12 @@ TEST_CASE("completion: a cycle of base classes ends", "[completion][handle]") {
         text = "package pa;\nclass x_c extends pb::x_c;\n  int one;\n  x_c h;\n"
                "  function void f();\n    h.\n  endfunction\nendclass\nendpackage\n"
                "package pb;\nclass x_c extends pa::x_c;\n  int two;\nendclass\nendpackage\n";
+    }
+    SECTION("the same in two files") {
+        text = "package pa;\nclass x_c extends pb::x_c;\n  int one;\n  x_c h;\n"
+               "  function void f();\n    h.\n  endfunction\nendclass\nendpackage\n";
+        analyzer.open("file:///tmp/completion_base_cycle_b.sv",
+                      "package pb;\nclass x_c extends pa::x_c;\n  int two;\nendclass\nendpackage\n");
     }
     analyzer.open(uri, text);
 
