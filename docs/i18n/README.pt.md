@@ -1,4 +1,4 @@
-> ⚠️ Esta é uma tradução automática gerada pelo Claude. O original em inglês ([README.md](../../README.md)) é a versão oficial.
+> ⚠️ Esta é uma tradução automática gerada pelo Claude. O original em inglês é a referência oficial: [README.md](../../README.md).
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -7,7 +7,7 @@
 <h1 align="center">⚡ LazyVerilog</h1>
 
 <p align="center">
-  <b>Um LSP de SystemVerilog rápido e prático para codificação RTL.</b>
+  <b>Um LSP de SystemVerilog rápido e prático para codificação de RTL.</b>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 <p align="center">
   <a href="#demo">Demonstração</a>
   ·
-  <a href="#comparison">Comparação</a>
+  <a href="#comparison">Comparativo</a>
   ·
   <a href="#features">Recursos</a>
   ·
@@ -49,7 +49,7 @@
 
 <p align="center">
   O LazyVerilog é um LSP de SystemVerilog escrito em C++ com suporte a neovim e vscode.
-  Ele oferece formatação, linting, navegação, hover, autocompletar, inlay hints e code actions de RTL para projetos SystemVerilog reais.
+  Ele oferece formatação, linting, navegação, hover, autocompletar, inlay hints e code actions de RTL para projetos reais em SystemVerilog.
 </p>
 
 <p align="center">
@@ -57,7 +57,7 @@
 </p>
 
 <p align="center">
-  <sub>Se o LazyVerilog economiza o seu tempo, uma ⭐ ajuda outros engenheiros de RTL a encontrá-lo.</sub>
+  <sub>Se o LazyVerilog economiza seu tempo, uma ⭐ ajuda outros engenheiros de RTL a encontrá-lo.</sub>
 </p>
 
 &nbsp;
@@ -74,9 +74,9 @@
 </details>
 
 <details>
-<summary><b>🚨 Diagnósticos de lint</b></summary>
+<summary><b>🚨 Diagnósticos do linter</b></summary>
 
-![Diagnósticos de lint](../../assets/videos/lint_diagnostics.png)
+![Diagnósticos do linter](../../assets/videos/lint_diagnostics.png)
 
 </details>
 
@@ -88,9 +88,9 @@
 </details>
 
 <details>
-<summary><b>🌳 Árvore RTL</b></summary>
+<summary><b>🌳 Árvore de RTL</b></summary>
 
-![Árvore RTL](../../assets/videos/RtlTree.gif)
+![Árvore de RTL](../../assets/videos/RtlTree.gif)
 
 </details>
 
@@ -102,9 +102,9 @@
 </details>
 
 <details>
-<summary><b>🧭 Ir para a definição</b></summary>
+<summary><b>🧭 Ir para definição</b></summary>
 
-![Ir para a definição](../../assets/videos/GoToDef.gif)
+![Ir para definição](../../assets/videos/GoToDef.gif)
 
 </details>
 
@@ -182,9 +182,9 @@
 
 <a name="comparison"></a>
 
-## ⚖️ Comparação
+## ⚖️ Comparativo
 
-Comparação entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mais usados:
+Comparativo entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mais utilizados:
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
  e [`svlangserver`](https://github.com/imc-trading/svlangserver).
 
@@ -195,7 +195,7 @@ Comparação entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mai
 | Parser | slang | Verible | indexador próprio |
 | Diagnósticos | parse, lint, semântico | parse, lint | Verilator |
 | Formatação | ✅ | ✅ | via Verible |
-| Ir para a definição | ✅ | ✅ | ✅ |
+| Ir para definição | ✅ | ✅ | ✅ |
 | Localizar referências | ✅ | ✅ | ❌ |
 | Renomear | ✅ | ❌ | ❌ |
 | Hover | ✅ | ⚠️ | ✅ |
@@ -203,12 +203,12 @@ Comparação entre o LazyVerilog e os dois LSPs de SystemVerilog open-source mai
 | Ajuda de assinatura | ✅ | ❌ | ✅ |
 | Inlay hints | ✅ | ❌ | ❌ |
 | Símbolos | ✅ | ✅ | ✅ |
-| Autofix de lint | ✅ (`--fix`) | ✅ | ❌ |
+| Correção automática do linter | ✅ (`--fix`) | ✅ | ❌ |
 | Geração de código RTL | ✅ | ❌ | ❌ |
-| Visualização da hierarquia RTL | ✅ | ❌ | ✅ |
+| Visualização da hierarquia de RTL | ✅ | ❌ | ✅ |
 | Interface e conexão | ✅ | ❌ | ❌ |
 
-⚠️ significa parcial ou experimental.
+⚠️ indica suporte parcial ou experimental.
 
 &nbsp;
 
@@ -221,9 +221,9 @@ O que o LazyVerilog suporta atualmente:
 | Recurso | Status | Observações |
 |---------|--------|-------|
 | Formatação | ✅ | Configurável via `lazyverilog.toml` |
-| Diagnósticos de lint | ✅ | Diagnósticos de parse, diagnósticos semânticos opcionais e regras de lint/estilo configuráveis |
-| Correções rápidas de lint | ⚠️ | Adicionar um `default` ausente, adicionar um lifetime `automatic` |
-| Ir para a definição | ✅ | Módulos, instâncias, portas, argumentos nomeados, símbolos e macros |
+| Diagnósticos do linter | ✅ | Diagnósticos de parse, diagnósticos semânticos opcionais e regras de lint/estilo configuráveis |
+| Correções rápidas do linter | ⚠️ | Adicionar um `default` ausente, adicionar um lifetime `automatic` |
+| Ir para definição | ✅ | Módulos, instâncias, portas, argumentos nomeados, símbolos e macros |
 | Localizar referências | ✅ | Símbolos e macros nos arquivos abertos e nos arquivos de projeto configurados |
 | Renomear símbolo | ✅ | Melhor esforço em todos os arquivos do projeto |
 | Hover | ✅ | Detalhes de símbolos para módulos, portas, sinais, parâmetros, typedefs, sub-rotinas e macros |
@@ -232,9 +232,10 @@ O que o LazyVerilog suporta atualmente:
 | Inlay hints | ✅ | Direções das portas na instanciação |
 | Símbolos do documento | ✅ | Estrutura do arquivo atual |
 | Símbolos do workspace | ✅ | Módulos, interfaces, packages, classes e métodos; funções, tasks e typedefs; consultas `pkg::name` |
-| Árvore RTL | ✅ | Hierarquia de instanciação de módulos |
+| Árvore de RTL | ✅ | Hierarquia de instanciação de módulos |
+| Diagrama | ✅ | Módulos, blocos e fios do buffer atual em ASCII art |
 | Auto-instanciação / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diversas Code Actions para geração de RTL |
-| Configuração local do projeto | ✅ | Personalização completa disponível via `lazyverilog.toml` na raiz do projeto |
+| Configuração local do projeto | ✅ | Personalização completa via `lazyverilog.toml` na raiz do projeto |
 
 &nbsp;
 
