@@ -2823,33 +2823,16 @@ private:
 
     // The `:` after a key directly inside `'{...}`, and not the one that
     // answers a `?` there; that one, and a `?` of a conditional, take the
-    // ternary roles.
+    // ternary roles.  Directives are not code: in a branch run each is
+    // resolved, so what follows it continues the code before it.  (On the
+    // merged stream, which holds every branch, format_tokens() replaces
+    // these roles with the owning run's.)
     static void mark_pattern_key_colons(TokenStream& tokens) {
-        // A format-off region's hidden directives are not applied here (merged stream; the region prints
-        // verbatim), so a hidden `else inside '{...} does not restore `opens` -- accepted as rare.
         struct Open { bool pattern; int questions; };
         // The first entry stands for the code outside every bracket; a
         // statement's `;` ends what it holds.  It is never popped.
         std::vector<Open> opens{{false, 0}};
-        // `c ? `ifdef X 1 : `else 2 : `endif 3` -- each branch starts where
-        // the first did, and the code after `endif continues from the last.
-        std::vector<std::vector<Open>> branches;
         for (Tok& t : tokens) {
-            if (is_conditional_preprocessor_directive(t)) {
-                // In a branch run the other branches are gone: what follows
-                // a resolved directive continues the code before it.
-                if (t.lex.branch_resolved)
-                    continue;
-                using SK = slang::syntax::SyntaxKind;
-                const SK directive = t.lex.directive_kind;
-                if (directive == SK::IfDefDirective || directive == SK::IfNDefDirective)
-                    branches.push_back(opens);
-                else if (!branches.empty() && (directive == SK::ElsIfDirective || directive == SK::ElseDirective))
-                    opens = branches.back();
-                else if (!branches.empty() && directive == SK::EndIfDirective)
-                    branches.pop_back();
-                continue;
-            }
             if (!is_code_token(t))
                 continue;
             switch (t.lex.kind) {
