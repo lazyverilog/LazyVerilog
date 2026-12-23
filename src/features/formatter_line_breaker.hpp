@@ -19,6 +19,7 @@
 #include "formatter_token.hpp"
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -295,10 +296,13 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
 
 // ---------------------------------------------------------------------------
 // The search: clang-format's UnwrappedLineFormatter::analyzeSolutionSpace
-// over one segment -- a line WrapPass's fixed breaks (comments, directives,
-// statement ends, macro rules, the lists decide_list() broke) left past the
-// limit.  Each state places the next token on the line or after a break;
-// the cheapest complete state is the layout.  The state's stack and the
+// over one segment -- a statement whose lines WrapPass's fixed breaks
+// (comments, directives, statement ends, macro rules, the lists that must
+// break) and the user's kept breaks leave, or a line past the limit.  Each
+// state places the next token on the line or after a break; the cheapest
+// complete state is the layout.  The segment's lists (ListCandidate) are the
+// search's to keep on their line or break one item per line in their
+// layout: each opener of a list that may break adds both states.  The state's stack and the
 // columns breaks take are ContinuationIndenter's, for the tokens SV has.
 // ---------------------------------------------------------------------------
 
@@ -309,11 +313,24 @@ struct LineMeasure {
     std::function<int(size_t)> gap;
 };
 enum class ListChoice : uint8_t { Free, MustBreak, MustNotBreak };
+// A bracketed list the search lays out (WrapPass's classify_list()): kept
+// on its line, or broken one item per line in `broken_kind`'s layout.  A
+// MustBreak list is broken already (its lines are fixed starts); a Free one
+// the search may break.  How a broken list's lines stand, as
+// list_indent_rule() places them: `line_starts` are the tokens that then
+// start a line (each item's line, and the `)` for a block list); a hanging
+// list's items line up after the bracket, a block list's at `item_offset`
+// past `anchor`'s column (npos: the indent of the opener's line), its `)`
+// at that column.
 struct ListCandidate {
     size_t open;
     size_t close;
     WrapListKind broken_kind;
     ListChoice choice;
+    bool block{false};
+    size_t anchor{npos};
+    int item_offset{0};
+    std::vector<size_t> line_starts{};
 };
 // Tokens [first, last]; `first` starts a line at column `indent`.  A
 // statement whose lines a fixed break ends (a trailing `//` comment, a kept
@@ -370,6 +387,17 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     return level == kUnknown ? kOperand : level;
 }
 
+// clang's TT_BinaryOperator for a token of getCurrentPrecedence() `level`:
+// an assignment or any binary operator above it, and the operators Verilog
+// lexing forces to prec::Comma (`|->`, `|=>`, `*>`, `=>`;
+// FormatTokenLexer.cpp:316-330) -- a break goes after any of them.  Not a
+// `,` nor a conditional's `?`/`:`.
+inline bool is_binary_level(const Tok& x, int level) {
+    if (is_conditional(x))
+        return false;
+    return level >= kAssignment || (level == kComma && x.lex.kind != TK::Comma);
+}
+
 // Inside a macro's arguments, which the parser does not split into items
 // (`` `M(case (s) 1: a = 1; ...) ``): no break there is the search's.
 inline bool in_macro_arguments(const TokenStream& t, size_t i) {
@@ -379,14 +407,16 @@ inline bool in_macro_arguments(const TokenStream& t, size_t i) {
     return false;
 }
 
-// A bracket whose insides the search breaks: parentheses that group an
-// expression (Grouping), and a control header's -- `if (`, `while (`,
-// `for (`, `repeat (`, `wait (`, `case (` -- whose condition breaks as
-// clang-format breaks an `if (` condition (its lines after the `(`).  A
-// list's insides are decide_list()'s.
+// A bracket whose insides the search breaks as any expression's: parentheses
+// that group an expression (Grouping), a control header's -- `if (`,
+// `while (`, `for (`, `repeat (`, `wait (`, `case (` -- whose condition
+// breaks as clang-format breaks an `if (` condition (its lines after the
+// `(`), and a select or dimension's `[` (clang breaks inside a subscript at
+// its binding strength).  A list's insides break as the list does
+// (ListCandidate).
 inline bool breaks_inside(const Tok& open) {
     const BracketKind k = open.immutable.syntax.bracket;
-    return k == BracketKind::Grouping || k == BracketKind::ControlHeader;
+    return k == BracketKind::Grouping || k == BracketKind::ControlHeader || k == BracketKind::Dimension;
 }
 inline bool closes_bracket(TK k) {
     return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
@@ -421,8 +451,9 @@ public:
     bool question(size_t p) const { return p != npos && role(p) == TokenRole::TernaryQuestion; }
     bool ternary_colon(size_t p) const { return p != npos && role(p) == TokenRole::TernaryColon; }
     bool conditional(size_t p) const { return question(p) || ternary_colon(p); }
-    // clang's TT_BinaryOperator: assignments included, `,` and `?:` not.
-    bool binary(size_t p) const { return p != npos && level_[p] >= kAssignment && !conditional(p); }
+    // clang's TT_BinaryOperator: assignments and `|->` included, `,` and
+    // `?:` not.
+    bool binary(size_t p) const { return p != npos && !comment(p) && is_binary_level(tok(p), level_[p]); }
     bool comma(size_t p) const { return p != npos && kind(p) == TK::Comma; }
     bool opens(size_t p) const { return p != npos && opens_bracket(kind(p)); }
     bool closes(size_t p) const {
@@ -431,8 +462,14 @@ public:
     // The position of a bracket's closer inside the segment, else npos.
     size_t closer(size_t p) const {
         const size_t c = tok(p).immutable.syntax.matching_token;
-        return c == npos || c < first_ || c - first_ >= pos_.size() ? npos : pos_[c - first_];
+        return c == npos ? npos : position(c);
     }
+    // The position of token `k`, npos when the segment does not place it.
+    size_t position(size_t k) const {
+        return k < first_ || k - first_ >= pos_.size() ? npos : pos_[k - first_];
+    }
+    // How far `to` prints after `from` were the tokens between on one line.
+    int span(size_t from, size_t to) const { return offset_[to] - offset_[from]; }
 
 private:
     // Reads the segment's positions and their facts, in order.
@@ -458,12 +495,15 @@ private:
         level_.assign(n_, kOperand);
         code_before_.assign(n_, npos);
         code_after_.assign(n_, npos);
+        offset_.assign(n_, 0);
         size_t last_code = npos;
         for (size_t p = 0; p < n_; ++p) {
             const Tok& x = tok(p);
             width_[p] = m.token_width(index(p));
-            if (p > 0)
+            if (p > 0) {
                 gap_[p] = m.gap(index(p));
+                offset_[p] = offset_[p - 1] + width_[p - 1] + gap_[p];
+            }
             code_before_[p] = last_code;
             if (!is_comment_tok(x)) {
                 level_[p] = operator_level(p);
@@ -488,6 +528,7 @@ private:
     std::vector<bool> fixed_;
     std::vector<int> width_;
     std::vector<int> gap_;
+    std::vector<int> offset_; // the column each position starts at, were the segment one line
     std::vector<int> level_;
     std::vector<size_t> code_before_;
     std::vector<size_t> code_after_;
@@ -639,17 +680,26 @@ struct ParenState {
     bool no_line_break_in_operand{false};
     bool last_operator_wrapped{true};
     bool chained_conditional{false};
+    // A list's bracket (index into the search's lists), and whether this
+    // layout breaks it one item per line.  A broken block list's items
+    // stand at `indent`, its `)` at `close_column`.
+    int list{-1};
+    bool expanded{false};
+    int close_column{-1};
 
     auto key() const {
         return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
                                contains_line_break, break_before_parameter, no_line_break,
-                               no_line_break_in_operand, last_operator_wrapped, chained_conditional);
+                               no_line_break_in_operand, last_operator_wrapped, chained_conditional, list,
+                               expanded, close_column);
     }
 };
 
 struct LineState {
     size_t next{0}; // position of the next token to place
     int column{0};
+    int line_column{0}; // where the line the next token goes on started
+    size_t line_first{0}; // the position that line starts with
     std::vector<ParenState> stack;
 
     bool operator<(const LineState& o) const {
@@ -657,6 +707,10 @@ struct LineState {
             return next < o.next;
         if (column != o.column)
             return column < o.column;
+        if (line_column != o.line_column)
+            return line_column < o.line_column;
+        if (line_first != o.line_first)
+            return line_first < o.line_first;
         return std::lexicographical_compare(stack.begin(), stack.end(), o.stack.begin(), o.stack.end(),
                                             [](const ParenState& a, const ParenState& c) { return a.key() < c.key(); });
     }
@@ -664,17 +718,21 @@ struct LineState {
 
 class SegmentSearch {
 public:
-    SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg)
-        : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), limit_(opts.line_limit()),
-          has_limit_(opts.has_line_limit()), starts_item_(t[seg.first].immutable.syntax.starts_item) {
+    SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg,
+                  const std::vector<ListCandidate>& lists)
+        : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), lists_(lists), limit_(opts.line_limit()),
+          has_limit_(opts.has_line_limit()), starts_item_(t[seg.first].immutable.syntax.starts_item ||
+                       t[seg.first].immutable.syntax.member_kind != ItemKind::None) {
+        read_lists();
         mark_candidates();
     }
 
     BreakPlan solve() {
-        // A fixed break inside a list or a header (`[f(` / `` `ifdef `` /
-        // `1`): its line is not the search's to place.
+        // A fixed break inside a bracket the search does not break in (a
+        // gate's terminals, `@(` / `` `ifdef `` / ...): its line is not the
+        // search's to place.
         for (size_t p = 0; p < s_.size(); ++p)
-            if (s_.fixed_start(p) && !brackets_allow_break(p))
+            if (s_.fixed_start(p) && !brackets_allow_break(p, structural_open(p)))
                 return {};
         struct Node {
             LineState state;
@@ -683,21 +741,48 @@ public:
             bool newline;
             int line_column;
             size_t line_anchor;
+            int expanded_list; // the Free list this step laid out broken, else -1
         };
         std::vector<Node> nodes;
         using Item = std::tuple<long long, long long, size_t>; // penalty, count (clang's tie break), node
         std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
         long long count = 0;
 
+        auto enqueue = [&](Node&& node) {
+            ++count;
+            queue.emplace(node.penalty, count, nodes.size());
+            nodes.push_back(std::move(node));
+        };
+        // A Free list's opener: the layout that keeps the list on its line
+        // and, where its parent may break, the one that breaks it.
+        // On a tie the list stays whole (enqueued first).
+        auto place = [&](Node&& node) {
+            const size_t placed = node.state.next - 1;
+            const int c = list_at_[placed];
+            std::optional<Node> broken;
+            if (c >= 0 && lists_[c].choice == ListChoice::Free && node.state.stack.back().list == c) {
+                if (node.state.stack.back().expanded) {
+                    node.expanded_list = c; // forced: a fixed break inside
+                } else if (may_expand(node.state)) {
+                    broken = node;
+                    lay_out_list(broken->state, placed, node.state.column - s_.width(placed), true);
+                    broken->expanded_list = c;
+                }
+            }
+            enqueue(std::move(node));
+            if (broken)
+                enqueue(std::move(*broken));
+        };
+
         LineState start;
         start.column = seg_.indent;
+        start.line_column = seg_.indent;
         start.stack.push_back(ParenState{seg_.indent});
         const long long first = advance(start, false);
-        nodes.push_back({start, first, npos, false, 0, npos});
-        queue.emplace(first, count, 0);
+        place({start, first, npos, false, 0, npos, -1});
 
         auto push = [&](size_t from, bool newline) {
-            Node child{nodes[from].state, nodes[from].penalty, from, newline, 0, npos};
+            Node child{nodes[from].state, nodes[from].penalty, from, newline, 0, npos, -1};
             if (newline) {
                 const auto [column, anchor] = new_line_column(child.state);
                 child.line_column = column;
@@ -707,9 +792,7 @@ public:
                 on_current_line(child.state);
             }
             child.penalty += advance(child.state, newline);
-            ++count;
-            queue.emplace(child.penalty, count, nodes.size());
-            nodes.push_back(std::move(child));
+            place(std::move(child));
         };
 
         std::set<LineState> seen;
@@ -742,20 +825,25 @@ public:
             return plan; // no layout honours the rules: leave the line as it is
         plan.cost = nodes[done].penalty;
         std::vector<int> line_column(s_.size(), -1);
-        for (size_t id = done; nodes[id].parent != npos; id = nodes[id].parent) {
-            if (!nodes[id].newline)
+        for (size_t id = done; id != npos; id = nodes[id].parent) {
+            if (nodes[id].expanded_list >= 0)
+                plan.expanded_lists.push_back(lists_[static_cast<size_t>(nodes[id].expanded_list)].open);
+            if (nodes[id].parent == npos || !nodes[id].newline)
                 continue;
             const size_t placed = nodes[nodes[id].parent].state.next;
             line_column[placed] = nodes[id].line_column;
-            // A fixed start's break is there already; a chosen one ends the
-            // line at the token before (code, or a block comment).
-            if (!s_.fixed_start(placed))
+            // A fixed start's break is there already, and a broken list's
+            // own lines are WrapPass's to end (it lays the list out); a
+            // chosen one ends the line at the token before (code, or a
+            // block comment).
+            if (!s_.fixed_start(placed) && structural_open(placed) == npos)
                 plan.break_after.push_back(s_.index(placed - 1));
             plan.indents.emplace_back(s_.index(placed), nodes[id].line_column);
             if (nodes[id].line_anchor != npos)
                 plan.anchors.emplace_back(s_.index(placed), nodes[id].line_anchor);
         }
         std::reverse(plan.break_after.begin(), plan.break_after.end());
+        std::reverse(plan.expanded_lists.begin(), plan.expanded_lists.end());
         std::reverse(plan.indents.begin(), plan.indents.end());
         std::reverse(plan.anchors.begin(), plan.anchors.end());
         align_chained_conditionals(line_column, plan);
@@ -763,6 +851,98 @@ public:
     }
 
 private:
+    // The lists wholly inside the segment, by their opener's position, and
+    // the positions that start a line when one is broken (structural_).  A
+    // list with a fixed break inside is broken in every layout (forced_),
+    // as clang-format's BreakBeforeParameter reaches every enclosing level:
+    // `f(g(a, // c` / `b), d)` breaks `f` too.  A Free list one of whose
+    // lines could not start there (a macro's arguments around it) is no
+    // candidate.  Outer lists first, so an inner one sees its parent.
+    void read_lists() {
+        const size_t n = s_.size();
+        list_at_.assign(n, -1);
+        structural_.assign(n, -1);
+        closes_list_.assign(n, false);
+        forced_.assign(lists_.size(), false);
+        for (size_t c = 0; c < lists_.size(); ++c) {
+            const ListCandidate& list = lists_[c];
+            const size_t open = s_.position(list.open);
+            const size_t close = s_.position(list.close);
+            if (open == npos || close == npos || list.choice == ListChoice::MustNotBreak)
+                continue;
+            const bool must = list.choice == ListChoice::MustBreak;
+            bool fixed_inside = false;
+            for (size_t p = open + 1; p < close; ++p)
+                fixed_inside = fixed_inside || s_.fixed_start(p);
+            // A broken MustBreak list's lines are fixed starts already: only
+            // those are its own (their columns); a Free one's lines are
+            // where it starts them.
+            std::vector<size_t> starts;
+            bool placeable = true;
+            for (const size_t k : list.line_starts) {
+                const size_t p = s_.position(k);
+                if (p == npos || p <= open || p > close || (must && !s_.fixed_start(p)))
+                    continue;
+                starts.push_back(p);
+                placeable = placeable && brackets_allow_break(p, list.open);
+            }
+            if (!placeable && !must && !fixed_inside)
+                continue;
+            list_at_[open] = static_cast<int>(c);
+            forced_[c] = must || fixed_inside;
+            for (const size_t p : starts) {
+                structural_[p] = static_cast<int>(c);
+                closes_list_[p] = list.block && p == close;
+            }
+        }
+    }
+
+    // The opener of the list whose broken layout starts a line at p, else npos.
+    size_t structural_open(size_t p) const {
+        return structural_[p] < 0 ? npos : lists_[static_cast<size_t>(structural_[p])].open;
+    }
+
+    // The list's bracket on the stack, innermost first.
+    static const ParenState* list_state(const LineState& st, int c) {
+        for (auto s = st.stack.rbegin(); s != st.stack.rend(); ++s)
+            if (s->bracket && s->list == c)
+                return &*s;
+        return nullptr;
+    }
+
+    // The list just opened (the stack's top) may be broken: its parent
+    // level may break.
+    static bool may_expand(const LineState& st) {
+        if (st.stack.size() < 2)
+            return false;
+        const ParenState& parent = st.stack[st.stack.size() - 2];
+        return !parent.no_line_break && !parent.no_line_break_in_operand;
+    }
+
+    // Lays the list just opened (the stack's top; its opener at position
+    // `open`, column `open_column`) out whole or broken: kept whole,
+    // nothing inside it breaks; broken, each of its lines starts as the
+    // layout says -- a hanging list's after the bracket (set when its first
+    // item is placed), a block list's at its item column.
+    void lay_out_list(LineState& st, size_t open, int open_column, bool expand) const {
+        ParenState& list = st.stack.back();
+        const ParenState& parent = st.stack[st.stack.size() - 2];
+        const ListCandidate& candidate = lists_[static_cast<size_t>(list.list)];
+        list.expanded = expand;
+        list.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !expand;
+        if (!expand || !candidate.block)
+            return;
+        // list_indent_rule(): from the callee's column when it starts on
+        // the opener's line (`).e(` hangs from its line), else from the
+        // opener's line's indent.
+        const size_t anchor = candidate.anchor == npos ? npos : s_.position(candidate.anchor);
+        const bool on_line = anchor != npos && anchor >= st.line_first && anchor <= open;
+        const int base = on_line ? open_column - s_.span(anchor, open) : st.line_column;
+        list.indent = base + candidate.item_offset;
+        list.close_column = base;
+        list.anchor = on_line ? candidate.anchor : candidate.anchor != npos ? s_.index(st.line_first) : list.anchor;
+    }
+
     // Each position's break: whether the search may take it, and its cost.
     void mark_candidates() {
         const size_t n = s_.size();
@@ -770,7 +950,7 @@ private:
         split_cost_.assign(n, 0);
         for (size_t p = 0; p < n; ++p) {
             candidate_[p] = can_break_before(p);
-            if (candidate_[p])
+            if (candidate_[p] || structural_[p] >= 0)
                 split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
     }
@@ -780,7 +960,8 @@ private:
     // after a `for` header's `;` (clang: a break after `;` costs 0) and
     // after a control header's `(`.
     // Only at the segment's own level or inside brackets breaks_inside()
-    // takes: a list's insides are decide_list()'s.  Not after a macro: a
+    // takes or a list's items (brackets_allow_break()); a list's own lines
+    // are its layout's (structural_).  Not after a macro: a
     // line the user ends after an unknown macro keeps its break
     // (MacroLineBreak), so one placed there would not be found again.
     // Never before a comment (clang's canBreakBefore: only
@@ -798,12 +979,23 @@ private:
         const Tok& l = s_.tok(prev);
         if (r.lex.in_attribute_instance || l.lex.in_attribute_instance || r.lex.continues_vector_literal)
             return false;
+        // An argument of a whitespace-sensitive macro is substituted as
+        // written (MacroPass froze it): only its list's own lines break it.
+        if (r.mutable_.macro.suppress_wrapping)
+            return false;
+        if (!brackets_allow_break(p))
+            return false;
+        // `` `X(a) `X(b) `` -- macro calls side by side in an expression
+        // supply their own operators: the line may end between two
+        // (ExpressionMacroEnd, the parser's), the next at the statement's
+        // continuation (new_line_column()); read again that break is the
+        // user's MacroLineBreak, which keeps the same column.
+        if (role_of(l) == TokenRole::ExpressionMacroEnd && r.lex.kind == TK::MacroUsage)
+            return true;
         if (l.lex.kind == TK::MacroUsage)
             return false;
         if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
             role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
-            return false;
-        if (!brackets_allow_break(p))
             return false;
         return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev);
     }
@@ -823,27 +1015,36 @@ private:
         return open != npos && role_of(t_[open]) == TokenRole::ForHeaderOpen;
     }
 
-    // Brackets around p: one opened in the segment is one breaks_inside()
-    // takes; one opened before it groups (Grouping) or is a broken list
+    // Brackets around p (but `own`, the list whose own line p would
+    // start): one opened in the segment is one breaks_inside() takes or a
+    // list the search lays out (ListCandidate: whether it breaks is the
+    // layout's); one opened before it groups (Grouping) or is a broken list
     // whose item the segment is -- not a control header a line of its own
     // started in (after a broken list's `)`: that line's column is not the
     // search's), nor a macro's arguments, which the parser does not split
     // into items (`` `M(case (s) 1: a = 1; ...) ``).  The search has a
     // column only for a line that starts where it may break.  With no
     // column limit any bracket but a macro's arguments: nothing breaks for
-    // length there, so no list decision hangs on where its line stands, and
-    // a break the user wrote (keeps_input_break()) is kept inside a call's
-    // argument or a select as clang-format keeps it, its line after the
-    // bracket.
-    bool brackets_allow_break(size_t p) const {
-        if (!has_limit_)
-            return !in_macro_arguments(t_, s_.index(p));
+    // length there, and a break the user wrote (keeps_input_break()) is
+    // kept inside a call's argument or a select as clang-format keeps it,
+    // its line after the bracket.
+    bool brackets_allow_break(size_t p, size_t own = npos) const {
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
+            if (o == own)
+                continue;
             if (role_of(t_[o]) == TokenRole::MacroArguments)
                 return false;
-            const bool allowed = o >= seg_.first ? breaks_inside(t_[o])
-                                                 : t_[o].immutable.syntax.bracket == BracketKind::Grouping ||
-                                                       t_[o].mutable_.wrap.list_kind != WrapListKind::None;
+            if (!has_limit_)
+                continue;
+            // Before the segment: a broken list or a body (a struct's
+            // members, a statement block's statements) the segment is a
+            // line of, or a grouping.
+            const size_t at = s_.position(o);
+            const bool allowed = o >= seg_.first
+                                     ? breaks_inside(t_[o]) || (at != npos && list_at_[at] >= 0)
+                                     : t_[o].immutable.syntax.bracket == BracketKind::Grouping ||
+                                           t_[o].mutable_.wrap.list_kind != WrapListKind::None ||
+                                           opens_brace_body(t_[o]);
             if (!allowed)
                 return false;
         }
@@ -859,10 +1060,15 @@ private:
     }
 
     // ContinuationIndenter::canBreak.
+    // A broken list's own line starts where the list is broken, and only
+    // there.
     bool can_break(const LineState& st) const {
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true;
+        if (structural_[p] >= 0)
+            if (const ParenState* list = list_state(st, structural_[p]))
+                return list->expanded;
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -877,6 +1083,9 @@ private:
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true; // a fixed break: every layout takes it
+        if (structural_[p] >= 0)
+            if (const ParenState* list = list_state(st, structural_[p]))
+                return list->expanded; // one item per line, never bin-packed
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -914,6 +1123,12 @@ private:
         const ParenState& top = st.stack.back();
         const size_t p = st.next;
         const int step = BreakCost::kContinuationIndent;
+        // A broken list's own lines: its items at its item column (after
+        // the bracket when hanging), a block list's `)` at its close column
+        // (list_indent_rule()).
+        if (structural_[p] >= 0)
+            if (const ParenState* list = list_state(st, structural_[p]))
+                return {closes_list_[p] ? list->close_column : list->indent, list->anchor};
         if (s_.ternary_colon(p) && top.question_column >= 0) {
             // `: cond_b ? ...` -- a chained conditional's `:` lines up with
             // the first condition; any other with its `?`.
@@ -934,8 +1149,17 @@ private:
         // An operand with no operator of its own (`` y = `X(a) `` /
         // `` `X(b) ``) has no level of its own: its line takes the
         // statement's continuation indent, as clang's does (it lines a
-        // right-hand side up only for a binary expression).
-        if (top.indent == seg_.indent && starts_item_)
+        // right-hand side up only for a binary expression) -- the target's
+        // column + 4 inside an assignment, as after its `=`.
+        if (top.precedence == kAssignment && !s_.binary(p))
+            return {top.indent + step, top.anchor};
+        // At the segment's own level a break with no operator at it (a
+        // declaration's name after its type, `input logic `T` / `a,`) is
+        // clang's ContinuationIndent from the item, a list item's too; one
+        // at an operator lines up with the first operand, except where that
+        // operand starts the item itself.
+        const bool operand_break = s_.binary(p) || (prev != npos && s_.binary(prev)) || s_.conditional(p);
+        if (top.indent == seg_.indent && (starts_item_ || !operand_break))
             return {top.indent + step, top.anchor};
         return {top.indent, top.anchor};
     }
@@ -950,6 +1174,8 @@ private:
             penalty += BreakCost::kFirstBreakOnLevel;
         top.contains_line_break = true;
         st.column = column;
+        st.line_column = column;
+        st.line_first = p;
         if (s_.binary(prev))
             top.break_before_parameter = false;
         if (s_.question(p) || s_.question(prev))
@@ -1078,9 +1304,14 @@ private:
         next.anchor = parent.anchor;
         next.bracket = true;
         next.close = s_.closer(p);
-        // Only the brackets breaks_inside() takes are broken inside here.
+        next.list = list_at_[p];
+        // Only the brackets breaks_inside() takes are broken inside here; a
+        // list as its layout says (lay_out_list(): kept whole unless a fixed
+        // break inside forces it broken, the other layout added in solve()).
         next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !breaks_inside(s_.tok(p));
         st.stack.push_back(next);
+        if (next.list >= 0)
+            lay_out_list(st, p, st.column, forced_[static_cast<size_t>(next.list)]);
     }
 
     void past_fake_rparens(LineState& st) const {
@@ -1095,16 +1326,15 @@ private:
         while (nodes[id].state.next < s_.size()) {
             const bool must = must_break(nodes[id].state);
             const bool can = can_break(nodes[id].state);
-            size_t best = npos;
-            if (!must) {
+            const size_t from = nodes.size();
+            if (!must)
                 push(id, false);
-                best = nodes.size() - 1;
-            }
-            if (can) {
+            if (can)
                 push(id, true);
-                if (best == npos || nodes.back().penalty < nodes[best].penalty)
-                    best = nodes.size() - 1;
-            }
+            size_t best = npos;
+            for (size_t k = from; k < nodes.size(); ++k)
+                if (best == npos || nodes[k].penalty < nodes[best].penalty)
+                    best = k;
             if (best == npos)
                 return npos;
             id = best;
@@ -1118,14 +1348,21 @@ private:
     void align_chained_conditionals(const std::vector<int>& line_column, BreakPlan& plan) const {
         const size_t n = s_.size();
         std::vector<int> column(n, 0);
+        // Each position's line, and where each line ends.
+        std::vector<size_t> line(n, 0);
+        std::vector<int> line_end(1, 0);
         int col = seg_.indent;
         for (size_t p = 0; p < n; ++p) {
-            if (line_column[p] >= 0)
+            if (line_column[p] >= 0) {
                 col = line_column[p];
-            else if (p > 0)
+                line_end.push_back(0);
+            } else if (p > 0) {
                 col += s_.gap(p);
+            }
             column[p] = col;
             col += s_.width(p);
+            line[p] = line_end.size() - 1;
+            line_end.back() = col;
         }
         for (size_t start = 0; start < n; ++start) {
             const size_t q0 = shape_.question_of_start[start];
@@ -1133,15 +1370,20 @@ private:
             if (q0 == npos || s_.ternary_colon(s_.code_before(start)))
                 continue;
             // Follow the chain through each `:` whose branch is the next
-            // conditional; each such `:` starts its line (mustBreak).
-            std::vector<size_t> marks;
+            // conditional; each such `:` starts its line (mustBreak).  A
+            // `?` that starts its line leaves that line with nothing to
+            // align (AlignTokens ends a sequence at a line with no match):
+            // the marks before it are a sequence of their own.
+            std::vector<std::vector<size_t>> groups(1);
             size_t q = q0;
             size_t last_colon = npos;
             bool chained = false;
             bool whole = true;
             while (q != npos) {
                 if (line_column[q] < 0)
-                    marks.push_back(q);
+                    groups.back().push_back(q);
+                else
+                    groups.emplace_back();
                 const size_t colon = shape_.colon_of_question[q];
                 const size_t after = colon == npos ? npos : s_.code_after(colon);
                 if (colon == npos) {
@@ -1158,21 +1400,35 @@ private:
             }
             if (!whole || !chained || last_colon == npos)
                 continue;
-            marks.push_back(last_colon);
-            int target = 0;
+            groups.back().push_back(last_colon);
+            for (const std::vector<size_t>& marks : groups)
+                align_marks(marks, column, line_column, line, line_end, plan);
+        }
+    }
+
+    // Pads the marks of one sequence to the rightmost of them -- unless that
+    // pushes a line past the limit: the alignment gives way there, as
+    // AlignPass's does (the search measured the lines unpadded).
+    void align_marks(const std::vector<size_t>& marks, const std::vector<int>& column,
+                     const std::vector<int>& line_column, const std::vector<size_t>& line,
+                     const std::vector<int>& line_end, BreakPlan& plan) const {
+        int target = 0;
+        for (const size_t m : marks)
+            target = std::max(target, column[m]);
+        if (has_limit_)
             for (const size_t m : marks)
-                target = std::max(target, column[m]);
-            for (const size_t m : marks) {
-                const int pad = target - column[m];
-                if (pad <= 0)
-                    continue;
-                if (line_column[m] >= 0) {
-                    for (auto& entry : plan.indents)
-                        if (entry.first == s_.index(m))
-                            entry.second += pad;
-                } else {
-                    plan.pads.emplace_back(s_.index(m), pad);
-                }
+                if (line_end[line[m]] + target - column[m] > limit_)
+                    return;
+        for (const size_t m : marks) {
+            const int pad = target - column[m];
+            if (pad <= 0)
+                continue;
+            if (line_column[m] >= 0) {
+                for (auto& entry : plan.indents)
+                    if (entry.first == s_.index(m))
+                        entry.second += pad;
+            } else {
+                plan.pads.emplace_back(s_.index(m), pad);
             }
         }
     }
@@ -1181,11 +1437,16 @@ private:
     SegmentTokens s_;
     ExpressionShape shape_;
     Segment seg_;
+    const std::vector<ListCandidate>& lists_;
     int limit_;
     bool has_limit_;
     bool starts_item_;
     std::vector<bool> candidate_;
     std::vector<long long> split_cost_;
+    std::vector<int> list_at_;     // position of a list's opener -> its index in lists_, else -1
+    std::vector<int> structural_;  // position a broken list starts a line at -> its index, else -1
+    std::vector<bool> closes_list_; // ... the `)` of a block list
+    std::vector<bool> forced_;     // by list: broken in every layout
 };
 
 } // namespace line_breaker_detail
@@ -1212,7 +1473,8 @@ inline bool input_break_counts(const TokenStream& t, size_t left, size_t right) 
 // code tokens `left` and `right` (only block comments between) is one
 // clang-format keeps (ColumnLimit: 0 keeps an input break wherever it can
 // break): after a binary operator, an assignment's `=`/`<=` included, and
-// before a ternary's `?` or `:`.  A break before a binary operator is
+// before a ternary's `?` or `:` (is_binary_level(): `|->` and the other
+// operators forced to prec::Comma too).  A break before a binary operator is
 // not (clang breaks after one), nor one that does not count
 // (input_break_counts()).  WrapPass ends the line there and the search
 // places the line after it.
@@ -1220,24 +1482,21 @@ inline bool keeps_input_break(const TokenStream& t, size_t left, size_t right) {
     using namespace line_breaker_detail;
     if (!input_break_counts(t, left, right))
         return false;
-    const Tok& l = t[left];
-    const Tok& r = t[right];
-    const int level = operator_level_at(t, left);
-    return (level >= kAssignment && !is_conditional(l)) || is_conditional(r);
+    return is_binary_level(t[left], operator_level_at(t, left)) || is_conditional(t[right]);
 }
 
 // The cheapest layout of `seg` (clang-format's analyzeSolutionSpace):
 // where its lines break, each new line's column and the token it lines up
-// with, and the padding that lines nested ternaries' `?` up.  `lists` are
-// the bracketed lists the search may also break (none yet: WrapPass's
-// decide_list() still decides them).  An empty plan when no layout honours
-// the rules.
+// with, the padding that lines nested ternaries' `?` up, and the Free lists
+// it lays out broken (`expanded_lists`; WrapPass lays them out).  `lists`
+// are the bracketed lists of the segment (classify_list()); one not wholly
+// inside it is no candidate.  An empty plan when no layout honours the
+// rules.
 inline BreakPlan solve_segment(const TokenStream& tokens, const FormatOptions& opts, const LineMeasure& m,
                                const Segment& seg, const std::vector<ListCandidate>& lists) {
-    (void)lists;
     if (seg.last < seg.first || seg.last >= tokens.size())
         return {};
-    return line_breaker_detail::SegmentSearch(tokens, opts, m, seg).solve();
+    return line_breaker_detail::SegmentSearch(tokens, opts, m, seg, lists).solve();
 }
 
 } // namespace svfmt

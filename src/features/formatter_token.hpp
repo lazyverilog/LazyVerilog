@@ -640,6 +640,9 @@ enum class WrapListKind {
     EnumBody,
     BraceBlock,
     ModportBody,
+    // A concatenation `{` or pattern `'{` broken one element per line,
+    // each lined up after the brace (clang-format AlignAfterOpenBracket).
+    ConcatenationHanging,
 };
 
 struct WrapMetadata {

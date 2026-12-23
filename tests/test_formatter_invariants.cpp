@@ -649,25 +649,11 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
             continue;
         const size_t close = t.immutable.syntax.matching_token;
         const int line = r.trace.line[open];
-        if (t.mutable_.wrap.list_kind != svfmt::WrapListKind::None) {
-            // The other way round: a call broken for its width did not fit by
-            // the estimate either.  Too high an estimate breaks calls that fit.
-            const auto& fc = c.opts.function_call;
-            const bool by_width = (t.mutable_.wrap.list_kind == svfmt::WrapListKind::FunctionBlock ||
-                                   t.mutable_.wrap.list_kind == svfmt::WrapListKind::FunctionHanging) &&
-                                  fc.break_policy == "auto" && fc.arg_count < 0;
-            bool comment = false;
-            for (size_t k = open + 1; k < close && k < r.tokens.size() && !comment; ++k)
-                comment = r.tokens[k].lex.comment_kind != svfmt::CommentLexemeKind::None;
-            if (by_width && !comment) {
-                const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
-                if (estimate <= c.opts.line_limit())
-                    rep.add("call-estimate-high", f, c, line,
-                            "broken, but estimated " + std::to_string(estimate) + " <= " +
-                                std::to_string(c.opts.column_limit) + ": " + r.lines[line]);
-            }
+        // A broken call is the cost search's decision (formatter_line_breaker.hpp),
+        // made for the whole statement, not for the call's own width: there
+        // is no estimate to hold it to.
+        if (t.mutable_.wrap.list_kind != svfmt::WrapListKind::None)
             continue;
-        }
         if (close == svfmt::npos || close >= r.tokens.size() || !visible(r, close) || r.trace.line[close] != line)
             continue;
         // The rendered end of what follows the `)` on its line, through the
@@ -1709,6 +1695,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"read", "++k", 1},                      // token index -> position
             {"read", "++p", 1},                      // widths, gaps, levels, code before
             {"read", "q--", 1},                      // code after
+            {"read", "p - 1", 2},                    // single-line columns: a running sum, same pass
             // ExpressionShape: clang's ExpressionParser over the positions,
             // one forward pass; a fake paren count and the level recursion.
             {"add_fake_paren", "++rparens", 1},      // a count at a position, no step
@@ -1720,6 +1707,17 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"solve", "++count", 1},                 // clang's tie break counter
             {"solve", "++expanded", 1},              // the state limit
             {"solve", "placed - 1", 1},              // the token the chosen break ends the line after
+            {"solve", "next - 1", 1},                // the position just placed (a list's opener?)
+            // read_lists(): WrapPass's ListCandidates (not the stream), the
+            // positions inside one list -- bounded by its opener and its
+            // matching close, both facts -- and its line starts.
+            {"read_lists", "++c", 1},                // the candidates
+            {"read_lists", "open + 1", 1},           // a fixed start inside the list
+            {"read_lists", "++p", 1},
+            {"read_lists", "for (const size_t k : ", 1}, // ListCandidate::line_starts
+            {"read_lists", "for (const size_t p : ", 1}, // the starts kept
+            {"list_state", "++s", 1},                // the stack, from the top
+            {"finish_greedily", "++k", 1},           // the nodes just pushed
             {"solve", "++p", 1},                     // every position once, for a fixed start
             {"mark_candidates", "++p", 1},           // every position once
             {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
@@ -1733,8 +1731,9 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             // alignChainedConditionals: over the plan's lines, by position.
             {"align_chained_conditionals", "++p", 1},
             {"align_chained_conditionals", "++start", 1},
-            {"align_chained_conditionals", "for (const size_t m : ", 2}, // a chain's members
-            {"align_chained_conditionals", "for (auto& entry : ", 1},    // BreakPlan::anchors
+            {"align_chained_conditionals", "for (const std::vector<size_t>& marks : ", 1}, // a chain's sequences
+            {"align_marks", "for (const size_t m : ", 3}, // a sequence's members
+            {"align_marks", "for (auto& entry : ", 1},    // BreakPlan::indents
         };
         std::map<std::pair<std::string, std::string>, int> sanctioned_seen;
         // A position neighbour's kind inside the search (`s_.kind(p - 1)`,

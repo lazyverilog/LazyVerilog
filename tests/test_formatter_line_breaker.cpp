@@ -375,7 +375,7 @@ TEST_CASE("line breaker: a fixed break in an operand with no operator", "[format
                                  "        `bbbb(cc);\n"
                                  "  end\n"
                                  "  assign yyyyyy = `aaaa(aa) // c\n"
-                                 "         `bbbb(cc);\n"
+                                 "             `bbbb(cc);\n"
                                  "  assign yyyyyy = aaaa(aa) + // c\n"
                                  "                  bbbb(cc);\n"
                                  "endmodule\n";
@@ -575,6 +575,57 @@ TEST_CASE("line breaker: a break after a block comment", "[formatter][line-break
     CHECK(format_source(once, opts) == once);
 }
 
+// The line after a block comment the line ends with continues the
+// statement, like a `//` comment's: read again, the break there is fixed,
+// and the line keeps the column the search gave it (it fell to the
+// statement's indent + 2, whole, on the second run).
+TEST_CASE("line breaker: the line after a block comment it ended stays in its statement",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string expected = "module m;\n"
+                                 "  assign x = `X(\n"
+                                 "               aaaaaaaaaaaaaaaaa\n"
+                                 "             ) /* c */\n"
+                                 "             `X(\n"
+                                 "               bbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+                                 "             );\n"
+                                 "endmodule\n";
+    for (const std::string input :
+         {"module m;\nassign x = `X(aaaaaaaaaaaaaaaaa) /* c */ `X(bbbbbbbbbbbbbbbbbbbbbbbbbb);\nendmodule\n",
+          "module m;\nassign x = `X(aaaaaaaaaaaaaaaaa) /* c */\n`X(bbbbbbbbbbbbbbbbbbbbbbbbbb);\nendmodule\n"}) {
+        CAPTURE(input);
+        const std::string once = format_source(input, opts);
+        CHECK(once == expected);
+        CHECK(format_source(once, opts) == once);
+    }
+}
+
+// A whitespace-sensitive macro (a multi-line `define) has its arguments
+// frozen (MacroPass): the search still lays out its list, one argument per
+// line, but never breaks inside an argument.
+TEST_CASE("line breaker: a whitespace-sensitive macro's list breaks between its arguments",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "`define M(A, B) \\\n"
+                              "  foo(A, B);\n"
+                              "module m;\n"
+                              "  `M(fcvt_s_d + fcvt_s_d_long, f(riscv_floating_point_instr, b))\n"
+                              "  assign a = b;\n"
+                              "endmodule\n";
+    const std::string expected = "`define M(A, B) \\\n"
+                                 "  foo(A, B);\n"
+                                 "module m;\n"
+                                 "  `M(\n"
+                                 "    fcvt_s_d + fcvt_s_d_long,\n"
+                                 "    f(riscv_floating_point_instr, b)\n"
+                                 "  )\n"
+                                 "  assign a = b;\n"
+                                 "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+}
+
 // A line that starts with a block comment (`/* c */ parent`, a broken
 // list's item): no code before the comment, so no break after it (this
 // read the position before the segment).
@@ -602,7 +653,8 @@ TEST_CASE("line breaker: a line starting with a block comment", "[formatter][lin
 // after a binary operator (the next line under the first operand), before
 // a ternary's `?` and `:`, after an assignment's `=`/`<=` (statement + 4);
 // one inside a list breaks the list in its layout (block lists at
-// list_indent_rule()'s columns).  A break before a binary operator is
+// list_indent_rule()'s columns, a concatenation's elements after its `{`).
+// A break before a binary operator is
 // joined.  Columns are clang-format 23.1.6's; spacing is lazyverilog's
 // (`mem[a+`).
 TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-format does",
@@ -707,11 +759,9 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "  .D(2)) u (.a(a));\n"
               "endmodule\n",
               "module m;\n"
-              "  assign w = {\n"
-              "    aa,\n"
-              "    bb,\n"
-              "    cc\n"
-              "  };\n"
+              "  assign w = {aa,\n"
+              "              bb,\n"
+              "              cc};\n"
               "  sub #(\n"
               "    .W(8),\n"
               "    .D(2)\n"
@@ -734,10 +784,11 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
         CHECK(once == expected);
         CHECK(format_source(once, hanging) == once);
     }
-    // A kept break whose line the search cannot place -- here the list on
-    // it is broken across lines -- is joined again rather than left at a
-    // column that is not clang-format's.
-    SECTION("a kept break the search cannot place is joined") {
+    // A kept break before a list the user broke too: the search places
+    // the whole statement, the list's lines included (clang-format,
+    // ColumnLimit: 0, keeps `V =` / `{4'h1,`; the list is one element per
+    // line, lined up after its `{`).
+    SECTION("a kept break before a broken list is kept") {
         check("module m;\n"
               "  localparam logic [3:0] V =\n"
               "  {4'h1,\n"
@@ -747,13 +798,36 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "  e};\n"
               "endmodule\n",
               "module m;\n"
-              "  localparam logic [3:0] V = {\n"
-              "    4'h1,\n"
-              "    4'h2\n"
+              "  localparam logic [3:0] V =\n"
+              "      {4'h1,\n"
+              "       4'h2};\n"
+              "  assign g = a +\n"
+              "             {b,\n"
+              "              e};\n"
+              "endmodule\n");
+    }
+    SECTION("right after a pattern's or concatenation's brace: the block layout") {
+        // Only a block keeps the break after `'{` (hanging puts the first
+        // element on the brace's line); one after an element hangs.
+        check("module m;\n"
+              "  localparam t c = '{\n"
+              "  XLEN: unsigned'(X),\n"
+              "  V: 1};\n"
+              "  assign y = {a,\n"
+              "  b};\n"
+              "  assign z = {\n"
+              "  a, b};\n"
+              "endmodule\n",
+              "module m;\n"
+              "  localparam t c = '{\n"
+              "    XLEN: unsigned'(X),\n"
+              "    V: 1\n"
               "  };\n"
-              "  assign g = a + {\n"
-              "    b,\n"
-              "    e\n"
+              "  assign y = {a,\n"
+              "              b};\n"
+              "  assign z = {\n"
+              "    a,\n"
+              "    b\n"
               "  };\n"
               "endmodule\n");
     }

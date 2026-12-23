@@ -3787,14 +3787,17 @@ TEST_CASE("formatter: a pattern key keeps its colon, a conditional's is spaced",
     INFO("matches:\n" << matches);
     CHECK(matches.find("'{a: .x, b: tagged V .y}") != std::string::npos);
 
-    // Each `ifdef branch answers the same `?`, or closes the same `(`.
+    // Each `ifdef branch answers the same `?`, or closes the same `(`.  The
+    // `?` broke (the directive's line), so each branch's `:` starts a line
+    // under it, as clang-format breaks a conditional's `:` once its `?`
+    // broke; the key's colon stays glued.
     const std::string branches = format_source("module m;\n"
                                                "initial p = '{a: c ?\n`ifdef X\n1 :\n`else\n2 :\n`endif\n3, b : 4};\n"
                                                "initial q = '{a:\n`ifdef X\nf(x,\n`else\ng(y,\n`endif\nz), b : 2};\n"
                                                "endmodule\n", opts);
     INFO("branches:\n" << branches);
-    CHECK(branches.find("1 :") != std::string::npos);
-    CHECK(branches.find("2 :") != std::string::npos);
+    CHECK(branches.find("          1\n               :\n") != std::string::npos);
+    CHECK(branches.find("          2\n               :\n") != std::string::npos);
     CHECK(branches.find("b: 4") != std::string::npos);
     CHECK(branches.find("b: 2") != std::string::npos);
     CHECK(format_source(branches, opts) == branches);
@@ -4153,7 +4156,8 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
         CHECK(format_source(out, opts) == out);
     };
     // The user's line break after the macro stays; the line after it starts
-    // with an operator, so it continues the expression one level in.
+    // with an operator, so it continues the expression, the item + 4 (the
+    // expression starts the item: clang-format's ContinuationIndent).
     auto continued = [&](const std::string& in, const std::string& macro, const std::string& next) {
         const std::string out = format_source(in, opts);
         CAPTURE(in, out);
@@ -4162,7 +4166,7 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
         const size_t line = out.rfind('\n', at) + 1;
         const size_t indent = out.find_first_not_of(' ', line) - line;
         const size_t next_line = at + macro.size() + 1;
-        CHECK(out.compare(next_line + indent + 2, next.size(), next) == 0);
+        CHECK(out.compare(next_line + indent + 4, next.size(), next) == 0);
         CHECK(format_source(out, opts) == out);
     };
     continued("module m;\nproperty p;\n@(posedge clk) `REQ(a)\n|-> b;\nendproperty\nendmodule\n", "`REQ(a)", "|-> b;");
@@ -4180,10 +4184,12 @@ TEST_CASE("formatter: an unknown macro in an expression does not end an item", "
 
 TEST_CASE("formatter: an unknown macro's line break stays before what continues it", "[formatter][macro]") {
     const FormatOptions opts;
-    // The next line starts with an operator: it continues one level in.
+    // The next line starts with an operator: it continues the expression,
+    // under its first operand (`` `W ``), or the item + 4 when that operand
+    // starts the item (clang-format's columns).
     for (const std::string input : {
-             "module m;\n  initial begin\n    `REG\n      = 2;\n  end\nendmodule\n",
-             "module m;\n  assign a = `W\n    + 1;\nendmodule\n",
+             "module m;\n  initial begin\n    `REG\n        = 2;\n  end\nendmodule\n",
+             "module m;\n  assign a = `W\n             + 1;\nendmodule\n",
          }) {
         CAPTURE(input);
         CHECK(format_source(input, opts) == input);
@@ -4203,11 +4209,11 @@ TEST_CASE("formatter: a kept macro line break follows where the macro sits in it
                               "  wire `T\n  w1, w2;\n  initial begin\n    lbl3: `CHECK(x) if (a) b = 1;\n"
                               "    (* full_case *) `CHECK(x) case (a) default: ; endcase\n  end\n"
                               "  x0: `CHECK(x) assign a = b;\n  sub `INST_PARAMS\n  u (.a(a));\nendmodule\n";
-    const std::string expected = "module m(\n  input logic `T\n    a,\n  input a2,\n  `P,\n  input b\n);\n"
-                                 "  wire `T\n    w1, w2;\n  initial begin\n    lbl3: `CHECK(x)\n    if (a)\n"
+    const std::string expected = "module m(\n  input logic `T\n      a,\n  input a2,\n  `P,\n  input b\n);\n"
+                                 "  wire `T\n      w1, w2;\n  initial begin\n    lbl3: `CHECK(x)\n    if (a)\n"
                                  "      b = 1;\n    (* full_case *) `CHECK(x)\n    case (a)\n      default:;\n"
                                  "    endcase\n  end\n  x0: `CHECK(x)\n  assign a = b;\n  sub `INST_PARAMS\n"
-                                 "    u(.a(a));\nendmodule\n";
+                                 "      u(.a(a));\nendmodule\n";
     const std::string out = format_source(input, opts);
     CHECK(out == expected);
     CHECK(format_source(out, opts) == out);
@@ -4284,15 +4290,16 @@ TEST_CASE("formatter: a macro after a timing control starts its statement", "[fo
 TEST_CASE("formatter: a line break after an unknown macro stays wherever it is", "[formatter][macro]") {
     // One rule, wherever the macro is: the formatter does not know what the
     // macro expands to, so where the user ended its line stands.  The next
-    // line continues one level in when it starts with an operator, and
-    // starts a new item in the macro's column otherwise.
+    // line continues the expression when it starts with an operator (under
+    // its first operand), and starts a new item in the macro's column
+    // otherwise.
     for (const int blank : {0, 1}) {
         FormatOptions opts;
         opts.blank_lines_between_items = blank;
         for (const std::string input : {
                  "module m(\n  input a,\n  (* y *) `CONN\n  .b(b)\n);\nendmodule\n",
                  "module m;\n  sub u(\n    .a(a),\n    `PORTS\n    .c(c)\n  );\nendmodule\n",
-                 "module m;\n  assign y = `A\n    + b;\nendmodule\n",
+                 "module m;\n  assign y = `A\n             + b;\nendmodule\n",
                  "class c;\n  constraint k {\n    `A(f)\n    foreach (x[i]) {\n      `A(x[i])\n    }\n  }\nendclass\n",
                  "module m;\n  initial begin\n    `LOG(\"hi\")\n    if (a)\n      b = 1;\n  end\nendmodule\n",
              }) {
@@ -4470,8 +4477,10 @@ TEST_CASE("formatter: function call auto policy breaks by line length and arg co
     opts.function_call.arg_count = -1;
     opts.column_limit = 24;
 
+    // Past the limit even after `(`: the search breaks at `=` too, which
+    // takes the fewest columns past it (clang-format's cost).
     CHECK(format_source("module top;\ninitial result = very_long_function_name(alpha, beta);\nendmodule\n", opts) ==
-          "module top;\ninitial\n    result = very_long_function_name(\n                 alpha,\n                 beta\n             );\nendmodule\n");
+          "module top;\ninitial\n    result =\n        very_long_function_name(\n            alpha,\n            beta\n        );\nendmodule\n");
 
     opts.column_limit = 200;
     opts.function_call.arg_count = 3;

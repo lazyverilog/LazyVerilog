@@ -406,7 +406,7 @@ TEST_CASE("formatter regression: what follows `endif continues the expression th
                                            "endmodule\n",
                                            opts);
     INFO("formatted:\n" << decl);
-    CHECK(decl.find("`endif\n    ] = 0;\n  assign q = 1;\n") != std::string::npos);
+    CHECK(decl.find("`endif\n      ] = 0;\n  assign q = 1;\n") != std::string::npos);
     const std::string lhs = format_stable("module m;\n"
                                           "  always_comb begin\n"
                                           "    q[`ifdef A 3 `else 4 `endif] = 1;\n"
@@ -415,7 +415,7 @@ TEST_CASE("formatter regression: what follows `endif continues the expression th
                                           "endmodule\n",
                                           opts);
     INFO("formatted:\n" << lhs);
-    CHECK(lhs.find("`endif\n      ] = 1;\n    rrrr = 2;\n") != std::string::npos);
+    CHECK(lhs.find("`endif\n        ] = 1;\n    rrrr = 2;\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: what follows `endif after a branch that closed its bracket starts fresh",
@@ -466,7 +466,7 @@ TEST_CASE("formatter regression: what follows `endif after a branch that closed 
                                            "endmodule\n",
                                            vopts);
     INFO("formatted:\n" << decl);
-    CHECK(decl.find("`endif\n    b_q;\n") != std::string::npos);
+    CHECK(decl.find("`endif\n      b_q;\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a list holding only directives closes at its opener's indent",
@@ -566,7 +566,9 @@ TEST_CASE("formatter regression: a port that spans lines is left out of port ali
                                           "endmodule\n",
                                           opts);
     INFO("formatted:\n" << out);
-    CHECK(out.find("`endif\n    , 3):0] a,\n") != std::string::npos);
+    // `[f(` -- a directive among the call's arguments breaks it (block, from
+    // `f`); the lines after the bracket's break take clang's +4.
+    CHECK(out.find("`endif\n                 , 3\n               ):0] a,\n") != std::string::npos);
     // The other ports still align among themselves.
     CHECK(out.find("  input       logic       [7:0]       d                       ,\n"
                    "  output      logic                   bb\n") != std::string::npos);
@@ -579,24 +581,25 @@ TEST_CASE("formatter regression: a port that spans lines is left out of port ali
                                               "endmodule\n",
                                               opts);
     INFO("formatted:\n" << limited);
-    CHECK(limited.find("`endif\n    :0] a,\n") != std::string::npos);
+    CHECK(limited.find("`endif\n      :0] a,\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: the lines of a directive inside a list item take the item's indent",
           "[formatter][regression]") {
-    // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]),` stay
-    // inside `.a`, as they do when a comment breaks the bracket.
+    // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]` stay
+    // inside `.a`, as they do when a comment breaks the bracket; the lines
+    // inside `.a(` break it, in its block layout from the `.`.
     const std::string bracket = format_stable("module m;\n"
                                               "  sub u (.a(x[`ifdef A 3 `else 4 `endif]), .b(y));\n"
                                               "endmodule\n");
     INFO("formatted:\n" << bracket);
-    CHECK(bracket.find("    .a(x[\n`ifdef A\n      3\n`else\n      4\n`endif\n      ]),\n    .b(y)\n") !=
-          std::string::npos);
+    CHECK(bracket.find("    .a(\n      x[\n`ifdef A\n          3\n`else\n          4\n`endif\n          ]\n    ),\n"
+                       "    .b(y)\n") != std::string::npos);
     const std::string paren = format_stable("module m;\n"
                                             "  sub u (.a(`ifdef A x `else y `endif), .b(y));\n"
                                             "endmodule\n");
     INFO("formatted:\n" << paren);
-    CHECK(paren.find("    .a(\n`ifdef A\n      x\n`else\n      y\n`endif\n      ),\n    .b(y)\n") !=
+    CHECK(paren.find("    .a(\n`ifdef A\n      x\n`else\n      y\n`endif\n    ),\n    .b(y)\n") !=
           std::string::npos);
 }
 
@@ -1797,7 +1800,7 @@ TEST_CASE("formatter regression: an unknown macro the user ended a line after en
                                 "endmodule\n";
     CHECK(format_stable(carried) == "module m;\n"
                                     "  assign y = `A\n"
-                                    "    + b;\n"
+                                    "             + b;\n"
                                     "endmodule\n");
 }
 
@@ -1907,8 +1910,8 @@ endmodule
 )SV";
     const std::string expected = R"SV(module m;
     assign d = a +
-        // c
-        b;
+               // c
+               b;
     initial begin
         x = a +
             // c
@@ -2389,7 +2392,7 @@ endmodule
         negedge rst_n)
         q <= d;
     assign w = sel ? f(a) : // c
-        g(b);
+                   g(b);
     initial
         case (s)
             1: x = 1;
@@ -2498,7 +2501,7 @@ endmodule
     const std::string expected = R"SV(module m;
     initial
         y = sel ? a // why
-            : b;
+                : b;
     property p;
         a or // c
             b;
@@ -2915,7 +2918,7 @@ endmodule
 )SV";
     const std::string expected = R"SV(module m;
   assign y=a+ // carry-in
-    b;
+           b;
   assign z=a&& /* gate */ b;
   always_ff /* c */ @(posedge clk)
     q<=d;
@@ -3378,8 +3381,12 @@ function int add(int alpha, int beta); return alpha + beta; endfunction
 initial x = foo(alpha_arg, beta_arg);
 endmodule
 )SV";
-    const std::string expected = R"SV(module exprs #( parameter int W = 32,
-                parameter type T = logic )(
+    // Each parameter is past the limit of 20 at the hanging column: the
+    // search breaks it at its `=` (the target + 4).
+    const std::string expected = R"SV(module exprs #( parameter int W =
+                    32,
+                parameter type T =
+                    logic )(
   input logic a
 );
   function int add( int alpha,
@@ -4120,7 +4127,7 @@ endmodule
     const std::string expected = R"SV(module m;
   always @(posedge clk
 `ifdef HAS_RST
-    or negedge rst_n
+           or negedge rst_n
 `endif
   ) begin
     q <= d;
@@ -4147,9 +4154,9 @@ endmodule
     const std::string expected = R"SV(module m;
   initial begin
     y = a + // plus
-      b - c
-      // own-line in expr
-      + d;
+        b - c
+        // own-line in expr
+        + d;
     // statement level
     z = 1;
   end
@@ -4981,15 +4988,15 @@ endmodule
     const std::string expected = R"SV(
 module m;
   assign a = b && // c1
-    c;
+             c;
   assign a = b === // c2
-    c;
+             c;
   assign a = b // c3
-    <-> c;
+             <-> c;
   assign a = b ** // c4
-    c;
+             c;
   assign a = b // c5
-    !=? c;
+             !=? c;
 endmodule
 )SV";
     CHECK(format_stable(input) == expected.substr(1));
@@ -5382,20 +5389,20 @@ endmodule
 module m;
   assign y =
 `ifdef INV
-    ~
+             ~
 `endif
-    clk;
+             clk;
   assign z = a &
 `ifdef X
-    b &
+             b &
 `endif
-    c;
+             c;
   always_comb begin
     x =
 `ifdef A
-      1;
+        1;
 `else
-      2;
+        2;
 `endif
     y = 3;
   end
@@ -5828,11 +5835,11 @@ endmodule
     const std::string expected = R"SV(
 module m;
   logic [3:0] g, // gg
-    h; // hh
+      h; // hh
   localparam A = 1, // a
-    B = 2;
+      B = 2;
   assign x = y, // c
-    z = w ? 1 : 0;
+         z = w ? 1 : 0;
   sub u1(
     .a(a)
   ), // c
@@ -6241,14 +6248,14 @@ endmodule
 module m;
   assign q = en
 `ifdef INV
-    ? ~d
+                 ? ~d
 `else
-    ? d
+                 ? d
 `endif
-    : 0;
+                 : 0;
   assign r = en
 `ifdef INV
-    & ~d
+             & ~d
 `endif
   ;
   always_comb
@@ -6364,14 +6371,11 @@ module m;
     16, // half
     32 // word
   };
-  assign bus = {
-    hdr, // header
-    payload
-  };
-  localparam t T = '{'{
-    1, // one
-    2
-  }, '{3, 4}};
+  assign bus = {hdr, // header
+                payload};
+  localparam t T = '{'{1, // one
+                       2},
+                     '{3, 4}};
   initial begin
     u = '{
       // own line
@@ -6739,10 +6743,10 @@ endmodule
     const std::string expected = R"SV(
 module m;
   sub u (
-    .aaaa ({
-      x, // hi
-      y
-    }),
+    .aaaa (
+      {x, // hi
+       y}
+    ),
     .b    (b),
     .cc   (c)
   );
@@ -6760,10 +6764,10 @@ endmodule
     const std::string adaptive = R"SV(
 module m;
   sub u (
-    .aaaa ({
-      x, // hi
-      y
-    }),
+    .aaaa (
+      {x, // hi
+       y}
+    ),
     .b (b),
     .cc (c)
   );
@@ -6849,12 +6853,13 @@ endmodule
 module m;
   initial begin
     for (int i = 0; // init
-      i < 4; // cond
-      i++) // step
+         i < 4; // cond
+         i++) // step
       x = i;
     for (int i = 0;
-      // own
-      i < 4; i++)
+         // own
+         i < 4;
+         i++)
       x = i;
     for (int i = 0; i < 4; i++)
       x = i;
@@ -6899,16 +6904,16 @@ endmodule
     const std::string expected = R"SV(
 module m;
   logic [7:0] // width
-    a, b;
+      a, b;
   typedef logic [7:0] // width
-    byte_t;
+      byte_t;
   assign x // lhs
-    = y;
+         = y;
   my_t // t
-    v;
+      v;
   typedef struct packed {
     logic [3:0] // w
-      f;
+        f;
   } s_t;
   function automatic int // ret
     f(int a);
@@ -7121,13 +7126,13 @@ TEST_CASE("formatter regression: line length counts paren spacing and a broken c
                         narrow) ==
           "module g;\n"
           "initial begin\n"
-          "  result_value = compute(\n"
-          "                   alpha_value,\n"
-          "                   beta_value\n"
-          "                 ) + compute(\n"
-          "                       gamma_value,\n"
-          "                       delta_value\n"
-          "                     ) - offset_x;\n"
+          "  result_value =\n"
+          "      compute(alpha_value, beta_value) +\n"
+          "      compute(\n"
+          "        gamma_value,\n"
+          "        delta_value\n"
+          "      ) -\n"
+          "      offset_x;\n"
           "end\n"
           "endmodule\n");
 }
@@ -8123,25 +8128,28 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
     FormatOptions o;
     o.function_call.arg_count = -1;
     // What follows the `)` moves down with it: `$past(` / `x) |-> long;` only
-    // moved the overflow to the `)` line.  A call that fits by itself stays
-    // whole unless that line fits.
+    // moves the overflow to the `)` line.  The search breaks after the
+    // implication instead (clang-format breaks after `|->`), the call whole.
     const std::string sva = "module m;\n"
                             "  property p;\n"
                             "    $past(rst || zero) |-> aaaaaaaa && bbbbbbbb && cccccccc;\n"
                             "  endproperty\n"
                             "endmodule\n";
     o.column_limit = 42; // `    ) |-> aaaaaaaa && bbbbbbbb && cccccccc;` is 43
-    // The call stays whole; the line past the limit breaks at its `&&`s
-    // (the cost search), its operands a continuation past the first.
+    const std::string implication = "module m;\n"
+                                    "  property p;\n"
+                                    "    $past(rst || zero) |->\n"
+                                    "        aaaaaaaa && bbbbbbbb && cccccccc;\n"
+                                    "  endproperty\n"
+                                    "endmodule\n";
     CHECK(format_stable(sva, o) == "module m;\n"
                                    "  property p;\n"
-                                   "    $past(rst || zero) |-> aaaaaaaa &&\n"
-                                   "                               bbbbbbbb &&\n"
-                                   "                               cccccccc;\n"
+                                   "    $past(rst || zero) |->\n"
+                                   "        aaaaaaaa && bbbbbbbb && cccccccc;\n"
                                    "  endproperty\n"
                                    "endmodule\n");
     o.column_limit = 43;
-    CHECK(format_stable(sva, o).find("    $past(\n") != std::string::npos);
+    CHECK(format_stable(sva, o) == implication);
 
     // A blank line BlankLinePass keeps ends the line, and so does an
     // instance's port list `(`: neither counts what comes after it.
@@ -8593,14 +8601,15 @@ endmodule
 TEST_CASE("formatter regression: a line is measured at the indent it prints at", "[formatter][regression]") {
     // WrapPass measured a line at the scope depth SyntaxPass counted, which
     // missed a scope a macro opens and gave a brace-less body in a case item
-    // its control's level plus one.  Each line below printed past the limit.
+    // its control's level plus one.  Each line below printed past the limit
+    // (the search breaks each where it takes fewest columns past it: at the
+    // `=`, the call left whole).
     FormatOptions o;
     o.column_limit = 51;
     const std::string macro = format_stable("module m;\n`uvm_object_utils_begin(foo)\n"
                                             "  assign xxxxx = compute_value(alpha, beta, gamma);\n"
                                             "`uvm_object_utils_end\nendmodule\n",
                                             o);
-    CHECK(macro.find("compute_value(alpha, beta, gamma);") == std::string::npos);
     std::istringstream lines(macro);
     for (std::string line; std::getline(lines, line);)
         CHECK(line.size() <= 51);
@@ -8609,7 +8618,9 @@ TEST_CASE("formatter regression: a line is measured at the indent it prints at",
                                            "  default: for (int i = 0; i < 4; i++) yyyy[i] = compute_value(alpha, beta, g);\n"
                                            "endcase\nendmodule\n",
                                            o);
-    CHECK(body.find("compute_value(alpha, beta, g);") == std::string::npos);
+    std::istringstream body_lines(body);
+    for (std::string line; std::getline(body_lines, line);)
+        CHECK(line.size() <= 46);
 }
 
 TEST_CASE("formatter regression: alignment gives way at column_limit, widest line first",
@@ -8635,9 +8646,11 @@ TEST_CASE("formatter regression: alignment gives way at column_limit, widest lin
           "int cnt = 0;\n"
           "endmodule\n");
 
+    // The widest connection fits unaligned (63 columns: WrapPass leaves it
+    // whole) and would not aligned.
     FormatOptions i;
     i.instance.align = true;
-    i.column_limit = 60;
+    i.column_limit = 63;
     CHECK(format_stable("module m;\nsub u (\n.clk(clk),\n.data(data_q),\n"
                         ".a_much_longer_port_name(some_rather_long_signal_name_here)\n);\nendmodule\n",
                         i) ==
@@ -9091,9 +9104,9 @@ TEST_CASE("formatter regression: a function in a cross body leaves the body a bl
 
 TEST_CASE("formatter regression: a call on a continued line is measured at that line's indent",
           "[formatter][regression]") {
-    // The line after the comment continues the expression, a level in from
-    // its statement.  Measured at the statement's indent, the call looked
-    // one level shorter than it printed and ran past the limit.
+    // The line after the comment continues the expression, at its operand's
+    // column (clang-format's).  Measured at the statement's indent, the call
+    // looked shorter than it printed and ran past the limit.
     FormatOptions opts;
     opts.indent_size = 2;
     const std::string src = "class c;\n"
@@ -9107,21 +9120,22 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
                             "zz(aaaaaaa, bbbbbbb);\n"
                             "endfunction\n"
                             "endclass\n";
-    // 6 columns of indent and 21 of text.
-    const std::string whole = "\n      zz(aaaaaaa, bbbbbbb);\n";
-    opts.column_limit = 27;
+    // 8 columns of indent (the operand's column after `a ==`, clang's +4)
+    // and 21 of text.
+    const std::string whole = "\n        zz(aaaaaaa, bbbbbbb);\n";
+    opts.column_limit = 29;
     const std::string fits = format_stable(src, opts);
     INFO("formatted:\n" << fits);
     CHECK(fits.find(whole) != std::string::npos);
     CHECK(fits.find(whole) != fits.rfind(whole));
 
-    opts.column_limit = 26;
+    opts.column_limit = 28;
     const std::string over = format_stable(src, opts);
     INFO("formatted:\n" << over);
     CHECK(over.find(whole) == std::string::npos);
     std::istringstream in(over);
     for (std::string line; std::getline(in, line);)
-        CHECK(line.size() <= 26);
+        CHECK(line.size() <= 28);
 
     // A list that breaks after the line was marked owns its layout: the
     // declarator after its `)` and the items of a `{` that starts the line
@@ -9137,15 +9151,15 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
                                    "logic a = ff(aaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc), // c\n"
                                    "b = zz(aaaaaaa, bbbbbbb);\n"
                                    "endmodule\n";
-    CHECK(keeps_call(declarator, 27));
-    CHECK_FALSE(keeps_call(declarator, 26));
+    CHECK(keeps_call(declarator, 31));
+    CHECK_FALSE(keeps_call(declarator, 30));
     const std::string concatenation = "module t;\n"
                                       "assign x = // c\n"
                                       "{zz(aaaaaaa, bbbbbbb), // d\n"
                                       "b};\n"
                                       "endmodule\n";
-    CHECK(keeps_call(concatenation, 25));
-    CHECK_FALSE(keeps_call(concatenation, 24));
+    CHECK(keeps_call(concatenation, 40));
+    CHECK_FALSE(keeps_call(concatenation, 39));
 
     // An `else branch comes after what precedes the `ifdef, here the list
     // that broke, not after the branch above it.
@@ -9204,13 +9218,16 @@ TEST_CASE("formatter regression: a call in a struct body in a broken list is mea
     };
     const std::string member = "int a = " + call + ";\n";
     const std::pair<std::string, int> cases[] = {
-        {"input struct {\n" + member + "} x, int q", 49},
-        {"int q, input struct {\nunion {\n" + member + "} y;\n} x", 51},
-        {"int q, input struct {\nunion {\nint z;\n} y;\n" + member + "} x", 49},
+        // A member breaks at its `=` (`int a =` / the call, at the
+        // target + 4) before its call does, where that fits.
+        {"input struct {\n" + member + "} x, int q", 45},
+        {"int q, input struct {\nunion {\n" + member + "} y;\n} x", 47},
+        {"int q, input struct {\nunion {\nint z;\n} y;\n" + member + "} x", 45},
         {"int q, input struct {\nint a = // c\n" + call + ";\n} x", 43},
-        {"int q, int a = 1 + // c\n" + call, 42},
-        // The line after an own-line comment stays at its scope's indent.
-        {"int q, int a = 1 +\n// own\n" + call, 28},
+        {"int q, int a = 1 + // c\n" + call, 44},
+        // The line after an own-line comment takes the operand's column, as
+        // the comment does (clang-format).
+        {"int q, int a = 1 +\n// own\n" + call, 44},
     };
     for (const auto& [formals, width] : cases) {
         INFO(formals);
@@ -9242,16 +9259,16 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
                                       "`endif\n"
                                       ";\n"
                                       "endmodule\n";
-    CHECK(keeps_call(leading_comma, 28));
-    CHECK_FALSE(keeps_call(leading_comma, 27));
+    CHECK(keeps_call(leading_comma, 30));
+    CHECK_FALSE(keeps_call(leading_comma, 29));
     // An `else with no `ifdef has no branch to restore.
     const std::string unmatched = "module t;\n"
                                   "logic a = ff(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc),\n"
                                   "`else\n"
                                   "b = " + call + ";\n"
                                   "endmodule\n";
-    CHECK(keeps_call(unmatched, 27));
-    CHECK_FALSE(keeps_call(unmatched, 26));
+    CHECK(keeps_call(unmatched, 31));
+    CHECK_FALSE(keeps_call(unmatched, 30));
     // The line after `// verilog_format: on` in a struct body of a broken
     // formal list is a member like the others.
     const std::string verbatim = "module t;\n"
@@ -9263,8 +9280,8 @@ TEST_CASE("formatter regression: a call is measured at the indent its line print
                                  "} x);\n"
                                  "endfunction\n"
                                  "endmodule\n";
-    CHECK(keeps_call(verbatim, 35));
-    CHECK_FALSE(keeps_call(verbatim, 34));
+    CHECK(keeps_call(verbatim, 31));
+    CHECK_FALSE(keeps_call(verbatim, 30));
 
     // The `?` line a trailing comment starts continues the statement; the
     // call on it was measured a level left of where it prints and stayed
@@ -9436,14 +9453,17 @@ TEST_CASE("formatter regression: a second attribute is not a call chained onto t
     FormatOptions opts;
     opts.column_limit = 40;
     // One attribute, two, or one whose value is a call: the call after them
-    // stays whole, as breaking it brings no line of it back inside the limit.
+    // is `f`'s, broken in its block layout from `f` (fewer columns past the
+    // limit, clang-format's cost), not a call chained onto the attribute.
     for (const std::string attrs : {"(* a, a_long_name, another_long_name *)",
                                     "(* a *) (* a_long_name, another_long_name *)",
                                     "(* a = f(arg_one, arg_two_long_name) *)"}) {
         const std::string out = format_stable(
             "module m;\n" + attrs + " assign x = f(arg_one, arg_two);\nendmodule\n", opts);
         INFO("formatted:\n" << out);
-        CHECK(out == "module m;\n  " + attrs + " assign x = f(arg_one, arg_two);\nendmodule\n");
+        const std::string callee(2 + attrs.size() + std::string(" assign x = ").size(), ' ');
+        CHECK(out == "module m;\n  " + attrs + " assign x = f(\n" + callee + "  arg_one,\n" + callee +
+                         "  arg_two\n" + callee + ");\nendmodule\n");
     }
 
     // An attribute between a function's name and its arguments leaves the
@@ -9761,11 +9781,21 @@ TEST_CASE("formatter regression: an array instance's ports wrap like a plain ins
     const std::string expected = "module m;\n"
                                  "  sub u_arr[1:0](\n"
                                  "    .a(a),\n"
-                                 "    .bbbbbbbbbbbbbbbbbb(fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz))\n"
+                                 "    .bbbbbbbbbbbbbbbbbb(\n"
+                                 "      fffffffffffffff(\n"
+                                 "        xxxxxxxxxxxxx,\n"
+                                 "        yyyyyyyyyyyyyyyy,\n"
+                                 "        zzzzzzzz\n"
+                                 "      )\n"
+                                 "    )\n"
                                  "  );\n"
                                  "  sub u_arr2[1:0](\n"
                                  "    aaaaaaaaaaaaaaaa,\n"
-                                 "    fffffffffffffff(xxxxxxxxxxxxx, yyyyyyyyyyyyyyyy, zzzzzzzz)\n"
+                                 "    fffffffffffffff(\n"
+                                 "      xxxxxxxxxxxxx,\n"
+                                 "      yyyyyyyyyyyyyyyy,\n"
+                                 "      zzzzzzzz\n"
+                                 "    )\n"
                                  "  );\n"
                                  "  sub u_e[1:0]();\n"
                                  "endmodule\n";
@@ -10974,9 +11004,9 @@ TEST_CASE("a declaration keyword followed by a comment continues on the next lin
     const std::string expected =
         "module m;\n"
         "  localparam // p\n"
-        "    P = 1;\n"
+        "      P = 1;\n"
         "  wire // n\n"
-        "    e;\n"
+        "      e;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -10995,7 +11025,7 @@ TEST_CASE("a timing control followed by a comment continues", "[formatter][regre
         "module m;\n"
         "  initial begin\n"
         "    #5 // wait\n"
-        "      y = 1;\n"
+        "        y = 1;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
@@ -11016,7 +11046,7 @@ TEST_CASE("an event control followed by a comment continues", "[formatter][regre
         "module m;\n"
         "  always begin\n"
         "    @* // c\n"
-        "      y = 1;\n"
+        "        y = 1;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
@@ -11041,7 +11071,7 @@ TEST_CASE("a statement label followed by a comment continues", "[formatter][regr
         "module m;\n"
         "  initial begin\n"
         "    l1: // first\n"
-        "      x = 1;\n"
+        "        x = 1;\n"
         "    case (s)\n"
         "      A: // c\n"
         "        x = 2;\n"
@@ -11052,9 +11082,17 @@ TEST_CASE("a statement label followed by a comment continues", "[formatter][regr
     CHECK(format_stable(expected) == expected);
 }
 
+// The "continuation:" cases pin line_continues()'s rules.  Their expected
+// outputs were the formatter's before those rules moved into SyntaxPass
+// facts; since every statement is laid out by the cost search, with or
+// without a column limit, a line after a comment's, a directive's or a
+// kept break takes clang-format's column there (under the first operand, or
+// the item + 4) instead of the statement's indent + one level.
 TEST_CASE("continuation: a passthrough token still formats the same", "[formatter][regression][continuation]") {
     // Verbatim text (a multi-line `define body) starts a line of its own and continues nothing.
-    // Expected: the output before line breaks inside items were continuations.
+    // The user's break after `+` is kept (no limit), the macro's line under the
+    // first operand; the macro's frozen argument does not keep the statement
+    // from the search.
     const std::string input =
         "`define TWO(a) \\\n"
         "  a + \\\n"
@@ -11068,7 +11106,8 @@ TEST_CASE("continuation: a passthrough token still formats the same", "[formatte
         "  a + \\\n"
         "  a\n"
         "module m;\n"
-        "  assign x = a + `TWO(b);\n"
+        "  assign x = a +\n"
+        "             `TWO(b);\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11133,9 +11172,9 @@ TEST_CASE("continuation: a directive line still formats the same", "[formatter][
         "module m;\n"
         "  assign x = a +\n"
         "`ifdef X\n"
-        "    b;\n"
+        "             b;\n"
         "`else\n"
-        "    c;\n"
+        "             c;\n"
         "`endif\n"
         "  assign y = 1;\n"
         "endmodule\n";
@@ -11369,7 +11408,7 @@ TEST_CASE("continuation: a binary operator still formats the same", "[formatter]
     const std::string expected =
         "module m;\n"
         "  assign x = a + // c\n"
-        "    b;\n"
+        "             b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11390,10 +11429,10 @@ TEST_CASE("continuation: an assignment operator still formats the same", "[forma
     const std::string expected =
         "module m;\n"
         "  assign x = // c\n"
-        "    b;\n"
+        "             b;\n"
         "  initial begin\n"
         "    y <= // c\n"
-        "      b;\n"
+        "        b;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
@@ -11411,7 +11450,8 @@ TEST_CASE("continuation: a conditional question mark still formats the same", "[
     const std::string expected =
         "module m;\n"
         "  assign x = s ? // c\n"
-        "    a : b;\n"
+        "                 a\n"
+        "               : b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11434,9 +11474,9 @@ TEST_CASE("continuation: an opening delimiter still formats the same", "[formatt
     const std::string expected =
         "module m;\n"
         "  assign x = ( // c\n"
-        "    a + b);\n"
+        "             a + b);\n"
         "  assign y = a[// c\n"
-        "    3];\n"
+        "             3];\n"
         "  assign z = { // c\n"
         "    a,\n"
         "    b\n"
@@ -11465,7 +11505,7 @@ TEST_CASE("continuation: macro calls side by side still formats the same", "[for
     const std::string expected =
         "module m;\n"
         "  assign x = `A(a) // c\n"
-        "    `B(b);\n"
+        "             `B(b);\n"
         "  initial begin\n"
         "    `REG\n"
         "    `NAME(x) // c\n"
@@ -11487,7 +11527,7 @@ TEST_CASE("continuation: a user break after an unknown macro still formats the s
     const std::string expected =
         "module m;\n"
         "  assign y = `A\n"
-        "    + b;\n"
+        "             + b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11523,9 +11563,9 @@ TEST_CASE("continuation: a prefix-only operator still formats the same", "[forma
     const std::string expected =
         "module m;\n"
         "  assign x = ~// c\n"
-        "    a;\n"
+        "             a;\n"
         "  assign y = !// c\n"
-        "    a;\n"
+        "             a;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11550,7 +11590,7 @@ TEST_CASE("continuation: a comma at statement level still formats the same", "[f
     const std::string expected =
         "module m;\n"
         "  logic a, // why\n"
-        "    b;\n"
+        "      b;\n"
         "  sub u1(\n"
         "    .a(a)\n"
         "  ), // c\n"
@@ -11583,8 +11623,8 @@ TEST_CASE("continuation: a for header semicolon still formats the same", "[forma
         "module m;\n"
         "  initial begin\n"
         "    for (int i = 0; // init\n"
-        "      i < 4; // cond\n"
-        "      i++)\n"
+        "         i < 4; // cond\n"
+        "         i++)\n"
         "      x = 1;\n"
         "  end\n"
         "endmodule\n";
@@ -11618,13 +11658,13 @@ TEST_CASE("continuation: a declaration head before a comment still formats the s
     const std::string expected =
         "module m;\n"
         "  logic [7:0] // width\n"
-        "    a, b;\n"
+        "      a, b;\n"
         "  typedef logic [7:0] // w\n"
-        "    byte_t;\n"
+        "      byte_t;\n"
         "  assign x // lhs\n"
-        "    = y;\n"
+        "         = y;\n"
         "  wire // n\n"
-        "    e;\n"
+        "      e;\n"
         "  sub // s\n"
         "  u_sub(\n"
         "    .a(a)\n"
@@ -11652,7 +11692,7 @@ TEST_CASE("continuation: the conditional colon still formats the same", "[format
     const std::string expected =
         "module m;\n"
         "  assign x = s ? a : // c\n"
-        "    b;\n"
+        "                 b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11687,7 +11727,7 @@ TEST_CASE("continuation: a line led by the conditional colon still formats the s
     const std::string expected =
         "module m;\n"
         "  assign x = s ? a // c\n"
-        "    : b;\n"
+        "               : b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11704,7 +11744,8 @@ TEST_CASE("continuation: a line led by the conditional question mark still forma
     const std::string expected =
         "module m;\n"
         "  assign x = s // c\n"
-        "    ? a : b;\n"
+        "                 ? a\n"
+        "                 : b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11720,10 +11761,8 @@ TEST_CASE("continuation: a comma inside a delimiter still formats the same", "[f
         "endmodule\n";
     const std::string expected =
         "module m;\n"
-        "  assign x = {\n"
-        "    a, // c\n"
-        "    b\n"
-        "  };\n"
+        "  assign x = {a, // c\n"
+        "              b};\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11742,9 +11781,9 @@ TEST_CASE("continuation: a line led by a binary operator still formats the same"
     const std::string expected =
         "module m;\n"
         "  assign x = a // c\n"
-        "    | b;\n"
+        "             | b;\n"
         "  assign y = a // c\n"
-        "    - b;\n"
+        "             - b;\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -11795,17 +11834,17 @@ TEST_CASE("continuation: what follows endif inside a delimiter still formats the
         "module m;\n"
         "  logic [\n"
         "`ifdef W\n"
-        "    63\n"
+        "      63\n"
         "`else\n"
-        "    31\n"
+        "      31\n"
         "`endif\n"
-        "    :0] d;\n"
+        "      :0] d;\n"
         "  initial begin\n"
         "    if (a ||\n"
         "`ifdef A\n"
-        "      b) begin\n"
+        "        b) begin\n"
         "`else\n"
-        "      c) begin\n"
+        "        c) begin\n"
         "`endif\n"
         "      x = 1;\n"
         "    end\n"
@@ -11832,9 +11871,9 @@ TEST_CASE("continuation: the item's semicolon on a line of its own still formats
         "module m;\n"
         "  assign x = a +\n"
         "`ifdef X\n"
-        "    b\n"
+        "             b\n"
         "`else\n"
-        "    c\n"
+        "             c\n"
         "`endif\n"
         "  ;\n"
         "endmodule\n";
@@ -11906,7 +11945,7 @@ TEST_CASE("a call's parentheses after a comment continue", "[formatter][regressi
     const std::string expected =
         "module m;\n"
         "  assign x = f // c\n"
-        "    (a, b);\n"
+        "             (a, b);\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
@@ -12041,7 +12080,7 @@ TEST_CASE("align by item: what the aligners take as a declaration", "[formatter]
         "  assign f = g;\n"
         "  always_comb begin\n"
         "    x = `FOO\n"
-        "      logic y;\n"
+        "        logic y;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
@@ -12121,7 +12160,7 @@ TEST_CASE("continuation: the part after a broken list's comma still formats the 
         "    .a(a)\n"
         "  );\n"
         "  assign x = `X(aaaaaaaaaa, bbbbbbb)\n"
-        "         `X(ccccccccc, ddddddd);\n"
+        "             `X(ccccccccc, ddddddd);\n"
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
@@ -12192,7 +12231,7 @@ TEST_CASE("continuation: a declarator after a nested struct body's `}` continues
         "    union packed {\n"
         "      logic x;\n"
         "    } // u\n"
-        "      u;\n"
+        "        u;\n"
         "    logic b;\n"
         "  } s_t;\n"
         "endmodule\n";
@@ -12218,7 +12257,7 @@ TEST_CASE("align by item: a declaration inside another item is not var-aligned",
         "module m;\n"
         "  always_comb begin\n"
         "    x = `FOO\n"
-        "      logic y;\n"
+        "        logic y;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
