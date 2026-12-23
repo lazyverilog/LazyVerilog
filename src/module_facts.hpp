@@ -108,3 +108,7 @@ void visit_operands(const slang::syntax::BinaryExpressionSyntax& node, Visitor& 
 /// The tokens of @p node without comments or line breaks, a space only where
 /// two words would run together.
 std::string compact_text(const slang::syntax::SyntaxNode& node);
+
+/// The value of a number as written, such as `3` or `4'd6`; none for one with
+/// `x` or `z`, or that does not fit.
+std::optional<int64_t> number_value(const slang::syntax::ExpressionSyntax& expr);

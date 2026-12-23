@@ -1087,6 +1087,20 @@ const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
     return expr;
 }
 
+std::optional<int64_t> number_value(const ExpressionSyntax& expr) {
+    slang::parsing::Token digits;
+    if (const auto* sized = expr.as_if<IntegerVectorExpressionSyntax>())
+        digits = sized->value;
+    else if (expr.kind == SyntaxKind::IntegerLiteralExpression)
+        digits = expr.as<LiteralExpressionSyntax>().literal;
+    if (digits.kind != TokenKind::IntegerLiteral || digits.isMissing())
+        return std::nullopt;
+    const auto value = digits.intValue();
+    if (value.hasUnknown() || value.getActiveBits() > 31)
+        return std::nullopt;
+    return int64_t(*value.getRawPtr());
+}
+
 std::string_view plain_identifier(const ExpressionSyntax* expr) {
     expr = strip_parens(expr);
     if (const auto* name = expr ? expr->as_if<IdentifierNameSyntax>() : nullptr)
@@ -1185,14 +1199,17 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
                              expr->kind == SyntaxKind::CaseInequalityExpression;
         if (!equal && !differs)
             return Level::Unknown;
-        auto value = compact_text(*binary->right);
-        if (value == name) // `1'b1 == rst_n`
-            value = compact_text(*binary->left);
+        const ExpressionSyntax* other = binary->right;
+        if (compact_text(*other) == name) // `1'b1 == rst_n`
+            other = binary->left;
         else if (compact_text(*binary->left) != name)
             return Level::Unknown;
-        const auto level = value == "0" || value == "1'b0" || value == "'0"   ? Level::Low
-                           : value == "1" || value == "1'b1" || value == "'1" ? Level::High
-                                                                              : Level::Unknown;
+        other = strip_parens(other);
+        const auto value = number_value(*other);
+        const auto text = compact_text(*other);
+        const auto level = value == 0 || text == "'0"   ? Level::Low
+                           : value == 1 || text == "'1" ? Level::High
+                                                        : Level::Unknown;
         return differs ? inverted(level) : level;
     }
     return compact_text(*expr) == name ? Level::High : Level::Unknown;
