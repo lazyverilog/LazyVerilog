@@ -507,12 +507,16 @@ Declarations are not statements: `int a = 1;` and its qualified forms
 lines are aligned here. A `<=` that compares (`size <= 8;` in a constraint) is not
 an assignment and is not aligned.
 
-A labelled statement (`l1: x = 1;`) stays out of the group, and the group
-splits around it. A scoped target (`pkg::x = 1;`, `local::x = 1;`) and a
-statement after a timing control (`@e l : x = 1;`) join it. A declaration the
-formatter sees inside another item (after an unconfigured macro that leaves
-the item open, `` x = `FOO `` / `logic y;`) is not aligned by
-`[format.var_declaration]`.
+A labelled statement (`l1: x = 1;`, `@(e) l1: x = 1;`) stays out of the
+group, and the group splits around it. A label after `@e`, `@*` or `##1` is
+not recognised as a label, so that statement joins the group. A scoped target
+(`pkg::x = 1;`, `local::x = 1;`) joins it too. A declaration the formatter
+reads as the rest of the statement before it is not aligned as a declaration:
+after a macro with no `;` and a line break (`` x = `FOO `` then
+`logic y = 1;`), `logic y = 1;` is not aligned by
+[`[format.var_declaration]`](#format-var-declaration). List the macro in
+`statement_like` under [`[format.macros]`](#format-macros) and the declaration
+after it is aligned.
 
 ```toml
 [format.statement]
