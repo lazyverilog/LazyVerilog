@@ -348,6 +348,37 @@ constexpr int kOperand = -1;
 
 inline bool opens_bracket(TK k) { return is_open_scope(k); }
 
+// getCurrentPrecedence() of t[i], a code token: a binary operator's level,
+// kConditional for a ternary's `?` and `:`, kUnknown for what ends an
+// expression on the line (`;`, a label's or case item's `:`), kOperand for
+// anything else.
+inline int operator_level_at(const TokenStream& t, size_t i) {
+    const Tok& x = t[i];
+    if (is_conditional(x))
+        return kConditional;
+    // TokenAnnotator.cpp (getCurrentPrecedence): `;` and, in Verilog, a
+    // colon that is no ternary's end an expression.
+    if (x.lex.kind == TK::Semicolon || x.lex.kind == TK::Colon)
+        return kUnknown;
+    // verilogGroupDecl() starts a continuous assignment's group after
+    // `assign`: the target, not the keyword, is the expression's start.
+    if (x.lex.kind == TK::AssignKeyword)
+        return kUnknown;
+    if (role_of(x) == TokenRole::PrefixOperator)
+        return kOperand;
+    const int level = precedence_at(t, i);
+    return level == kUnknown ? kOperand : level;
+}
+
+// Inside a macro's arguments, which the parser does not split into items
+// (`` `M(case (s) 1: a = 1; ...) ``): no break there is the search's.
+inline bool in_macro_arguments(const TokenStream& t, size_t i) {
+    for (size_t o = t[i].immutable.syntax.enclosing_open; o != npos; o = t[o].immutable.syntax.enclosing_open)
+        if (role_of(t[o]) == TokenRole::MacroArguments)
+            return true;
+    return false;
+}
+
 // A bracket whose insides the search breaks: parentheses that group an
 // expression (Grouping), and a control header's -- `if (`, `while (`,
 // `for (`, `repeat (`, `wait (`, `case (` -- whose condition breaks as
@@ -447,23 +478,7 @@ private:
         }
     }
 
-    int operator_level(size_t p) const {
-        const Tok& x = tok(p);
-        if (conditional(p))
-            return kConditional;
-        // TokenAnnotator.cpp (getCurrentPrecedence): `;` and, in Verilog, a
-        // colon that is no ternary's end an expression.
-        if (x.lex.kind == TK::Semicolon || x.lex.kind == TK::Colon)
-            return kUnknown;
-        // verilogGroupDecl() starts a continuous assignment's group after
-        // `assign`: the target, not the keyword, is the expression's start.
-        if (x.lex.kind == TK::AssignKeyword)
-            return kUnknown;
-        if (role(p) == TokenRole::PrefixOperator)
-            return kOperand;
-        const int level = precedence_at(t_, index(p));
-        return level == kUnknown ? kOperand : level;
-    }
+    int operator_level(size_t p) const { return operator_level_at(t_, index(p)); }
 
     const TokenStream& t_;
     size_t first_;
@@ -651,7 +666,7 @@ class SegmentSearch {
 public:
     SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg)
         : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), limit_(opts.line_limit()),
-          starts_item_(t[seg.first].immutable.syntax.starts_item) {
+          has_limit_(opts.has_line_limit()), starts_item_(t[seg.first].immutable.syntax.starts_item) {
         mark_candidates();
     }
 
@@ -814,8 +829,15 @@ private:
     // started in (after a broken list's `)`: that line's column is not the
     // search's), nor a macro's arguments, which the parser does not split
     // into items (`` `M(case (s) 1: a = 1; ...) ``).  The search has a
-    // column only for a line that starts where it may break.
+    // column only for a line that starts where it may break.  With no
+    // column limit any bracket but a macro's arguments: nothing breaks for
+    // length there, so no list decision hangs on where its line stands, and
+    // a break the user wrote (keeps_input_break()) is kept inside a call's
+    // argument or a select as clang-format keeps it, its line after the
+    // bracket.
     bool brackets_allow_break(size_t p) const {
+        if (!has_limit_)
+            return !in_macro_arguments(t_, s_.index(p));
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (role_of(t_[o]) == TokenRole::MacroArguments)
                 return false;
@@ -1160,12 +1182,49 @@ private:
     ExpressionShape shape_;
     Segment seg_;
     int limit_;
+    bool has_limit_;
     bool starts_item_;
     std::vector<bool> candidate_;
     std::vector<long long> split_cost_;
 };
 
 } // namespace line_breaker_detail
+
+// Whether a line break the input has between the code tokens `left` and
+// `right` (only block comments between) may count at all with no column
+// limit: not after a macro (a break the user wrote there is
+// MacroLineBreak's, and a closer after one the formatter's to place), not
+// inside an attribute, a based literal or a macro's arguments, which the
+// parser does not split into items.
+inline bool input_break_counts(const TokenStream& t, size_t left, size_t right) {
+    using namespace line_breaker_detail;
+    const Tok& l = t[left];
+    const Tok& r = t[right];
+    if (l.lex.in_attribute_instance || r.lex.in_attribute_instance || r.lex.continues_vector_literal)
+        return false;
+    if (l.lex.kind == TK::MacroUsage || in_macro_arguments(t, right))
+        return false;
+    return !(l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
+             role_of(t[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments);
+}
+
+// With no column limit, whether the line break the input has between the
+// code tokens `left` and `right` (only block comments between) is one
+// clang-format keeps (ColumnLimit: 0 keeps an input break wherever it can
+// break): after a binary operator, an assignment's `=`/`<=` included, and
+// before a ternary's `?` or `:`.  A break before a binary operator is
+// not (clang breaks after one), nor one that does not count
+// (input_break_counts()).  WrapPass ends the line there and the search
+// places the line after it.
+inline bool keeps_input_break(const TokenStream& t, size_t left, size_t right) {
+    using namespace line_breaker_detail;
+    if (!input_break_counts(t, left, right))
+        return false;
+    const Tok& l = t[left];
+    const Tok& r = t[right];
+    const int level = operator_level_at(t, left);
+    return (level >= kAssignment && !is_conditional(l)) || is_conditional(r);
+}
 
 // The cheapest layout of `seg` (clang-format's analyzeSolutionSpace):
 // where its lines break, each new line's column and the token it lines up

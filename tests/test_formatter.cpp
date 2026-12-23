@@ -1369,10 +1369,14 @@ TEST_CASE("formatter: instance after semicolonless macro call keeps instance lay
         ");\n"
         "endmodule\n";
 
+    // The user broke the parameter list: with no column limit it breaks
+    // in its layout.
     const std::string expected =
         "module top;\n"
         "`DV_ALERT_IF_CONNECT()\n"
-        "dma #(.EnableDataIntgGen(1)) dut (\n"
+        "dma #(\n"
+        "    .EnableDataIntgGen (1)\n"
+        ") dut (\n"
         "    .clk_i (clk),\n"
         "    .rst_ni (rst_n)\n"
         ");\n"

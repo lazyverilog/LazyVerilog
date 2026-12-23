@@ -596,3 +596,178 @@ TEST_CASE("line breaker: a line starting with a block comment", "[formatter][lin
     CHECK(format_source(input, opts) == expected);
     CHECK(format_source(expected, opts) == expected);
 }
+
+// column_limit = 0 (no limit): nothing breaks for length, and a line break
+// the user wrote stays where clang-format (ColumnLimit: 0) keeps one --
+// after a binary operator (the next line under the first operand), before
+// a ternary's `?` and `:`, after an assignment's `=`/`<=` (statement + 4);
+// one inside a list breaks the list in its layout (block lists at
+// list_indent_rule()'s columns).  A break before a binary operator is
+// joined.  Columns are clang-format 23.1.6's; spacing is lazyverilog's
+// (`mem[a+`).
+TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-format does",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(0);
+    auto check = [&](const std::string& input, const std::string& expected) {
+        const std::string once = format_source(input, opts);
+        CHECK(once == expected);
+        CHECK(format_source(once, opts) == once);
+    };
+    SECTION("after a binary operator: kept, under the first operand") {
+        check("module m;\n"
+              "  assign valid = req_valid && !stall &&\n"
+              "  grant[idx] && ready_q;\n"
+              "  always_comb begin\n"
+              "    if (req_valid &&\n"
+              "    ready_q)\n"
+              "      x = 1;\n"
+              "    y = mem[a +\n"
+              "    b];\n"
+              "  end\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign valid = req_valid && !stall &&\n"
+              "                 grant[idx] && ready_q;\n"
+              "  always_comb begin\n"
+              "    if (req_valid &&\n"
+              "        ready_q)\n"
+              "      x = 1;\n"
+              "    y = mem[a+\n"
+              "            b];\n"
+              "  end\n"
+              "endmodule\n");
+    }
+    SECTION("before a binary operator: joined") {
+        check("module m;\n"
+              "  assign v2 = req_valid && !stall\n"
+              "  && grant[idx];\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign v2 = req_valid && !stall && grant[idx];\n"
+              "endmodule\n");
+    }
+    SECTION("before a ternary's ? and :: kept") {
+        check("module m;\n"
+              "  assign sel = mode ? long_value_one\n"
+              "  : long_value_two;\n"
+              "  assign sel2 = mode\n"
+              "  ? long_value_one : long_value_two;\n"
+              "  always_comb begin\n"
+              "    q = cond_a ? x\n"
+              "    : cond_b ? y : z;\n"
+              "  end\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign sel = mode ? long_value_one\n"
+              "                    : long_value_two;\n"
+              "  assign sel2 = mode\n"
+              "                    ? long_value_one\n"
+              "                    : long_value_two;\n"
+              "  always_comb begin\n"
+              "    q = cond_a   ? x\n"
+              "        : cond_b ? y\n"
+              "                 : z;\n"
+              "  end\n"
+              "endmodule\n");
+    }
+    SECTION("after an assignment's = or <=: kept, statement + 4") {
+        check("module m;\n"
+              "  assign vv =\n"
+              "  aaaa + bbbb;\n"
+              "  always_ff @(posedge clk) begin\n"
+              "    nxt <=\n"
+              "    a & b;\n"
+              "  end\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign vv =\n"
+              "             aaaa + bbbb;\n"
+              "  always_ff @(posedge clk) begin\n"
+              "    nxt <=\n"
+              "        a & b;\n"
+              "  end\n"
+              "endmodule\n");
+    }
+    SECTION("inside a list: the list breaks in its layout") {
+        check("module m;\n"
+              "  assign y = foo(first,\n"
+              "  second, third);\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign y = foo(\n"
+              "               first,\n"
+              "               second,\n"
+              "               third\n"
+              "             );\n"
+              "endmodule\n");
+        check("module m;\n"
+              "  assign w = {aa, bb,\n"
+              "  cc};\n"
+              "  sub #(.W(8),\n"
+              "  .D(2)) u (.a(a));\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign w = {\n"
+              "    aa,\n"
+              "    bb,\n"
+              "    cc\n"
+              "  };\n"
+              "  sub #(\n"
+              "    .W(8),\n"
+              "    .D(2)\n"
+              "  ) u(\n"
+              "    .a(a)\n"
+              "  );\n"
+              "endmodule\n");
+        FormatOptions hanging = opts;
+        hanging.function_call.layout = "hanging";
+        const std::string input = "module m;\n"
+                                  "  assign y = foo(first,\n"
+                                  "  second, third);\n"
+                                  "endmodule\n";
+        const std::string expected = "module m;\n"
+                                     "  assign y = foo(first,\n"
+                                     "                 second,\n"
+                                     "                 third);\n"
+                                     "endmodule\n";
+        const std::string once = format_source(input, hanging);
+        CHECK(once == expected);
+        CHECK(format_source(once, hanging) == once);
+    }
+    // A kept break whose line the search cannot place -- here the list on
+    // it is broken across lines -- is joined again rather than left at a
+    // column that is not clang-format's.
+    SECTION("a kept break the search cannot place is joined") {
+        check("module m;\n"
+              "  localparam logic [3:0] V =\n"
+              "  {4'h1,\n"
+              "  4'h2};\n"
+              "  assign g = a +\n"
+              "  {b,\n"
+              "  e};\n"
+              "endmodule\n",
+              "module m;\n"
+              "  localparam logic [3:0] V = {\n"
+              "    4'h1,\n"
+              "    4'h2\n"
+              "  };\n"
+              "  assign g = a + {\n"
+              "    b,\n"
+              "    e\n"
+              "  };\n"
+              "endmodule\n");
+    }
+    SECTION("inside a list break_policy = never keeps joined") {
+        FormatOptions never = opts;
+        never.function_call.break_policy = "never";
+        const std::string once = format_source("module m;\n"
+                                               "  assign y = foo(first,\n"
+                                               "  second, third);\n"
+                                               "endmodule\n",
+                                               never);
+        CHECK(once == "module m;\n"
+                      "  assign y = foo(first, second, third);\n"
+                      "endmodule\n");
+        CHECK(format_source(once, never) == once);
+    }
+}

@@ -3598,6 +3598,14 @@ public:
         apply_procedural_block_wrap(tokens, bodies);
         apply_single_statement_control_wrap(tokens, bodies);
 
+        // With no column limit, the lists the user broke inside (the
+        // breaks clang-format keeps are kept once every other break is in,
+        // before break_long_lines()).
+        std::vector<bool> user_broke_list(tokens.size(), false);
+        std::vector<bool> kept_breaks(tokens.size(), false);
+        if (!opts_.has_line_limit())
+            read_input_breaks(tokens, user_broke_list, kept_breaks);
+
         // Precompute whether an opening parenthesis is nested inside another
         // argument-list parenthesis.  Keeping this as a vector avoids the old
         // per-open backward scan, which was quadratic on generated files with
@@ -3678,7 +3686,7 @@ public:
                 return false;
             };
             if (kind_is(tokens[open], TK::ApostropheOpenBrace)) {
-                if (comment_splits_list(open, close))
+                if (comment_splits_list(open, close) || user_broke_list[open])
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 return;
             }
@@ -3689,7 +3697,8 @@ public:
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
                 } else if (brace == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open)) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
-                } else if (!opens_brace_body(tokens[open]) && comment_splits_list(open, close)) {
+                } else if (!opens_brace_body(tokens[open]) &&
+                           (comment_splits_list(open, close) || user_broke_list[open])) {
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 }
                 return;
@@ -3728,7 +3737,7 @@ public:
                 const int one_line =
                     geo.one_line_list_width(open, close, opts_.line_limit());
                 const bool directive = parameter_list_contains_directive(tokens, open, close);
-                bool breaks_inside = directive;
+                bool breaks_inside = directive || user_broke_list[open];
                 for (size_t k = open + 1; k < close && !breaks_inside; ++k)
                     breaks_inside = tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
                                     (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
@@ -3741,7 +3750,7 @@ public:
                 for (size_t k = open + 1; k < close && !has_body; ++k)
                     has_body = tokens[k].immutable.syntax.bracket == BracketKind::StructBody;
                 bool expand = declaration
-                    ? block || items.size() > 1 || directive || has_body ||
+                    ? block || items.size() > 1 || directive || user_broke_list[open] || has_body ||
                       one_line > opts_.line_limit()
                     : breaks_inside || one_line > opts_.line_limit();
                 // Named overrides of an aligned instance take a line each, as
@@ -3839,7 +3848,7 @@ public:
                 bool directive_between = false;
                 for (size_t k = open + 1; k < close && !directive_between; ++k)
                     directive_between = tokens[k].lex.is_directive;
-                comment_between = comment_between || directive_between;
+                comment_between = comment_between || directive_between || user_broke_list[open];
                 if ((comment_after_open || comment_before_close || list_edge_is_directive(tokens, open, close)) &&
                     !top_level_list_items(tokens, open + 1, close).empty()) {
                     apply_list(open, WrapListKind::FunctionDeclBlock, true, true, true);
@@ -3934,6 +3943,10 @@ public:
                                    c.lex.comment_kind == CommentLexemeKind::Line;
                     }
                 }
+                // `foo(first,` / `second, third)` with no column limit -- a
+                // line break the user wrote between the arguments breaks the
+                // list in its layout, unless the policy is "never".
+                do_break = do_break || user_broke_list[open];
                 // `fn(a,` / `` `ifdef Z `` / `d,` / `` `else `` / `long,` --
                 // a directive among the arguments ends its lines as a comment
                 // does, so the call breaks at every argument, as a function's
@@ -4001,7 +4014,15 @@ public:
             dry_run = false;
             return dry_breaks;
         };
-        break_long_lines(tokens, list_would_break);
+        // The user's breaks that clang-format keeps end their lines; only
+        // those no other rule ended already are this rule's (kept_breaks).
+        for (size_t k = 0; k < tokens.size(); ++k) {
+            if (kept_breaks[k] && tokens[k].mutable_.wrap.must_break_after)
+                kept_breaks[k] = false;
+            else if (kept_breaks[k])
+                tokens[k].mutable_.wrap.must_break_after = true;
+        }
+        break_long_lines(tokens, list_would_break, kept_breaks);
         mark_expression_continuations(tokens);
         assign_list_indents(tokens);
     }
@@ -4023,10 +4044,14 @@ private:
     // lines; each line it places takes the column it gave
     // (WrapMetadata::line_indent, measured from indent_anchor), and a nested
     // ternary's `?` its padding.  Statements in source order, so a later one
-    // is measured with the breaks before it.
+    // is measured with the breaks before it.  With no column limit the
+    // search places the lines of a statement the user broke where
+    // clang-format keeps a break (read_input_breaks()), after every fixed
+    // break in it, and breaks nothing for length.
     template <class ListWouldBreak>
-    void break_long_lines(TokenStream& tokens, ListWouldBreak& list_would_break) const {
-        if (tokens.empty() || !opts_.has_line_limit())
+    void break_long_lines(TokenStream& tokens, ListWouldBreak& list_would_break,
+                          const std::vector<bool>& kept_breaks) const {
+        if (tokens.empty())
             return;
         LineGeometry geo(tokens, opts_, true, LineGeometry::Continuation::ByRule);
         const LineMeasure measure{[&](size_t i) { return token_width(tokens[i]); },
@@ -4041,6 +4066,7 @@ private:
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<size_t> skipped;
             std::vector<size_t> directive_lines;
+            bool user_break = false;
             for (size_t k = lines.back().second + 1; k < tokens.size();) {
                 const size_t end = line_end(k);
                 if (is_conditional_preprocessor_directive(tokens[k])) {
@@ -4058,24 +4084,130 @@ private:
                 // (ExpressionMacroEnd -- read again, the same break is a
                 // MacroLineBreak, so the two take one column), a directive.
                 const Tok& before = tokens[k - 1];
+                const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
                 const bool own_line_comment = tokens[k].lex.comment_kind != CommentLexemeKind::None &&
                                               tokens[k].immutable.comment.role == CommentRole::OwnLine;
                 const bool fixed = !directive_lines.empty() || own_line_comment ||
                                    before.lex.comment_kind == CommentLexemeKind::Line ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
-                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd;
+                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
                 if (!fixed || !line_continues(tokens, opts_, k))
                     break;
+                user_break = user_break || kept;
                 skipped.insert(skipped.end(), directive_lines.begin(), directive_lines.end());
                 directive_lines.clear();
                 lines.emplace_back(k, end);
                 k = end + 1;
             }
-            if (lines.size() == 1 || !break_statement(tokens, geo, measure, lines, skipped, list_would_break))
+            // With no limit, only a statement the user broke where
+            // clang-format keeps the break: one whose fixed breaks are all
+            // comments', macros' or directives' keeps the rule's columns.
+            // And only from where its expression starts: the lines after a
+            // broken list's closer have no first operand on them to line up
+            // with.
+            const bool searched =
+                lines.size() > 1 &&
+                (opts_.has_line_limit() || (user_break && starts_expression(tokens, lines.front().first))) &&
+                break_statement(tokens, geo, measure, lines, skipped, list_would_break);
+            if (!searched && opts_.has_line_limit())
                 for (const auto& [a, z] : lines)
                     break_long_line(tokens, geo, measure, a, z, list_would_break);
             first = lines.back().second + 1;
         }
+        // A user's break the search did not place (its statement holds text
+        // the formatter does not lay out or a list broken across its lines,
+        // or the line after it does not continue the statement) is joined
+        // again: kept, its line would not take clang-format's column.
+        if (!opts_.has_line_limit())
+            for (size_t k = 1; k < tokens.size(); ++k)
+                if (kept_breaks[k - 1] && tokens[k].mutable_.wrap.line_indent < 0 &&
+                    kept_input_break_before(tokens, k))
+                    tokens[k - 1].mutable_.wrap.must_break_after = false;
+    }
+
+    // With no column limit (clang-format's ColumnLimit: 0, which keeps the
+    // input's line breaks where it can break): a line break the user wrote
+    // after a binary operator, after an assignment's `=`/`<=` or before a
+    // ternary's `?`/`:` (keeps_input_break()) is to end its line
+    // (`kept_breaks`, the token the line ends with), which the search then
+    // places (break_long_lines()); one at a list's own level --
+    // after its opener, at one of its commas, before its closer -- breaks
+    // the list (decide_list() lays it out, one item per line, as the
+    // options say; `user_broke_list`).  Any other is joined, a break before
+    // a binary operator too.  Where the user broke is read from the lexer's
+    // LexemeFacts::ends_source_line, nothing else of the input's layout.
+    static void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
+                                  std::vector<bool>& kept_breaks) {
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!is_code_token(tokens[i]) || !tokens[i].lex.ends_source_line ||
+                tokens[i].mutable_.macro.suppress_wrapping)
+                continue;
+            const size_t end = input_break_end(tokens, i);
+            if (end == npos)
+                continue;
+            const size_t next = end + 1;
+            if (!input_break_counts(tokens, i, next))
+                continue;
+            if (keeps_input_break(tokens, i, next)) {
+                kept_breaks[end] = true;
+                continue;
+            }
+            const SyntaxFacts& left = tokens[i].immutable.syntax;
+            const SyntaxFacts& right = tokens[next].immutable.syntax;
+            size_t open = npos;
+            if (left.matching_token != npos && left.matching_token > i && left.matching_token < tokens.size())
+                open = i; // after the opener
+            else if (right.matching_token != npos && right.matching_token < next)
+                open = right.matching_token; // before the closer
+            else if (left.role == TokenRole::ListComma)
+                open = left.enclosing_open;
+            else if (right.role == TokenRole::ListComma)
+                open = right.enclosing_open; // before a comma
+            if (open != npos && open < user_broke_list.size())
+                user_broke_list[open] = true;
+        }
+    }
+
+    // The token the input's line ends with after the code token `i` (which
+    // ends its source line): `i` or a block comment trailing it there; npos
+    // when no code follows with only block comments between (a `//` or
+    // own-line comment, a directive, text the formatter does not lay out
+    // ends the line already).
+    static size_t input_break_end(const TokenStream& tokens, size_t i) {
+        size_t end = i;
+        size_t k = i + 1;
+        for (; k < tokens.size() && tokens[k].lex.comment_kind == CommentLexemeKind::Block && !is_passthrough(tokens[k]);
+             ++k) {
+            if (last_newline_offset(tokens[k].lex.text) != std::string_view::npos)
+                return npos;
+            if (tokens[k].lex.ends_source_line)
+                end = k;
+        }
+        if (k >= tokens.size() || !is_code_token(tokens[k]))
+            return npos;
+        return end;
+    }
+
+    // The token starts an expression the search can lay out from its
+    // start: an item's first token, or the first token of an item of a list
+    // this pass broke -- not the list's closer, nor a comma.
+    static bool starts_expression(const TokenStream& tokens, size_t first) {
+        const Tok& t = tokens[first];
+        if (t.immutable.syntax.starts_item)
+            return true;
+        const size_t match = t.immutable.syntax.matching_token;
+        return t.mutable_.wrap.list_kind != WrapListKind::None && !(match != npos && match < first) &&
+               !separates(t.immutable.syntax.role);
+    }
+
+    // With no column limit, the line `k` starts is a user's break
+    // read_input_breaks() kept.
+    bool kept_input_break_before(const TokenStream& tokens, size_t k) const {
+        if (opts_.has_line_limit() || !is_code_token(tokens[k]))
+            return false;
+        const size_t prev = layout_prev(tokens, k);
+        return prev != npos && tokens[prev].lex.ends_source_line && input_break_end(tokens, prev) == k - 1 &&
+               keeps_input_break(tokens, prev, k);
     }
 
     // Whether the search can lay out [first, last] (`skipped` aside): no
@@ -4159,16 +4291,19 @@ private:
     // that now runs past the limit) is not taken.  Every list from the
     // segment to its item's end: a broken list's lines, and so the lines
     // after them, move with the line it opens on.
+    // With no column limit no list decision hangs on a column, so none is
+    // asked.
     template <class ListWouldBreak>
     bool apply_plan(TokenStream& tokens, LineGeometry& geo, size_t first, size_t last, const BreakPlan& plan,
                     ListWouldBreak& list_would_break) const {
+        const bool lists_decided_by_length = opts_.has_line_limit();
         size_t end = last;
         const size_t item = tokens[first].immutable.syntax.item_first;
         while (item != npos && end + 1 < tokens.size() && tokens[end + 1].immutable.syntax.item_first == item)
             ++end;
         std::vector<size_t> lists;
         std::vector<bool> before;
-        for (size_t k = first; k <= end; ++k)
+        for (size_t k = first; k <= end && lists_decided_by_length; ++k)
             if (tokens[k].immutable.syntax.matching_token != npos && tokens[k].immutable.syntax.matching_token > k) {
                 lists.push_back(k);
                 before.push_back(list_would_break(k, geo));

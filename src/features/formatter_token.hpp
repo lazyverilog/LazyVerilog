@@ -269,10 +269,11 @@ struct LexemeFacts {
     bool continues_vector_literal{false};
 
     // No code follows the token on its source line, only comments at most.
-    // Read for one thing: an unknown macro that ends its line where an item
+    // Read for two things: an unknown macro that ends its line where an item
     // can start is an item of its own (StructureParser::decide(),
     // formatter_items.hpp), as a comment is own-line or trailing by where it
-    // was written.
+    // was written; and with no column limit, a line break the user wrote
+    // where clang-format keeps one stays (WrapPass::read_input_breaks()).
     bool ends_source_line{false};
 
     // The role `[format.macros]` gives a macro invocation (a code

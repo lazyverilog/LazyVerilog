@@ -9509,9 +9509,10 @@ TEST_CASE("formatter regression: a row of macro calls breaks between the calls",
     CHECK(out.find("`X(dddddddd)") != std::string::npos);
     CHECK(out.find("`X(ffffffff)") != std::string::npos);
 
-    // Short enough, the row stays on one line.
+    // With no limit the row stays on one line; the user's break after the
+    // `=` stays, as clang-format keeps it, the row at the target + 4.
     opts.column_limit = 0;
-    CHECK(format_stable(src, opts).find("assign y = `X(aaaaaaaa) `X(bbbbbbbb)") != std::string::npos);
+    CHECK(format_stable(src, opts).find("assign y =\n             `X(aaaaaaaa) `X(bbbbbbbb)") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a role macro's own line break is no continuation", "[formatter][regression]") {
