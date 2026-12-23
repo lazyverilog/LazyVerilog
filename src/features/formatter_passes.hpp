@@ -1833,11 +1833,13 @@ inline bool is_module_header_import_semicolon(const TokenStream& tokens, size_t 
     return false;
 }
 
-// Sets TopologyFacts::header_keyword on every `(`.  The answer a walk back
+// Sets TopologyFacts::header_keyword on every `(`, header `import` and `#` --
+// this is its only writer.  The answer a walk back
 // from a `(` gives is the one from the token before it, so one forward walk
 // carries it: `at` is that answer for the next token.  A walk back counts
 // parentheses, stepping over each balanced group to its `(` and past it;
 // `opens` pairs them the same way.
+inline size_t module_header_import_owner(const TokenStream& tokens, size_t import_idx);
 inline void mark_header_keywords(TokenStream& tokens) {
     size_t at = npos;
     std::vector<size_t> opens;
@@ -1850,6 +1852,16 @@ inline void mark_header_keywords(TokenStream& tokens) {
             t.immutable.topology.header_keyword = at;
             opens.push_back(i);
             continue;
+        }
+        // A header `import` (`module m import p::*; (...)`) and the `#` of a
+        // header's parameter ports (`module m #(...)`) learn their header too.
+        // The `(` after a `#` is its ParamList, and holds what `at` is here.
+        if (kind_is(t, TK::ImportKeyword))
+            t.immutable.topology.header_keyword = module_header_import_owner(tokens, i);
+        else if (kind_is(t, TK::Hash)) {
+            const size_t open = next_code(tokens, i + 1, tokens.size());
+            t.immutable.topology.header_keyword =
+                open != npos && kind_is(tokens[open], TK::OpenParenthesis) ? at : npos;
         }
         if (kind_is(t, TK::CloseParenthesis)) {
             // An unpaired `)` hides everything before it.
@@ -2048,19 +2060,6 @@ inline bool is_conditional_preprocessor_directive(const Tok& t) {
     default:
         return false;
     }
-}
-
-// The module-like header keyword whose parameter ports the `#(` at `hash`
-// opens, or npos.  SyntaxPass writes the answer as
-// TopologyFacts::header_keyword on the `#`; read that.
-inline size_t module_header_parameter_hash_owner(const TokenStream& tokens, size_t hash) {
-    if (hash >= tokens.size() || !kind_is(tokens[hash], TK::Hash))
-        return npos;
-    size_t open = next_code(tokens, hash + 1, tokens.size());
-    if (open == npos || !kind_is(tokens[open], TK::OpenParenthesis) ||
-        !is_parameter_list(tokens[open].immutable.syntax.bracket))
-        return npos;
-    return find_header_keyword_before(tokens, open);
 }
 
 // The instance name before a port list, `u_x` or `u_x[3:0]`; npos when the
@@ -2311,9 +2310,8 @@ class SyntaxPass final {
     }
 
     // Once the kinds are final: a class's own `#(` is ClassParameterPorts (its
-    // `)` too), and every `import` and `#` learns the module-like header that
-    // holds it (TopologyFacts::header_keyword; npos when none does).
-    static void mark_header_owners(TokenStream& tokens) {
+    // `)` too).
+    static void mark_class_parameter_ports(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& t = tokens[i];
             if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::ParamList &&
@@ -2323,13 +2321,6 @@ class SyntaxPass final {
                 if (close != npos && close > i && close < tokens.size())
                     tokens[close].immutable.syntax.bracket = BracketKind::ClassParameterPorts;
             }
-        }
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            Tok& t = tokens[i];
-            if (kind_is(t, TK::ImportKeyword))
-                t.immutable.topology.header_keyword = module_header_import_owner(tokens, i);
-            else if (kind_is(t, TK::Hash))
-                t.immutable.topology.header_keyword = module_header_parameter_hash_owner(tokens, i);
         }
     }
 
@@ -2485,23 +2476,17 @@ public:
         // Nothing inside a macro argument recovers: it may hold anything.
         // An assertion's property may hold `;` (`case` items) and the
         // `always` operator.
-        auto in_arguments_of = [&](std::initializer_list<TK> callers) {
+        // Inside the arguments of a call whose callee kind `holds`.
+        auto in_arguments_of = [&](auto holds) {
             for (size_t j : parens) {
                 const size_t p = prev_code(tokens, j);
-                if (p == npos) continue;
-                for (TK c : callers)
-                    if (kind_is(tokens[p], c)) return true;
+                if (p != npos && holds(tokens[p].lex.kind)) return true;
             }
             return false;
         };
-        auto in_macro_arguments = [&] { return in_arguments_of({TK::MacroUsage}); };
+        auto in_macro_arguments = [&] { return in_arguments_of([](TK k) { return k == TK::MacroUsage; }); };
         auto in_property = [&] {
-            for (size_t j : parens) {
-                const size_t p = prev_code(tokens, j);
-                if (p != npos && has_trait(tokens[p].lex.kind, PropertyArguments))
-                    return true;
-            }
-            return false;
+            return in_arguments_of([](TK k) { return has_trait(k, PropertyArguments); });
         };
         // Every `(` / `[` opened inside the innermost open brace (or at all,
         // outside any brace).  The depths always equal the stack sizes.
@@ -2531,9 +2516,20 @@ public:
                                             ? std::min(covergroup_function_braces, braces.size())
                                             : 0;
                     // `assign c = {a, b;` -- its `;` made the brace a
-                    // block; an unclosed one indents nothing.
-                    for (size_t j = kept; j < braces.size(); ++j)
+                    // block; an unclosed one indents nothing, and its `;`
+                    // is no block item.  A closed brace inside keeps its own.
+                    for (size_t j = kept; j < braces.size(); ++j) {
                         tokens[braces[j]].immutable.syntax.bracket = BracketKind::None;
+                        const size_t end = j + 1 < braces.size() ? braces[j + 1] : i;
+                        for (size_t n = braces[j] + 1; n < end; ++n) {
+                            Tok& inner = tokens[n];
+                            if (kind_is(inner, TK::OpenBrace) && inner.immutable.syntax.matching_token != npos &&
+                                inner.immutable.syntax.matching_token > n)
+                                n = inner.immutable.syntax.matching_token;
+                            else if (inner.immutable.syntax.role == TokenRole::BlockItemSemicolon)
+                                inner.immutable.syntax.role = TokenRole::None;
+                        }
+                    }
                     braces.resize(kept);
                     brace_ctx.resize(kept);
                     brd = static_cast<int>(kept);
@@ -2900,7 +2896,7 @@ public:
         finish_roles(tokens);
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
-        mark_header_owners(tokens);
+        mark_class_parameter_ports(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,

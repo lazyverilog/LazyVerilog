@@ -374,6 +374,12 @@ constexpr bool is_paren_list(BracketKind k) {
 
 // What a token does where it stands, decided once by SyntaxPass.  Most tokens
 // have no role; each has at most one.
+//
+// A role and a BracketKind can describe the same `(`: MacroArguments,
+// ArrayNewInit, LoopHeaderOpen and CaseHeaderOpen are roles on a `(` that also
+// has a bracket kind.  Both stay.  The role says what the token does in its
+// item (what it follows, so how it spaces and aligns); the kind says what the
+// list is (what its contents are).  A consumer reads the one it asks about.
 enum class TokenRole : uint8_t {
     None,
     CaseItemColon,       // the `:` ending a case item's labels, `` `OP, 4'hc: ``, `default:`
@@ -690,18 +696,19 @@ struct Tok {
 
 inline bool opens_scope(const Tok& t) { return opens_scope(t.immutable.syntax.role); }
 
-// A `{` that opens a statement block other than a struct body: a BraceBlock,
-// or a ConstraintBrace that is a scope -- a constraint's or a coverpoint's
-// body, not a `dist` list.
+// Two questions about a `{`, kept apart.  opens_statement_block(): does it
+// open a block of statements other than a struct body -- a BraceBlock, or a
+// ConstraintBrace that is a scope (a constraint's or a coverpoint's body, not
+// a `dist` list)?  opens_brace_body(): does its body hold statements or
+// items -- a statement block, or a struct body?  Both read the final kinds,
+// after SyntaxPass; mid-pass a BraceBlock still covers the braces
+// mark_list_bodies() later makes ConstraintBrace.
 inline bool opens_statement_block(const Tok& t) {
     const BracketKind k = t.immutable.syntax.bracket;
     return k == BracketKind::BraceBlock ||
            (k == BracketKind::ConstraintBrace && t.immutable.syntax.role == TokenRole::ScopeOpen);
 }
 
-// A `{` whose body holds statements or items: a statement block, or a struct
-// body.  (Only after SyntaxPass: mid-pass, BraceBlock still covers the
-// braces mark_list_bodies() later makes ConstraintBrace.)
 inline bool opens_brace_body(const Tok& t) {
     return opens_statement_block(t) || t.immutable.syntax.bracket == BracketKind::StructBody;
 }
@@ -712,41 +719,46 @@ using TK = slang::parsing::TokenKind;
 
 // One bit per keyword set the formatter passes used to spell out for
 // themselves.  Written here once; SyntaxPass hands the table out.
-enum KeywordTrait : uint32_t {
-    ControlWithHeader = 1u << 0,
-    SingleStatementControl = 1u << 1,
-    OpensBlock = 1u << 2,
-    ClosesBlock = 1u << 3,
-    OuterOpen = 1u << 4,
-    OuterClose = 1u << 5,
-    BlockDesignUnitOpen = 1u << 6,
-    ClosesDesignUnit = 1u << 7,
-    UnitLevelSync = 1u << 8,
-    ProceduralBlock = 1u << 9,
-    TypeKeyword = 1u << 10,
-    NetType = 1u << 11,
-    DeclarationLeading = 1u << 12,
-    DeclarationScope = 1u << 13,
-    StatementHeaderOwner = 1u << 14,
-    ClosesHeaderOwner = 1u << 15,
-    GenerateControl = 1u << 16,
-    LoopWithHeader = 1u << 17,
-    OpensCase = 1u << 18,
-    CaseHeaderBreak = 1u << 19,
-    QualifiedStatement = 1u << 20,
-    ConstraintControl = 1u << 21,
-    Assertion = 1u << 22,
-    FinalHostAssertion = 1u << 23,
-    OpensUnconditionally = 1u << 24,
-    StatementSync = 1u << 25,
-    ModuleLikeHeader = 1u << 26,
-    ItemBoundary = 1u << 27,
-    GenericCloser = 1u << 28,
-    PropertyArguments = 1u << 29,
+enum class KeywordTrait : uint64_t {
+    ControlWithHeader = uint64_t{1} << 0,
+    SingleStatementControl = uint64_t{1} << 1,
+    OpensBlock = uint64_t{1} << 2,
+    ClosesBlock = uint64_t{1} << 3,
+    OuterOpen = uint64_t{1} << 4,
+    OuterClose = uint64_t{1} << 5,
+    BlockDesignUnitOpen = uint64_t{1} << 6,
+    ClosesDesignUnit = uint64_t{1} << 7,
+    UnitLevelSync = uint64_t{1} << 8,
+    ProceduralBlock = uint64_t{1} << 9,
+    TypeKeyword = uint64_t{1} << 10,
+    NetType = uint64_t{1} << 11,
+    DeclarationLeading = uint64_t{1} << 12,
+    DeclarationScope = uint64_t{1} << 13,
+    StatementHeaderOwner = uint64_t{1} << 14,
+    ClosesHeaderOwner = uint64_t{1} << 15,
+    GenerateControl = uint64_t{1} << 16,
+    LoopWithHeader = uint64_t{1} << 17,
+    OpensCase = uint64_t{1} << 18,
+    CaseHeaderBreak = uint64_t{1} << 19,
+    QualifiedStatement = uint64_t{1} << 20,
+    ConstraintControl = uint64_t{1} << 21,
+    Assertion = uint64_t{1} << 22,
+    FinalHostAssertion = uint64_t{1} << 23,
+    OpensUnconditionally = uint64_t{1} << 24,
+    StatementSync = uint64_t{1} << 25,
+    ModuleLikeHeader = uint64_t{1} << 26,
+    ItemBoundary = uint64_t{1} << 27,
+    GenericCloser = uint64_t{1} << 28,
+    PropertyArguments = uint64_t{1} << 29,
 };
 
-constexpr uint32_t keyword_traits(TK k) {
-    using enum KeywordTrait;
+constexpr KeywordTrait operator|(KeywordTrait a, KeywordTrait b) {
+    return static_cast<KeywordTrait>(static_cast<uint64_t>(a) | static_cast<uint64_t>(b));
+}
+// The trait names unqualified, as the passes spell them.
+using enum KeywordTrait;
+
+constexpr KeywordTrait keyword_traits(TK k) {
     switch (k) {
     case TK::IfKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | QualifiedStatement | ConstraintControl;
     case TK::ForKeyword: return ControlWithHeader | SingleStatementControl | StatementHeaderOwner | ClosesHeaderOwner | GenerateControl | LoopWithHeader;
@@ -854,10 +866,12 @@ constexpr uint32_t keyword_traits(TK k) {
     case TK::RestrictKeyword: return Assertion;
     case TK::ExpectKeyword: return Assertion | PropertyArguments;
     case TK::AssignKeyword: return StatementSync;
-    default: return 0;
+    default: return static_cast<KeywordTrait>(0);
     }
 }
-constexpr bool has_trait(TK k, KeywordTrait t) { return (keyword_traits(k) & t) != 0; }
+constexpr bool has_trait(TK k, KeywordTrait t) {
+    return (static_cast<uint64_t>(keyword_traits(k)) & static_cast<uint64_t>(t)) != 0;
+}
 
 // Token-kind predicates the passes and the item parser share.
 inline bool is_assignment_op(TK k) {

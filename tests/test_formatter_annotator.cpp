@@ -272,6 +272,33 @@ TEST_CASE("annotator: class parameter ports and header owners", "[formatter][ann
     CHECK(delay[index_of(delay, "#")].immutable.topology.header_keyword == svfmt::npos);
 }
 
+TEST_CASE("annotator: header_keyword has one writer", "[formatter][annotator]") {
+    // mark_header_keywords() alone answers for every `(`, `import` and `#`: no
+    // later step adds to what it wrote.
+    FormatOptions opts;
+    svfmt::TokenStream tokens = svfmt::TokenCollector(
+        "module m import p::*; #(parameter W = 1) (input a);\nimport q::*;\nendmodule\n", opts).collect();
+    svfmt::mark_header_keywords(tokens);
+    const size_t module_kw = index_of(tokens, "module");
+    CHECK(tokens[index_of(tokens, "import", 0)].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "#")].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "(", 0)].immutable.topology.header_keyword == module_kw);
+    CHECK(tokens[index_of(tokens, "import", 1)].immutable.topology.header_keyword == svfmt::npos);
+}
+
+TEST_CASE("annotator: a demoted brace's semicolon is no block item", "[formatter][annotator]") {
+    // `{` first reads as a statement block at the `;` that follows it; an
+    // unclosed one, dropped at `endmodule`, takes its `;` back.
+    const auto cat = facts("module m;\nassign c = {a, b;\nendmodule\n");
+    CHECK(role_at(cat, ";", 1) == TokenRole::None);
+    CHECK(cat[index_of(cat, "{")].immutable.syntax.bracket == BracketKind::Concat);
+    // A closed block inside it keeps its own.
+    const auto inner = facts("module m;\nassign c = {a, b, {x; y;};\nendmodule\n");
+    CHECK(role_at(inner, ";", 1) == TokenRole::BlockItemSemicolon);
+    CHECK(role_at(inner, ";", 2) == TokenRole::BlockItemSemicolon);
+    CHECK(role_at(inner, ";", 3) == TokenRole::None);
+}
+
 TEST_CASE("annotator: macro arguments, array new, rand join and tagged members", "[formatter][annotator]") {
     const auto macro = facts("module m;\nassign x = `W(8)'d1 + f(2);\nendmodule\n");
     CHECK(role_at(macro, "(", 0) == TokenRole::MacroArguments);
