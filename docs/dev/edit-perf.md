@@ -470,8 +470,10 @@ Server round trip on Windows, whole file, uvm-core indexed, a generated register
 
 | file | `argument_names = false`, new tree | new tree | with the edit (old tree) |
 |---|---|---|---|
-| 200 registers, 2809 lines, 5203 names | 13 ms | 101 ms | 16 ms |
-| 800 registers, 11209 lines, 20803 names | 62 ms | 345 ms | 69 ms |
+| 200 registers, 2809 lines, 5003 names | 12 ms | 60 ms | 12 ms |
+| 800 registers, 11209 lines, 20003 names | 47 ms | 219 ms | 62 ms |
 
-Over the 411 files of OpenTitan's UVM code the slowest first answer was 46 to 82 ms, on a busy machine.  Guard:
-"argument hints: a register model costs what its length does" (`[scaling]`).
+Over the 411 files of OpenTitan's UVM code the slowest first answer was 33 to 56 ms, on a busy machine.
+A class at the end of a chain of 300 base classes takes 0.3 s, of 30 about 40 ms.  Guards:
+"argument hints: a register model costs what its length does" (`[scaling]`) and "argument
+hints: circles across files end".
