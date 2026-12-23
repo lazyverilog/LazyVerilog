@@ -309,13 +309,13 @@ size_t widest_line(const std::string& text) {
 
 } // namespace
 
-// Review Focus 1: a trailing `//` comment ends its line, so the statement is
-// two segments, each searched on its own: the comment counts toward the
-// first segment's width (it breaks to make room), and the second segment
-// starts where the comment's break put it -- nothing joins across.  A
-// segment that starts inside its item lines its own breaks up with its
-// first operand.
-TEST_CASE("line breaker: fixed breaks split the search", "[formatter][line-breaker]") {
+// Review Focus 1: a trailing `//` comment, a kept macro line break (an
+// unknown macro the user ended a line after, MacroLineBreak) and a
+// directive end their lines, but the statement is still one expression:
+// the search places every line of it, the fixed breaks as breaks it must
+// take, so a line after one takes the column a break there would (the
+// first operand's, as clang-format does) and nothing joins across.
+TEST_CASE("line breaker: fixed breaks stay inside the search", "[formatter][line-breaker]") {
     const FormatOptions opts = limit_options(40);
     const std::string input = "module m;\n"
                               "  assign y = aaaa_value + bbbb_value + // why\n"
@@ -324,31 +324,33 @@ TEST_CASE("line breaker: fixed breaks split the search", "[formatter][line-break
     const std::string expected = "module m;\n"
                                  "  assign y = aaaa_value +\n"
                                  "             bbbb_value + // why\n"
-                                 "    cccc_value + dddd_value +\n"
-                                 "    eeee_value + ffff;\n"
+                                 "             cccc_value + dddd_value +\n"
+                                 "             eeee_value + ffff;\n"
                                  "endmodule\n";
     CHECK(format_source(input, opts) == expected);
     CHECK(format_source(expected, opts) == expected);
 
-    // A kept macro line break (an unknown macro the user ended a line
-    // after, MacroLineBreak) is a fixed break too: the line before it and
-    // the line after it are searched apart.
-    const std::string macro_input = "module m;\n"
-                                    "  assign y = aaaa_value + bbbb_value + cccc_value + `MAC\n"
+    // One statement with all three: the comment's break, the macro's kept
+    // break and an over-long rest.
+    const std::string mixed_input = "module m;\n"
+                                    "  assign y = aaaa_value + bbbb_value + // why\n"
+                                    "      cccc_value + `MAC\n"
                                     "      + dddd_value + eeee_value + ffff_value;\n"
                                     "endmodule\n";
-    const std::string macro_expected = "module m;\n"
-                                       "  assign y = aaaa_value + bbbb_value +\n"
+    const std::string mixed_expected = "module m;\n"
+                                       "  assign y = aaaa_value +\n"
+                                       "             bbbb_value + // why\n"
                                        "             cccc_value + `MAC\n"
-                                       "    + dddd_value + eeee_value +\n"
-                                       "    ffff_value;\n"
+                                       "             + dddd_value + eeee_value +\n"
+                                       "             ffff_value;\n"
                                        "endmodule\n";
-    CHECK(format_source(macro_input, opts) == macro_expected);
-    CHECK(format_source(macro_expected, opts) == macro_expected);
+    CHECK(format_source(mixed_input, opts) == mixed_expected);
+    CHECK(format_source(mixed_expected, opts) == mixed_expected);
 }
 
-// Review Focus 2: each branch run searches its own segments; the merged
-// output is a fixed point.
+// Review Focus 2: each branch run searches its own segments, a directive
+// a break the statement must take (its lines under the first operand, as
+// clang-format puts them); the merged output is a fixed point.
 TEST_CASE("line breaker: ifdef inside a long expression", "[formatter][line-breaker]") {
     const FormatOptions opts = limit_options(40);
     const std::string input = "module m;\n"
@@ -364,13 +366,13 @@ TEST_CASE("line breaker: ifdef inside a long expression", "[formatter][line-brea
                                  "  assign y = aaaa_value + bbbb_value +\n"
                                  "             cccc_value +\n"
                                  "`ifdef FOO\n"
-                                 "    dddd_value + eeee_value +\n"
+                                 "             dddd_value + eeee_value +\n"
                                  "`else\n"
-                                 "    xxxx_value + yyyy_value +\n"
-                                 "    zzzz_value + wwww_value +\n"
+                                 "             xxxx_value + yyyy_value +\n"
+                                 "             zzzz_value + wwww_value +\n"
                                  "`endif\n"
-                                 "    ffff_value + gggg_value +\n"
-                                 "    hhhh_value;\n"
+                                 "             ffff_value + gggg_value +\n"
+                                 "             hhhh_value;\n"
                                  "endmodule\n";
     const std::string once = format_source(input, opts);
     CHECK(once == expected);
@@ -437,4 +439,96 @@ TEST_CASE("line breaker: statements inside macro arguments are not searched", "[
                               "    )\n"
                               "endmodule\n";
     CHECK(format_source(input, opts) == input);
+}
+
+// An enum item past the limit breaks at its `=`; the aligner then measures
+// the broken item by its lines, not as one: its value and comma leave the
+// value and comma fields, so no aligned comma is padded past the limit
+// (align-past-limit).
+TEST_CASE("line breaker: a broken enum item leaves the comma column", "[formatter][line-breaker]") {
+    FormatOptions opts = limit_options(60);
+    opts.enum_declaration.align = true;
+    const std::string input = "package p;\n"
+                              "  typedef enum int {\n"
+                              "    Ecc_22_16 = prim_secded_pkg::Secded_22_16,\n"
+                              "    EccInvHamming_22_16 = prim_secded_pkg::SecdedInvHamming_22_16,\n"
+                              "    ParityEven\n"
+                              "  } err_detection_e;\n"
+                              "endpackage\n";
+    const std::string expected = "package p;\n"
+                                 "  typedef enum int {\n"
+                                 "    Ecc_22_16           = prim_secded_pkg::Secded_22_16,\n"
+                                 "    EccInvHamming_22_16 =\n"
+                                 "        prim_secded_pkg::SecdedInvHamming_22_16,\n"
+                                 "    ParityEven\n"
+                                 "  } err_detection_e;\n"
+                                 "endpackage\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+    CHECK(widest_line(once) <= 60);
+}
+
+// A macro line an enum item starts with is no broken value: the item's
+// trailing comment still lines up with the others.
+TEST_CASE("line breaker: an enum item after a macro line keeps its comment column", "[formatter][line-breaker]") {
+    FormatOptions opts;
+    opts.enum_declaration.align = true;
+    const std::string input = "package p;\n"
+                              "  typedef enum {\n"
+                              "    LOAD, // l\n"
+                              "    STORE_LONGER, // s\n"
+                              "    `INC(\"x.sv\")\n"
+                              "    AMO // last\n"
+                              "  } e_t;\n"
+                              "endpackage\n";
+    const std::string expected = "package p;\n"
+                                 "  typedef enum {\n"
+                                 "    LOAD            , // l\n"
+                                 "    STORE_LONGER    , // s\n"
+                                 "    `INC(\"x.sv\")\n"
+                                 "    AMO               // last\n"
+                                 "  } e_t;\n"
+                                 "endpackage\n";
+    CHECK(format_source(input, opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
+// A break may follow a block comment, at clang's cost for one (1000):
+// `cond_value /* why */` / `? ...`.
+TEST_CASE("line breaker: a break after a block comment", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(50);
+    const std::string input = "module m;\n"
+                              "  assign y = cond_value /* why */ ? first_long_value : second_long_value;\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  assign y = cond_value /* why */\n"
+                                 "                 ? first_long_value\n"
+                                 "                 : second_long_value;\n"
+                                 "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+}
+
+// A line that starts with a block comment (`/* c */ parent`, a broken
+// list's item): no code before the comment, so no break after it (this
+// read the position before the segment).
+TEST_CASE("line breaker: a line starting with a block comment", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  initial begin\n"
+                              "    super.new(name, /*@1|new(string name, component_c parent)*/parent);\n"
+                              "  end\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    super.new(\n"
+                                 "      name,\n"
+                                 "      /*@1|new(string name, component_c parent)*/ parent\n"
+                                 "    );\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_source(input, opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
 }

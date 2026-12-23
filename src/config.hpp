@@ -181,6 +181,8 @@ struct FormatOptions {
     // column_limit as passes compare widths with it: no limit is a width no
     // line reaches, small enough that adding to it cannot overflow.
     int line_limit() const { return column_limit > 0 ? column_limit : 1 << 28; }
+    // Whether lines have a limit at all (column_limit > 0).
+    bool has_line_limit() const { return column_limit > 0; }
     bool enable_format_on_save{false};
     std::string format_off_comment_pattern{R"(//\s*verilog[-_]format\s*:\s*off\b)"};
     std::string format_on_comment_pattern{R"(//\s*verilog[-_]format\s*:\s*on\b)"};

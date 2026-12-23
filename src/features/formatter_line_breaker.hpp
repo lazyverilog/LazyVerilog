@@ -315,11 +315,18 @@ struct ListCandidate {
     WrapListKind broken_kind;
     ListChoice choice;
 };
-// Tokens [first, last]; `first` starts a line at column `indent`.
+// Tokens [first, last]; `first` starts a line at column `indent`.  A
+// statement whose lines a fixed break ends (a trailing `//` comment, a kept
+// macro break, a directive) is one segment: `fixed_starts` are the tokens
+// in it that start a line whatever the search does -- breaks it must take,
+// whose lines take the column a break there would -- and `skipped` the
+// tokens it does not place (a directive's own lines).
 struct Segment {
     size_t first;
     size_t last;
     int indent;
+    std::vector<size_t> fixed_starts{};
+    std::vector<size_t> skipped{};
 };
 struct BreakPlan {
     std::vector<size_t> break_after;                // tokens that end a line
@@ -344,43 +351,23 @@ inline bool closes_bracket(TK k) {
     return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
 }
 
-// The segment's tokens by position (0 = Segment::first), and the facts of
-// each the search reads, read once.
+// The segment's tokens by position (0 = Segment::first, skipped tokens
+// left out), and the facts of each the search reads, read once.
 class SegmentTokens {
 public:
-    SegmentTokens(const TokenStream& t, const LineMeasure& m, const Segment& seg)
-        : t_(t), first_(seg.first), n_(seg.last - seg.first + 1) {
-        width_.resize(n_);
-        gap_.assign(n_, 0);
-        level_.assign(n_, kOperand);
-        code_before_.assign(n_, npos);
-        code_after_.assign(n_, npos);
-        size_t last_code = npos;
-        for (size_t p = 0; p < n_; ++p) {
-            const Tok& x = tok(p);
-            width_[p] = m.token_width(index(p));
-            if (p > 0)
-                gap_[p] = m.gap(index(p));
-            code_before_[p] = last_code;
-            if (!is_comment_tok(x)) {
-                level_[p] = operator_level(p);
-                last_code = p;
-            }
-        }
-        size_t after = npos;
-        for (size_t p = n_; p > 0; --p) {
-            code_after_[p - 1] = after;
-            if (!is_comment_tok(tok(p - 1)))
-                after = p - 1;
-        }
+    SegmentTokens(const TokenStream& t, const LineMeasure& m, const Segment& seg) : t_(t), first_(seg.first) {
+        read(m, seg);
     }
 
     size_t size() const { return n_; }
-    size_t index(size_t p) const { return first_ + p; }
-    const Tok& tok(size_t p) const { return t_[first_ + p]; }
+    size_t index(size_t p) const { return idx_[p]; }
+    const Tok& tok(size_t p) const { return t_[idx_[p]]; }
+    // The position starts a line whatever the search does.
+    bool fixed_start(size_t p) const { return fixed_[p]; }
     TK kind(size_t p) const { return tok(p).lex.kind; }
     TokenRole role(size_t p) const { return role_of(tok(p)); }
     bool comment(size_t p) const { return is_comment_tok(tok(p)); }
+    bool block_comment(size_t p) const { return tok(p).lex.comment_kind == CommentLexemeKind::Block; }
     int width(size_t p) const { return width_[p]; }
     int gap(size_t p) const { return gap_[p]; }
     size_t code_before(size_t p) const { return code_before_[p]; }
@@ -403,10 +390,53 @@ public:
     // The position of a bracket's closer inside the segment, else npos.
     size_t closer(size_t p) const {
         const size_t c = tok(p).immutable.syntax.matching_token;
-        return c == npos || c < first_ || c >= first_ + n_ ? npos : c - first_;
+        return c == npos || c < first_ || c - first_ >= pos_.size() ? npos : pos_[c - first_];
     }
 
 private:
+    // Reads the segment's positions and their facts, in order.
+    void read(const LineMeasure& m, const Segment& seg) {
+        const size_t span = seg.last - seg.first + 1;
+        std::vector<bool> skip(span, false);
+        for (const size_t k : seg.skipped)
+            if (k >= seg.first && k <= seg.last)
+                skip[k - seg.first] = true;
+        pos_.assign(span, npos);
+        for (size_t k = 0; k < span; ++k)
+            if (!skip[k]) {
+                pos_[k] = idx_.size();
+                idx_.push_back(seg.first + k);
+            }
+        n_ = idx_.size();
+        fixed_.assign(n_, false);
+        for (const size_t k : seg.fixed_starts)
+            if (k > seg.first && k <= seg.last && pos_[k - seg.first] != npos)
+                fixed_[pos_[k - seg.first]] = true;
+        width_.resize(n_);
+        gap_.assign(n_, 0);
+        level_.assign(n_, kOperand);
+        code_before_.assign(n_, npos);
+        code_after_.assign(n_, npos);
+        size_t last_code = npos;
+        for (size_t p = 0; p < n_; ++p) {
+            const Tok& x = tok(p);
+            width_[p] = m.token_width(index(p));
+            if (p > 0)
+                gap_[p] = m.gap(index(p));
+            code_before_[p] = last_code;
+            if (!is_comment_tok(x)) {
+                level_[p] = operator_level(p);
+                last_code = p;
+            }
+        }
+        size_t after = npos;
+        for (size_t q = n_; q-- > 0;) {
+            code_after_[q] = after;
+            if (!is_comment_tok(tok(q)))
+                after = q;
+        }
+    }
+
     int operator_level(size_t p) const {
         const Tok& x = tok(p);
         if (conditional(p))
@@ -427,7 +457,10 @@ private:
 
     const TokenStream& t_;
     size_t first_;
-    size_t n_;
+    size_t n_{0};
+    std::vector<size_t> idx_; // position -> token index
+    std::vector<size_t> pos_; // token index - first_ -> position (npos: skipped)
+    std::vector<bool> fixed_;
     std::vector<int> width_;
     std::vector<int> gap_;
     std::vector<int> level_;
@@ -576,11 +609,14 @@ struct ParenState {
     bool no_line_break_in_operand{false};
     bool last_operator_wrapped{true};
     bool chained_conditional{false};
+    int operand_column{-1};    // where the operand after this level's `=` started
+    size_t operand_anchor{npos};
 
     auto key() const {
         return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
                                contains_line_break, break_before_parameter, no_line_break,
-                               no_line_break_in_operand, last_operator_wrapped, chained_conditional);
+                               no_line_break_in_operand, last_operator_wrapped, chained_conditional,
+                               operand_column, operand_anchor);
     }
 };
 
@@ -604,17 +640,15 @@ public:
     SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg)
         : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), limit_(opts.line_limit()),
           starts_item_(t[seg.first].immutable.syntax.starts_item) {
-        const size_t n = s_.size();
-        candidate_.assign(n, false);
-        split_cost_.assign(n, 0);
-        for (size_t p = 0; p < n; ++p) {
-            candidate_[p] = can_break_before(p);
-            if (candidate_[p])
-                split_cost_[p] = split_penalty(t, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
-        }
+        mark_candidates();
     }
 
     BreakPlan solve() {
+        // A fixed break inside a list or a header (`[f(` / `` `ifdef `` /
+        // `1`): its line is not the search's to place.
+        for (size_t p = 0; p < s_.size(); ++p)
+            if (s_.fixed_start(p) && !brackets_allow_break(p))
+                return {};
         struct Node {
             LineState state;
             long long penalty;
@@ -686,7 +720,10 @@ public:
                 continue;
             const size_t placed = nodes[nodes[id].parent].state.next;
             line_column[placed] = nodes[id].line_column;
-            plan.break_after.push_back(s_.index(s_.code_before(placed)));
+            // A fixed start's break is there already; a chosen one ends the
+            // line at the token before (code, or a block comment).
+            if (!s_.fixed_start(placed))
+                plan.break_after.push_back(s_.index(placed - 1));
             plan.indents.emplace_back(s_.index(placed), nodes[id].line_column);
             if (nodes[id].line_anchor != npos)
                 plan.anchors.emplace_back(s_.index(placed), nodes[id].line_anchor);
@@ -699,17 +736,35 @@ public:
     }
 
 private:
+    // Each position's break: whether the search may take it, and its cost.
+    void mark_candidates() {
+        const size_t n = s_.size();
+        candidate_.assign(n, false);
+        split_cost_.assign(n, 0);
+        for (size_t p = 0; p < n; ++p) {
+            candidate_[p] = can_break_before(p);
+            if (candidate_[p])
+                split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
+        }
+    }
+
     // CanBreakBefore, for the breaks this search decides: after a binary
     // operator (an assignment's included), before a ternary's `?` and `:`.
     // Only at the segment's own level or inside parentheses that group
     // (Grouping): a list's insides are decide_list()'s, a condition's its
     // header's.  Not after a macro: a line the user ends after an unknown
     // macro keeps its break (MacroLineBreak), so one placed there would not
-    // be found again.
+    // be found again.  Never before a comment (clang's canBreakBefore: only
+    // where the input broke, which the formatter does not read); after a
+    // block comment at clang's cost for it (split_penalty(): 1000).
     bool can_break_before(size_t p) const {
-        if (p == 0 || s_.comment(p) || s_.comment(p - 1))
+        if (p == 0 || s_.comment(p))
+            return false;
+        if (s_.comment(p - 1) && !s_.block_comment(p - 1))
             return false;
         const size_t prev = s_.code_before(p);
+        if (prev == npos)
+            return false; // only a comment before it: `/* c */ x`
         const Tok& r = s_.tok(p);
         const Tok& l = s_.tok(prev);
         if (r.lex.in_attribute_instance || l.lex.in_attribute_instance || r.lex.continues_vector_literal)
@@ -719,17 +774,24 @@ private:
         if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
             role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
             return false;
-        // Brackets around r: one opened in the segment groups; one opened
-        // before it groups too, or is a broken list whose item the segment
-        // is -- not a control header's condition (its breaks are Task 4's),
-        // nor a macro's arguments, which the parser does not split into
-        // items (`` `M(case (s) 1: a = 1; ...) ``).
-        for (size_t o = r.immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open)
+        if (!brackets_allow_break(p))
+            return false;
+        return s_.binary(prev) || s_.conditional(p);
+    }
+
+    // Brackets around p: one opened in the segment groups; one opened
+    // before it groups too, or is a broken list whose item the segment is --
+    // not a control header's condition (its breaks are Task 4's), nor a
+    // macro's arguments, which the parser does not split into items
+    // (`` `M(case (s) 1: a = 1; ...) ``).  The search has a column only for
+    // a line that starts where it may break.
+    bool brackets_allow_break(size_t p) const {
+        for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open)
             if (role_of(t_[o]) == TokenRole::MacroArguments ||
                 (t_[o].immutable.syntax.bracket != BracketKind::Grouping &&
                  (o >= seg_.first || t_[o].mutable_.wrap.list_kind == WrapListKind::None)))
                 return false;
-        return s_.binary(prev) || s_.conditional(p);
+        return true;
     }
 
     // TokenAnnotator's BindingStrength of the token after a break.
@@ -743,6 +805,8 @@ private:
     // ContinuationIndenter::canBreak.
     bool can_break(const LineState& st) const {
         const size_t p = st.next;
+        if (s_.fixed_start(p))
+            return true;
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -755,6 +819,8 @@ private:
     // inside it did), its `?`/`:` break; a chained conditional's `:` always.
     bool must_break(const LineState& st) const {
         const size_t p = st.next;
+        if (s_.fixed_start(p))
+            return true; // a fixed break: every layout takes it
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -783,7 +849,15 @@ private:
         // segment that starts inside an item (after a comment's or a
         // directive's line, an item of a broken list) has its own first
         // operand there: its lines line up with it.
-        if (s_.level(s_.code_before(p)) == kAssignment || (top.indent == seg_.indent && starts_item_))
+        const size_t prev = s_.code_before(p);
+        if (prev != npos && s_.level(prev) == kAssignment)
+            return {top.indent + step, top.anchor};
+        // Inside an assignment's operand that has no operator of its own
+        // (`` y = `X(a) `` / `` `X(b) ``): under the operand's first token,
+        // as an operator's level would put it.
+        if (top.operand_column >= 0)
+            return {top.operand_column, top.operand_anchor};
+        if (top.indent == seg_.indent && starts_item_)
             return {top.indent + step, top.anchor};
         return {top.indent, top.anchor};
     }
@@ -805,8 +879,8 @@ private:
         // Any break on this level means the parent levels have broken.
         for (size_t k = 0; k < st.stack.size() && &st.stack[k] != &top; ++k)
             st.stack[k].break_before_parameter = true;
-        if (!s_.comma(prev) && s_.kind(prev) != TK::Colon && s_.kind(prev) != TK::Semicolon && !s_.binary(prev) &&
-            !s_.binary(p) && !s_.opens(prev))
+        if (prev != npos && !s_.comma(prev) && s_.kind(prev) != TK::Colon && s_.kind(prev) != TK::Semicolon &&
+            !s_.binary(prev) && !s_.binary(p) && !s_.opens(prev))
             top.break_before_parameter = true;
         return penalty;
     }
@@ -853,6 +927,11 @@ private:
                 top.question_column = st.column;
                 top.question_token = s_.index(p);
             }
+            const size_t prev = s_.code_before(p);
+            if (prev != npos && s_.level(prev) == kAssignment && !s_.comment(p)) {
+                top.operand_column = st.column;
+                top.operand_anchor = s_.index(p);
+            }
         }
         past_fake_lparens(st, newline);
         past_scope_closer(st);
@@ -881,6 +960,8 @@ private:
             next.contains_line_break = false;
             next.last_operator_wrapped = true;
             next.chained_conditional = false;
+            next.operand_column = -1; // an operator's level places its own lines
+            next.operand_anchor = npos;
             next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand;
             next.precedence = *level;
             next.bracket = false;

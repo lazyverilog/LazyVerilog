@@ -12092,7 +12092,10 @@ TEST_CASE("continuation: the part after a broken list's comma still formats the 
     // After a broken list's `),` (an ItemComma) the item's next part starts
     // at its column; macro calls side by side in an expression break between
     // the calls (ExpressionMacroEnd).
-    // Expected: the output before the comma and macro-row roles.
+    // Expected: the output before the comma and macro-row roles, but for
+    // the macro row's second line, which the line breaker places under the
+    // operand's first call (a fixed break inside an expression takes the
+    // continuation column; read again, that break is a MacroLineBreak).
     FormatOptions opts;
     opts.column_limit = 40;
     const std::string input =
@@ -12116,7 +12119,7 @@ TEST_CASE("continuation: the part after a broken list's comma still formats the 
         "    .a(a)\n"
         "  );\n"
         "  assign x = `X(aaaaaaaaaa, bbbbbbb)\n"
-        "    `X(ccccccccc, ddddddd);\n"
+        "             `X(ccccccccc, ddddddd);\n"
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);

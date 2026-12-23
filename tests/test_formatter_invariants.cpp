@@ -1683,39 +1683,62 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                               "[-+]=\\s*\\d|\\b\\w+\\s*[-+]\\s*\\d|"
                               "\\bstd\\s*::\\s*(prev|next|advance)\\s*\\(|"
                               "\\bfor\\s*\\([^;()]*[^:]:[^:]");
-        // (function, the exact text matched): why each is no neighbour walk.
-        const std::vector<std::pair<std::string, std::string>> sanctioned = {
+        // (function, the exact text matched, how many times): why each is
+        // no neighbour walk.  The count is exact: one more of the same text
+        // in the function fails, one fewer leaves the entry stale.
+        struct Sanctioned {
+            std::string fn;
+            std::string text;
+            int count;
+        };
+        const std::vector<Sanctioned> sanctioned = {
             // splitPenalty(Left, Right): the break's own two tokens, clang's input.
-            {"split_penalty", "right - 1"},
+            {"split_penalty", "right - 1", 1},
             // clang OperatorIndex: a forward count from item_first /
             // enclosing_open (facts) to the `<<`, over one bracket level.
-            {"shift_operator_index", "++j"},
-            {"shift_operator_index", "++n"},
+            {"shift_operator_index", "++j", 1},
+            {"shift_operator_index", "++n", 1},
+            // SegmentTokens::read(): the one place that reads a segment's
+            // tokens in order, [Segment::first, Segment::last] -- bounds
+            // WrapPass gives, from wrap_starts_line() and the item facts --
+            // mapping each to a position (skipped tokens left out) and the
+            // code position before and after it.  The search reads tokens
+            // only through these positions.
+            {"read", "first + 1", 1},                // the segment's size
+            {"read", "for (const size_t k : ", 2},   // Segment::skipped / fixed_starts, lists not the stream
+            {"read", "++k", 1},                      // token index -> position
+            {"read", "++p", 1},                      // widths, gaps, levels, code before
+            {"read", "q--", 1},                      // code after
+            // ExpressionShape: clang's ExpressionParser over the positions,
+            // one forward pass; a fake paren count and the level recursion.
+            {"add_fake_paren", "++rparens", 1},      // a count at a position, no step
+            {"parse", "level + 1", 1},               // the next precedence level, no position
+            {"parse", "++index", 1},                 // OperatorIndex of the next operator on a level
+            // SegmentSearch: the state counters and the positions it places.
+            {"solve", "++count", 1},                 // clang's tie break counter
+            {"solve", "++expanded", 1},              // the state limit
+            {"solve", "placed - 1", 1},              // the token the chosen break ends the line after
+            {"solve", "++p", 1},                     // every position once, for a fixed start
+            {"mark_candidates", "++p", 1},           // every position once
+            {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
+            {"on_new_line", "++k", 1},               // the stack's levels, no position
+            {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
+            {"advance", "p + 1", 1},                 // the next position to place
+            {"past_fake_lparens", "++level", 1},     // the fake parens' levels, no position
+            {"past_scope_closer", "--k", 1},         // the stack, from the top
+            {"past_scope_closer", "k - 1", 3},       // the stack, from the top
+            {"past_fake_rparens", "--k", 1},         // a fake paren count
+            // alignChainedConditionals: over the plan's lines, by position.
+            {"align_chained_conditionals", "++p", 1},
+            {"align_chained_conditionals", "++start", 1},
+            {"align_chained_conditionals", "for (const size_t m : ", 2}, // a chain's members
+            {"align_chained_conditionals", "for (auto& entry : ", 1},    // BreakPlan::anchors
         };
-        std::vector<std::pair<std::string, std::string>> unused_sanctioned = sanctioned;
-        // The search (Task 3) steps through the positions of one segment --
-        // [Segment::first, Segment::last], which WrapPass's fixed breaks
-        // bound -- and its precedence levels: that stepping is the search,
-        // not a walk to a neighbour, so the walk check stops at these
-        // classes.  The banned calls and a layout neighbour's kind are still
-        // checked in them.  SegmentTokens is the one place that reads the
-        // segment's tokens in order (the code token before and after each
-        // position); the parser and the search read positions through it.
-        std::vector<std::pair<size_t, size_t>> search_spans;
-        for (const char* cls : {"SegmentTokens", "ExpressionShape", "SegmentSearch", "LineState"}) {
-            const std::regex head("\\b(class|struct)\\s+" + std::string(cls) + "\\b[^;{]*\\{");
-            std::smatch m;
-            if (!std::regex_search(lb_text, m, head)) {
-                missing.push_back(std::string("line breaker search class ") + cls);
-                continue;
-            }
-            const size_t open = static_cast<size_t>(m.position(0) + m.length(0)) - 1;
-            search_spans.emplace_back(open, matching(lb_text, open, '{', '}'));
-        }
-        auto in_search = [&](size_t pos) {
-            return std::any_of(search_spans.begin(), search_spans.end(),
-                               [&](const auto& s) { return pos > s.first && pos < s.second; });
-        };
+        std::map<std::pair<std::string, std::string>, int> sanctioned_seen;
+        // A position neighbour's kind inside the search (`s_.kind(p - 1)`,
+        // `tok(p + 1)`): the breaker's form of a layout neighbour's kind,
+        // never sanctioned.
+        const std::regex position_kind("\\b(s_\\s*\\.\\s*)?(kind|tok)\\s*\\(\\s*\\w+\\s*[-+]\\s*1\\s*\\)");
         const std::vector<Span> lb_bodies = function_bodies(lb_text);
         auto lb_inner = [&](size_t pos) {
             const Span* inner = nullptr;
@@ -1727,22 +1750,18 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         auto is_definition = [&](size_t pos) {
             return std::any_of(lb_bodies.begin(), lb_bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
         };
-        for (const std::regex* re : {&lb_call, &neighbour_kind, &walk}) {
+        for (const std::regex* re : {&lb_call, &neighbour_kind, &position_kind, &walk}) {
             for (std::sregex_iterator it(lb_text.begin(), lb_text.end(), *re), end; it != end; ++it) {
                 const size_t pos = static_cast<size_t>(it->position(0));
                 if (re == &lb_call && is_definition(pos))
                     continue;
                 const std::string inner = lb_inner(pos);
-                if (re == &walk && in_search(pos))
-                    continue;
                 if (re == &walk) {
-                    const std::pair<std::string, std::string> hit{inner, it->str(0)};
-                    if (std::find(sanctioned.begin(), sanctioned.end(), hit) != sanctioned.end()) {
-                        unused_sanctioned.erase(
-                            std::remove(unused_sanctioned.begin(), unused_sanctioned.end(), hit),
-                            unused_sanctioned.end());
+                    const auto entry = std::find_if(sanctioned.begin(), sanctioned.end(), [&](const Sanctioned& s) {
+                        return s.fn == inner && s.text == it->str(0);
+                    });
+                    if (entry != sanctioned.end() && ++sanctioned_seen[{inner, it->str(0)}] <= entry->count)
                         continue;
-                    }
                 }
                 const std::string fn = "formatter_line_breaker.hpp::" + inner;
                 ++offenders_by_function[fn];
@@ -1751,8 +1770,12 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             }
         }
         // A sanctioned entry the file no longer has is stale.
-        for (const auto& [fn, text] : unused_sanctioned)
-            missing.push_back("sanctioned breaker walk " + fn + ": " + text);
+        for (const Sanctioned& s : sanctioned) {
+            const int seen = sanctioned_seen[{s.fn, s.text}];
+            if (seen < s.count)
+                missing.push_back("sanctioned breaker walk " + s.fn + ": " + s.text + " (" + std::to_string(seen) +
+                                  " of " + std::to_string(s.count) + ")");
+        }
     }
 
     std::cout << "[consumer guard] free functions checked (reached from consumers): " << guarded_functions << "\n";

@@ -4007,62 +4007,136 @@ public:
     }
 private:
     // The cost search (formatter_line_breaker.hpp), once every fixed break
-    // and list decision is in: each line those leave past the limit -- a
-    // segment, which no fixed break crosses -- is searched on its own, its
-    // width counted as printed unaligned (LineGeometry), its `;` and a
-    // trailing comment included.  The breaks it picks end lines; each new
-    // line takes the column the search gave it (WrapMetadata::line_indent,
-    // measured from indent_anchor), and a nested ternary's `?` its padding.
-    // Lines in source order, so a later line is measured with the breaks
-    // before it.
+    // and list decision is in.  A statement is searched as a whole: its
+    // first line and each line after it that continues its expression
+    // (line_continues(): after a trailing `//` comment's break, a kept macro
+    // break, an own-line comment, a conditional directive's lines, which it
+    // steps over), the fixed breaks as breaks every layout takes, so a line
+    // after one takes the column a break there would -- the first operand's,
+    // as clang-format places it.  Without a column limit there is no search
+    // (the fixed breaks keep their rule-based indent).  A statement the
+    // search cannot take whole (a list broken across its lines, text the
+    // formatter does not lay out) has each line searched on its own if it
+    // runs past the limit.  Widths are as printed unaligned (LineGeometry),
+    // `;` and a trailing comment included.  The breaks the search picks end
+    // lines; each line it places takes the column it gave
+    // (WrapMetadata::line_indent, measured from indent_anchor), and a nested
+    // ternary's `?` its padding.  Statements in source order, so a later one
+    // is measured with the breaks before it.
     template <class ListWouldBreak>
     void break_long_lines(TokenStream& tokens, ListWouldBreak& list_would_break) const {
-        if (tokens.empty())
+        if (tokens.empty() || !opts_.has_line_limit())
             return;
         LineGeometry geo(tokens, opts_, true, LineGeometry::Continuation::ByRule);
         const LineMeasure measure{[&](size_t i) { return token_width(tokens[i]); },
                                   [&](size_t i) { return geo.gap(i); }};
-        for (size_t first = 0; first < tokens.size();) {
+        auto line_end = [&](size_t first) {
             size_t last = first;
             while (last + 1 < tokens.size() && !wrap_starts_line(tokens, opts_, last + 1))
                 ++last;
-            break_long_line(tokens, geo, measure, first, last, list_would_break);
-            first = last + 1;
+            return last;
+        };
+        for (size_t first = 0; first < tokens.size();) {
+            std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
+            std::vector<size_t> skipped;
+            std::vector<size_t> directive_lines;
+            for (size_t k = lines.back().second + 1; k < tokens.size();) {
+                const size_t end = line_end(k);
+                if (is_conditional_preprocessor_directive(tokens[k])) {
+                    for (size_t j = k; j <= end; ++j)
+                        directive_lines.push_back(j);
+                    k = end + 1;
+                    continue;
+                }
+                // The line continues the statement after one of the fixed
+                // breaks: a trailing `//` comment, a macro the user ended
+                // the line after (MacroLineBreak) or one the formatter breaks
+                // after in a row of calls (ExpressionMacroEnd -- read again,
+                // the same break is a MacroLineBreak, so the two take one
+                // column), a directive.  A break before an own-line comment
+                // keeps its rule's indent.
+                const Tok& before = tokens[k - 1];
+                const bool fixed = !directive_lines.empty() || before.lex.comment_kind == CommentLexemeKind::Line ||
+                                   before.immutable.syntax.role == TokenRole::MacroLineBreak ||
+                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd;
+                if (!fixed || !line_continues(tokens, opts_, k))
+                    break;
+                skipped.insert(skipped.end(), directive_lines.begin(), directive_lines.end());
+                directive_lines.clear();
+                lines.emplace_back(k, end);
+                k = end + 1;
+            }
+            if (lines.size() == 1 || !break_statement(tokens, geo, measure, lines, skipped, list_would_break))
+                for (const auto& [a, z] : lines)
+                    break_long_line(tokens, geo, measure, a, z, list_would_break);
+            first = lines.back().second + 1;
         }
     }
 
-    // The line [first, last], if it runs past the limit.  Not a line holding
+    // Whether the search can lay out [first, last] (`skipped` aside): no
     // text the formatter does not lay out (a verbatim region, a directive, a
-    // whitespace-sensitive macro), nor one a comment spanning lines ends.
-    template <class ListWouldBreak>
-    void break_long_line(TokenStream& tokens, LineGeometry& geo, const LineMeasure& measure, size_t first,
-                         size_t last, ListWouldBreak& list_would_break) const {
-        int width = 0;
-        bool code = false;
+    // whitespace-sensitive macro), no comment spanning lines, no bracket a
+    // later line closes, one item at each level.
+    bool searchable(const TokenStream& tokens, size_t first, size_t last, const std::vector<size_t>& skipped) const {
         // One item at each level, as clang-format searches one statement at
         // a time: `PC_X: next = a + b;` (a case item and its statement) is
         // searched, `begin a = 1; b = 2; end` kept on one line is not.
         std::vector<uint16_t> levels{tokens[first].immutable.syntax.item_level};
         for (size_t k = first; k <= last; ++k) {
+            if (std::find(skipped.begin(), skipped.end(), k) != skipped.end())
+                continue;
             const Tok& t = tokens[k];
             if (k > first && t.immutable.syntax.starts_item) {
                 if (std::find(levels.begin(), levels.end(), t.immutable.syntax.item_level) != levels.end())
-                    return;
+                    return false;
                 levels.push_back(t.immutable.syntax.item_level);
             }
             if (is_passthrough(t) || t.lex.is_directive || t.mutable_.macro.suppress_wrapping ||
                 (t.lex.comment_kind != CommentLexemeKind::None &&
                  last_newline_offset(t.lex.text) != std::string_view::npos))
-                return;
-            // A bracket the line opens and a later line closes: the lines
+                return false;
+            // A bracket opened here and closed past `last`: the lines
             // between (a broken list's items, a pattern's body) stand where
             // this line puts the bracket, so a break here would move them
             // all -- lists are decide_list()'s, not the search's, yet.
             const size_t match = t.immutable.syntax.matching_token;
             if (match != npos && match > last && match < tokens.size())
-                return;
-            code = code || is_code_token(t);
-            width += (k == first ? 0 : geo.gap(k)) + token_width(t);
+                return false;
+        }
+        return true;
+    }
+
+    // A statement of several lines, searched whole; false when the search
+    // does not take it (its lines are then searched one by one).
+    template <class ListWouldBreak>
+    bool break_statement(TokenStream& tokens, LineGeometry& geo, const LineMeasure& measure,
+                         const std::vector<std::pair<size_t, size_t>>& lines, const std::vector<size_t>& skipped,
+                         ListWouldBreak& list_would_break) const {
+        const size_t first = lines.front().first;
+        const size_t last = lines.back().second;
+        if (!searchable(tokens, first, last, skipped))
+            return false;
+        Segment seg{first, last, geo.line_indent(first)};
+        for (size_t n = 1; n < lines.size(); ++n)
+            seg.fixed_starts.push_back(lines[n].first);
+        seg.skipped = skipped;
+        const BreakPlan plan = solve_segment(tokens, opts_, measure, seg, {});
+        if (plan.indents.empty())
+            return false;
+        return apply_plan(tokens, geo, first, last, plan, list_would_break);
+    }
+
+    // The line [first, last], if it runs past the limit.
+    template <class ListWouldBreak>
+    void break_long_line(TokenStream& tokens, LineGeometry& geo, const LineMeasure& measure, size_t first,
+                         size_t last, ListWouldBreak& list_would_break) const {
+        if (!searchable(tokens, first, last, {}))
+            return;
+        int width = 0;
+        bool code = false;
+        for (size_t k = first; k <= last; ++k) {
+            code = code || is_code_token(tokens[k]);
+            width += (k == first ? 0 : geo.gap(k)) + token_width(tokens[k]);
         }
         const int indent = geo.line_indent(first);
         if (!code || indent + width <= opts_.line_limit())
@@ -4070,12 +4144,19 @@ private:
         const BreakPlan plan = solve_segment(tokens, opts_, measure, Segment{first, last, indent}, {});
         if (plan.break_after.empty())
             return;
-        // decide_list() decided the item's lists for where they stood; the
-        // lists are not the search's yet, so a layout that moves one to
-        // where it would decide otherwise (a call that now fits whole, or
-        // one that now runs past the limit) is not taken.  Every list from
-        // the segment to its item's end: a broken list's lines, and so the
-        // lines after them, move with the line it opens on.
+        apply_plan(tokens, geo, first, last, plan, list_would_break);
+    }
+
+    // Writes the plan for [first, last] -- unless it would change a list
+    // decision.  decide_list() decided the item's lists for where they
+    // stood; the lists are not the search's yet, so a layout that moves one
+    // to where it would decide otherwise (a call that now fits whole, or one
+    // that now runs past the limit) is not taken.  Every list from the
+    // segment to its item's end: a broken list's lines, and so the lines
+    // after them, move with the line it opens on.
+    template <class ListWouldBreak>
+    bool apply_plan(TokenStream& tokens, LineGeometry& geo, size_t first, size_t last, const BreakPlan& plan,
+                    ListWouldBreak& list_would_break) const {
         size_t end = last;
         const size_t item = tokens[first].immutable.syntax.item_first;
         while (item != npos && end + 1 < tokens.size() && tokens[end + 1].immutable.syntax.item_first == item)
@@ -4103,8 +4184,9 @@ private:
                 for (size_t k = first; k <= last; ++k)
                     tokens[k].mutable_.wrap = saved[k - first].mutable_.wrap;
                 geo.invalidate(first, end);
-                return;
+                return false;
             }
+        return true;
     }
 
     // The indent of each line of a list this pass broke, by
@@ -5748,7 +5830,7 @@ public:
 
             if (tokens[open].mutable_.wrap.list_kind == WrapListKind::EnumBody &&
                 opts_.enum_declaration.align) {
-                struct E { size_t first, last, eq, comma; int namew, valw; };
+                struct E { size_t first, last, eq, comma; int namew, valw; bool multiline; };
                 std::vector<E> es;
                 const bool adaptive = opts_.enum_declaration.align_adaptive;
                 const bool has_values = std::any_of(items.begin(), items.end(), [&](const ListItem& item) {
@@ -5764,7 +5846,19 @@ public:
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
                     if (!has_values)
                         nw += escaped_name_gap(tokens, item.comma);
-                    es.push_back({item.first, item.last, eq, item.comma, nw, vw});
+                    // `Name =` / `long_value,` -- an item whose value WrapPass
+                    // broke over lines has no value width on its first line,
+                    // and its comma is on another: measured as if flat, its
+                    // value widened every row's field and padded the commas
+                    // past the limit.  Its name still lines up.  (A break
+                    // before the `=` -- a macro line the item starts with --
+                    // is no broken value.)
+                    bool multiline = false;
+                    for (size_t k = eq == npos ? item.last + 1 : eq + 1; k <= item.last && !multiline; ++k)
+                        multiline = !is_passthrough(tokens[k]) &&
+                                    (tokens[k].mutable_.wrap.must_break_before ||
+                                     tokens[k - 1].mutable_.wrap.must_break_after);
+                    es.push_back({item.first, item.last, eq, item.comma, nw, vw, multiline});
                 }
                 int base = tokens[items.front().first].mutable_.indent.base_indent;
                 // The gaps around `=` follow assignment_operator_spacing.
@@ -5785,7 +5879,8 @@ public:
                 AlignField valw(option_width(opts_.enum_declaration.enum_value_min_width, opts_), adaptive);
                 for (const auto& e : es) {
                     namew.add(e.namew);
-                    valw.add(e.valw);
+                    if (!e.multiline)
+                        valw.add(e.valw);
                 }
                 for (const auto& e : es) {
                     const int local_namew = namew.width(e.namew);
@@ -5796,6 +5891,8 @@ public:
                         tokens[e.eq].mutable_.align.enabled = true;
                         tokens[e.eq].mutable_.align.target_column = eq_target;
                     }
+                    if (e.multiline)
+                        continue;
                     // `= 3'd4` is 1 + value_gap + the value wide.  tab_align
                     // puts the comma just before a grid column, one indent
                     // past the value -- but never inside `= 3'd4` itself,
