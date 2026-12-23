@@ -138,6 +138,25 @@ TEST_CASE("module facts: FIFOs", "[module-facts]") {
               .pattern == ModulePattern::Fifo);
 }
 
+TEST_CASE("module facts: a FIFO beside other things", "[module-facts]") {
+    const std::string push = "if (push) wp <= wp + 1;", pop = "if (pop) rp <= rp + 1;";
+    const std::string other = "assign empty = wp == rp;\n  reg [7:0] a, b, c, e;\n"
+                              "  always @(posedge clk) begin a <= d; b <= a; c <= b ^ a; e <= c; end";
+    CHECK(facts(fifo(push, pop, "clk", other)).pattern == ModulePattern::HasFifo);
+    CHECK(facts(fifo(push, pop, "rclk", other)).pattern == ModulePattern::HasAsyncFifo);
+    CHECK(facts(fifo(push, pop, "clk", "assign empty = wp == rp;\n  other u (.x(d));")).pattern ==
+          ModulePattern::HasFifo);
+    // What a FIFO has: flags, a register behind the memory, the logic that says when to step.
+    CHECK(facts("module f (input clk, push, pop, input [7:0] d, output reg [7:0] q, output full,\n"
+                "          empty, output reg almost);\n"
+                "  reg [7:0] mem [0:7]; reg [3:0] wp, rp;\n  wire wr = push & ~full, rd = pop & ~empty;\n"
+                "  wire [3:0] n = wp - rp;\n"
+                "  always @(posedge clk) begin if (wr) begin mem[wp[2:0]] <= d; wp <= wp + 1; end\n"
+                "    if (rd) begin rp <= rp + 1; q <= mem[rp[2:0]]; end almost <= n > 6; end\n"
+                "  assign full = n == 8; assign empty = n == 0;\nendmodule\n")
+              .pattern == ModulePattern::Fifo);
+}
+
 TEST_CASE("module facts: memories that are no FIFO", "[module-facts]") {
     // A delay line: both pointers always step together.
     CHECK(facts(fifo("if (push) wp <= wp + 1;", "if (push) rp <= rp + 1;")).pattern ==

@@ -1329,7 +1329,7 @@ TEST_CASE("diagram: elements of an array named by a loop, a member or a scope", 
     CHECK(on["g[0].bi"].size() == 1);
     CHECK(on["g[1].bi"].size() == 1);
     CHECK(on["g[0].bi"] != on["g[1].bi"]);
-    CHECK(on["g[0].bi.v"] == on["g[0].bi"]);
+    CHECK(wires(scopes, 3).contains("comb i g[1].bi"));
 
     const std::string inside = "module leaf (input a, output y); wire n = ~a; assign y = n; endmodule\n"
                                "module m (input a, output x, y);\n  leaf u [2] (.a(a), .y());\n"
@@ -1369,6 +1369,16 @@ TEST_CASE("diagram: flops in a row are a fact, a synchronizer is a guess", "[dia
     INFO(joined(bit));
     CHECK(has(bit, "[2 flops in a row: ca -> cb (op to y)]"));
     CHECK(has(bit, "[synchronizer? (op to y)]"));
+    // Whole in the narrowest window too.
+    const auto narrow = diagram::render(
+        model("module m (input clk_core, clk_core2x, a, output reg y);\n  reg op, st;\n"
+              "  always @(posedge clk_core) op <= a;\n"
+              "  always @(posedge clk_core2x) begin st <= op; y <= st; end\nendmodule\n"),
+        {.width = 80});
+    INFO(joined(narrow));
+    CHECK(has(narrow, "| [2 flops in a row: "));
+    CHECK(has(narrow, "clk_core -> clk_core2x"));
+    CHECK(has(narrow, "(op to y)]"));
 }
 
 TEST_CASE("diagram: a flop that something else reads ends the chain", "[diagram]") {
@@ -1513,7 +1523,7 @@ TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
     INFO(joined(picture));
     std::multiset<std::string> gutter;
     for (const auto& line : picture.lines)
-        if (line.starts_with("m_eth"))
+        if (line.starts_with("m_"))
             gutter.insert(line.substr(0, line.find(' ')));
     REQUIRE(gutter.size() == 2);
     CHECK(std::set<std::string>(gutter.begin(), gutter.end()).size() == 2);

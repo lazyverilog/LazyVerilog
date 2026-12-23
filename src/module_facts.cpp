@@ -817,8 +817,9 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
     struct Uses {
         std::vector<Name> targets;
         std::unordered_set<Name> from;
-        const Assignment* assignment;
+        const Assignment* assignment; ///< null: the value of a net's declaration
         bool reads_memory{false};
+        bool registered() const { return assignment && assignment->process >= 0; }
     };
     const auto words = [](const std::string& text, std::unordered_set<Name>& out) {
         for (size_t at = 0; at < text.size();) {
@@ -828,6 +829,14 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
             if (end > at)
                 out.insert(Name(text).substr(at, end - at));
             at = std::max(end, at + 1);
+        }
+    };
+    const auto read_from = [&](const ExpressionSyntax& value, Uses& uses) {
+        Occurrences used;
+        value.visit(used);
+        for (const auto& [name, count] : used.count) {
+            uses.from.insert(name);
+            uses.reads_memory = uses.reads_memory || memory.contains(name);
         }
     };
     std::vector<Uses> all;
@@ -846,12 +855,12 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
                     add(part);
         };
         add(assignment.left);
-        Occurrences used;
-        assignment.right->visit(used);
-        for (const auto& [name, count] : used.count) {
-            uses.from.insert(name);
-            uses.reads_memory = uses.reads_memory || memory.contains(name);
-        }
+        read_from(*assignment.right, uses);
+        all.push_back(std::move(uses));
+    }
+    for (const auto& [target, value] : scan.net_values) {
+        Uses uses{.targets = {target}, .from = {}, .assignment = nullptr};
+        read_from(*value, uses);
         all.push_back(std::move(uses));
     }
 
@@ -886,12 +895,13 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
                 return target == write || target == read || memory.contains(target);
             }))
             continue;
-        words(uses.assignment->conditions, steps);
+        if (uses.assignment)
+            words(uses.assignment->conditions, steps);
         if (!uses.targets.empty() && !memory.contains(uses.targets[0]))
             steps.insert(uses.from.begin(), uses.from.end());
     }
     for (const auto& uses : all)
-        if (uses.assignment->process < 0)
+        if (!uses.registered())
             for (const auto target : uses.targets)
                 if (steps.contains(target))
                     own.insert(target);
@@ -901,7 +911,7 @@ bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory,
         if (uses.reads_memory)
             for (const auto target : uses.targets) {
                 own.insert(target);
-                if (uses.assignment->process < 0)
+                if (!uses.registered())
                     entry.insert(target);
             }
     for (const auto& uses : all)

@@ -423,8 +423,18 @@ private:
                 box.head.push_back("(module not found)");
             if (block.kind == BlockKind::Interface)
                 box.head.push_back("[interface]");
-            for (const auto& mark : block.marks)
-                box.head.push_back("[" + mark + "]");
+            for (const auto& mark : block.marks) {
+                // `2 flops in a row: clk_a -> clk_b (r to s2)` goes on below too.
+                std::string rest = "[" + mark + "]";
+                for (const std::string at : {": ", " ("})
+                    if (const auto cut = rest.find(at);
+                        !full_ && rest.size() > line && cut != std::string::npos) {
+                        const size_t kept = cut + (at == ": " ? 1 : 0);
+                        box.head.push_back(rest.substr(0, kept));
+                        rest = "  " + rest.substr(cut + (at == ": " ? 2 : 1));
+                    }
+                box.head.push_back(rest);
+            }
             if (!block.context.empty())
                 box.head.push_back(clip(block.context));
 
@@ -623,7 +633,7 @@ private:
                                        net(root).bus, ascii(head + words + from) + " -> ",
                                        std::move(users), port_pin(net(root).port)});
             };
-            for (const int roles : {kClockPosedge, kClockNegedge, kClockPosedge | kClockNegedge})
+            for (const int roles : {int(kClockPosedge), int(kClockNegedge), kClockPosedge | kClockNegedge})
                 add(clock_words(uint8_t(roles)), clock_words);
             std::set<std::string> resets; // few, and sorted so that nothing moves
             for (const auto& [block, roles] : signal.users)
