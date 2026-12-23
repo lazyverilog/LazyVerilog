@@ -10902,3 +10902,989 @@ TEST_CASE("item starts: the AlignPass port-row split case still formats the same
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
 }
+
+TEST_CASE("a declaration keyword followed by a comment continues on the next line", "[formatter][regression]") {
+    // `localparam // p` / `P = 1;` is one declaration broken by a comment: its second line continues it,
+    // as `wire // n` / `e;` does.
+    const std::string input =
+        "module m;\n"
+        "localparam // p\n"
+        "P = 1;\n"
+        "wire // n\n"
+        "e;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  localparam // p\n"
+        "    P = 1;\n"
+        "  wire // n\n"
+        "    e;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("a timing control followed by a comment continues", "[formatter][regression]") {
+    // `#5 // wait` / `y = 1;` is one statement: the delay is its prefix, the line after the comment continues it.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "#5 // wait\n"
+        "y = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    #5 // wait\n"
+        "      y = 1;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("a statement label followed by a comment continues", "[formatter][regression]") {
+    // `l1: // first` / `x = 1;` is one labelled statement: the line after the comment continues it.  A case
+    // item's body is an item of its own, one level deeper, not a continuation.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "l1: // first\n"
+        "x = 1;\n"
+        "case (s)\n"
+        "A: // c\n"
+        "x = 2;\n"
+        "endcase\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    l1: // first\n"
+        "      x = 1;\n"
+        "    case (s)\n"
+        "      A: // c\n"
+        "        x = 2;\n"
+        "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a passthrough token still formats the same", "[formatter][regression][continuation]") {
+    // Verbatim text (a multi-line `define body) starts a line of its own and continues nothing.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "`define TWO(a) \\\n"
+        "  a + \\\n"
+        "  a\n"
+        "module m;\n"
+        "assign x = a +\n"
+        "`TWO(b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "`define TWO(a) \\\n"
+        "  a + \\\n"
+        "  a\n"
+        "module m;\n"
+        "  assign x = a + `TWO(b);\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a token that starts no line still formats the same", "[formatter][regression][continuation]") {
+    // Only a line start can continue; the line after a format-on marker starts afresh.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = a + b;\n"
+        "initial begin\n"
+        "// verilog_format: off\n"
+        "x   =   1;\n"
+        "// verilog_format: on\n"
+        "y = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = a + b;\n"
+        "  initial begin\n"
+        "// verilog_format: off\n"
+        "x   =   1;\n"
+        "// verilog_format: on\n"
+        "    y = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: no code before the line still formats the same", "[formatter][regression][continuation]") {
+    // The first line of a file continues nothing.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "// head\n"
+        "module m;\n"
+        "endmodule\n";
+    const std::string expected =
+        "// head\n"
+        "module m;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a directive line still formats the same", "[formatter][regression][continuation]") {
+    // A directive inside an item stays a line of its own at column 0.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = a +\n"
+        "`ifdef X\n"
+        "b;\n"
+        "`else\n"
+        "c;\n"
+        "`endif\n"
+        "assign y = 1;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = a +\n"
+        "`ifdef X\n"
+        "    b;\n"
+        "`else\n"
+        "    c;\n"
+        "`endif\n"
+        "  assign y = 1;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a whitespace-sensitive macro argument still formats the same", "[formatter][regression][continuation]") {
+    // A whitespace-sensitive macro's arguments keep the user's lines.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "`define WS(a) \\\n"
+        "  a\n"
+        "module m;\n"
+        "assign x = `WS(a + // c\n"
+        "b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "`define WS(a) \\\n"
+        "  a\n"
+        "module m;\n"
+        "  assign x = `WS(\n"
+        "               a + // c\n"
+        "  b\n"
+        "             );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line inside an attribute instance still formats the same", "[formatter][regression][continuation]") {
+    // A line inside an attribute instance stands at the item's column.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "(* a = 1, // c\n"
+        "b = 2 *)\n"
+        "wire w;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  (* a = 1, // c\n"
+        "  b = 2 *) wire w;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line that opens a list still formats the same", "[formatter][regression][continuation]") {
+    // A list's opener starting a line (an instance's `#(`) stands at the item's column.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "sub // s\n"
+        "#(.P(1)) u (.a(a), .b(b));\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  sub // s\n"
+        "  #(.P(1)) u(\n"
+        "    .a(a),\n"
+        "    .b(b)\n"
+        "  );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a close-block keyword still formats the same", "[formatter][regression][continuation]") {
+    // `end` closes its block, never the rest of an expression.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "x = a | // c\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    x = a | // c\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a broken list's item still formats the same", "[formatter][regression][continuation]") {
+    // An item of a broken list, after its `(` or a `,`, takes the list's indent.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "sub u (.a(a), // c\n"
+        ".b(b));\n"
+        "sub v ( // c\n"
+        ".a(a));\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  sub u(\n"
+        "    .a(a), // c\n"
+        "    .b(b)\n"
+        "  );\n"
+        "  sub v( // c\n"
+        "    .a(a)\n"
+        "  );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the line after a brace body's opener still formats the same", "[formatter][regression][continuation]") {
+    // A constraint body's first item after `{ // c` is an item of its own.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "class c;\n"
+        "constraint k { // c\n"
+        "x < 5;\n"
+        "}\n"
+        "endclass\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  class c;\n"
+        "    constraint k { // c\n"
+        "      x < 5;\n"
+        "    }\n"
+        "  endclass\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the line after a case header's inside or matches still formats the same", "[formatter][regression][continuation]") {
+    // The first case item after `case (s) inside` is an item of its own.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "case (s) inside\n"
+        "1: x = 1;\n"
+        "endcase\n"
+        "case (t) matches\n"
+        "tagged A: y = 1;\n"
+        "endcase\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    case (s) inside\n"
+        "      1: x = 1;\n"
+        "    endcase\n"
+        "    case (t) matches\n"
+        "      tagged A: y = 1;\n"
+        "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the line after an event control star still formats the same", "[formatter][regression][continuation]") {
+    // The body after `always @* // c` is an item of its own.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "always @* // c\n"
+        "x = 1;\n"
+        "always @(*) // c\n"
+        "y = 1;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always @* // c\n"
+        "    x = 1;\n"
+        "  always @(*) // c\n"
+        "    y = 1;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: an empty closer holding a directive still formats the same", "[formatter][regression][continuation]") {
+    // `f(` / `` `ifdef W `` / `` `endif `` / `)` closes at its opener's line.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = f(\n"
+        "`ifdef W\n"
+        "`endif\n"
+        ");\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = f(\n"
+        "`ifdef W\n"
+        "`endif\n"
+        "  );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the line after an attribute instance still formats the same", "[formatter][regression][continuation]") {
+    // The item after `(* keep *) // c` stands at the attribute's column.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "(* keep *) // c\n"
+        "wire w;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  (* keep *) // c\n"
+        "  wire w;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a binary operator still formats the same", "[formatter][regression][continuation]") {
+    // The line after `a +` continues the expression.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = a + // c\n"
+        "b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = a + // c\n"
+        "    b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: an assignment operator still formats the same", "[formatter][regression][continuation]") {
+    // The line after `=` or `<=` continues the statement.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = // c\n"
+        "b;\n"
+        "initial begin\n"
+        "y <= // c\n"
+        "b;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = // c\n"
+        "    b;\n"
+        "  initial begin\n"
+        "    y <= // c\n"
+        "      b;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a conditional question mark still formats the same", "[formatter][regression][continuation]") {
+    // The line after `?` continues the conditional.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = s ? // c\n"
+        "a : b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = s ? // c\n"
+        "    a : b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: an opening delimiter still formats the same", "[formatter][regression][continuation]") {
+    // The line after `(`, `[`, `{` or `'{` continues the expression.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = ( // c\n"
+        "a + b);\n"
+        "assign y = a[ // c\n"
+        "3];\n"
+        "assign z = { // c\n"
+        "a, b};\n"
+        "assign w = '{ // c\n"
+        "1, 2};\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = ( // c\n"
+        "    a + b);\n"
+        "  assign y = a[// c\n"
+        "    3];\n"
+        "  assign z = { // c\n"
+        "    a,\n"
+        "    b\n"
+        "  };\n"
+        "  assign w = '{// c\n"
+        "    1,\n"
+        "    2\n"
+        "  };\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: macro calls side by side still formats the same", "[formatter][regression][continuation]") {
+    // A macro call side by side with the one before it in an expression continues it; a row that starts a statement does not.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = `A(a) // c\n"
+        "`B(b);\n"
+        "initial begin\n"
+        "`REG `NAME(x) // c\n"
+        "`NAME(y);\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = `A(a) // c\n"
+        "    `B(b);\n"
+        "  initial begin\n"
+        "    `REG\n"
+        "    `NAME(x) // c\n"
+        "    `NAME(y);\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a user break after an unknown macro still formats the same", "[formatter][regression][continuation]") {
+    // `` assign y = `A `` / `+ b;` continues (MacroLineBreak).
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign y = `A\n"
+        "+ b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign y = `A\n"
+        "    + b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a macro item end inside a delimiter still formats the same", "[formatter][regression][continuation]") {
+    // `` f(a, `M `` / `b)` continues the statement.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = f(a, `M\n"
+        "b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = f(a, `M\n"
+        "    b);\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a prefix-only operator still formats the same", "[formatter][regression][continuation]") {
+    // The line after `~` or `!` continues to its operand.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = ~ // c\n"
+        "a;\n"
+        "assign y = ! // c\n"
+        "a;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = ~// c\n"
+        "    a;\n"
+        "  assign y = !// c\n"
+        "    a;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a comma at statement level still formats the same", "[formatter][regression][continuation]") {
+    // A declarator after `,` continues; the next instance after a broken list and the next case label do not.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "logic a, // why\n"
+        "b;\n"
+        "sub u1 (.a(a)), // c\n"
+        "u2 (.a(b));\n"
+        "initial begin\n"
+        "case (s)\n"
+        "S1, // c\n"
+        "S2: x = 1;\n"
+        "endcase\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  logic a, // why\n"
+        "    b;\n"
+        "  sub u1(\n"
+        "    .a(a)\n"
+        "  ), // c\n"
+        "  u2(\n"
+        "    .a(b)\n"
+        "  );\n"
+        "  initial begin\n"
+        "    case (s)\n"
+        "      S1, // c\n"
+        "      S2: x = 1;\n"
+        "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a for header semicolon still formats the same", "[formatter][regression][continuation]") {
+    // The clauses of a `for` header continue it.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "for (int i = 0; // init\n"
+        "i < 4; // cond\n"
+        "i++) x = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    for (int i = 0; // init\n"
+        "      i < 4; // cond\n"
+        "      i++)\n"
+        "      x = 1;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a declaration head before a comment still formats the same", "[formatter][regression][continuation]") {
+    // A declaration's rest after its type and a comment continues; an instance's name, a function header's tail and a block label's next item do not.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "logic [7:0] // width\n"
+        "a, b;\n"
+        "typedef logic [7:0] // w\n"
+        "byte_t;\n"
+        "assign x // lhs\n"
+        "= y;\n"
+        "wire // n\n"
+        "e;\n"
+        "sub // s\n"
+        "u_sub (.a(a));\n"
+        "function int // ret\n"
+        "f();\n"
+        "return 1;\n"
+        "endfunction\n"
+        "initial begin : blk // c\n"
+        "x = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  logic [7:0] // width\n"
+        "    a, b;\n"
+        "  typedef logic [7:0] // w\n"
+        "    byte_t;\n"
+        "  assign x // lhs\n"
+        "    = y;\n"
+        "  wire // n\n"
+        "    e;\n"
+        "  sub // s\n"
+        "  u_sub(\n"
+        "    .a(a)\n"
+        "  );\n"
+        "  function int // ret\n"
+        "    f();\n"
+        "    return 1;\n"
+        "  endfunction\n"
+        "  initial begin: blk // c\n"
+        "    x = 1;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the conditional colon still formats the same", "[formatter][regression][continuation]") {
+    // The line after a conditional's `:` continues it.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = s ? a : // c\n"
+        "b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = s ? a : // c\n"
+        "    b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: an event or still formats the same", "[formatter][regression][continuation]") {
+    // The line after an event list's `or` continues it.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "always @(posedge a or // c\n"
+        "negedge b) x <= 1;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always @(posedge a or // c\n"
+        "    negedge b)\n"
+        "    x <= 1;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line led by the conditional colon still formats the same", "[formatter][regression][continuation]") {
+    // `: b;` continues the conditional.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = s ? a // c\n"
+        ": b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = s ? a // c\n"
+        "    : b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line led by the conditional question mark still formats the same", "[formatter][regression][continuation]") {
+    // `? a : b;` continues the conditional.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = s // c\n"
+        "? a : b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = s // c\n"
+        "    ? a : b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a comma inside a delimiter still formats the same", "[formatter][regression][continuation]") {
+    // The line after a `,` inside braces continues (a broken list places it).
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = {a, // c\n"
+        "b};\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = {\n"
+        "    a, // c\n"
+        "    b\n"
+        "  };\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line led by a binary operator still formats the same", "[formatter][regression][continuation]") {
+    // `| b;` and `- b;` continue the expression.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = a // c\n"
+        "| b;\n"
+        "assign y = a // c\n"
+        "- b;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = a // c\n"
+        "    | b;\n"
+        "  assign y = a // c\n"
+        "    - b;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a line led by an event or still formats the same", "[formatter][regression][continuation]") {
+    // `or negedge b)` continues the event list.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "always @(posedge a // c\n"
+        "or negedge b) x <= 1;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always @(posedge a // c\n"
+        "    or negedge b)\n"
+        "    x <= 1;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: what follows endif inside a delimiter still formats the same", "[formatter][regression][continuation]") {
+    // What follows `` `endif `` inside the delimiter the `` `ifdef `` opened in continues from before it.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "logic [\n"
+        "`ifdef W\n"
+        "63\n"
+        "`else\n"
+        "31\n"
+        "`endif\n"
+        ":0] d;\n"
+        "initial begin\n"
+        "if (a ||\n"
+        "`ifdef A\n"
+        "b) begin\n"
+        "`else\n"
+        "c) begin\n"
+        "`endif\n"
+        "x = 1;\n"
+        "end\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  logic [\n"
+        "`ifdef W\n"
+        "    63\n"
+        "`else\n"
+        "    31\n"
+        "`endif\n"
+        "    :0] d;\n"
+        "  initial begin\n"
+        "    if (a ||\n"
+        "`ifdef A\n"
+        "      b) begin\n"
+        "`else\n"
+        "      c) begin\n"
+        "`endif\n"
+        "      x = 1;\n"
+        "    end\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the item's semicolon on a line of its own still formats the same", "[formatter][regression][continuation]") {
+    // `;` alone after `` `endif `` closes the statement at its first line's column.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign x = a +\n"
+        "`ifdef X\n"
+        "b\n"
+        "`else\n"
+        "c\n"
+        "`endif\n"
+        ";\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = a +\n"
+        "`ifdef X\n"
+        "    b\n"
+        "`else\n"
+        "    c\n"
+        "`endif\n"
+        "  ;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a closer after a comment still formats the same", "[formatter][regression][continuation]") {
+    // `g( // c` / `);` -- a delimiter holding only a comment still continues.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "assign y = g( // c\n"
+        ");\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign y = g( // c\n"
+        "    );\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a format-off region starting mid-statement still formats the same", "[formatter][regression][continuation]") {
+    // The line after a format-off region that starts inside a statement starts afresh.
+    // Expected: the output before line breaks inside items were continuations.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "a = b\n"
+        "// verilog_format: off\n"
+        "+   c;\n"
+        "// verilog_format: on\n"
+        "z = 1;\n"
+        "x = y +\n"
+        "// verilog_format: off\n"
+        "w  ;\n"
+        "// verilog_format: on\n"
+        "q = 2;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    a = b\n"
+        "// verilog_format: off\n"
+        "+   c;\n"
+        "// verilog_format: on\n"
+        "    z = 1;\n"
+        "    x = y +\n"
+        "// verilog_format: off\n"
+        "w  ;\n"
+        "// verilog_format: on\n"
+        "    q = 2;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("a call's parentheses after a comment continue", "[formatter][regression][continuation]") {
+    // `f // c` / `(a, b);` is one statement broken by a comment: its second line continues it.
+    const std::string input =
+        "module m;\n"
+        "assign x = f // c\n"
+        "(a, b);\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  assign x = f // c\n"
+        "    (a, b);\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("a case item after a commented case inside header is an item", "[formatter][regression][continuation]") {
+    // The first case item after `case (s) inside // c` is an item of its own, not a continuation.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "case (s) inside // c\n"
+        "1: x = 1;\n"
+        "endcase\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    case (s) inside // c\n"
+        "      1: x = 1;\n"
+        "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("a comment between else and if nests the if", "[formatter][regression][continuation]") {
+    // `else` / `// c` / `if (b)` -- the `if` is the else's body, as clang-format nests it.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "if (a) x = 1;\n"
+        "else\n"
+        "// c\n"
+        "if (b) begin\n"
+        "y = 1;\n"
+        "end\n"
+        "else // d\n"
+        "if (c) z = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    if (a)\n"
+        "      x = 1;\n"
+        "    else\n"
+        "      // c\n"
+        "      if (b) begin\n"
+        "        y = 1;\n"
+        "      end\n"
+        "      else // d\n"
+        "        if (c)\n"
+        "          z = 1;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}

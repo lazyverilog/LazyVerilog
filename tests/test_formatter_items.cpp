@@ -112,6 +112,16 @@ TEST_CASE("items: brace-less bodies", "[formatter][items]") {
     CHECK(tok(v, "a").first == tok(v, "if").index);
 }
 
+TEST_CASE("items: a comment between else and if makes the if the else's body", "[formatter][items]") {
+    // `else if (b)` is one header; `else` / `// c` / `if (b)` nests the `if`, as clang-format does.
+    auto v = items(in_module("initial if (a) x = 1; else if (b) y = 2;"));
+    CHECK_FALSE(tok(v, "if", 1).starts);
+    CHECK(tok(v, "if", 1).first == tok(v, "else").index);
+    v = items(in_module("initial if (a) x = 1; else // c\nif (b) y = 2;"));
+    check_start(tok(v, "if", 1), ItemKind::BlockHeader, 3, "else");
+    check_start(tok(v, "y"), ItemKind::Statement, 4, "if");
+}
+
 TEST_CASE("items: label prefix", "[formatter][items]") {
     const auto v = items(in_module("initial begin l1: x = 1; end"));
     const auto& l1 = tok(v, "l1");

@@ -1504,8 +1504,13 @@ private:
             return header(k, Follow::While, ItemKind::BlockHeader);
         if (kk == TK::ElseKeyword && r != TokenRole::PropertyOperator) {
             // `else if (c)` is one header, and another `else` may follow it.
+            // A comment between them makes the `if` the else's body, as
+            // clang-format nests it: `else` / `// c` / `if (c)`.
             const size_t x = next_code(k + 1);
-            if (x != npos && kind(x) == TK::IfKeyword && role(x) != TokenRole::PropertyOperator)
+            bool commented = false;
+            for (size_t c = k + 1; x != npos && c < x && !commented; ++c)
+                commented = is_comment(t_[c]);
+            if (x != npos && !commented && kind(x) == TK::IfKeyword && role(x) != TokenRole::PropertyOperator)
                 return header(paren_header_end(x), Follow::Else, ItemKind::BlockHeader);
             return header(k, Follow::None, ItemKind::BlockHeader);
         }

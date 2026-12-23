@@ -1478,19 +1478,21 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         // whose item_parent is its header.
         "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
         "simple_statement_end_from", "begin_end_statement_end_from", "extend_over_conditional_branches",
+        // Continuations (part 3): a line break inside an item continues it
+        // (line_continues() reads starts_item).
+        "continues_from_prev", "continuation_context",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
     // (a new question a consumer needs answered is a SyntaxPass fact); only
     // part 3 removes entries, as it deletes the predicates.
     const std::vector<std::string> item_allowlist = {
-        "continues_from_prev", "line_continues", "macro_row_in_expression", "macro_in_expression",
-        "starts_variable_declaration", "is_var_decl_line", "var_decl_item", "starts_qualified_declaration",
-        "counts_as_declared_name",
+        "macro_row_in_expression", "macro_in_expression", "starts_variable_declaration", "is_var_decl_line",
+        "var_decl_item", "starts_qualified_declaration", "counts_as_declared_name",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 9);
+    CHECK(item_allowlist.size() <= 7);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {
