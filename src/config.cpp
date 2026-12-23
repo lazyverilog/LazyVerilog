@@ -419,6 +419,8 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
         if (auto ih = tbl["inlay_hint"].as_table()) {
             read_bool(ih, "enable", "[inlay_hint].enable", cfg.inlay_hint.enable,
                       value_errors);
+            read_bool(ih, "argument_names", "[inlay_hint].argument_names",
+                      cfg.inlay_hint.argument_names, value_errors);
         }
 
         // [folding]

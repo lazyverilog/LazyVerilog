@@ -2315,7 +2315,8 @@ void LazyVerilogServer::register_handlers() {
         rsp.id = req.id;
         try {
             const auto& uri = req.params.textDocument.uri.raw_uri_;
-            if (!config_for(uri)->inlay_hint.enable)
+            const auto options = config_for(uri)->inlay_hint;
+            if (!options.enable)
                 return rsp;
             // A client that can be told to re-ask is answered at once, from
             // the last parsed tree, and refreshed once the typing burst's
@@ -2324,12 +2325,15 @@ void LazyVerilogServer::register_handlers() {
             if (!inlay_hint_refresh_supported_.load()) {
                 rsp.result = provide_inlay_hints(analyzer_, uri, req.params.range.start.line,
                                                  req.params.range.end.line, nullptr,
-                                                 std::chrono::milliseconds(150));
+                                                 std::chrono::milliseconds(150),
+                                                 options.argument_names);
                 return rsp;
             }
             bool stale = false;
             rsp.result = provide_inlay_hints(analyzer_, uri, req.params.range.start.line,
-                                             req.params.range.end.line, &stale);
+                                             req.params.range.end.line, &stale,
+                                             std::chrono::milliseconds(0),
+                                             options.argument_names);
             if (stale)
                 schedule_inlay_hint_refresh();
         } catch (const std::exception& e) {

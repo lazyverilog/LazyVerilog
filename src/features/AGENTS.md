@@ -25,7 +25,8 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `workspace_symbols.cpp/.hpp` | `workspace/symbol` — workspace-wide symbol search |
 | `completion.cpp/.hpp` | `textDocument/completion` — code completion |
 | `signature_help.cpp/.hpp` | `textDocument/signatureHelp` — function signature hints |
-| `inlay_hints.cpp/.hpp` | `textDocument/inlayHint` — inline type/value hints |
+| `inlay_hints.cpp/.hpp` | `textDocument/inlayHint` — port directions and counts of module instances |
+| `argument_hints.cpp/.hpp` | The class half of inlay hints: formal names before positional arguments (`Analyzer::callee_formals()`) |
 | `code_action.cpp/.hpp` | `textDocument/codeAction` — quick fixes and refactoring |
 | `rename.cpp/.hpp` | `textDocument/rename` — symbol rename across workspace |
 | `folding_range.cpp/.hpp` | `textDocument/foldingRange` — fold regions; re-requested on every edit |

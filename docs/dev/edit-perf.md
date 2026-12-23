@@ -452,3 +452,23 @@ Three things made the first no-wait version lose to the wait somewhere:
 Requests run on two pool workers when more than one CPU is available, so at
 full CPU `foldingRange` is only queued behind `inlayHint` when something else
 holds the other worker; on one CPU it always is.
+
+## Argument names on class calls (#65)
+
+`append_argument_hints()` walks the tree once for the calls in the requested lines and asks
+`Analyzer::callee_formals()` about all of them together.  That is the inference of
+`definition_of_state()`, once per call, so everything a second call would ask again is kept for
+the request in `DefinitionTreeQueries` (class tables, typedefs per scope, the methods a class
+inherits).  The answer is kept on the `DocumentState` until the buffer, another open buffer or
+the project snapshot changes, because the editor asks again while the parse runs and gets the old
+tree's answer.
+
+Server round trip on Windows, whole file, uvm-core indexed, a generated register model:
+
+| file | `argument_names = false`, new tree | new tree | with the edit (old tree) |
+|---|---|---|---|
+| 200 registers, 2809 lines, 5203 names | 13 ms | 101 ms | 16 ms |
+| 800 registers, 11209 lines, 20803 names | 62 ms | 345 ms | 69 ms |
+
+Over the 411 files of OpenTitan's UVM code the slowest first answer was 46 ms.  Guard:
+"argument hints: a register model costs what its length does" (`[scaling]`).

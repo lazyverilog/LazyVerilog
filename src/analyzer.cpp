@@ -3,6 +3,7 @@
 #include "lsp_position.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
+#include "formal_arguments.hpp"
 #include "syntax_index_shared.hpp"
 #include "string_utils.hpp"
 #include "diagnostic_code.hpp"
@@ -3693,6 +3694,19 @@ covergroup_declarations(const slang::syntax::SyntaxTree& tree, const std::string
     return std::move(visitor.groups);
 }
 
+static std::unordered_set<std::string>
+covergroup_names_in_tree(const slang::syntax::SyntaxTree& tree) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        std::unordered_set<std::string> names;
+        void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
+            names.emplace(node.name.valueText());
+        }
+    };
+    Visitor visitor;
+    tree.root().visit(visitor);
+    return std::move(visitor.names);
+}
+
 /// @p member_name of the first of @p groups embedded in @p scope.
 static CovergroupMember choose_covergroup_member(const std::vector<CovergroupDeclaration>& groups,
                                                  std::string_view scope,
@@ -3884,6 +3898,7 @@ struct ObjectTypeDeclaration {
     std::string type; // as written
     // What indexes each of its unpacked dimensions: `string` of `q[string]`.
     std::vector<std::string> index_types;
+    std::string name;
 };
 
 /// Which declarations choose_object_declaration() considers.
@@ -3955,7 +3970,8 @@ static std::vector<std::string> typedef_index_types(const slang::syntax::SyntaxT
 /// Every declaration of @p object_name directly in a module or class, in walk
 /// order; choose_object_declaration() picks per scope and use line.  A
 /// `foreach` variable has the index type of the array it walks, looked up in
-/// this file; @p loop_variables is false for that lookup.
+/// this file; @p loop_variables is false for that lookup.  An empty
+/// @p object_name collects every object, for all_object_type_declarations().
 static std::vector<ObjectTypeDeclaration>
 object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::string& uri,
                          std::string_view object_name, bool loop_variables = true) {
@@ -3983,14 +3999,28 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
                 std::string_view object_name)
             : sm(sm), uri(uri), object_name(object_name) {}
 
+        bool wanted(std::string_view name) const {
+            return object_name.empty() ? !name.empty() : name == object_name;
+        }
+
+        // The answer per buffer: reading a URI converts a path, and a walk
+        // for every name asks once per declaration.
+        std::unordered_map<uint32_t, bool> buffers_of_this_file;
+        bool in_this_file(slang::SourceLocation location) {
+            const auto [it, added] =
+                buffers_of_this_file.try_emplace(location.buffer().getId(), true);
+            if (added) {
+                const auto decl_uri = uri_from_source_location(sm, location);
+                it->second = decl_uri.empty() || decl_uri == uri;
+            }
+            return it->second;
+        }
+
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
                        const slang::parsing::Token& name,
                        const slang::syntax::SyntaxList<slang::syntax::VariableDimensionSyntax>*
                            dimensions = nullptr) {
-            if (name.valueText() != object_name)
-                return;
-            const auto decl_uri = uri_from_source_location(sm, name.location());
-            if (!decl_uri.empty() && decl_uri != uri)
+            if (!wanted(name.valueText()) || !in_this_file(name.location()))
                 return;
             auto text = render_syntax_node_text(sm, type);
             if (canonical_type_name_from_text(text).empty())
@@ -3999,7 +4029,8 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             declarations.push_back({current_module, scope, scope_stack.size(), in_subroutine,
                                     std::move(text),
                                     dimensions ? index_types_of(sm, *dimensions)
-                                               : std::vector<std::string>{}});
+                                               : std::vector<std::string>{},
+                                    std::string(name.valueText())});
         }
 
         void maybe_set(const slang::syntax::DataTypeSyntax& type,
@@ -4067,12 +4098,13 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             size_t dimension = 0;
             for (const auto* variable : node.loopList->loopVariables) {
                 const auto* name = variable->as_if<slang::syntax::IdentifierNameSyntax>();
-                if (array && name && name->identifier.valueText() == object_name) {
+                if (array && name && wanted(name->identifier.valueText())) {
                     loop_variables.push_back({declarations.size(),
                                               std::string(array->identifier.valueText()), dimension,
                                               current_module, body_class, lines.first});
                     declarations.push_back(
-                        {current_module, lines, scope_stack.size() + 1, in_subroutine, "int", {}});
+                        {current_module, lines, scope_stack.size() + 1, in_subroutine, "int", {},
+                         std::string(name->identifier.valueText())});
                 }
                 ++dimension;
             }
@@ -4107,8 +4139,22 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
     tree.root().visit(visitor);
     if (!loop_variables)
         return std::move(visitor.declarations);
+    // The arrays walked by a walk for every name are among what it found.  As
+    // found: another loop's variable is an `int` here, whatever it gets below.
+    std::unordered_map<std::string, std::vector<ObjectTypeDeclaration>> arrays_by_name;
+    if (object_name.empty()) {
+        for (const auto& variable : visitor.loop_variables)
+            arrays_by_name.try_emplace(variable.array);
+        if (!arrays_by_name.empty())
+            for (const auto& declaration : visitor.declarations)
+                if (const auto it = arrays_by_name.find(declaration.name);
+                    it != arrays_by_name.end())
+                    it->second.push_back(declaration);
+    }
     for (const auto& variable : visitor.loop_variables) {
-        const auto arrays = object_type_declarations(tree, uri, variable.array, false);
+        auto& arrays = arrays_by_name[variable.array];
+        if (!object_name.empty())
+            arrays = object_type_declarations(tree, uri, variable.array, false);
         const auto* array =
             choose_object_declaration(arrays, {}, variable.line, ObjectScope::Subroutine);
         // A method written outside its class sees the class's members, though
@@ -4131,6 +4177,17 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             visitor.declarations[variable.declaration].type = types[variable.dimension];
     }
     return std::move(visitor.declarations);
+}
+
+/// object_type_declarations() for every object of the file, from one walk.
+static std::unordered_map<std::string, std::vector<ObjectTypeDeclaration>>
+all_object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::string& uri) {
+    std::unordered_map<std::string, std::vector<ObjectTypeDeclaration>> by_name;
+    for (auto& declaration : object_type_declarations(tree, uri, {})) {
+        auto& declarations = by_name[declaration.name];
+        declarations.push_back(std::move(declaration));
+    }
+    return by_name;
 }
 
 static std::optional<std::string>
@@ -5606,6 +5663,35 @@ static bool constructor_target(const slang::SourceManager& sm,
     return false;
 }
 
+/// Where the code before @p end of @p source ends: back over white space and
+/// `//` comments.  A comment's full stop is not the dot of `a.b`.
+static size_t code_end_before(std::string_view source, size_t end) {
+    bool on_line_of_code = true;
+    while (end > 0) {
+        if (std::isspace(static_cast<unsigned char>(source[end - 1]))) {
+            on_line_of_code &= source[--end] != '\n';
+            continue;
+        }
+        if (on_line_of_code)
+            return end;
+        size_t i = source.rfind('\n', end - 1) + 1; // npos + 1 is 0
+        bool in_string = false;
+        for (; i < end; ++i) {
+            if (in_string && source[i] == '\\')
+                ++i;
+            else if (source[i] == '"')
+                in_string = !in_string;
+            else if (!in_string && source.substr(i, 2) == "//")
+                break;
+        }
+        if (i >= end)
+            return end;
+        end = i;
+        on_line_of_code = true;
+    }
+    return 0;
+}
+
 /// Classifies the token under each of a set of cursors in one walk.
 ///
 /// One cursor is go-to-definition; many are find_references() asking about
@@ -5714,13 +5800,11 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
         constexpr size_t kMaxReceiverChain = 8;
         std::vector<std::string> chain;
         while (chain.size() < kMaxReceiverChain) {
-            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                --i;
+            i = code_end_before(source, i);
             if (i == 0 || source[i - 1] != '.')
                 break;
             --i;
-            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                --i;
+            i = code_end_before(source, i);
             const size_t end = i;
             while (i > 0 && syntax_fragment_edge_is_wordlike(source[i - 1]))
                 --i;
@@ -5751,13 +5835,11 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
         size_t i = loc.offset();
         if (i > source.size())
             return {};
-        while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-            --i;
+        i = code_end_before(source, i);
         if (i == 0 || source[i - 1] != '.')
             return {};
         --i;
-        while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-            --i;
+        i = code_end_before(source, i);
         const size_t end = i;
         while (i > 0 && syntax_fragment_edge_is_wordlike(source[i - 1]))
             --i;
@@ -6167,7 +6249,8 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
             // A bare name in an out-of-block body may be a formal or local
             // shadowing a field; that body's names resolve as they did before
             // it had a class, and only `this.`/`super.`/handle access uses it.
-            if (in_out_of_block)
+            // A callee is no variable: `C::m` calls C's methods by bare name.
+            if (in_out_of_block && !constructors)
                 target->scope_class.clear();
             target->kind = DefinitionTargetKind::Generic;
             return;
@@ -7152,6 +7235,13 @@ std::optional<Location> Analyzer::callee_definition(const std::string& uri, int 
     return result;
 }
 
+/// The open buffers' own indexes, which stand in for their published shards.
+struct LiveShards {
+    std::shared_ptr<const std::vector<OpenIndexShard>> opened; ///< keeps the indexes alive
+    std::vector<std::pair<std::string, const SyntaxIndex*>> live;
+    std::unordered_set<std::string> uris;
+};
+
 /// The walks of one document's tree that definition_of_state() makes, done
 /// once for a whole references request instead of once per candidate token.
 ///
@@ -7175,20 +7265,48 @@ struct DefinitionTreeQueries {
     std::map<std::vector<std::string>, std::optional<Location>> locations;
     std::map<std::string, std::vector<CovergroupDeclaration>> covergroups_by_name;
     std::map<std::string, bool> generate_labels;
+    /// For callee_formals(): the cursors are callees, and there are many, so
+    /// what one lookup walks the file for is collected for every name at once.
+    const bool callees;
+    std::optional<std::unordered_map<std::string, std::vector<ObjectTypeDeclaration>>>
+        all_object_types;
+    std::optional<std::unordered_set<std::string>> covergroup_names;
+    /// Also for them: what every call asks the shards again, by the key each
+    /// question is about.  The shards do not change within a request.
+    std::shared_ptr<const LiveShards> live;
+    std::string own_path;
+    std::unordered_map<std::string, std::vector<const ExtraFileInfo*>> shards_with_alias;
+    std::unordered_map<std::string, std::optional<std::string>> scoped_typedefs;
+    std::unordered_map<std::string, std::optional<std::string>> scoped_typedef_bases;
+    std::map<std::pair<std::string, std::string>, std::optional<Location>> qualified_members;
+    /// The methods a class has, own and inherited, by qualifier and name.
+    struct ClassMethods {
+        std::unordered_set<std::string> names;
+        bool complete{false}; ///< every base class is known
+    };
+    std::map<std::pair<std::string, std::string>, ClassMethods> methods_of_class;
+    std::map<std::pair<std::string, std::string>, std::optional<Location>> subroutines;
+    std::unordered_map<std::string, std::vector<ImportEntry>> imports_of_package;
+    std::map<std::pair<std::string, bool>, OverrideClassTable> class_tables;
+    std::optional<std::unordered_map<std::string_view, std::vector<const ClassEntry*>>>
+        classes_by_name;
+    std::unordered_map<std::string, const ClassEntry*> classes_of_type;
 
-    DefinitionTreeQueries(const DocumentState& state, std::string uri)
-        : state(state), uri(std::move(uri)) {}
+    DefinitionTreeQueries(const DocumentState& state, std::string uri, bool callees = false)
+        : state(state), uri(std::move(uri)), callees(callees) {}
 
     /// Answers the cursors' own questions for @p positions in one walk each.
     void prefetch(std::vector<std::pair<int, int>> positions) {
         cursors = sorted_cursors(std::move(positions));
         DefinitionTargetVisitor visitor(state.tree->sourceManager(), uri, cursors);
+        visitor.constructors = callees;
         visitor.filter.enabled = !cursors_in_define(*state.tree, cursors);
         state.tree->root().visit(visitor);
         targets.clear();
         for (size_t i = 0; i < cursors.size(); ++i)
             targets.push_back(visitor.result(i));
-        identifiers = identifier_tokens_at(*state.tree, uri, cursors);
+        if (!callees)
+            identifiers = identifier_tokens_at(*state.tree, uri, cursors);
     }
 
     std::optional<size_t> cursor_index(int line, int col) const {
@@ -7239,7 +7357,28 @@ struct DefinitionTreeQueries {
                                          preferred_class, visible_imports, use_line_one_based);
     }
 
+    /// The classes of @p index, this file's own, that are called @p name.
+    std::span<const ClassEntry* const> own_classes(const SyntaxIndex& index,
+                                                   std::string_view name) {
+        if (!classes_by_name) {
+            classes_by_name.emplace();
+            for (const auto& cls : index.classes)
+                (*classes_by_name)[cls.name].push_back(&cls);
+        }
+        const auto found = classes_by_name->find(name);
+        if (found == classes_by_name->end())
+            return {};
+        return found->second;
+    }
+
     const std::vector<ObjectTypeDeclaration>& object_types(const std::string& object) {
+        if (callees) {
+            static const std::vector<ObjectTypeDeclaration> kNone;
+            if (!all_object_types)
+                all_object_types = all_object_type_declarations(*state.tree, uri);
+            const auto found = all_object_types->find(object);
+            return found == all_object_types->end() ? kNone : found->second;
+        }
         auto it = object_type_declarations_by_name.find(object);
         if (it == object_type_declarations_by_name.end())
             it = object_type_declarations_by_name
@@ -7252,6 +7391,12 @@ struct DefinitionTreeQueries {
                                        const std::string& member) {
         if (scope.empty() || group.empty() || member.empty())
             return {};
+        if (callees) {
+            if (!covergroup_names)
+                covergroup_names = covergroup_names_in_tree(*state.tree);
+            if (!covergroup_names->contains(group))
+                return {};
+        }
         auto it = covergroups_by_name.find(group);
         if (it == covergroups_by_name.end())
             it = covergroups_by_name.emplace(group, covergroup_declarations(*state.tree, uri, group))
@@ -7267,6 +7412,204 @@ struct DefinitionTreeQueries {
         return exists;
     }
 };
+
+/// The last answer of callee_formals() for one document, and what it was read
+/// from.  Held weakly: a cache must not keep a replaced snapshot alive.
+struct CalleeFormalsCache {
+    std::vector<std::weak_ptr<const void>> sources;
+    std::vector<std::pair<int, int>> callees;
+    std::vector<std::shared_ptr<const std::vector<FormalArgument>>> formals;
+};
+
+std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
+Analyzer::callee_formals(const DocumentState& state,
+                         const std::vector<std::pair<int, int>>& callees) const {
+    // An editor asks again after an edit while the parse runs, and gets the old
+    // tree's answer; and again when an index is published.
+    std::vector<std::weak_ptr<const void>> sources{project_index_snapshot()};
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        sources.push_back(extra_file_snapshot_locked());
+        for (const auto& [uri, doc] : docs_)
+            if (uri != state.uri)
+                sources.push_back(doc);
+    }
+    const auto same = [](const std::weak_ptr<const void>& a, const std::weak_ptr<const void>& b) {
+        return !a.owner_before(b) && !b.owner_before(a);
+    };
+    {
+        std::lock_guard<std::mutex> lock(state.callee_formals_mutex_);
+        if (const auto& cached = state.callee_formals_cache_;
+            cached && cached->callees == callees &&
+            std::equal(sources.begin(), sources.end(), cached->sources.begin(),
+                       cached->sources.end(), same))
+            return cached->formals;
+    }
+    auto formals = compute_callee_formals(state, callees);
+    auto cache = std::make_shared<const CalleeFormalsCache>(
+        CalleeFormalsCache{std::move(sources), callees, formals});
+    std::lock_guard<std::mutex> lock(state.callee_formals_mutex_);
+    state.callee_formals_cache_ = std::move(cache);
+    return formals;
+}
+
+std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
+Analyzer::compute_callee_formals(const DocumentState& state,
+                         const std::vector<std::pair<int, int>>& callees) const {
+    using Formals = std::shared_ptr<const std::vector<FormalArgument>>;
+    std::vector<Formals> result(callees.size());
+    if (!state.tree || callees.empty())
+        return result;
+
+    const auto ranked = ranked_extra_files(state);
+    DefinitionTreeQueries queries(state, state.uri, true);
+    queries.prefetch(callees);
+    const auto& own_index = get_structural_index(state);
+    std::unordered_map<std::string_view, const SyntaxIndex*> shard_of;
+    for (const auto* extra : *ranked)
+        shard_of.try_emplace(extra->uri, &extra->index_ref());
+
+    // The formals of what @p index declares at @p at.  A macro can declare one
+    // method in several classes from one place: if those differ, none.
+    const auto read = [](const SyntaxIndex& index, const std::string& shard_uri,
+                         const Location& at, std::optional<Formals>& found) {
+        const auto matches = [&](const auto& entry) {
+            if (entry.line != at.line + 1 || entry.col != at.col)
+                return false;
+            const auto actual = index.source_uri(entry.file_id);
+            return (actual.empty() ? shard_uri : actual) == at.uri;
+        };
+        const auto add = [&](std::optional<std::vector<FormalArgument>> formals) {
+            if (!formals)
+                found = Formals{};
+            else if (!found)
+                found = std::make_shared<const std::vector<FormalArgument>>(std::move(*formals));
+            else if (*found && **found != *formals)
+                found = Formals{};
+        };
+        for (const auto& cls : index.classes)
+            for (const auto& method : cls.methods)
+                if (matches(method))
+                    add(formal_arguments(method.params));
+        for (const auto& value : index.values)
+            if ((value.kind == "function" || value.kind == "task") && matches(value))
+                add(formal_arguments_of_signature(value.signature, value.name));
+    };
+
+    std::map<std::tuple<std::string, int, int>, Formals> by_declaration;
+    for (size_t i = 0; i < callees.size(); ++i) {
+        const auto at = definition_of_state(state, state.uri, callees[i].first, callees[i].second,
+                                            *ranked, &state.uri, &queries, DefinitionUse::Callee);
+        if (!at)
+            continue;
+        const auto [it, added] = by_declaration.try_emplace({at->uri, at->line, at->col});
+        if (added) {
+            std::optional<Formals> found;
+            if (at->uri == state.uri)
+                read(own_index, state.uri, *at, found);
+            else if (const auto shard = shard_of.find(at->uri); shard != shard_of.end())
+                read(*shard->second, at->uri, *at, found);
+            // Written by a macro of another file: the class's shard has it.
+            if (!found) {
+                read(own_index, state.uri, *at, found);
+                for (const auto* extra : *ranked)
+                    if (extra->uri != state.uri)
+                        read(extra->index_ref(), extra->uri, *at, found);
+            }
+            if (found)
+                it->second = std::move(*found);
+        }
+        result[i] = it->second;
+    }
+    return result;
+}
+
+/// The function or task @p name that a bare call at @p line:@p col of a class of
+/// @p package means: the package's own, else the one a package it imports
+/// declares, else one outside any package in this file.  Nothing when two
+/// imported packages declare it.
+static std::optional<Location>
+package_subroutine(const DocumentState& state, const std::string& uri, int line, int col,
+                   const std::string& name, const std::string& package,
+                   std::span<const ExtraFileInfo* const> ranked, DefinitionTreeQueries& queries) {
+    const auto& own_index = get_dynamic_index(state);
+    const auto each_shard = [&](auto&& probe) {
+        probe(own_index, uri);
+        for (const auto* extra : ranked)
+            if (extra->uri != uri)
+                probe(extra->index_ref(), extra->uri);
+    };
+    const auto location_of = [](const ValueEntry& value, const SyntaxIndex& index,
+                                const std::string& shard_uri) {
+        const auto actual = index.source_uri(value.file_id);
+        const int value_line = to_lsp_line(value.line);
+        return Location{actual.empty() ? shard_uri : actual, value_line, value.col, value_line,
+                        value.col + lsp_column_width(value.name)};
+    };
+    const auto is_subroutine = [](const ValueEntry& value) {
+        return value.kind == "function" || value.kind == "task";
+    };
+    const auto declared_in = [&](const std::string& owner) -> std::optional<Location> {
+        const auto [known, added] = queries.subroutines.try_emplace({owner, name});
+        auto& found = known->second;
+        if (!added)
+            return found;
+        const auto key = package_scoped_key(owner, name);
+        each_shard([&](const SyntaxIndex& index, const std::string& shard_uri) {
+            if (found)
+                return;
+            const auto it = index.package_value_by_scoped_name.find(key);
+            if (it != index.package_value_by_scoped_name.end() &&
+                it->second < index.values.size() && is_subroutine(index.values[it->second]))
+                found = location_of(index.values[it->second], index, shard_uri);
+        });
+        return found;
+    };
+
+    if (!package.empty())
+        if (auto found = declared_in(package))
+            return found;
+
+    // The imports in effect here, and the package's own when it `include`s this
+    // file.
+    auto imports = imports_in_effect_at(own_index.imports, line + 1, col);
+    if (!package.empty()) {
+        const auto [known, added] = queries.imports_of_package.try_emplace(package);
+        if (added)
+            each_shard([&](const SyntaxIndex& index, const std::string&) {
+                for (const auto& import : index.imports)
+                    if (import.parent_scope == package)
+                        known->second.push_back(import);
+            });
+        imports.insert(imports.end(), known->second.begin(), known->second.end());
+    }
+    std::set<std::string> explicit_packages, wildcard_packages;
+    for (const auto& import : imports) {
+        if (import.wildcard)
+            wildcard_packages.insert(import.package_name);
+        else if (import.symbol_name == name)
+            explicit_packages.insert(import.package_name);
+    }
+    for (const auto* packages : {&explicit_packages, &wildcard_packages}) {
+        std::optional<Location> found;
+        for (const auto& imported : *packages) {
+            auto declared = declared_in(imported);
+            if (!declared)
+                continue;
+            if (found && (found->uri != declared->uri || found->line != declared->line ||
+                          found->col != declared->col))
+                return std::nullopt;
+            found = std::move(declared);
+        }
+        if (found)
+            return found;
+    }
+
+    for (const auto& value : own_index.values)
+        if (value.parent_scope.empty() && value.name == name && is_subroutine(value))
+            return location_of(value, own_index, uri);
+    return std::nullopt;
+}
 
 std::optional<Location>
 Analyzer::definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
@@ -7319,12 +7662,33 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     const auto nearest_shard_answer = [&](auto&& probe) {
         return first_ranked_answer(ranked, skip_extra_uri, std::forward<decltype(probe)>(probe));
     };
+    // The same for a typedef called @p alias.  Most type names are none, and a
+    // call asks about its class's name in every scope around it.
+    const auto nearest_alias_answer =
+        [&](const std::string& alias,
+            auto&& probe) -> decltype(probe(std::declval<const ExtraFileInfo&>())) {
+        if (!queries || !queries->callees)
+            return nearest_shard_answer(probe);
+        const auto [it, added] = queries->shards_with_alias.try_emplace(alias);
+        if (added)
+            for (const auto* extra : ranked)
+                if (!skip_extra(extra) && extra->index_ref().typedef_by_name.contains(alias))
+                    it->second.push_back(extra);
+        for (const auto* extra : it->second)
+            if (auto answer = probe(*extra))
+                return answer;
+        return {};
+    };
     const auto nearest_open_buffer_answer = [&](auto&& probe) {
         return first_ranked_tree_answer(ranked, skip_extra_uri,
                                         std::forward<decltype(probe)>(probe));
     };
 
-    if (const auto* macro = macro_definition_in_effect_at(*state.tree, line, col))
+    // callee_formals() asks only about calls the parser saw, never about a
+    // macro's body.
+    if (const auto* macro = queries && queries->callees
+                                ? nullptr
+                                : macro_definition_in_effect_at(*state.tree, line, col))
         return location_from_token_actual_uri(state.tree->sourceManager(), uri, macro->name);
 
     auto target = queries ? queries->target_at(line, col)
@@ -7398,6 +7762,18 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         });
     }
 
+    // `f(...)` in a class is `this.f(...)` when the class or a base declares it.
+    // Asked of callee_formals() only: signature help reads a bare name itself.
+    const bool bare_callee =
+        callee && queries && queries->callees && target.kind == DefinitionTargetKind::Generic;
+    if (bare_callee) {
+        if (target.scope_class.empty())
+            return std::nullopt;
+        target.kind = DefinitionTargetKind::ClassMember;
+        target.object_name = "this";
+        target.object_path = {"this"};
+    }
+
     const int use_line_one_based = line + 1;
     const auto& current_index = get_structural_index(state);
 
@@ -7430,22 +7806,47 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     // an edit it still holds the open buffer's old classes, and a position from
     // it names nothing in the new text.  A call being typed cannot wait: the
     // buffers stand in for their own shards, as they do for rename.
-    std::shared_ptr<const std::vector<OpenIndexShard>> opened;
-    std::vector<std::pair<std::string, const SyntaxIndex*>> live;
-    std::unordered_set<std::string> live_uris;
-    if (callee) {
-        opened = opened_file_index_shards(uri);
-        for (const auto& shard : *opened) {
-            // The last parse stands in for a buffer whose reparse is running.
-            const auto* doc =
-                shard.state->tree ? shard.state.get() : shard.state->previous_parsed.get();
-            if (!doc)
-                continue;
-            live.emplace_back(shard.uri, &get_dynamic_index(*doc));
-            live_uris.insert(shard.uri);
-            live_uris.insert(uri_from_path(doc->normalized_path));
+    auto live_shards = queries ? queries->live : nullptr;
+    if (!live_shards) {
+        auto gathered = std::make_shared<LiveShards>();
+        auto& [opened, live, live_uris] = *gathered;
+        if (callee) {
+            opened = opened_file_index_shards(uri);
+            for (const auto& shard : *opened) {
+                // The last parse stands in for a buffer whose reparse is running.
+                const auto* doc =
+                    shard.state->tree ? shard.state.get() : shard.state->previous_parsed.get();
+                if (!doc)
+                    continue;
+                live.emplace_back(shard.uri, &get_dynamic_index(*doc));
+                live_uris.insert(shard.uri);
+                live_uris.insert(uri_from_path(doc->normalized_path));
+            }
         }
+        live_shards = std::move(gathered);
+        if (queries)
+            queries->live = live_shards;
     }
+    const auto& live = live_shards->live;
+    const auto& live_uris = live_shards->uris;
+    // Calls @p visit with each class of this file called @p name.
+    const auto each_own_class = [&](const std::string& name, auto&& visit) {
+        if (queries && queries->callees) {
+            for (const auto* cls : queries->own_classes(current_index, name))
+                visit(*cls);
+        } else if (find_class_entry(current_index, name)) {
+            for (const auto& cls : current_index.classes)
+                if (cls.name == name)
+                    visit(cls);
+        }
+    };
+    const auto own_path = [&] {
+        if (!queries)
+            return path_from_file_uri(uri);
+        if (queries->own_path.empty())
+            queries->own_path = path_from_file_uri(uri);
+        return queries->own_path;
+    };
     const auto import_ranked_class = [&](const std::string& name, std::string_view member,
                                          const ObjectType& written =
                                              {}) -> std::optional<RankedClass> {
@@ -7453,10 +7854,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         // A file can declare a name twice too, in two packages or as nested
         // classes of two others.
         std::vector<const ClassEntry*> own_classes;
-        if (find_class_entry(current_index, name))
-            for (const auto& cls : current_index.classes)
-                if (cls.name == name)
-                    own_classes.push_back(&cls);
+        each_own_class(name, [&](const ClassEntry& cls) { own_classes.push_back(&cls); });
         // A request with no candidate files (references' first, own-file pass)
         // has nothing else to rank against.
         if (ranked.empty() && own_classes.size() < 2 && !callee)
@@ -7472,12 +7870,15 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 declared += snapshot->shards[slot].uri != uri;
         if (declared < 2 && !callee)
             return std::nullopt;
-        OverrideClassTable table;
+        // The same for every call of a request that asks about this class.
+        OverrideClassTable built;
+        auto& table = queries && queries->callees
+                          ? queries->class_tables[{name, member.empty()}]
+                          : built;
         const auto add_named = [&](const std::string& class_name) {
-            if (find_class_entry(current_index, class_name))
-                for (const auto& cls : current_index.classes)
-                    if (cls.name == class_name)
-                        table.add_class(cls, current_index, uri);
+            each_own_class(class_name, [&](const ClassEntry& cls) {
+                table.add_class(cls, current_index, uri);
+            });
             if (const auto it = slots.find(class_name); it != slots.end())
                 for (const auto& [slot, i] : it->second)
                     if (const auto& shard = snapshot->shards[slot];
@@ -7490,7 +7891,9 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                         if (cls.name == class_name)
                             table.add_class(cls, *index, open_uri);
         };
-        add_named(name);
+        const bool filled = !table.nodes.empty();
+        if (!filled)
+            add_named(name);
         // A shard newer than the snapshot.
         if (table.nodes.empty())
             for (const auto* extra : ranked)
@@ -7500,7 +7903,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 }
         // Every class named along the `extends` chain, so base_of() can rank
         // each hop the way rename's chain does.
-        if (!member.empty()) {
+        if (!member.empty() && !filled) {
             std::unordered_set<std::string> seen{name};
             for (size_t i = 0; i < table.nodes.size(); ++i)
                 if (const auto base = table.nodes[i].base; !base.empty() && seen.insert(base).second)
@@ -7519,10 +7922,10 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             owners.insert(owners.end(), {written.scope_class, written.scope_qualifier});
         for (auto owner = target.scope_class; !owner.empty() && owners.size() < 16;) {
             const ClassEntry* enclosing = nullptr;
-            for (const auto& cls : current_index.classes)
-                if (cls.name == owner && cls.line <= use_line_one_based &&
-                    (!enclosing || cls.line > enclosing->line))
+            each_own_class(owner, [&](const ClassEntry& cls) {
+                if (cls.line <= use_line_one_based && (!enclosing || cls.line > enclosing->line))
                     enclosing = &cls;
+            });
             owners.push_back(std::move(owner));
             owner = enclosing && !current_index.package_names.contains(enclosing->parent_scope)
                         ? enclosing->parent_scope
@@ -7537,16 +7940,16 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     node = candidate;
         }
         if (!node)
-            node = view.resolve(name, uri, path_from_file_uri(uri), target.scope_package, imports);
+            node = view.resolve(name, uri, own_path(), target.scope_package, imports);
         if (!node)
             return std::nullopt;
         const auto scope = view.scope_of(*node);
         // `pa::drv` with no `drv` known in pa: another package's is a guess.
         if (callee && !qualifier.empty() && !scope.empty() && scope != qualifier)
             return std::nullopt;
-        const bool visible =
+        const bool visible = // which a call does not ask
             node->uri == uri ||
-            (!scope.empty() && package_member_visible(scope, name, target.scope_module,
+            (!(queries && queries->callees) && !scope.empty() && package_member_visible(scope, name, target.scope_module,
                                                       target.scope_package, imports,
                                                       use_line_one_based));
         // `class agent extends vend::agent`: the package written decides, or the
@@ -7577,14 +7980,23 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         // `my_item::type_id::create` — the qualifier is a type alias, so the
         // member lives in the type it names, not under the alias.  Substitute
         // before any lookup below; nothing is keyed by the alias name.
-        const auto typedef_target = [&](const std::string& owner, const std::string& alias) {
+        const auto declared_target = [&](const std::string& owner, const std::string& alias) {
             auto aliased = scoped_typedef_base_type(current_index, owner, alias);
             if (!aliased) {
-                aliased = nearest_shard_answer([&](const ExtraFileInfo& extra) {
+                aliased = nearest_alias_answer(alias, [&](const ExtraFileInfo& extra) {
                     return scoped_typedef_base_type(extra.index_ref(), owner, alias);
                 });
             }
             return aliased;
+        };
+        const auto typedef_target = [&](const std::string& owner, const std::string& alias) {
+            if (!queries || !queries->callees)
+                return declared_target(owner, alias);
+            const auto [it, added] = queries->scoped_typedef_bases.try_emplace(
+                package_scoped_key(owner, alias), std::nullopt);
+            if (added)
+                it->second = declared_target(owner, alias);
+            return it->second;
         };
         // `agent_t::type_id` -- the alias itself is a typedef written in the
         // enclosing class or package, the way UVMF declares every agent.
@@ -7604,12 +8016,27 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             qualifier = *aliased;
         }
 
-        if (auto loc = find_package_member(current_index, uri, qualifier, target.name))
+        // From here on the answer is the same for every such call.
+        std::optional<Location>* remembered = nullptr;
+        if (queries && queries->callees) {
+            const auto [it, added] =
+                queries->qualified_members.try_emplace({qualifier, target.name});
+            if (!added)
+                return it->second;
+            remembered = &it->second;
+        }
+        const auto answer = [&](std::optional<Location> loc) {
+            if (remembered)
+                *remembered = loc;
             return loc;
+        };
+
+        if (auto loc = find_package_member(current_index, uri, qualifier, target.name))
+            return answer(loc);
         if (auto loc = nearest_shard_answer([&](const ExtraFileInfo& extra) {
                 return find_package_member(extra.index_ref(), extra.uri, qualifier, target.name);
             }))
-            return loc;
+            return answer(loc);
 
         // The qualifier may name a class rather than a package: `my_item::type_id`,
         // `my_class::static_method`.  Resolve inside that class only — this is
@@ -7620,11 +8047,11 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     return find_class_scoped_declaration_in_tree(*state.tree, uri, qualifier,
                                                                  target.name);
                 }))
-                return loc;
+                return answer(loc);
         }
         if (auto loc = find_class_member_in_hierarchy(class_lookup_shards(), qualifier,
                                                       target.name))
-            return loc;
+            return answer(loc);
 
         // Deliberately no generic fallback.  A qualified name that the package
         // does not export must report "no definition" rather than silently
@@ -7652,17 +8079,28 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     const auto enclosing_class = [&] {
         ObjectType type{.name = target.scope_class, .scope_qualifier = target.scope_package};
         const ClassEntry* enclosing = nullptr;
-        for (const auto& cls : current_index.classes) {
-            if (cls.name != target.scope_class || cls.line > use_line_one_based ||
-                (enclosing && cls.line <= enclosing->line))
-                continue;
+        each_own_class(target.scope_class, [&](const ClassEntry& cls) {
+            if (cls.line > use_line_one_based || (enclosing && cls.line <= enclosing->line))
+                return;
             const auto cls_uri = current_index.source_uri(cls.file_id);
             if (cls_uri.empty() || cls_uri == uri)
                 enclosing = &cls;
-        }
+        });
         if (enclosing)
             type.qualifier = enclosing->parent_scope;
         return type;
+    };
+    const auto class_of_type = [&](const ObjectType& type) -> const ClassEntry* {
+        if (!queries || !queries->callees)
+            return find_class_of_type(lookup_shards(), type, callee);
+        std::string key;
+        for (const auto* part : {&type.name, &type.qualifier, &type.found_in,
+                                 &type.scope_qualifier, &type.scope_class})
+            key.append(*part).push_back('\n');
+        const auto [it, added] = queries->classes_of_type.try_emplace(std::move(key), nullptr);
+        if (added)
+            it->second = find_class_of_type(lookup_shards(), type, callee);
+        return it->second;
     };
     // What a type name written at the use is looked for in, beyond that class.
     const auto enclosing_scope = [&] {
@@ -7684,12 +8122,24 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             std::optional<std::string> next;
             std::string owner;
             std::string owner_scope;
-            const auto alias_of = [&](const std::string& scope) {
-                next = scoped_typedef_text(current_index, scope, type->name);
-                if (!next)
-                    next = nearest_shard_answer([&](const ExtraFileInfo& extra) {
+            const auto declared_alias = [&](const std::string& scope) {
+                auto text = scoped_typedef_text(current_index, scope, type->name);
+                if (!text)
+                    text = nearest_alias_answer(type->name, [&](const ExtraFileInfo& extra) {
                         return scoped_typedef_text(extra.index_ref(), scope, type->name);
                     });
+                return text;
+            };
+            const auto alias_of = [&](const std::string& scope) {
+                if (queries && queries->callees) {
+                    const auto [it, added] = queries->scoped_typedefs.try_emplace(
+                        package_scoped_key(scope, type->name), std::nullopt);
+                    if (added)
+                        it->second = declared_alias(scope);
+                    next = it->second;
+                } else {
+                    next = declared_alias(scope);
+                }
                 if (next)
                     owner = owner_scope = scope;
             };
@@ -7704,7 +8154,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     scope = ObjectType{.name = type->scope_class,
                                        .scope_qualifier = type->scope_qualifier};
                 while (!next && scope) {
-                    const auto* cls = find_class_of_type(lookup_shards(), *scope, callee);
+                    const auto* cls = class_of_type(*scope);
                     if (!cls || !classes.insert(cls).second)
                         break;
                     if (auto bound = bind_class_parameter(type->name, cls->params, {});
@@ -7722,7 +8172,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 if (!next && !target.scope_package.empty())
                     alias_of(target.scope_package);
             }
-            if (!next && !find_class_of_type(lookup_shards(), *type, callee)) {
+            if (!next && !class_of_type(*type)) {
                 next = typedef_alias_text(current_index, type->name, target.scope_module);
                 if (!next)
                     next = nearest_shard_answer([&](const ExtraFileInfo& extra) {
@@ -7744,10 +8194,9 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     // subclass gave: `req` of `extends uvm_driver #(my_item)`.
     const auto field_type_of = [&](std::optional<ObjectType> type,
                                    const std::string& field) -> std::optional<ObjectType> {
-        const auto shards = lookup_shards();
         SeenClasses visited;
         while (type) {
-            const auto* cls = find_class_of_type(shards, *type, callee);
+            const auto* cls = class_of_type(*type);
             if (!cls || !visited.insert(cls).second)
                 break;
             for (const auto& entry : cls->fields)
@@ -7849,7 +8298,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         // answered with the derived class's own `new`.
         size_t next = 1;
         if (!target.scope_class.empty() && path.front() == "super") {
-            if (const auto* cls = find_class_of_type(lookup_shards(), enclosing_class(), callee))
+            if (const auto* cls = class_of_type(enclosing_class()))
                 type = class_base_type(*cls, {});
         } else if (!target.scope_class.empty() && path.front() == "this") {
             if (path.size() == 1)
@@ -7922,6 +8371,36 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         if (callee && !class_type && !target.package_qualifier.empty())
             return std::nullopt;
 
+        if (bare_callee && class_type) {
+            const auto [known, added] =
+                queries->methods_of_class.try_emplace({class_type->qualifier, class_type->name});
+            auto& methods = known->second;
+            if (added) {
+                SeenClasses seen;
+                std::optional<ObjectType> type = class_type;
+                while (type) {
+                    const auto* cls = class_of_type(*type);
+                    if (!cls || !seen.insert(cls).second)
+                        break;
+                    for (const auto& method : cls->methods)
+                        methods.names.insert(method.name);
+                    methods.complete = cls->base_class.empty();
+                    type = resolve_alias_chain(class_base_type(*cls, type->args));
+                }
+            }
+            if (!methods.names.contains(target.name)) {
+                // A subroutine of the package, or of one it imports -- unless a
+                // base class is unknown, which may declare a method that hides
+                // it.
+                if (!methods.complete)
+                    return std::nullopt;
+                const auto seen_class = import_ranked_class(class_type->name, {}, *class_type);
+                return package_subroutine(
+                    state, uri, line, col, target.name,
+                    seen_class ? seen_class->scope : class_type->scope_qualifier, ranked, *queries);
+            }
+        }
+
         if (class_type) {
             // The object type may name either a class or a typedef'd aggregate.
             // Search both compact index families so `obj.field` works for
@@ -7933,7 +8412,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 ranked_class && ranked_class->member)
                 return ranked_class->member;
             if (!callee || class_type->qualifier.empty() ||
-                find_class_of_type(shards, *class_type, true))
+                class_of_type(*class_type))
                 if (auto loc = find_class_member_in_hierarchy(shards, class_type->name,
                                                               target.name))
                     return loc;
@@ -7941,7 +8420,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             // class name the walks above can follow.
             SeenClasses visited;
             for (auto type = class_type; type;) {
-                const auto* cls = find_class_of_type(shards, *type, callee);
+                const auto* cls = class_of_type(*type);
                 if (!cls || !visited.insert(cls).second)
                     break;
                 type = resolve_alias_chain(class_base_type(*cls, type->args));
@@ -7949,14 +8428,18 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     if (auto loc = find_class_member_in_hierarchy(shards, type->name, target.name))
                         return loc;
             }
-            if (auto loc = find_typedef_field_definition(current_index, uri, class_type->name,
-                                                         target.name))
-                return loc;
-            if (auto loc = nearest_shard_answer([&](const ExtraFileInfo& extra) {
-                    return find_typedef_field_definition(extra.index_ref(), extra.uri,
-                                                         class_type->name, target.name);
-                }))
-                return loc;
+            // A field is not called, and this reads every typedef there is.
+            const bool may_be_field = !queries || !queries->callees;
+            if (may_be_field)
+                if (auto loc = find_typedef_field_definition(current_index, uri, class_type->name,
+                                                             target.name))
+                    return loc;
+            if (may_be_field)
+                if (auto loc = nearest_shard_answer([&](const ExtraFileInfo& extra) {
+                        return find_typedef_field_definition(extra.index_ref(), extra.uri,
+                                                             class_type->name, target.name);
+                    }))
+                    return loc;
         }
 
         if (!class_type && target.object_path.size() == 1) {
@@ -7976,7 +8459,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
         // `AXI_BUS.Slave`, where the receiver is the interface name itself.
         // `vif.drv_cb.ready` is one hop longer: the middle segment names a
         // clocking block of the interface and the member is one of its clockvars.
-        if (target.object_path.size() <= 2) {
+        if (!bare_callee && target.object_path.size() <= 2) {
             const std::string clocking =
                 target.object_path.size() == 2 ? target.object_path[1] : std::string{};
             std::string interface_name;
@@ -8005,7 +8488,7 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
 
         // `gen_stall_mem.rf_rd_a_hz` — the receiver is a generate block label,
         // not a value, so nothing above can explain it.
-        if (state.tree && !target.object_path.empty()) {
+        if (state.tree && !target.object_path.empty() && (!queries || !queries->callees)) {
             if (auto loc = this_tree({"generate-member", target.object_path.back(), target.name},
                                      [&] {
                                          return find_generate_block_member_in_tree(
@@ -8015,6 +8498,10 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 return loc;
         }
     }
+
+    // What follows is for a click.  A callee is no scope and no bare name.
+    if (queries && queries->callees)
+        return std::nullopt;
 
     // `g_lane[0].acc` addresses the `acc` inside that generate block, so the
     // module's own same-named signal is a different object.  Once the member

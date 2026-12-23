@@ -457,6 +457,7 @@ struct RtlTreeNode {
 };
 
 struct DefinitionTreeQueries;
+struct FormalArgument;
 struct OverrideClassTable;
 
 class Analyzer {
@@ -570,6 +571,17 @@ class Analyzer {
     /// type is not known gives nothing, where a click still tries the bare name:
     /// a caller about to show parameters must not show some other subroutine's.
     std::optional<Location> callee_definition(const std::string& uri, int line, int col) const;
+
+    /// The formals of the subroutine called at each of @p callees, sorted
+    /// (line, column) positions as callee_definition() takes them, against
+    /// @p state's tree.  Null for one that is not known.
+    ///
+    /// The same inference, asked about many calls at once.  Also answers a bare
+    /// `f(...)` in a class: its method, inherited or not, or a subroutine of
+    /// its package or of one that package imports.
+    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
+    callee_formals(const DocumentState& state,
+                   const std::vector<std::pair<int, int>>& callees) const;
 
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
@@ -979,6 +991,10 @@ class Analyzer {
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
+    /// callee_formals() without the answer remembered on @p state.
+    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
+    compute_callee_formals(const DocumentState& state,
+                           const std::vector<std::pair<int, int>>& callees) const;
     std::shared_ptr<const std::vector<ExtraFileInfo>> build_extra_file_snapshot_locked() const;
     /// The current ExtraFileInfo snapshot, built or brought up to date.
     /// Requires map_mutex_.
