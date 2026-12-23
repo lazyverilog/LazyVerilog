@@ -1762,15 +1762,16 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     if (t.lex.in_attribute_instance || p.lex.in_attribute_instance)
         return false;
     // A broken list's own lines: its opener (`begin_newline`'s `delay dist` /
-    // `{`), each item (after its `(`, a ListComma, or a macro that ends an
+    // `{`), each item (after its `(`, a `,` of either kind -- a brace block's
+    // separators are its items' ItemCommas: `bins t = (1 => 2), // c` /
+    // `(4 => 5);`, `solve a, // c` / `b before c;` -- or a macro that ends an
     // element there: `` `CONN `` / `.c(c)`), a leading comma (`.P0(0) // l` /
     // `, .P1(1)`) and its closer take the list's indent.
     if (t.mutable_.wrap.list_kind != WrapListKind::None)
         return false;
     if (enclosing != npos && tokens[enclosing].mutable_.wrap.list_open == enclosing &&
         tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None &&
-        (prev == enclosing || p.immutable.syntax.role == TokenRole::ListComma ||
-         s.role == TokenRole::ListComma ||
+        (prev == enclosing || separates(p.immutable.syntax.role) || separates(s.role) ||
          p.immutable.syntax.role == TokenRole::MacroItemEnd || s.matching_token == enclosing))
         return false;
     // A member of a brace body whose members are no items (a struct body, a

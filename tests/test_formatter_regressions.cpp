@@ -12101,3 +12101,76 @@ TEST_CASE("continuation: the part after a broken list's comma still formats the 
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
 }
+
+TEST_CASE("continuation: a line after a brace block's comma takes the block's indent", "[formatter][regression][continuation]") {
+    // A coverpoint's or a constraint's `{` is a broken brace block whose
+    // separators are its items' commas (ItemComma): the line after one, or a
+    // leading one, takes the block's indent, as a list's line does.
+    // Expected: the output before the commas had roles.
+    const std::string input =
+        "module m;\n"
+        "covergroup cg;\n"
+        "cp: coverpoint a {\n"
+        "bins t = (1 => 2), // c\n"
+        "(4 => 5);\n"
+        "bins u = (1 => 2) // c\n"
+        ", (4 => 5);\n"
+        "}\n"
+        "endgroup\n"
+        "class k;\n"
+        "constraint c {\n"
+        "solve a, // c\n"
+        "b before c;\n"
+        "}\n"
+        "endclass\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  covergroup cg;\n"
+        "    cp: coverpoint a {\n"
+        "      bins t = (1 => 2), // c\n"
+        "      (4 => 5);\n"
+        "      bins u = (1 => 2) // c\n"
+        "      , (4 => 5);\n"
+        "    }\n"
+        "  endgroup\n"
+        "  class k;\n"
+        "    constraint c {\n"
+        "      solve a, // c\n"
+        "      b before c;\n"
+        "    }\n"
+        "  endclass\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: a declarator after a nested struct body's `}` continues the member", "[formatter][regression][continuation]") {
+    // `union packed {...} // u` / `u;` -- `u` is the union member's
+    // declarator: a line break inside the member continues it, as `wire // n`
+    // / `e;` does (no member starts after a nested struct body's `}`).
+    // Before brace-body members were a parser fact, `u;` started afresh at
+    // the body's indent; the change is accepted.
+    const std::string input =
+        "module m;\n"
+        "typedef struct packed {\n"
+        "logic a;\n"
+        "union packed { logic x; } // u\n"
+        "u;\n"
+        "logic b;\n"
+        "} s_t;\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  typedef struct packed {\n"
+        "    logic a;\n"
+        "    union packed {\n"
+        "      logic x;\n"
+        "    } // u\n"
+        "      u;\n"
+        "    logic b;\n"
+        "  } s_t;\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}

@@ -461,6 +461,9 @@ enum class TokenRole : uint8_t {
 // ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
 
+// A `,` of either kind: ItemComma or ListComma.
+constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }
+
 // What an item is, or the part of one a token is in (StructureParser,
 // formatter_items.hpp).  `l1: x = 1;` is one item: `l1` and its `:` are its
 // Label part, the rest its Statement part.  None only on a token no item owns.
