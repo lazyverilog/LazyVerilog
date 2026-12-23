@@ -231,6 +231,7 @@ What LazyVerilog currently supports:
 | Document symbols | ✅ | Outline of the current file |
 | Workspace symbols | ✅ | Modules, interfaces, packages, classes and methods; functions, tasks and typedefs; `pkg::name` queries |
 | RTL tree | ✅ | Module instantiation hierarchy |
+| Diagram | ✅ | The current buffer's modules, blocks and wires as ASCII art |
 | Auto-instantiation / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Various Code Actions for RTL generation |
 | Project-local config | ✅ | Full customization available by `lazyverilog.toml` at project root |
 

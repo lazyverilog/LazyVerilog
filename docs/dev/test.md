@@ -44,6 +44,8 @@ Run a single named test:
 |------|-----|----------|
 | `test_formatter.cpp` | `[formatter]` | Formatter pass correctness and idempotency — function call layout, module headers, macro handling, comment stability, alignment, spacing, and safe-mode edge cases |
 | `test_autoinst_positional.cpp` | `[autoinst-positional]` | Positional AutoInst: each accepted case is elaborated by slang before and after, each refusal checked for its reason |
+| `test_diagram.cpp` | `[diagram]` | `:Diagram`: wires read back from the drawn characters, random netlists, broken and partial buffers, widths, stability, scaling |
+| `test_module_facts.cpp` | `[module-facts]` | Clocks, resets, FIFOs and flop chains, each with look-alikes that must not match |
 | `test_lint.cpp` | `[lint]` | All lint rule categories — trailing whitespace, naming patterns, module rules, statement rules, multi-file autoinst diagnostics |
 | `test_lsp_features.cpp` | `[hover]` | Hover markdown output — symbol kind, type signature, unpacked dimensions, scope disambiguation |
 | `test_definition.cpp` | `[definition]` | Go-to-definition — instance → module, named port → declaration, macro → define, cross-file via vcode filelist |

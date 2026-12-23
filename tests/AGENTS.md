@@ -18,6 +18,8 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_definition.cpp` | Go-to-definition tests |
 | `test_references.cpp` | Find-all-references tests |
 | `test_rename.cpp` | Symbol rename tests |
+| `test_diagram.cpp`, `diagram_trace.hpp` | `:Diagram`; the trace reads the wires back from the drawn characters |
+| `test_module_facts.cpp` | Clock, reset, FIFO and flop chain recognition |
 | `test_syntax_index.cpp` | Syntax index lookup tests |
 | `test_completion.cpp` | Completion tests |
 | `test_connect.cpp` | Auto-wire / auto-connect tests |

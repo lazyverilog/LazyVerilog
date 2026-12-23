@@ -36,6 +36,7 @@ some lint diagnostics. Outside a class, it also offers `Insert always_ff block` 
 | `:LintAll` | Show diagnostics for all indexed project files |
 | `:RtlTree [align\|noalign]` | Open the [module hierarchy](../rtl-tree/index.md) |
 | `:RtlTreeReverse [align\|noalign]` | Open the reverse hierarchy from the current module |
+| `:Diagram [full] [module]` | Draw the buffer's modules as ASCII art ([Diagram](../diagram/index.md)) |
 | `:Interface <inst>` | Inspect one instance ([Interface](../interface.md)) |
 | `:Interface <inst1> <inst2>` | Inspect and edit connections between two instances |
 | `:Connect <module1> <module2>` | Connect two modules through the hierarchy ([Connect](../connect.md)) |

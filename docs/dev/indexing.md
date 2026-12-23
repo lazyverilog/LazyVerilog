@@ -466,6 +466,15 @@ Limitations, both shared with clangd:
 
 Guarded by `./build/lazyverilog-tests "[module-proximity]"`.
 
+## What a module's body proves
+
+`:Diagram` draws an instance of a closed file with its clock, reset, FIFO and synchronizer marks, and
+a request may not parse that file.  So the indexer reads them once: `ModuleEntry::facts`
+(`src/module_facts.cpp`) holds the ports whose edges clock or reset the module, the ports handed on to
+an instance's port, and whether the body is a FIFO or a chain of flops.  Roles through the hierarchy
+are followed at request time, over the handed-on ports, because the child may be in another file.
+The facts are in the shard cache since format 25.
+
 ## Project-index refresh notifications
 
 Features that depend on definitions from filelist/project files may produce partial
