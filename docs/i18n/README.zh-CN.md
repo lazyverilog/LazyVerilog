@@ -1,4 +1,4 @@
-> 本文档由 Claude 自动翻译生成，英文原文 [README.md](../../README.md) 为权威版本。
+> 本文档由 Claude 自动翻译生成，内容以英文原版 [README.md](../../README.md) 为准。
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -7,7 +7,7 @@
 <h1 align="center">⚡ LazyVerilog</h1>
 
 <p align="center">
-  <b>面向 RTL 编码的快速、实用的 SystemVerilog LSP。</b>
+  <b>面向 RTL 开发的快速、实用的 SystemVerilog LSP。</b>
 </p>
 
 <p align="center">
@@ -31,9 +31,11 @@
 </p>
 
 <p align="center">
-  <b>English</b>
+  <a href="../../README.md">English</a>
   ·
   <a href="https://github.com/lazyverilog/LazyVerilog/blob/main/docs/i18n/README.ko.md">한국어</a>
+  ·
+  <b>简体中文</b>
 </p>
 
 <p align="center">
@@ -48,8 +50,8 @@
 
 
 <p align="center">
-  LazyVerilog 是一个用 C++ 编写的 SystemVerilog LSP，支持 neovim 和 vscode。
-  它为真实的 SystemVerilog 项目提供格式化、lint、代码导航、悬停提示、自动补全、内联提示以及 RTL 代码操作。
+  LazyVerilog 是一款用 C++ 编写的 SystemVerilog LSP，支持 neovim 和 vscode。
+  它为真实的 SystemVerilog 项目提供格式化、lint、代码导航、悬停提示、自动补全、Inlay Hints 以及 RTL 代码操作（Code Action）。
 </p>
 
 <p align="center">
@@ -57,7 +59,7 @@
 </p>
 
 <p align="center">
-  <sub>如果 LazyVerilog 为你节省了时间，点一个 ⭐ 能帮助更多 RTL 工程师发现它。</sub>
+  <sub>如果 LazyVerilog 帮你节省了时间，点个 ⭐ 可以让更多 RTL 工程师发现它。</sub>
 </p>
 
 &nbsp;
@@ -109,14 +111,14 @@
 </details>
 
 <details>
-<summary><b>🔗 接口连接</b></summary>
+<summary><b>🔗 Interface 连接</b></summary>
 
 ![Interface connect](../../assets/videos/InterfaceConnect.gif)
 
 </details>
 
 <details>
-<summary><b>🧩 自动实例化</b></summary>
+<summary><b>🧩 自动例化</b></summary>
 
 ![Auto-instantiation](../../assets/videos/AutoInst.gif)
 
@@ -144,7 +146,7 @@
 </details>
 
 <details>
-<summary><b>💬 内联提示</b></summary>
+<summary><b>💬 Inlay Hints</b></summary>
 
 ![Inlay hints](../../assets/videos/inlay_hint.png)
 
@@ -194,19 +196,19 @@ LazyVerilog 与两款最常用的开源 SystemVerilog LSP 的对比：
 | 运行时 | C++ | C++ | Node.js |
 | 解析器 | slang | Verible | 自研索引器 |
 | 诊断 | 解析、lint、语义 | 解析、lint | Verilator |
-| 格式化 | ✅ | ✅ | 通过 Verible |
+| 格式化 | ✅ | ✅ | 依赖 Verible |
 | 跳转到定义 | ✅ | ✅ | ✅ |
 | 查找引用 | ✅ | ✅ | ❌ |
 | 重命名 | ✅ | ❌ | ❌ |
 | 悬停提示 | ✅ | ⚠️ | ✅ |
 | 自动补全 | ✅ | ❌ | ✅ |
 | 签名帮助 | ✅ | ❌ | ✅ |
-| 内联提示 | ✅ | ❌ | ❌ |
+| Inlay Hints | ✅ | ❌ | ❌ |
 | 符号 | ✅ | ✅ | ✅ |
 | Lint 自动修复 | ✅ (`--fix`) | ✅ | ❌ |
 | RTL 代码生成 | ✅ | ❌ | ❌ |
 | RTL 层次视图 | ✅ | ❌ | ✅ |
-| 接口与连接 | ✅ | ❌ | ❌ |
+| Interface 与连线 | ✅ | ❌ | ❌ |
 
 ⚠️ 表示部分支持或处于实验阶段。
 
@@ -223,18 +225,18 @@ LazyVerilog 目前支持的功能：
 | 格式化 | ✅ | 可通过 `lazyverilog.toml` 配置 |
 | Lint 诊断 | ✅ | 解析诊断、可选的语义诊断，以及可配置的 lint/风格规则 |
 | Lint 快速修复 | ⚠️ | 补全缺失的 `default`、添加 `automatic` 生命周期 |
-| 跳转到定义 | ✅ | 模块、实例、端口、具名参数、符号和宏 |
+| 跳转到定义 | ✅ | 模块、实例、端口、具名实参、符号和宏 |
 | 查找引用 | ✅ | 在已打开文件和已配置的项目文件中查找符号与宏 |
-| 重命名符号 | ✅ | 在项目文件范围内尽力而为 |
+| 重命名符号 | ✅ | 在项目文件范围内尽力而为地重命名 |
 | 悬停提示 | ✅ | 显示模块、端口、信号、参数、typedef、子程序和宏的符号详情 |
 | 自动补全 | ✅ | 上下文感知的自动补全 |
-| 签名帮助 | ✅ | 函数和任务 |
-| 内联提示 | ✅ | 实例化时显示端口方向 |
-| 文档符号 | ✅ | 当前文件的大纲 |
-| 工作区符号 | ✅ | 模块、接口、package、类及方法；函数、任务和 typedef；支持 `pkg::name` 形式的查询 |
-| RTL 层次树 | ✅ | 模块实例化层次结构 |
-| 自动实例化 / 自动连线 / 自动端口列表 / 自动函数 / 自动触发器 | ✅ | 用于 RTL 代码生成的各类 Code Action |
-| 项目级配置 | ✅ | 通过项目根目录下的 `lazyverilog.toml` 进行完全自定义 |
+| 签名帮助 | ✅ | function、task、方法和构造函数 |
+| Inlay Hints | ✅ | 例化时显示端口方向 |
+| 文档符号 | ✅ | 当前文件的结构大纲 |
+| 工作区符号 | ✅ | 模块、interface、package、类和方法；function、task 和 typedef；支持 `pkg::name` 查询 |
+| RTL 层次树 | ✅ | 模块例化层次结构 |
+| 自动例化 / 自动连线 / 自动端口列表 / 自动函数 / 自动触发器 | ✅ | 用于 RTL 代码生成的多种 Code Action |
+| 项目级配置 | ✅ | 通过项目根目录的 `lazyverilog.toml` 实现完整自定义 |
 
 &nbsp;
 
@@ -244,4 +246,4 @@ LazyVerilog 目前支持的功能：
 
 Neovim 与 VS Code 的安装、使用和配置说明：**https://lazyverilog.github.io**
 
-环境要求：Neovim 插件需要 **Neovim 0.11 或更新版本**；VS Code 无需额外配置。
+环境要求：Neovim 插件需要 **Neovim 0.11 或更高版本**；VS Code 无需额外配置。

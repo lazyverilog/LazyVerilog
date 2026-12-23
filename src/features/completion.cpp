@@ -16,6 +16,7 @@
 #include <slang/syntax/SyntaxVisitor.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 // ── Text helpers ──────────────────────────────────────────────────────────────
@@ -1966,6 +1967,93 @@ static std::string current_file_unresolved_base_class(const DocumentState& state
     return {};
 }
 
+/// The classes this file declares, and which of them a class extends.
+///
+/// A base is followed to the declaration its `extends` names, not by the bare
+/// name: in `class agent extends vend::agent` that name is the class's own.
+class CurrentFileClasses {
+  public:
+    using Class = slang::syntax::ClassDeclarationSyntax;
+
+    explicit CurrentFileClasses(const slang::syntax::SyntaxTree& tree) {
+        using namespace slang::syntax;
+        struct Collector : SyntaxVisitor<Collector> {
+            std::unordered_map<std::string_view, std::vector<const Class*>>& by_name;
+            explicit Collector(decltype(by_name) by_name) : by_name(by_name) {}
+            void handle(const ClassDeclarationSyntax& node) {
+                by_name[node.name.valueText()].push_back(&node);
+                visitDefault(node); // nested classes
+            }
+            void handle(const FunctionDeclarationSyntax&) {} // a body declares no class
+        } collector(by_name_);
+        tree.root().visit(collector);
+    }
+
+    /// Every class called @p name and the bases this file declares for it, each
+    /// once, bases first.  Ends on a cycle of bases.
+    std::vector<const Class*> with_bases(std::string_view name) const {
+        std::vector<const Class*> found = named(name);
+        std::unordered_set<const Class*> visited(found.begin(), found.end());
+        for (size_t i = 0; i < found.size(); ++i)
+            for (const auto* base : bases_of(*found[i]))
+                if (visited.insert(base).second)
+                    found.push_back(base);
+        std::reverse(found.begin(), found.end());
+        return found;
+    }
+
+  private:
+    std::vector<const Class*> named(std::string_view name) const {
+        const auto it = by_name_.find(name);
+        return it == by_name_.end() ? std::vector<const Class*>{} : it->second;
+    }
+
+    /// The package, module or class @p node is declared in, null at file level.
+    static const slang::syntax::SyntaxNode* scope_of(const slang::syntax::SyntaxNode& node) {
+        const slang::syntax::SyntaxNode* scope = node.parent;
+        while (scope && !scope->as_if<slang::syntax::ModuleDeclarationSyntax>() &&
+               !scope->as_if<Class>())
+            scope = scope->parent;
+        return scope;
+    }
+
+    static std::string_view scope_name(const slang::syntax::SyntaxNode& scope) {
+        if (const auto* mod = scope.as_if<slang::syntax::ModuleDeclarationSyntax>())
+            return mod->header->name.valueText();
+        return scope.as<Class>().name.valueText();
+    }
+
+    /// More than one only for an unqualified name no enclosing scope declares:
+    /// an import brings it, and every class of that name counts.
+    std::vector<const Class*> bases_of(const Class& cls) const {
+        using namespace slang::syntax;
+        if (!cls.extendsClause)
+            return {};
+        const NameSyntax& written = *cls.extendsClause->baseName;
+        const auto candidates = named(syntax_scope_base_name(written));
+
+        const auto* scoped = written.as_if<ScopedNameSyntax>();
+        if (scoped && scoped->left->kind != SyntaxKind::UnitScope) {
+            const std::string qualifier = syntax_scope_base_name(*scoped->left);
+            for (const auto* candidate : candidates)
+                if (const auto* scope = scope_of(*candidate);
+                    scope && scope_name(*scope) == qualifier)
+                    return {candidate};
+            return {}; // another file's
+        }
+        const SyntaxNode* scope = &cls;
+        do {
+            scope = scope_of(*scope);
+            for (const auto* candidate : candidates)
+                if (scope_of(*candidate) == scope)
+                    return {candidate};
+        } while (scope);
+        return candidates;
+    }
+
+    std::unordered_map<std::string_view, std::vector<const Class*>> by_name_;
+};
+
 static std::vector<lsCompletionItem>
 current_file_member_access_items_from_ast(const DocumentState& state, const CompletionContext& ctx) {
     std::vector<lsCompletionItem> items;
@@ -1992,56 +2080,32 @@ current_file_member_access_items_from_ast(const DocumentState& state, const Comp
         return items;
     using namespace slang::syntax;
 
-    std::function<void(std::string_view)> emit_class;
-    emit_class = [&](std::string_view class_name) {
-        struct ClassVisitor : SyntaxVisitor<ClassVisitor> {
-            std::string_view class_name;
-            std::vector<lsCompletionItem>& items;
-            std::unordered_set<std::string>& seen;
-            const std::function<void(std::string_view)>& emit_class;
-            ClassVisitor(std::string_view class_name, std::vector<lsCompletionItem>& items,
-                         std::unordered_set<std::string>& seen,
-                         const std::function<void(std::string_view)>& emit_class)
-                : class_name(class_name), items(items), seen(seen), emit_class(emit_class) {}
-            void handle(const ClassDeclarationSyntax& node) {
-                if (std::string_view(node.name.valueText()) != class_name) {
-                    visitDefault(node);
-                    return;
-                }
-                if (node.extendsClause) {
-                    emit_class(completion_base_type_name(
-                        current_ast_decl_text(*node.extendsClause->baseName)));
-                }
-                for (const auto* item : node.items) {
-                    if (const auto* prop = item ? item->as_if<ClassPropertyDeclarationSyntax>() : nullptr) {
-                        if (const auto* data = prop->declaration->as_if<DataDeclarationSyntax>()) {
-                            const auto type = current_ast_decl_text(*data->type);
-                            for (const auto* decl : data->declarators) {
-                                if (decl)
-                                    push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                                     lsCompletionItemKind::Field, type);
-                            }
-                        }
-                    } else if (const auto* method =
-                                   item ? item->as_if<ClassMethodDeclarationSyntax>() : nullptr) {
-                        push_unique_item(items, seen,
-                                         completion_ast_text(*method->declaration->prototype->name),
-                                         lsCompletionItemKind::Method);
-                    } else if (const auto* proto =
-                                   item ? item->as_if<ClassMethodPrototypeSyntax>() : nullptr) {
-                        // `extern` methods: the body lives outside the class.
-                        if (proto->prototype && proto->prototype->name)
-                            push_unique_item(items, seen,
-                                             completion_ast_text(*proto->prototype->name),
-                                             lsCompletionItemKind::Method);
+    for (const auto* cls : CurrentFileClasses(*state.tree).with_bases(target)) {
+        for (const auto* item : cls->items) {
+            if (const auto* prop = item ? item->as_if<ClassPropertyDeclarationSyntax>() : nullptr) {
+                if (const auto* data = prop->declaration->as_if<DataDeclarationSyntax>()) {
+                    const auto type = current_ast_decl_text(*data->type);
+                    for (const auto* decl : data->declarators) {
+                        if (decl)
+                            push_unique_item(items, seen, std::string(decl->name.valueText()),
+                                             lsCompletionItemKind::Field, type);
                     }
                 }
+            } else if (const auto* method =
+                           item ? item->as_if<ClassMethodDeclarationSyntax>() : nullptr) {
+                push_unique_item(items, seen,
+                                 completion_ast_text(*method->declaration->prototype->name),
+                                 lsCompletionItemKind::Method);
+            } else if (const auto* proto =
+                           item ? item->as_if<ClassMethodPrototypeSyntax>() : nullptr) {
+                // `extern` methods: the body lives outside the class.
+                if (proto->prototype && proto->prototype->name)
+                    push_unique_item(items, seen,
+                                     completion_ast_text(*proto->prototype->name),
+                                     lsCompletionItemKind::Method);
             }
-        } visitor(class_name, items, seen, emit_class);
-        state.tree->root().visit(visitor);
-    };
-
-    emit_class(target);
+        }
+    }
 
     struct OtherVisitor : SyntaxVisitor<OtherVisitor> {
         std::string_view target;

@@ -1,7 +1,7 @@
-> ℹ️ Ceci est une traduction automatique générée par Claude ; la version anglaise originale fait foi : [README.md](../../README.md).
+> ⚠️ Traduction automatique générée par Claude ; seule la version anglaise originale fait foi : [README.md](../../README.md).
 
 <p align="center">
-  <img src="../../docs/public/logo.webp" alt="Logo LazyVerilog" width="260">
+  <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
 </p>
 
 <h1 align="center">⚡ LazyVerilog</h1>
@@ -48,8 +48,8 @@
 
 
 <p align="center">
-  LazyVerilog est un LSP SystemVerilog écrit en C++, avec une prise en charge de neovim et vscode.
-  Il fournit le formatage, le linting, la navigation, le survol, la complétion, les inlay hints et des code actions RTL pour de vrais projets SystemVerilog.
+  LazyVerilog est un LSP SystemVerilog écrit en C++, avec prise en charge de neovim et vscode.
+  Il offre le formatage, le linting, la navigation, le hover, la complétion, les inlay hints et des code actions RTL pour de vrais projets SystemVerilog.
 </p>
 
 <p align="center">
@@ -74,9 +74,9 @@
 </details>
 
 <details>
-<summary><b>🚨 Diagnostics du linter</b></summary>
+<summary><b>🚨 Diagnostics de lint</b></summary>
 
-![Diagnostics du linter](../../assets/videos/lint_diagnostics.png)
+![Diagnostics de lint](../../assets/videos/lint_diagnostics.png)
 
 </details>
 
@@ -95,9 +95,9 @@
 </details>
 
 <details>
-<summary><b>📂 Pliage de code</b></summary>
+<summary><b>📂 Repliement de code</b></summary>
 
-![Pliage de code](../../assets/videos/Folding.gif)
+![Repliement de code](../../assets/videos/Folding.gif)
 
 </details>
 
@@ -137,9 +137,9 @@
 </details>
 
 <details>
-<summary><b>💡 Survol</b></summary>
+<summary><b>💡 Hover</b></summary>
 
-![Survol](../../assets/videos/hover.gif)
+![Hover](../../assets/videos/hover.gif)
 
 </details>
 
@@ -151,9 +151,9 @@
 </details>
 
 <details>
-<summary><b>🔍 Rechercher les références</b></summary>
+<summary><b>🔍 Recherche de références</b></summary>
 
-![Rechercher les références](../../assets/videos/get_reference.gif)
+![Recherche de références](../../assets/videos/get_reference.gif)
 
 </details>
 
@@ -184,7 +184,7 @@
 
 ## ⚖️ Comparaison
 
-Comparaison entre LazyVerilog et les deux LSP SystemVerilog open-source les plus utilisés :
+Comparaison entre LazyVerilog et les deux LSP SystemVerilog open-source les plus répandus :
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
  et [`svlangserver`](https://github.com/imc-trading/svlangserver).
 
@@ -196,14 +196,14 @@ Comparaison entre LazyVerilog et les deux LSP SystemVerilog open-source les plus
 | Diagnostics | parsing, lint, sémantique | parsing, lint | Verilator |
 | Formatage | ✅ | ✅ | via Verible |
 | Aller à la définition | ✅ | ✅ | ✅ |
-| Rechercher les références | ✅ | ✅ | ❌ |
+| Recherche de références | ✅ | ✅ | ❌ |
 | Renommage | ✅ | ❌ | ❌ |
-| Survol | ✅ | ⚠️ | ✅ |
+| Hover | ✅ | ⚠️ | ✅ |
 | Complétion | ✅ | ❌ | ✅ |
 | Aide à la signature | ✅ | ❌ | ✅ |
 | Inlay hints | ✅ | ❌ | ❌ |
 | Symboles | ✅ | ✅ | ✅ |
-| Correction automatique du linter | ✅ (`--fix`) | ✅ | ❌ |
+| Correction automatique du lint | ✅ (`--fix`) | ✅ | ❌ |
 | Génération de code RTL | ✅ | ❌ | ❌ |
 | Vue de la hiérarchie RTL | ✅ | ❌ | ✅ |
 | Interface et connexion | ✅ | ❌ | ❌ |
@@ -216,22 +216,22 @@ Comparaison entre LazyVerilog et les deux LSP SystemVerilog open-source les plus
 
 ## 📊 Fonctionnalités
 
-Ce que LazyVerilog prend actuellement en charge :
+Ce que LazyVerilog prend en charge actuellement :
 
-| Fonctionnalité | État | Remarques |
+| Fonctionnalité | Statut | Remarques |
 |---------|--------|-------|
 | Formatage | ✅ | Configurable via `lazyverilog.toml` |
-| Diagnostics du linter | ✅ | Diagnostics de parsing, diagnostics sémantiques optionnels et règles de lint/style configurables |
-| Correctifs rapides du linter | ⚠️ | Ajout d'un `default` manquant, ajout d'une durée de vie `automatic` |
+| Diagnostics de lint | ✅ | Diagnostics de parsing, diagnostics sémantiques optionnels et règles de lint/style configurables |
+| Corrections rapides de lint | ⚠️ | Ajout d'un `default` manquant, ajout d'une durée de vie `automatic` |
 | Aller à la définition | ✅ | Modules, instances, ports, arguments nommés, symboles et macros |
-| Rechercher les références | ✅ | Symboles et macros dans les fichiers ouverts et les fichiers du projet configurés |
-| Renommer un symbole | ✅ | Au mieux, sur l'ensemble des fichiers du projet |
-| Survol | ✅ | Détails des symboles pour les modules, ports, signaux, paramètres, typedefs, sous-programmes et macros |
+| Recherche de références | ✅ | Symboles et macros dans les fichiers ouverts et les fichiers du projet configurés |
+| Renommage de symbole | ✅ | Au mieux, à l'échelle des fichiers du projet |
+| Hover | ✅ | Détails des symboles : modules, ports, signaux, paramètres, typedefs, sous-programmes et macros |
 | Complétion | ✅ | Auto-complétions sensibles au contexte |
-| Aide à la signature | ✅ | Fonctions et tâches |
-| Inlay hints | ✅ | Directions des ports lors de l'instanciation |
+| Aide à la signature | ✅ | Fonctions, tasks, méthodes et constructeurs |
+| Inlay hints | ✅ | Direction des ports lors de l'instanciation |
 | Symboles du document | ✅ | Plan du fichier courant |
-| Symboles du workspace | ✅ | Modules, interfaces, packages, classes et méthodes ; fonctions, tâches et typedefs ; requêtes `pkg::name` |
+| Symboles du workspace | ✅ | Modules, interfaces, packages, classes et méthodes ; fonctions, tasks et typedefs ; requêtes `pkg::name` |
 | Arborescence RTL | ✅ | Hiérarchie d'instanciation des modules |
 | Auto-instanciation / Auto-wire / Auto-arg / Auto-function / Auto-FF | ✅ | Diverses Code Actions pour la génération de RTL |
 | Configuration locale au projet | ✅ | Personnalisation complète via `lazyverilog.toml` à la racine du projet |
