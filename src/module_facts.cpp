@@ -1167,7 +1167,9 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, depth + 1));
     if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
         if (expr->kind == SyntaxKind::LogicalOrExpression ||
-            expr->kind == SyntaxKind::BinaryOrExpression) {
+            expr->kind == SyntaxKind::BinaryOrExpression ||
+            expr->kind == SyntaxKind::LogicalAndExpression ||
+            expr->kind == SyntaxKind::BinaryAndExpression) {
             // As long as it is written: down the left side in a loop.
             const ExpressionSyntax* rest = expr;
             for (; rest->kind == expr->kind; rest = rest->as<BinaryExpressionSyntax>().left)
@@ -1181,9 +1183,13 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
                            expr->kind == SyntaxKind::CaseEqualityExpression;
         const bool differs = expr->kind == SyntaxKind::InequalityExpression ||
                              expr->kind == SyntaxKind::CaseInequalityExpression;
-        if ((!equal && !differs) || compact_text(*binary->left) != name)
+        if (!equal && !differs)
             return Level::Unknown;
-        const auto value = compact_text(*binary->right);
+        auto value = compact_text(*binary->right);
+        if (value == name) // `1'b1 == rst_n`
+            value = compact_text(*binary->left);
+        else if (compact_text(*binary->left) != name)
+            return Level::Unknown;
         const auto level = value == "0" || value == "1'b0" || value == "'0"   ? Level::Low
                            : value == "1" || value == "1'b1" || value == "'1" ? Level::High
                                                                               : Level::Unknown;
@@ -1218,6 +1224,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
     for (const auto& edge : out.edges)
         names.push_back(compact_text(*edge.expr));
     std::vector<bool> tested(names.size(), false);
+    const SyntaxNode* rest = nullptr; // what runs when the last `if` read finds no reset
     const auto tests = [&](const ConditionalStatementSyntax& statement) {
         struct Reader : SyntaxVisitor<Reader> {
             std::unordered_set<std::string> read;
@@ -1234,6 +1241,15 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
         const ExpressionSyntax* condition =
             conditions.size() == 1 ? static_cast<const ExpressionSyntax*>(conditions[0]->expr)
                                    : nullptr;
+        const SyntaxNode* otherwise =
+            statement.elseClause ? static_cast<const SyntaxNode*>(statement.elseClause->clause)
+                                 : nullptr;
+        const auto takes_signal = [&](const SyntaxNode& branch) {
+            LoadReader loads(is_signal);
+            branch.visit(loads);
+            return loads.found;
+        };
+        rest = otherwise;
         bool any = false;
         for (size_t i = 0; i < names.size(); ++i) {
             if (!reader.read.contains(names[i]))
@@ -1242,11 +1258,17 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
             any = true;
             auto& edge = out.edges[i];
             const auto level = tested_level(condition, names[i]);
-            if (edge.posedge != edge.negedge && level != Level::Unknown)
-                edge.contradicts = edge.contradicts || edge.posedge != (level == Level::High);
-            LoadReader loads(is_signal);
-            statement.statement->visit(loads);
-            edge.loads = edge.loads || loads.found;
+            const bool opposite = edge.posedge != edge.negedge && level != Level::Unknown &&
+                                  edge.posedge != (level == Level::High);
+            const bool first_loads = takes_signal(*statement.statement);
+            // `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`: the reset is the
+            // `else`.  Constants before a signal are a reset at the wrong level.
+            const bool swapped =
+                opposite && otherwise && (first_loads || !takes_signal(*otherwise));
+            edge.contradicts = edge.contradicts || (opposite && !swapped);
+            edge.loads = edge.loads || (swapped ? takes_signal(*otherwise) : first_loads);
+            if (swapped)
+                rest = statement.statement;
         }
         if (any)
             out.reset_tests.push_back(statement.predicate);
@@ -1267,9 +1289,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
                 statement ? only_statement(statement)->as_if<ConditionalStatementSyntax>() : nullptr;
             if (!conditional || !tests(*conditional))
                 break;
-            level = conditional->elseClause
-                        ? static_cast<const SyntaxNode*>(conditional->elseClause->clause)
-                        : nullptr;
+            level = rest;
         }
         out.running = level;
     }
