@@ -655,6 +655,10 @@ struct WrapMetadata {
     // IndentPass takes as the line's.  -1: the line follows its scope.
     int line_indent{-1};
     size_t indent_anchor{npos};
+    // Extra spaces before the token on its line, which SpacingPass adds to
+    // its gap: the cost search's padding that lines a chain of nested
+    // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
+    int pad_before{0};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).

@@ -3384,7 +3384,8 @@ endmodule
 );
   function int add( int alpha,
                     int beta );
-    return alpha + beta;
+    return alpha +
+           beta;
   endfunction
   initial
     x = foo( alpha_arg,
@@ -8130,7 +8131,15 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
                             "  endproperty\n"
                             "endmodule\n";
     o.column_limit = 42; // `    ) |-> aaaaaaaa && bbbbbbbb && cccccccc;` is 43
-    CHECK(format_stable(sva, o) == sva);
+    // The call stays whole; the line past the limit breaks at its `&&`s
+    // (the cost search), its operands a continuation past the first.
+    CHECK(format_stable(sva, o) == "module m;\n"
+                                   "  property p;\n"
+                                   "    $past(rst || zero) |-> aaaaaaaa &&\n"
+                                   "                               bbbbbbbb &&\n"
+                                   "                               cccccccc;\n"
+                                   "  endproperty\n"
+                                   "endmodule\n");
     o.column_limit = 43;
     CHECK(format_stable(sva, o).find("    $past(\n") != std::string::npos);
 

@@ -1693,6 +1693,29 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"shift_operator_index", "++n"},
         };
         std::vector<std::pair<std::string, std::string>> unused_sanctioned = sanctioned;
+        // The search (Task 3) steps through the positions of one segment --
+        // [Segment::first, Segment::last], which WrapPass's fixed breaks
+        // bound -- and its precedence levels: that stepping is the search,
+        // not a walk to a neighbour, so the walk check stops at these
+        // classes.  The banned calls and a layout neighbour's kind are still
+        // checked in them.  SegmentTokens is the one place that reads the
+        // segment's tokens in order (the code token before and after each
+        // position); the parser and the search read positions through it.
+        std::vector<std::pair<size_t, size_t>> search_spans;
+        for (const char* cls : {"SegmentTokens", "ExpressionShape", "SegmentSearch", "LineState"}) {
+            const std::regex head("\\b(class|struct)\\s+" + std::string(cls) + "\\b[^;{]*\\{");
+            std::smatch m;
+            if (!std::regex_search(lb_text, m, head)) {
+                missing.push_back(std::string("line breaker search class ") + cls);
+                continue;
+            }
+            const size_t open = static_cast<size_t>(m.position(0) + m.length(0)) - 1;
+            search_spans.emplace_back(open, matching(lb_text, open, '{', '}'));
+        }
+        auto in_search = [&](size_t pos) {
+            return std::any_of(search_spans.begin(), search_spans.end(),
+                               [&](const auto& s) { return pos > s.first && pos < s.second; });
+        };
         const std::vector<Span> lb_bodies = function_bodies(lb_text);
         auto lb_inner = [&](size_t pos) {
             const Span* inner = nullptr;
@@ -1710,6 +1733,8 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                 if (re == &lb_call && is_definition(pos))
                     continue;
                 const std::string inner = lb_inner(pos);
+                if (re == &walk && in_search(pos))
+                    continue;
                 if (re == &walk) {
                     const std::pair<std::string, std::string> hit{inner, it->str(0)};
                     if (std::find(sanctioned.begin(), sanctioned.end(), hit) != sanctioned.end()) {

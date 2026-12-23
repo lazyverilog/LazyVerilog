@@ -89,9 +89,13 @@ std::vector<Fixture> load_fixtures() {
     const fs::path dir = fs::path(LAZYVERILOG_SOURCE_DIR) / "tests" / "fixtures" / "line_breaker";
     std::vector<fs::path> inputs;
     for (const auto& entry : fs::directory_iterator(dir)) {
+        // Every `.sv` but the `.expected.sv` files: `and_chain.sv` is no
+        // longer than the suffix, and an input that short is still one.
         const std::string file = entry.path().filename().string();
-        if (entry.path().extension() == ".sv" && file.size() > 12 &&
-            file.compare(file.size() - 12, 12, ".expected.sv") != 0)
+        const std::string suffix = ".expected.sv";
+        const bool expected =
+            file.size() >= suffix.size() && file.compare(file.size() - suffix.size(), suffix.size(), suffix) == 0;
+        if (entry.path().extension() == ".sv" && !expected)
             inputs.push_back(entry.path());
     }
     std::sort(inputs.begin(), inputs.end());
@@ -283,4 +287,154 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
     CHECK(penalty_at("for (;;) begin a = b; end", "=") == 2);
     // `<=` in parentheses compares.
     CHECK(penalty_at("if (a <= b) c;", "<=") == 10);
+}
+
+namespace {
+
+FormatOptions limit_options(int limit) {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.column_limit = limit;
+    return opts;
+}
+
+// The longest line of `text`, in columns (ASCII here).
+size_t widest_line(const std::string& text) {
+    size_t widest = 0;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);)
+        widest = std::max(widest, line.size());
+    return widest;
+}
+
+} // namespace
+
+// Review Focus 1: a trailing `//` comment ends its line, so the statement is
+// two segments, each searched on its own: the comment counts toward the
+// first segment's width (it breaks to make room), and the second segment
+// starts where the comment's break put it -- nothing joins across.  A
+// segment that starts inside its item lines its own breaks up with its
+// first operand.
+TEST_CASE("line breaker: fixed breaks split the search", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  assign y = aaaa_value + bbbb_value + // why\n"
+                              "      cccc_value + dddd_value + eeee_value + ffff;\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  assign y = aaaa_value +\n"
+                                 "             bbbb_value + // why\n"
+                                 "    cccc_value + dddd_value +\n"
+                                 "    eeee_value + ffff;\n"
+                                 "endmodule\n";
+    CHECK(format_source(input, opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+
+    // A kept macro line break (an unknown macro the user ended a line
+    // after, MacroLineBreak) is a fixed break too: the line before it and
+    // the line after it are searched apart.
+    const std::string macro_input = "module m;\n"
+                                    "  assign y = aaaa_value + bbbb_value + cccc_value + `MAC\n"
+                                    "      + dddd_value + eeee_value + ffff_value;\n"
+                                    "endmodule\n";
+    const std::string macro_expected = "module m;\n"
+                                       "  assign y = aaaa_value + bbbb_value +\n"
+                                       "             cccc_value + `MAC\n"
+                                       "    + dddd_value + eeee_value +\n"
+                                       "    ffff_value;\n"
+                                       "endmodule\n";
+    CHECK(format_source(macro_input, opts) == macro_expected);
+    CHECK(format_source(macro_expected, opts) == macro_expected);
+}
+
+// Review Focus 2: each branch run searches its own segments; the merged
+// output is a fixed point.
+TEST_CASE("line breaker: ifdef inside a long expression", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  assign y = aaaa_value + bbbb_value + cccc_value +\n"
+                              "`ifdef FOO\n"
+                              "      dddd_value + eeee_value +\n"
+                              "`else\n"
+                              "      xxxx_value + yyyy_value + zzzz_value + wwww_value +\n"
+                              "`endif\n"
+                              "      ffff_value + gggg_value + hhhh_value;\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  assign y = aaaa_value + bbbb_value +\n"
+                                 "             cccc_value +\n"
+                                 "`ifdef FOO\n"
+                                 "    dddd_value + eeee_value +\n"
+                                 "`else\n"
+                                 "    xxxx_value + yyyy_value +\n"
+                                 "    zzzz_value + wwww_value +\n"
+                                 "`endif\n"
+                                 "    ffff_value + gggg_value +\n"
+                                 "    hhhh_value;\n"
+                                 "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+    CHECK(widest_line(once) <= 40);
+}
+
+// Review Focus 5: the statement aligner pads the shorter target's `=`; the
+// broken right-hand side's continuation is anchored to its first operand
+// and moves with it (AlignMetadata::indent_shift).
+TEST_CASE("line breaker: continuation follows the statement aligner", "[formatter][line-breaker]") {
+    FormatOptions opts = limit_options(50);
+    opts.statement.align = true;
+    const std::string input = "module m;\n"
+                              "  always_comb begin\n"
+                              "    long_lhs = 1;\n"
+                              "    a = bbbbbbbb + cccccccc + dddddddd + eeeeeeee + ffff;\n"
+                              "  end\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  always_comb begin\n"
+                                 "    long_lhs = 1;\n"
+                                 "    a        = bbbbbbbb + cccccccc + dddddddd +\n"
+                                 "               eeeeeeee + ffff;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+    // The continuation starts at the first operand's printed column.
+    const size_t first_operand = once.find("bbbbbbbb");
+    const size_t line_of_first = once.rfind('\n', first_operand) + 1;
+    const size_t cont = once.find("eeeeeeee");
+    const size_t line_of_cont = once.rfind('\n', cont) + 1;
+    CHECK(first_operand - line_of_first == cont - line_of_cont);
+}
+
+// A segment may end at a bracket that nothing closes (`{` at the end of an
+// unfinished file): the expression parse stops at the segment's end there.
+// It once stepped past it, reading out of bounds, and could loop forever.
+TEST_CASE("line breaker: a segment ending at an unclosed opener", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  assign value_x = aaaa_bbbb + cccc_dddd + eeee_ffff + {\n";
+    const std::string expected = "module m;\n"
+                                 "  assign value_x = aaaa_bbbb +\n"
+                                 "                   cccc_dddd +\n"
+                                 "                   eeee_ffff + {\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+}
+
+// A macro's arguments are not split into items, so a line of statements
+// there is one segment: the search leaves it, as it leaves any line that
+// holds two items at one level (`begin a = 1; b = 0; end`).
+TEST_CASE("line breaker: statements inside macro arguments are not searched", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(60);
+    const std::string input = "module m;\n"
+                              "  initial\n"
+                              "    `M(\n"
+                              "      case (s) 1: case (t) 2: begin a = 1; l : b = 0; end 3: x = 1; endcase "
+                              "default: c = 0; endcase\n"
+                              "    )\n"
+                              "endmodule\n";
+    CHECK(format_source(input, opts) == input);
 }

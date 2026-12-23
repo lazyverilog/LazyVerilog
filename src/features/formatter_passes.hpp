@@ -1,6 +1,7 @@
 #pragma once
 
 #include "formatter_items.hpp"
+#include "formatter_line_breaker.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
 #include <cctype>
@@ -1163,11 +1164,12 @@ public:
     }
 
     // The gap SpacingPass will put before `i` on a line it shares with i - 1.
+    // The cost search's padding (a nested ternary's `?`) prints in the gap.
     int gap(size_t i) {
         if (!cached_)
-            return spacing_gap(tokens_, i, opts_);
+            return spacing_gap(tokens_, i, opts_) + tokens_[i].mutable_.wrap.pad_before;
         if (gap_[i] == kUnknown)
-            gap_[i] = spacing_gap(tokens_, i, opts_);
+            gap_[i] = spacing_gap(tokens_, i, opts_) + tokens_[i].mutable_.wrap.pad_before;
         return gap_[i];
     }
 
@@ -1300,6 +1302,11 @@ private:
     // with once every break is final (list_line_placement(),
     // line_continues()), applied to the breaks decided so far.
     int compute_indent(size_t line_start) {
+        // A line the cost search broke stands where it put it (the column
+        // it lines up with); lists' lines get theirs only once every break
+        // is final (assign_list_indents()).
+        if (tokens_[line_start].mutable_.wrap.line_indent >= 0)
+            return tokens_[line_start].mutable_.wrap.line_indent;
         const int block = block_indent(line_start);
         const bool continues = continuation_ == Continuation::ByRule
                                    ? line_continues(tokens_, opts_, line_start)
@@ -3303,6 +3310,10 @@ public:
             }
         }
 
+        // A dry run of decide_list() (break_long_lines() asks it) writes
+        // nothing: it only reports whether the list would break.
+        bool dry_run = false;
+        bool dry_breaks = false;
         auto apply_list = [&](size_t open, WrapListKind kind, bool break_after_open,
                               bool break_before_close, bool break_first_item) {
             if (open >= tokens.size()) return;
@@ -3310,6 +3321,10 @@ public:
             if (close == npos || close >= tokens.size()) return;
             auto items = top_level_list_items(tokens, open + 1, close);
             if (items.empty()) return;
+            if (dry_run) {
+                dry_breaks = true;
+                return;
+            }
             tokens[open].mutable_.wrap.list_kind = kind;
             tokens[open].mutable_.wrap.list_open = open;
             if (break_after_open)
@@ -3634,10 +3649,12 @@ public:
             if (close == npos || close >= tokens.size())
                 return;
             // Defensive: drop what the list decided last could touch.
-            if (decided_open != npos)
+            if (decided_open != npos && !dry_run)
                 geo.invalidate(decided_open, decided_close);
-            decided_open = open;
-            decided_close = close;
+            if (!dry_run) {
+                decided_open = open;
+                decided_close = close;
+            }
 
             // `'{8, // byte` / `16, // half` -- a pattern or a concatenation
             // stays on its line, and a comment that ends a line inside it
@@ -3754,7 +3771,7 @@ public:
             if (tokens[open].immutable.syntax.bracket == BracketKind::ModportPorts) {
                 apply_list(open, WrapListKind::ModportBody, true, true, true);
                 size_t comma = layout_next(tokens, close + 1, tokens.size());
-                if (comma != npos && kind_is(tokens[comma], TK::Comma))
+                if (!dry_run && comma != npos && kind_is(tokens[comma], TK::Comma))
                     tokens[comma].mutable_.wrap.must_break_after = true;
                 return;
             }
@@ -3853,7 +3870,7 @@ public:
                     const bool after_macro = before != npos && before + 1 == callee &&
                                              !tokens[before].mutable_.wrap.must_break_after &&
                                              tokens[before].immutable.syntax.role == TokenRole::ExpressionMacroEnd;
-                    if (after_macro && geo.line_start(callee) != callee &&
+                    if (!dry_run && after_macro && geo.line_start(callee) != callee &&
                         geo.column(open) + geo.width(open, close + 1) > opts_.line_limit()) {
                         tokens[callee].mutable_.wrap.must_break_before = true;
                         geo.invalidate(before, close);
@@ -3975,10 +3992,121 @@ public:
                     tokens[i].mutable_.wrap.must_break_before = true;
         }
 
+        // Whether decide_list() would break the list `open` opens, with the
+        // breaks as they are now.
+        auto list_would_break = [&](size_t open, LineGeometry& g) {
+            dry_run = true;
+            dry_breaks = false;
+            decide_list(open, g);
+            dry_run = false;
+            return dry_breaks;
+        };
+        break_long_lines(tokens, list_would_break);
         mark_expression_continuations(tokens);
         assign_list_indents(tokens);
     }
 private:
+    // The cost search (formatter_line_breaker.hpp), once every fixed break
+    // and list decision is in: each line those leave past the limit -- a
+    // segment, which no fixed break crosses -- is searched on its own, its
+    // width counted as printed unaligned (LineGeometry), its `;` and a
+    // trailing comment included.  The breaks it picks end lines; each new
+    // line takes the column the search gave it (WrapMetadata::line_indent,
+    // measured from indent_anchor), and a nested ternary's `?` its padding.
+    // Lines in source order, so a later line is measured with the breaks
+    // before it.
+    template <class ListWouldBreak>
+    void break_long_lines(TokenStream& tokens, ListWouldBreak& list_would_break) const {
+        if (tokens.empty())
+            return;
+        LineGeometry geo(tokens, opts_, true, LineGeometry::Continuation::ByRule);
+        const LineMeasure measure{[&](size_t i) { return token_width(tokens[i]); },
+                                  [&](size_t i) { return geo.gap(i); }};
+        for (size_t first = 0; first < tokens.size();) {
+            size_t last = first;
+            while (last + 1 < tokens.size() && !wrap_starts_line(tokens, opts_, last + 1))
+                ++last;
+            break_long_line(tokens, geo, measure, first, last, list_would_break);
+            first = last + 1;
+        }
+    }
+
+    // The line [first, last], if it runs past the limit.  Not a line holding
+    // text the formatter does not lay out (a verbatim region, a directive, a
+    // whitespace-sensitive macro), nor one a comment spanning lines ends.
+    template <class ListWouldBreak>
+    void break_long_line(TokenStream& tokens, LineGeometry& geo, const LineMeasure& measure, size_t first,
+                         size_t last, ListWouldBreak& list_would_break) const {
+        int width = 0;
+        bool code = false;
+        // One item at each level, as clang-format searches one statement at
+        // a time: `PC_X: next = a + b;` (a case item and its statement) is
+        // searched, `begin a = 1; b = 2; end` kept on one line is not.
+        std::vector<uint16_t> levels{tokens[first].immutable.syntax.item_level};
+        for (size_t k = first; k <= last; ++k) {
+            const Tok& t = tokens[k];
+            if (k > first && t.immutable.syntax.starts_item) {
+                if (std::find(levels.begin(), levels.end(), t.immutable.syntax.item_level) != levels.end())
+                    return;
+                levels.push_back(t.immutable.syntax.item_level);
+            }
+            if (is_passthrough(t) || t.lex.is_directive || t.mutable_.macro.suppress_wrapping ||
+                (t.lex.comment_kind != CommentLexemeKind::None &&
+                 last_newline_offset(t.lex.text) != std::string_view::npos))
+                return;
+            // A bracket the line opens and a later line closes: the lines
+            // between (a broken list's items, a pattern's body) stand where
+            // this line puts the bracket, so a break here would move them
+            // all -- lists are decide_list()'s, not the search's, yet.
+            const size_t match = t.immutable.syntax.matching_token;
+            if (match != npos && match > last && match < tokens.size())
+                return;
+            code = code || is_code_token(t);
+            width += (k == first ? 0 : geo.gap(k)) + token_width(t);
+        }
+        const int indent = geo.line_indent(first);
+        if (!code || indent + width <= opts_.line_limit())
+            return;
+        const BreakPlan plan = solve_segment(tokens, opts_, measure, Segment{first, last, indent}, {});
+        if (plan.break_after.empty())
+            return;
+        // decide_list() decided the item's lists for where they stood; the
+        // lists are not the search's yet, so a layout that moves one to
+        // where it would decide otherwise (a call that now fits whole, or
+        // one that now runs past the limit) is not taken.  Every list from
+        // the segment to its item's end: a broken list's lines, and so the
+        // lines after them, move with the line it opens on.
+        size_t end = last;
+        const size_t item = tokens[first].immutable.syntax.item_first;
+        while (item != npos && end + 1 < tokens.size() && tokens[end + 1].immutable.syntax.item_first == item)
+            ++end;
+        std::vector<size_t> lists;
+        std::vector<bool> before;
+        for (size_t k = first; k <= end; ++k)
+            if (tokens[k].immutable.syntax.matching_token != npos && tokens[k].immutable.syntax.matching_token > k) {
+                lists.push_back(k);
+                before.push_back(list_would_break(k, geo));
+            }
+        const TokenStream saved(tokens.begin() + static_cast<std::ptrdiff_t>(first),
+                                tokens.begin() + static_cast<std::ptrdiff_t>(last) + 1);
+        for (const size_t b : plan.break_after)
+            tokens[b].mutable_.wrap.must_break_after = true;
+        for (const auto& [k, column] : plan.indents)
+            tokens[k].mutable_.wrap.line_indent = column;
+        for (const auto& [k, anchor] : plan.anchors)
+            tokens[k].mutable_.wrap.indent_anchor = anchor;
+        for (const auto& [k, pad] : plan.pads)
+            tokens[k].mutable_.wrap.pad_before = pad;
+        geo.invalidate(first, end);
+        for (size_t n = 0; n < lists.size(); ++n)
+            if (list_would_break(lists[n], geo) != before[n]) {
+                for (size_t k = first; k <= last; ++k)
+                    tokens[k].mutable_.wrap = saved[k - first].mutable_.wrap;
+                geo.invalidate(first, end);
+                return;
+            }
+    }
+
     // The indent of each line of a list this pass broke, by
     // list_line_placement(), now that every break is decided; IndentPass
     // takes it.  Tokens go in source order, so a list's ListIndent is taken
@@ -4039,9 +4167,10 @@ private:
     // Every line the rule in line_continues() continues, once every break
     // is final.  LineGeometry measures with the same rule while the lists
     // are decided.
+    // A line the cost search broke has its column already (line_indent).
     void mark_expression_continuations(TokenStream& tokens) const {
         for (size_t i = 0; i < tokens.size(); ++i)
-            if (line_continues(tokens, opts_, i))
+            if (tokens[i].mutable_.wrap.line_indent < 0 && line_continues(tokens, opts_, i))
                 tokens[i].mutable_.wrap.continuation = true;
     }
 
@@ -6447,7 +6576,8 @@ public:
                 t.mutable_.space.spaces_before = after_escaped_on_same_line ? 1 : 0;
                 continue;
             }
-            t.mutable_.space.spaces_before = spacing_gap(tokens, i, opts_);
+            // WrapPass's padding (a nested ternary's `?`) is part of the gap.
+            t.mutable_.space.spaces_before = spacing_gap(tokens, i, opts_) + t.mutable_.wrap.pad_before;
         }
     }
 private: const FormatOptions& opts_;

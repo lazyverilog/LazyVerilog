@@ -17,6 +17,13 @@
 //   * PenaltyBreakOpenParenthesis (LLVM: 0) and PenaltyBreakTemplateDeclaration.
 
 #include "formatter_token.hpp"
+#include <algorithm>
+#include <functional>
+#include <queue>
+#include <set>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace svfmt {
 
@@ -40,6 +47,15 @@ struct BreakCost {
     static constexpr int kMaxStates = 10000;
     // Format.cpp: LLVMStyle.ContinuationIndentWidth is 4
     static constexpr int kContinuationIndent = 4;
+    // ContinuationIndenter::addTokenOnNewLine: the first line break in a
+    // paren state (a bracket or an operator's expression) costs 15 more, so
+    // the breaks of one layout keep to few levels.
+    static constexpr int kFirstBreakOnLevel = 15;
+    // TokenAnnotator::calculateFormattingInformation: a break's penalty adds
+    // 20 per binding strength of the token after it -- 1 at the line's own
+    // level, +1 per `(` / `{` around it, +10 per `[` (an array subscript).
+    static constexpr int kPerBindingStrength = 20;
+    static constexpr int kSubscriptBinding = 10;
 };
 
 namespace line_breaker_detail {
@@ -275,6 +291,761 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
     if (level != kUnknown)
         return level;
     return BreakCost::kOther; // 4732
+}
+
+// ---------------------------------------------------------------------------
+// The search: clang-format's UnwrappedLineFormatter::analyzeSolutionSpace
+// over one segment -- a line WrapPass's fixed breaks (comments, directives,
+// statement ends, macro rules, the lists decide_list() broke) left past the
+// limit.  Each state places the next token on the line or after a break;
+// the cheapest complete state is the layout.  The state's stack and the
+// columns breaks take are ContinuationIndenter's, for the tokens SV has.
+// ---------------------------------------------------------------------------
+
+// How wide a token prints and the gap before it on a shared line, as
+// WrapPass measures (LineGeometry: display columns, unaligned).
+struct LineMeasure {
+    std::function<int(size_t)> token_width;
+    std::function<int(size_t)> gap;
+};
+enum class ListChoice : uint8_t { Free, MustBreak, MustNotBreak };
+struct ListCandidate {
+    size_t open;
+    size_t close;
+    WrapListKind broken_kind;
+    ListChoice choice;
+};
+// Tokens [first, last]; `first` starts a line at column `indent`.
+struct Segment {
+    size_t first;
+    size_t last;
+    int indent;
+};
+struct BreakPlan {
+    std::vector<size_t> break_after;                // tokens that end a line
+    std::vector<size_t> expanded_lists;             // `open` of each list laid out broken
+    std::vector<std::pair<size_t, size_t>> anchors; // line-start token -> token it lines up with
+    std::vector<std::pair<size_t, int>> indents;    // line-start token -> its column
+    std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
+    long long cost{0};
+};
+
+namespace line_breaker_detail {
+
+// FormatToken.h: the levels ExpressionParser recurses to past the binary
+// operators.
+constexpr int kUnaryLevel = 16;          // PrecedenceUnaryOperator: PointerToMember + 1
+constexpr int kArrowAndPeriodLevel = 17; // PrecedenceArrowAndPeriod
+// getCurrentPrecedence() of a token that is no operator.
+constexpr int kOperand = -1;
+
+inline bool opens_bracket(TK k) { return is_open_scope(k); }
+inline bool closes_bracket(TK k) {
+    return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
+}
+
+// The segment's tokens by position (0 = Segment::first), and the facts of
+// each the search reads, read once.
+class SegmentTokens {
+public:
+    SegmentTokens(const TokenStream& t, const LineMeasure& m, const Segment& seg)
+        : t_(t), first_(seg.first), n_(seg.last - seg.first + 1) {
+        width_.resize(n_);
+        gap_.assign(n_, 0);
+        level_.assign(n_, kOperand);
+        code_before_.assign(n_, npos);
+        code_after_.assign(n_, npos);
+        size_t last_code = npos;
+        for (size_t p = 0; p < n_; ++p) {
+            const Tok& x = tok(p);
+            width_[p] = m.token_width(index(p));
+            if (p > 0)
+                gap_[p] = m.gap(index(p));
+            code_before_[p] = last_code;
+            if (!is_comment_tok(x)) {
+                level_[p] = operator_level(p);
+                last_code = p;
+            }
+        }
+        size_t after = npos;
+        for (size_t p = n_; p > 0; --p) {
+            code_after_[p - 1] = after;
+            if (!is_comment_tok(tok(p - 1)))
+                after = p - 1;
+        }
+    }
+
+    size_t size() const { return n_; }
+    size_t index(size_t p) const { return first_ + p; }
+    const Tok& tok(size_t p) const { return t_[first_ + p]; }
+    TK kind(size_t p) const { return tok(p).lex.kind; }
+    TokenRole role(size_t p) const { return role_of(tok(p)); }
+    bool comment(size_t p) const { return is_comment_tok(tok(p)); }
+    int width(size_t p) const { return width_[p]; }
+    int gap(size_t p) const { return gap_[p]; }
+    size_t code_before(size_t p) const { return code_before_[p]; }
+    size_t code_after(size_t p) const { return code_after_[p]; }
+    // ExpressionParser's getCurrentPrecedence(): a binary operator's level,
+    // kConditional for a ternary's `?` and `:`, 0 for what ends an
+    // expression on the line (`;`, a label's or case item's `:`), kOperand
+    // for anything else.
+    int level(size_t p) const { return level_[p]; }
+    bool question(size_t p) const { return p != npos && role(p) == TokenRole::TernaryQuestion; }
+    bool ternary_colon(size_t p) const { return p != npos && role(p) == TokenRole::TernaryColon; }
+    bool conditional(size_t p) const { return question(p) || ternary_colon(p); }
+    // clang's TT_BinaryOperator: assignments included, `,` and `?:` not.
+    bool binary(size_t p) const { return p != npos && level_[p] >= kAssignment && !conditional(p); }
+    bool comma(size_t p) const { return p != npos && kind(p) == TK::Comma; }
+    bool opens(size_t p) const { return p != npos && opens_bracket(kind(p)); }
+    bool closes(size_t p) const {
+        return p != npos && closes_bracket(kind(p)) && tok(p).immutable.syntax.matching_token != npos;
+    }
+    // The position of a bracket's closer inside the segment, else npos.
+    size_t closer(size_t p) const {
+        const size_t c = tok(p).immutable.syntax.matching_token;
+        return c == npos || c < first_ || c >= first_ + n_ ? npos : c - first_;
+    }
+
+private:
+    int operator_level(size_t p) const {
+        const Tok& x = tok(p);
+        if (conditional(p))
+            return kConditional;
+        // TokenAnnotator.cpp (getCurrentPrecedence): `;` and, in Verilog, a
+        // colon that is no ternary's end an expression.
+        if (x.lex.kind == TK::Semicolon || x.lex.kind == TK::Colon)
+            return kUnknown;
+        // verilogGroupDecl() starts a continuous assignment's group after
+        // `assign`: the target, not the keyword, is the expression's start.
+        if (x.lex.kind == TK::AssignKeyword)
+            return kUnknown;
+        if (role(p) == TokenRole::PrefixOperator)
+            return kOperand;
+        const int level = precedence_at(t_, index(p));
+        return level == kUnknown ? kOperand : level;
+    }
+
+    const TokenStream& t_;
+    size_t first_;
+    size_t n_;
+    std::vector<int> width_;
+    std::vector<int> gap_;
+    std::vector<int> level_;
+    std::vector<size_t> code_before_;
+    std::vector<size_t> code_after_;
+};
+
+// clang's ExpressionParser: the fake parentheses around each binary
+// expression and conditional of the segment, by precedence.  A token's
+// `lparens` are innermost first, as clang's FakeLParens.
+class ExpressionShape {
+public:
+    explicit ExpressionShape(const SegmentTokens& s) : s_(s) {
+        const size_t n = s.size();
+        lparens.resize(n);
+        rparens.assign(n, 0);
+        operator_index.assign(n, 0);
+        next_operator.assign(n, false);
+        question_of_colon.assign(n, npos);
+        colon_of_question.assign(n, npos);
+        question_of_start.assign(n, npos);
+        cur_ = first_code();
+        // A closer whose opener is before the segment ends every level; the
+        // tokens after it parse on.
+        while (cur_ < n) {
+            parse(kUnknown);
+            if (cur_ < n)
+                advance();
+        }
+    }
+
+    std::vector<std::vector<int>> lparens;
+    std::vector<int> rparens;
+    std::vector<int> operator_index;
+    std::vector<bool> next_operator;
+    std::vector<size_t> question_of_colon;
+    std::vector<size_t> colon_of_question;
+    std::vector<size_t> question_of_start; // a conditional's first token -> its `?`
+
+    // The token starts a conditional as its outermost expression
+    // (`FakeLParens.back() == prec::Conditional`).
+    bool starts_conditional(size_t p) const {
+        return p != npos && !lparens[p].empty() && lparens[p].back() == kConditional;
+    }
+
+private:
+    size_t first_code() const {
+        size_t p = 0;
+        while (p < s_.size() && s_.comment(p))
+            p = s_.code_after(p) == npos ? s_.size() : s_.code_after(p);
+        return p;
+    }
+    // At the segment's end it stays there: a bracket the segment opens but
+    // does not close ends the parse at the end, not past it.
+    void advance() {
+        if (at_end())
+            return;
+        prev_ = cur_;
+        cur_ = s_.code_after(cur_) == npos ? s_.size() : s_.code_after(cur_);
+    }
+    bool at_end() const { return cur_ >= s_.size(); }
+
+    void add_fake_paren(size_t start, int level) {
+        lparens[start].push_back(level);
+        if (prev_ != npos)
+            ++rparens[prev_];
+    }
+
+    void parse(int level) {
+        while (!at_end() && s_.kind(cur_) == TK::ReturnKeyword)
+            advance();
+        if (at_end() || level > kArrowAndPeriodLevel)
+            return;
+        if (level == kConditional) {
+            parse_conditional();
+            return;
+        }
+        const size_t start = cur_;
+        size_t latest = npos;
+        int index = 0;
+        while (!at_end()) {
+            parse(level + 1);
+            if (at_end())
+                break;
+            const int current = s_.level(cur_);
+            if (s_.closes(cur_) || (current != kOperand && current < level) ||
+                (current == kConditional && level == kAssignment && s_.ternary_colon(cur_)))
+                break;
+            if (s_.opens(cur_)) {
+                while (!at_end() && !s_.closes(cur_)) {
+                    advance();
+                    parse(kUnknown);
+                }
+                advance();
+            } else {
+                if (current == level) {
+                    if (latest != npos)
+                        next_operator[latest] = true;
+                    latest = cur_;
+                    operator_index[cur_] = index;
+                    ++index;
+                }
+                advance();
+            }
+        }
+        if (latest != npos && (!at_end() || level > kUnknown))
+            add_fake_paren(start, level);
+    }
+
+    void parse_conditional() {
+        const size_t start = cur_;
+        parse(kLogicalOr);
+        if (at_end() || !s_.question(cur_))
+            return;
+        const size_t q = cur_;
+        advance();
+        parse(kAssignment);
+        if (at_end() || !s_.ternary_colon(cur_))
+            return;
+        question_of_colon[cur_] = q;
+        colon_of_question[q] = cur_;
+        question_of_start[start] = q;
+        advance();
+        parse(kAssignment);
+        add_fake_paren(start, kConditional);
+    }
+
+    const SegmentTokens& s_;
+    size_t cur_{0};
+    size_t prev_{npos};
+};
+
+// ContinuationIndenter's ParenState, the fields SV's tokens reach: one per
+// bracket opened in the segment and per fake parenthesis entered.
+struct ParenState {
+    int indent{0};
+    size_t anchor{npos};       // the token whose column `indent` was measured from
+    int question_column{-1};   // QuestionColumn: where this level's `?` printed
+    size_t question_token{npos};
+    int precedence{-1};        // a fake parenthesis's level; -1 for the line or a bracket
+    size_t close{npos};        // a bracket's closer (position); npos for any other
+    bool bracket{false};
+    bool contains_line_break{false};
+    bool break_before_parameter{false};
+    bool no_line_break{false};
+    bool no_line_break_in_operand{false};
+    bool last_operator_wrapped{true};
+    bool chained_conditional{false};
+
+    auto key() const {
+        return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
+                               contains_line_break, break_before_parameter, no_line_break,
+                               no_line_break_in_operand, last_operator_wrapped, chained_conditional);
+    }
+};
+
+struct LineState {
+    size_t next{0}; // position of the next token to place
+    int column{0};
+    std::vector<ParenState> stack;
+
+    bool operator<(const LineState& o) const {
+        if (next != o.next)
+            return next < o.next;
+        if (column != o.column)
+            return column < o.column;
+        return std::lexicographical_compare(stack.begin(), stack.end(), o.stack.begin(), o.stack.end(),
+                                            [](const ParenState& a, const ParenState& c) { return a.key() < c.key(); });
+    }
+};
+
+class SegmentSearch {
+public:
+    SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg)
+        : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), limit_(opts.line_limit()),
+          starts_item_(t[seg.first].immutable.syntax.starts_item) {
+        const size_t n = s_.size();
+        candidate_.assign(n, false);
+        split_cost_.assign(n, 0);
+        for (size_t p = 0; p < n; ++p) {
+            candidate_[p] = can_break_before(p);
+            if (candidate_[p])
+                split_cost_[p] = split_penalty(t, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
+        }
+    }
+
+    BreakPlan solve() {
+        struct Node {
+            LineState state;
+            long long penalty;
+            size_t parent;
+            bool newline;
+            int line_column;
+            size_t line_anchor;
+        };
+        std::vector<Node> nodes;
+        using Item = std::tuple<long long, long long, size_t>; // penalty, count (clang's tie break), node
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
+        long long count = 0;
+
+        LineState start;
+        start.column = seg_.indent;
+        start.stack.push_back(ParenState{seg_.indent});
+        const long long first = advance(start, false);
+        nodes.push_back({start, first, npos, false, 0, npos});
+        queue.emplace(first, count, 0);
+
+        auto push = [&](size_t from, bool newline) {
+            Node child{nodes[from].state, nodes[from].penalty, from, newline, 0, npos};
+            if (newline) {
+                const auto [column, anchor] = new_line_column(child.state);
+                child.line_column = column;
+                child.line_anchor = anchor;
+                child.penalty += on_new_line(child.state, column);
+            } else {
+                on_current_line(child.state);
+            }
+            child.penalty += advance(child.state, newline);
+            ++count;
+            queue.emplace(child.penalty, count, nodes.size());
+            nodes.push_back(std::move(child));
+        };
+
+        std::set<LineState> seen;
+        size_t done = npos;
+        int expanded = 0;
+        while (!queue.empty()) {
+            const size_t id = std::get<2>(queue.top());
+            if (nodes[id].state.next >= s_.size()) {
+                done = id;
+                break;
+            }
+            queue.pop();
+            if (!seen.insert(nodes[id].state).second)
+                continue; // examined already, at a lower penalty
+            if (expanded == BreakCost::kMaxStates) {
+                // The state limit: finish the cheapest open layout greedily.
+                done = finish_greedily(nodes, id, push);
+                break;
+            }
+            ++expanded;
+            const bool must = must_break(nodes[id].state);
+            const bool can = can_break(nodes[id].state);
+            if (!must)
+                push(id, false);
+            if (can)
+                push(id, true);
+        }
+        BreakPlan plan;
+        if (done == npos)
+            return plan; // no layout honours the rules: leave the line as it is
+        plan.cost = nodes[done].penalty;
+        std::vector<int> line_column(s_.size(), -1);
+        for (size_t id = done; nodes[id].parent != npos; id = nodes[id].parent) {
+            if (!nodes[id].newline)
+                continue;
+            const size_t placed = nodes[nodes[id].parent].state.next;
+            line_column[placed] = nodes[id].line_column;
+            plan.break_after.push_back(s_.index(s_.code_before(placed)));
+            plan.indents.emplace_back(s_.index(placed), nodes[id].line_column);
+            if (nodes[id].line_anchor != npos)
+                plan.anchors.emplace_back(s_.index(placed), nodes[id].line_anchor);
+        }
+        std::reverse(plan.break_after.begin(), plan.break_after.end());
+        std::reverse(plan.indents.begin(), plan.indents.end());
+        std::reverse(plan.anchors.begin(), plan.anchors.end());
+        align_chained_conditionals(line_column, plan);
+        return plan;
+    }
+
+private:
+    // CanBreakBefore, for the breaks this search decides: after a binary
+    // operator (an assignment's included), before a ternary's `?` and `:`.
+    // Only at the segment's own level or inside parentheses that group
+    // (Grouping): a list's insides are decide_list()'s, a condition's its
+    // header's.  Not after a macro: a line the user ends after an unknown
+    // macro keeps its break (MacroLineBreak), so one placed there would not
+    // be found again.
+    bool can_break_before(size_t p) const {
+        if (p == 0 || s_.comment(p) || s_.comment(p - 1))
+            return false;
+        const size_t prev = s_.code_before(p);
+        const Tok& r = s_.tok(p);
+        const Tok& l = s_.tok(prev);
+        if (r.lex.in_attribute_instance || l.lex.in_attribute_instance || r.lex.continues_vector_literal)
+            return false;
+        if (l.lex.kind == TK::MacroUsage)
+            return false;
+        if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
+            role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
+            return false;
+        // Brackets around r: one opened in the segment groups; one opened
+        // before it groups too, or is a broken list whose item the segment
+        // is -- not a control header's condition (its breaks are Task 4's),
+        // nor a macro's arguments, which the parser does not split into
+        // items (`` `M(case (s) 1: a = 1; ...) ``).
+        for (size_t o = r.immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open)
+            if (role_of(t_[o]) == TokenRole::MacroArguments ||
+                (t_[o].immutable.syntax.bracket != BracketKind::Grouping &&
+                 (o >= seg_.first || t_[o].mutable_.wrap.list_kind == WrapListKind::None)))
+                return false;
+        return s_.binary(prev) || s_.conditional(p);
+    }
+
+    // TokenAnnotator's BindingStrength of the token after a break.
+    int binding_strength(size_t p) const {
+        int strength = 1;
+        for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open)
+            strength += t_[o].lex.kind == TK::OpenBracket ? BreakCost::kSubscriptBinding : 1;
+        return strength;
+    }
+
+    // ContinuationIndenter::canBreak.
+    bool can_break(const LineState& st) const {
+        const size_t p = st.next;
+        if (!candidate_[p])
+            return false;
+        const ParenState& top = st.stack.back();
+        if (!s_.binary(p) && !s_.comma(p) && top.no_line_break_in_operand)
+            return false;
+        return !top.no_line_break;
+    }
+
+    // ContinuationIndenter::mustBreak: once a conditional broke (or a level
+    // inside it did), its `?`/`:` break; a chained conditional's `:` always.
+    bool must_break(const LineState& st) const {
+        const size_t p = st.next;
+        if (!candidate_[p])
+            return false;
+        const ParenState& top = st.stack.back();
+        if (s_.conditional(p) && !s_.question(s_.code_before(p)) && top.break_before_parameter)
+            return true;
+        return top.chained_conditional && s_.ternary_colon(p);
+    }
+
+    // ContinuationIndenter::getNewLineColumn: where the token after a break
+    // starts, and the token that column is measured from.
+    std::pair<int, size_t> new_line_column(const LineState& st) const {
+        const ParenState& top = st.stack.back();
+        const size_t p = st.next;
+        const int step = BreakCost::kContinuationIndent;
+        if (s_.ternary_colon(p) && top.question_column >= 0) {
+            // `: cond_b ? ...` -- a chained conditional's `:` lines up with
+            // the first condition; any other with its `?`.
+            if (shape_.starts_conditional(s_.code_after(p)))
+                return {top.indent - step, top.anchor};
+            return {top.question_column, top.question_token};
+        }
+        // After an assignment: the target's column + 4 (`assign vv =` /
+        // 13 spaces; ContinuationIndent, the target's level being the
+        // assignment's).  So is a break whose level starts at the item's
+        // first column, which would otherwise not stand out from it.  A
+        // segment that starts inside an item (after a comment's or a
+        // directive's line, an item of a broken list) has its own first
+        // operand there: its lines line up with it.
+        if (s_.level(s_.code_before(p)) == kAssignment || (top.indent == seg_.indent && starts_item_))
+            return {top.indent + step, top.anchor};
+        return {top.indent, top.anchor};
+    }
+
+    // ContinuationIndenter::addTokenOnNewLine, the penalty and the state.
+    long long on_new_line(LineState& st, int column) const {
+        const size_t p = st.next;
+        const size_t prev = s_.code_before(p);
+        long long penalty = split_cost_[p];
+        ParenState& top = st.stack.back();
+        if (!top.contains_line_break)
+            penalty += BreakCost::kFirstBreakOnLevel;
+        top.contains_line_break = true;
+        st.column = column;
+        if (s_.binary(prev))
+            top.break_before_parameter = false;
+        if (s_.question(p) || s_.question(prev))
+            top.break_before_parameter = true;
+        // Any break on this level means the parent levels have broken.
+        for (size_t k = 0; k < st.stack.size() && &st.stack[k] != &top; ++k)
+            st.stack[k].break_before_parameter = true;
+        if (!s_.comma(prev) && s_.kind(prev) != TK::Colon && s_.kind(prev) != TK::Semicolon && !s_.binary(prev) &&
+            !s_.binary(p) && !s_.opens(prev))
+            top.break_before_parameter = true;
+        return penalty;
+    }
+
+    // ContinuationIndenter::addTokenOnCurrentLine, the state.
+    void on_current_line(LineState& st) const {
+        const size_t p = st.next;
+        const size_t prev = s_.code_before(p);
+        ParenState& top = st.stack.back();
+        const int spaces = s_.gap(p);
+        // AlignAfterOpenBracket: a bracket's lines line up after it.
+        if (top.bracket && p > 0 && s_.opens(p - 1) && !s_.comment(p)) {
+            top.indent = st.column + spaces;
+            top.anchor = s_.index(p);
+        }
+        // An operand after an operator the line did not break at may not
+        // break inside (unless the operator has two operands); after a
+        // ternary `:` only if that `:` started its line.
+        if (!s_.comment(p) && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
+            s_.level(prev) != kAssignment && s_.level(prev) != kRelational && s_.level(prev) != kSpaceship) {
+            const bool before_operator = s_.ternary_colon(prev);
+            const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&
+                                      !s_.conditional(prev);
+            if ((!before_operator && !two_operands) || (!top.last_operator_wrapped && before_operator))
+                top.no_line_break_in_operand = true;
+        }
+        st.column += spaces;
+    }
+
+    // ContinuationIndenter::moveStateToNextToken, and the excess the token
+    // runs past the limit (handleEndOfLine), the `;` and trailing comment
+    // counted like any token.
+    long long advance(LineState& st, bool newline) const {
+        const size_t p = st.next;
+        {
+            ParenState& top = st.stack.back();
+            if (s_.comma(p) || s_.binary(p))
+                top.no_line_break_in_operand = false;
+            if (s_.binary(p))
+                top.last_operator_wrapped = newline;
+            if (s_.conditional(p) && !s_.conditional(s_.code_before(p)))
+                top.last_operator_wrapped = newline;
+            if (s_.question(p)) {
+                top.question_column = st.column;
+                top.question_token = s_.index(p);
+            }
+        }
+        past_fake_lparens(st, newline);
+        past_scope_closer(st);
+        past_scope_opener(st);
+        past_fake_rparens(st);
+        st.column += s_.width(p);
+        st.next = p + 1;
+        return st.column > limit_ ? BreakCost::kExcessChar * (st.column - limit_) : 0;
+    }
+
+    void past_fake_lparens(LineState& st, bool newline) const {
+        (void)newline;
+        const size_t p = st.next;
+        const std::vector<int>& levels = shape_.lparens[p];
+        if (levels.empty())
+            return;
+        const size_t prev = s_.code_before(p);
+        // No extra indent for the first expression after an assignment, an
+        // opener, a `;`, `return` -- or at the segment's start.
+        bool skip_first = prev == npos || s_.opens(prev) || s_.kind(prev) == TK::Semicolon ||
+                          s_.kind(prev) == TK::ReturnKeyword || s_.level(prev) == kAssignment;
+        bool outermost = true;
+        for (auto level = levels.rbegin(); level != levels.rend(); ++level) {
+            const ParenState parent = st.stack.back();
+            ParenState next = parent;
+            next.contains_line_break = false;
+            next.last_operator_wrapped = true;
+            next.chained_conditional = false;
+            next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand;
+            next.precedence = *level;
+            next.bracket = false;
+            next.close = npos;
+            if (st.column >= parent.indent) {
+                next.indent = st.column;
+                next.anchor = s_.index(p);
+            }
+            if (*level == kConditional && s_.ternary_colon(prev) && outermost)
+                next.chained_conditional = true; // `: cond_b ? ...` -- no indent of its own
+            else if (*level == kConditional || (!skip_first && *level > kAssignment))
+                next.indent += BreakCost::kContinuationIndent;
+            if ((prev != npos && !s_.opens(prev)) || *level != kComma)
+                next.break_before_parameter = false;
+            st.stack.push_back(next);
+            skip_first = false;
+            outermost = false;
+        }
+    }
+
+    void past_scope_closer(LineState& st) const {
+        const size_t p = st.next;
+        if (!s_.closes(p))
+            return;
+        for (size_t k = st.stack.size(); k > 1; --k)
+            if (st.stack[k - 1].bracket && st.stack[k - 1].close == p) {
+                st.stack.resize(k - 1);
+                return;
+            }
+    }
+
+    void past_scope_opener(LineState& st) const {
+        const size_t p = st.next;
+        if (!s_.opens(p))
+            return;
+        const ParenState& parent = st.stack.back();
+        ParenState next;
+        next.indent = parent.indent + BreakCost::kContinuationIndent;
+        next.anchor = parent.anchor;
+        next.bracket = true;
+        next.close = s_.closer(p);
+        // Only grouping parentheses are broken inside here.
+        next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand ||
+                             s_.tok(p).immutable.syntax.bracket != BracketKind::Grouping;
+        st.stack.push_back(next);
+    }
+
+    void past_fake_rparens(LineState& st) const {
+        for (int k = shape_.rparens[st.next]; k > 0 && st.stack.size() > 1 && !st.stack.back().bracket; --k)
+            st.stack.pop_back();
+    }
+
+    // Past the state limit: from the cheapest open state, at each token
+    // the cheaper of placing it on the line and breaking before it.
+    template <class Nodes, class Push>
+    size_t finish_greedily(Nodes& nodes, size_t id, Push& push) const {
+        while (nodes[id].state.next < s_.size()) {
+            const bool must = must_break(nodes[id].state);
+            const bool can = can_break(nodes[id].state);
+            size_t best = npos;
+            if (!must) {
+                push(id, false);
+                best = nodes.size() - 1;
+            }
+            if (can) {
+                push(id, true);
+                if (best == npos || nodes.back().penalty < nodes[best].penalty)
+                    best = nodes.size() - 1;
+            }
+            if (best == npos)
+                return npos;
+            id = best;
+        }
+        return id;
+    }
+
+    // WhitespaceManager::alignChainedConditionals: in a chain of
+    // conditionals (`a ? x` / `: b ? y` / `: z`), every `?` that is not at
+    // its line's start and the last `:` line up, at the rightmost of them.
+    void align_chained_conditionals(const std::vector<int>& line_column, BreakPlan& plan) const {
+        const size_t n = s_.size();
+        std::vector<int> column(n, 0);
+        int col = seg_.indent;
+        for (size_t p = 0; p < n; ++p) {
+            if (line_column[p] >= 0)
+                col = line_column[p];
+            else if (p > 0)
+                col += s_.gap(p);
+            column[p] = col;
+            col += s_.width(p);
+        }
+        for (size_t start = 0; start < n; ++start) {
+            const size_t q0 = shape_.question_of_start[start];
+            // A chain's head: a conditional that is no `:`'s chained branch.
+            if (q0 == npos || s_.ternary_colon(s_.code_before(start)))
+                continue;
+            // Follow the chain through each `:` whose branch is the next
+            // conditional; each such `:` starts its line (mustBreak).
+            std::vector<size_t> marks;
+            size_t q = q0;
+            size_t last_colon = npos;
+            bool chained = false;
+            bool whole = true;
+            while (q != npos) {
+                if (line_column[q] < 0)
+                    marks.push_back(q);
+                const size_t colon = shape_.colon_of_question[q];
+                const size_t after = colon == npos ? npos : s_.code_after(colon);
+                if (colon == npos) {
+                    whole = false;
+                    q = npos;
+                } else if (shape_.starts_conditional(after) && shape_.question_of_start[after] != npos) {
+                    whole = whole && line_column[colon] >= 0;
+                    chained = true;
+                    q = shape_.question_of_start[after];
+                } else {
+                    last_colon = colon;
+                    q = npos;
+                }
+            }
+            if (!whole || !chained || last_colon == npos)
+                continue;
+            marks.push_back(last_colon);
+            int target = 0;
+            for (const size_t m : marks)
+                target = std::max(target, column[m]);
+            for (const size_t m : marks) {
+                const int pad = target - column[m];
+                if (pad <= 0)
+                    continue;
+                if (line_column[m] >= 0) {
+                    for (auto& entry : plan.indents)
+                        if (entry.first == s_.index(m))
+                            entry.second += pad;
+                } else {
+                    plan.pads.emplace_back(s_.index(m), pad);
+                }
+            }
+        }
+    }
+
+    const TokenStream& t_;
+    SegmentTokens s_;
+    ExpressionShape shape_;
+    Segment seg_;
+    int limit_;
+    bool starts_item_;
+    std::vector<bool> candidate_;
+    std::vector<long long> split_cost_;
+};
+
+} // namespace line_breaker_detail
+
+// The cheapest layout of `seg` (clang-format's analyzeSolutionSpace):
+// where its lines break, each new line's column and the token it lines up
+// with, and the padding that lines nested ternaries' `?` up.  `lists` are
+// the bracketed lists the search may also break (none yet: WrapPass's
+// decide_list() still decides them).  An empty plan when no layout honours
+// the rules.
+inline BreakPlan solve_segment(const TokenStream& tokens, const FormatOptions& opts, const LineMeasure& m,
+                               const Segment& seg, const std::vector<ListCandidate>& lists) {
+    (void)lists;
+    if (seg.last < seg.first || seg.last >= tokens.size())
+        return {};
+    return line_breaker_detail::SegmentSearch(tokens, opts, m, seg).solve();
 }
 
 } // namespace svfmt

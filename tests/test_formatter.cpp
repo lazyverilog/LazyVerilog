@@ -4514,7 +4514,8 @@ TEST_CASE("formatter: function declaration space_before_paren is independent fro
           "    input int b,\n"
           "    output int result\n"
           ");\n"
-          "    result = calc (a, b);\n"
+          "    result =\n"
+          "        calc (a, b);\n"
           "endtask\n"
           "endmodule\n");
 
@@ -4526,7 +4527,8 @@ TEST_CASE("formatter: function declaration space_before_paren is independent fro
           "    input int b,\n"
           "    output int result\n"
           ");\n"
-          "    result = calc (a, b);\n"
+          "    result =\n"
+          "        calc (a, b);\n"
           "endtask\n"
           "endmodule\n");
 }
