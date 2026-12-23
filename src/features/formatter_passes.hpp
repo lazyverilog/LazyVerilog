@@ -1138,12 +1138,10 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
 // limit compared against the text alone let a line run past it by exactly its
 // own indent.
 //
-// WrapPass decides lists in source order and only measures up to the list
-// it is deciding, so `cached`, every line start, line width, indent and gap
-// is remembered.  The one value cached past that list before its decision
-// is a gap, and spacing_gap() does not depend on the decision (an
-// instance's port list is recognised by its shape).  invalidate() is
-// defensive.  Uncached, each query walks back to its line's start: a
+// The cost search takes statements in source order and measures only up to
+// the statement it is breaking, so `cached`, every line start, line width,
+// indent and gap is remembered; invalidate() drops what a statement's breaks
+// can change.  Uncached, each query walks back to its line's start: a
 // statement of n calls cost O(n^3).
 class LineGeometry {
 public:
@@ -1228,43 +1226,8 @@ public:
     // before it.
     int column(size_t i) { return prefix_width(i) + (line_start(i) == i ? 0 : gap(i)); }
 
-    // The width a list's `)` carries after it on its line, up to the next
-    // place WrapPass can break it: the `;`, the next call's, parameter
-    // list's or port list's `(` or a `{` (that list is measured on its own,
-    // this one in front of it), the end of a macro statement, or a break,
-    // blank line, comment or directive already ending the line.  Lists open
-    // in source order, so an enclosing list has been decided by now: a `,`
-    // of one that broke carries its break, and one that stayed whole is no
-    // break point.  Nor are operators, `?:`, `@(...)` or `iff (...)`:
-    // `fn(a) ? x : y;` keeps its `? x : y;` on the call's line.  It stops
-    // once past `limit`, beyond which more width changes no decision.
-    // The blanks AlignPass puts before a declaration's `;` to line it up are
-    // not counted: they must not break a call whose text fits.
-    int tail_width(size_t close, int limit) {
-        int w = 0;
-        for (size_t k = close + 1; k < tokens_.size() && w <= limit; ++k) {
-            const Tok& t = tokens_[k];
-            const TK tk = t.lex.kind;
-            // A semicolonless macro statement (`` `uvm_fatal(a, b) ``) ends
-            // where a `;` would.
-            if (!prints_inline(t) || starts_line(k) || tokens_[k - 1].immutable.syntax.role == TokenRole::MacroItemEnd)
-                break;
-            w += gap(k) + token_width(t);
-            if (tk == TK::Semicolon || tk == TK::OpenBrace || tk == TK::ApostropheOpenBrace ||
-                (tk == TK::OpenParenthesis && (is_paren_list(t.immutable.syntax.bracket) || opens_delay(tokens_, k))))
-                break;
-        }
-        return w;
-    }
-
-    // The width of the line through list `open`...`close` and what follows
-    // it, were the list kept on one line.
-    int one_line_list_width(size_t open, size_t close, int limit) {
-        return column(open) + width(open, close + 1) + tail_width(close, limit);
-    }
-
-    // WrapPass has decided the list `open`...`close`.  Defensive: nothing
-    // cached at or past `open` should depend on that decision.
+    // The breaks of the statement `open`...`close` are written.  Nothing
+    // cached at or past `open` holds any more.
     void invalidate(size_t open, size_t close) {
         if (!cached_)
             return;
@@ -1350,13 +1313,6 @@ private:
     std::vector<int> indent_;
     size_t indent_hi_{0};     // no indent_ past it is known
 };
-
-// The width of the line through list `open`...`close` and what follows it,
-// were the list kept on one line, by the breaks in `tokens`.
-inline int one_line_list_width(const TokenStream& tokens, size_t open, size_t close, int limit,
-                               const FormatOptions& opts) {
-    return LineGeometry(tokens, opts).one_line_list_width(open, close, limit);
-}
 
 inline bool is_conditional_preprocessor_directive(const Tok& t);
 
