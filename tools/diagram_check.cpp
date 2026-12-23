@@ -569,12 +569,19 @@ public:
                     fail("output not drawn: " + output);
 
         // Rails.
+        // A name of a branch that is not elaborated: `arb.data` may be a member of
+        // `arb`, or a signal of a block; only slang could tell.
+        const bool branches = std::any_of(bodies.begin(), bodies.end(),
+                                          [](const auto& body) { return body.partial; });
         std::map<int, Names> on_rail;
         std::map<std::string, std::set<int>> rails_of;
         for (const auto& block : drawn.blocks)
             for (const auto& wire : block.wires)
                 if (!wire.left && wire.rail >= 0) {
-                    const auto name = drawn_net(wire.name) + element_of(wire.name, bodies);
+                    const auto net = drawn_net(wire.name);
+                    if (branches && !known.contains(net))
+                        continue;
+                    const auto name = net + element_of(wire.name, bodies);
                     on_rail[wire.rail].insert(name);
                     rails_of[name].insert(wire.rail);
                 }
