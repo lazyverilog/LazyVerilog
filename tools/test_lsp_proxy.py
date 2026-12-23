@@ -3,9 +3,6 @@
 
 Usage:
     python tools/test_lsp_proxy.py
-
-Tests marked expectedFailure describe defects lsp_proxy.py still has. Drop the
-marker together with the fix.
 """
 import io
 import os
@@ -56,7 +53,6 @@ class WriteMessageTest(unittest.TestCase):
         body = '{"x":"한"}'.encode("utf-8")
         self.assertEqual(self.written(1 << 20, body), frame(body))
 
-    @unittest.expectedFailure
     def test_finishes_a_partial_write(self):
         body = b'{"x":"' + b"a" * 1000 + b'"}'
         self.assertEqual(self.written(64, body), frame(body))
@@ -85,12 +81,10 @@ class ReadMessageTest(PipeTest):
         fd = self.pipe_with(b"Content-Length: 10\r\n\r\nabc")
         self.assertEqual(lsp_proxy.read_message(fd), (None, None))
 
-    @unittest.expectedFailure
     def test_non_numeric_length_ends_the_loop_without_raising(self):
         forwarded, done = self.forward(b"Content-Length: abc\r\n\r\n{}")
         self.assertEqual((forwarded, done), (b"", True))
 
-    @unittest.expectedFailure
     def test_missing_length_forwards_nothing(self):
         forwarded, done = self.forward(b"Content-Type: x\r\n\r\n")
         self.assertEqual((forwarded, done), (b"", True))
@@ -127,7 +121,6 @@ class ShutdownTest(unittest.TestCase):
         code = f"sys.stdout.buffer.write({reply!r}); sys.stdout.flush()\n"
         self.assertEqual(self.run_proxy(code, b""), reply)
 
-    @unittest.expectedFailure
     def test_client_eof_reaches_the_server(self):
         self.run_proxy("sys.stdin.buffer.read()\n", b"")
 
