@@ -78,7 +78,7 @@ public:
     explicit StructureParser(TokenStream& tokens) : t_(tokens) {}
 
     void run() {
-        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false});
+        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false, npos});
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
@@ -120,6 +120,10 @@ private:
         // Case: a case item's colon was passed and nothing has ended its
         // statement since -- the macro walk's "in a case item".
         bool fresh;
+        // The index of the Case frame case_frame() answers while this frame
+        // is the top, or npos.  Set once at push(): frames leave only from
+        // the top, so the frames below never change under it.
+        size_t case_at;
     };
     struct Place {
         uint16_t level;
@@ -492,13 +496,8 @@ private:
     // and a block macro's block are transparent; any other block is not, as
     // the macro walk before items counted only `begin`/`fork` blocks.
     Frame* case_frame() {
-        for (size_t j = frames_.size(); j-- > 0;) {
-            Frame& f = frames_[j];
-            if (f.scope == Scope::Body || (f.scope == Scope::Block && f.opener == TK::MacroUsage))
-                continue;
-            return f.scope == Scope::Case ? &f : nullptr;
-        }
-        return nullptr;
+        const size_t c = frames_.back().case_at;
+        return c == npos ? nullptr : &frames_[c];
     }
     // Decide the macro at `m` the walk meets at its items' level.
     MacroEnd decide_here(size_t m) {
@@ -1611,7 +1610,13 @@ private:
     // Block or Case frame a block.
     void push(Scope scope, Follow follow, TK opener) {
         const uint16_t items = level_ == UINT16_MAX ? level_ : static_cast<uint16_t>(level_ + 1);
-        frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false});
+        // case_frame()'s answer, kept per frame: a brace-less body and a block
+        // macro's block see through to the frame below.
+        const bool transparent = scope == Scope::Body || (scope == Scope::Block && opener == TK::MacroUsage);
+        const size_t case_at = transparent              ? frames_.back().case_at
+                               : scope == Scope::Case ? frames_.size()
+                                                      : npos;
+        frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false, case_at});
         if (first_ < size())
             t_[first_].immutable.syntax.item_body = scope == Scope::Body ? ItemBody::BraceLess : ItemBody::Block;
     }
