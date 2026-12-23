@@ -8457,7 +8457,9 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     };
     const Shape shapes[] = {
         {"nested if/else, depth 25 vs 200 at equal size", nested(25, 400), nested(200, 50), 1.5},
-        {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 25.0},
+        // 30: head measures up to about 21 here, a bigger cache or a heavier
+        // miss penalty can add a few; a quadratic step measures 36 or more.
+        {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 30.0},
     };
     for (const Shape& shape : shapes) {
         CAPTURE(shape.name);
