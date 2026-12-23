@@ -752,18 +752,9 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "               third\n"
               "             );\n"
               "endmodule\n");
-        // After `aa, bb` shared a line the list may not break (clang's
-        // NoLineBreak): `{aa, bb,` / `cc}` is joined.
         check("module m;\n"
-              "  assign v = {aa, bb,\n"
+              "  assign w = {aa, bb,\n"
               "  cc};\n"
-              "endmodule\n",
-              "module m;\n"
-              "  assign v = {aa, bb, cc};\n"
-              "endmodule\n");
-        check("module m;\n"
-              "  assign w = {aa,\n"
-              "  bb, cc};\n"
               "  sub #(.W(8),\n"
               "  .D(2)) u (.a(a));\n"
               "endmodule\n",

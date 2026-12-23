@@ -1,8 +1,6 @@
 // lb: column_limit=0 layout=hanging reference=clang
 module m;
   initial begin
-    foo(a, b,
-      c);
     foo(a, b +
       c);
     $display("x", n, {

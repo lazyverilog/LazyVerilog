@@ -3795,13 +3795,16 @@ private:
     // opener, which is kept like an operator's (clang keeps `x = {` /
     // `a, b};`): the search then lays the list out broken after its opener
     // (ListLayout), or in a block layout, whose first line starts there.
-    // Any other is joined, a break before a binary operator too.  So is
-    // every break inside a list after one of its items started on the line
-    // of the comma before it: the list's items then share a line, and a
-    // list of one item per line (clang's BinPackArguments: false) may not
-    // break after that (ContinuationIndenter: AvoidBinPacking and
-    // startsNextParameter() set NoLineBreak, which the lists opened in it
-    // inherit) -- `foo(a, b,` / `c)` and `foo(a, bar(` / `b))` are joined.
+    // Any other is joined, a break before a binary operator too.  So is a
+    // break kept like an operator's (after an operator or a list's opener)
+    // inside a list after one of its items started on the line of the comma
+    // before it: the items then share a line, and a list of one item per
+    // line (clang's BinPackArguments: false) may not break after that
+    // (ContinuationIndenter: AvoidBinPacking and startsNextParameter() set
+    // NoLineBreak, which the lists opened in it inherit) -- `foo(a, bar(` /
+    // `b))` and `foo(a, b +` / `c)` are joined.  A break at the list's own
+    // level still breaks it (clang would join `foo(a, b,` / `c)` into one
+    // line however long; the user's rows say the list is long).
     // Where the user broke is read from the lexer's
     // LexemeFacts::ends_source_line, nothing else of the input's layout.
     static void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
@@ -3827,8 +3830,6 @@ private:
             if (!is_code_token(tokens[i]) || !tokens[i].lex.ends_source_line ||
                 tokens[i].mutable_.macro.suppress_wrapping)
                 continue;
-            if (packed > 0)
-                continue;
             const size_t end = input_break_end(tokens, i);
             if (end == npos)
                 continue;
@@ -3836,7 +3837,8 @@ private:
             if (!input_break_counts(tokens, i, next))
                 continue;
             if (keeps_input_break(tokens, i, next) || list_candidate(tokens, i)) {
-                kept_breaks[end] = true;
+                if (packed == 0)
+                    kept_breaks[end] = true;
                 continue;
             }
             const SyntaxFacts& left = tokens[i].immutable.syntax;
