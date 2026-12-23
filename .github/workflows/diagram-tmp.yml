@@ -16,7 +16,7 @@ jobs:
         with: { fetch-depth: 0 }
       - name: The new tests on the old code
         if: matrix.kind == 'old'
-        run: git checkout acecf83 -- src
+        run: git checkout acecf83 -- src tests/test_module_facts.cpp
       - run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-diagram-check lazyverilog-lsp index-bench
