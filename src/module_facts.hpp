@@ -2,6 +2,7 @@
 
 #include "syntax_index.hpp"
 
+#include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxFwd.h>
 #include <slang/syntax/SyntaxNode.h>
 
@@ -76,6 +77,28 @@ struct FlopChainFact {
 std::vector<FlopChainFact> read_flop_chains(const slang::syntax::ModuleDeclarationSyntax& module);
 
 ModuleFacts read_module_facts(const slang::syntax::ModuleDeclarationSyntax& module);
+
+bool is_assignment(slang::syntax::SyntaxKind kind);
+
+/// The operators of `a ^ b ^ c ..`, the last one first; none for an assignment.
+/// The parser limits every other nesting, but such a chain is as deep as it is
+/// long: walk it with this and never by recursion.
+std::vector<const slang::syntax::BinaryExpressionSyntax*>
+operator_chain(const slang::syntax::ExpressionSyntax& expr);
+
+/// Visits the operands of @p node in the order of the source.
+template <typename Visitor>
+void visit_operands(const slang::syntax::BinaryExpressionSyntax& node, Visitor& visitor) {
+    const auto chain = operator_chain(node);
+    if (chain.empty()) {
+        node.left->visit(visitor);
+        node.right->visit(visitor);
+        return;
+    }
+    chain.back()->left->visit(visitor);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+        (*it)->right->visit(visitor);
+}
 
 /// The tokens of @p node without comments or line breaks, a space only where
 /// two words would run together.

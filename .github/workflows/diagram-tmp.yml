@@ -20,7 +20,12 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel 4 --target lazyverilog-lsp lazyverilog-tests lazyverilog-diagram-check index-bench
       - name: Real Neovim, real server
-        run: ctest --test-dir build -R "nvim|diagram" --output-on-failure
+        run: |
+          for t in nvim-client nvim-watch nvim-autoinst nvim-diagram; do
+            ctest --test-dir build -R "^$t-smoke" --output-on-failure || exit 1
+            sleep 2; echo "left after $t: $(pgrep -c lazyverilog-lsp)"
+          done
+          ctest --test-dir build -R "diagram" --output-on-failure
       - name: Unit tests
         run: ./build/lazyverilog-tests "[diagram],[module-facts],[index-cache]"
       - name: Corpora
@@ -45,18 +50,19 @@ jobs:
           import json, subprocess, sys
           def msg(o):
               b = json.dumps(o).encode(); return b"Content-Length: %d\r\n\r\n" % len(b) + b
-          def survives(server, n):
+          def survives(server, n, draw):
               text = "module t(input a, output reg y); always @* y = " + " ^ ".join(["a"] * n) + "; endmodule\n"
               u = "file:///tmp/deep.sv"
               data = msg({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":None,"rootUri":None,"capabilities":{}}})
               data += msg({"jsonrpc":"2.0","method":"initialized","params":{}})
               data += msg({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":u,"languageId":"systemverilog","version":1,"text":text}}})
               data += msg({"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":u}}})
-              data += msg({"jsonrpc":"2.0","id":3,"method":"workspace/executeCommand","params":{"command":"lazyverilog.diagram","arguments":[u,120,0]}})
+              if draw: data += msg({"jsonrpc":"2.0","id":3,"method":"workspace/executeCommand","params":{"command":"lazyverilog.diagram","arguments":[u,120,0]}})
               data += msg({"jsonrpc":"2.0","id":4,"method":"shutdown"}) + msg({"jsonrpc":"2.0","method":"exit"})
               return subprocess.run([server], input=data, capture_output=True, timeout=120).returncode == 0
           for server in sys.argv[1:]:
-              print(server, {n: survives(server, n) for n in (1000, 2000, 4000, 8000, 16000, 32000, 64000)})
+              for draw in (False, True):
+                  print(server, "diagram" if draw else "open", {n: survives(server, n, draw) for n in (1000, 4000, 8000, 16000, 32000, 64000)})
           PY
           for kb in 8192 1024; do
             echo "== stack $kb KB"; (ulimit -s $kb; python3 "$RUNNER_TEMP/deep.py" "$RUNNER_TEMP/main/build/lazyverilog-lsp" build/lazyverilog-lsp)
@@ -66,7 +72,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cva6"
           sed -n '/^list_cva6/,/^}/p' scripts/check-diagram-corpora.sh > "$RUNNER_TEMP/list.sh"
-          (rtl=$PWD/tests/rtl; files() { find "$@" -name '*.sv' -o -name '*.v' | sort; }; . "$RUNNER_TEMP/list.sh"; list_cva6) > "$RUNNER_TEMP/cva6/files.f"
+          (rtl=$PWD/tests/rtl; files() { find "$@" -name '*.sv' -o -name '*.v' | sort; }; . "$RUNNER_TEMP/list.sh"; list_cva6) > "$RUNNER_TEMP/cva6/files.f" || echo "list: $?"
+          wc -l "$RUNNER_TEMP/cva6/files.f"
           printf '[design]\nvcode = "files.f"\n' > "$RUNNER_TEMP/cva6/lazyverilog.toml"
           for run in 1 2; do
             for b in "$RUNNER_TEMP/main/build/index-bench" build/index-bench; do

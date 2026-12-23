@@ -1307,7 +1307,7 @@ private:
 
         void handle(const BinaryExpressionSyntax& node) {
             if (!is_assignment(node.kind)) {
-                visitDefault(node);
+                visit_operands(node, *this);
                 return;
             }
             write(*node.left);
@@ -1548,27 +1548,6 @@ private:
         }
     };
 
-    static bool is_assignment(SyntaxKind kind) {
-        switch (kind) {
-            case SyntaxKind::AssignmentExpression:
-            case SyntaxKind::NonblockingAssignmentExpression:
-            case SyntaxKind::AddAssignmentExpression:
-            case SyntaxKind::SubtractAssignmentExpression:
-            case SyntaxKind::MultiplyAssignmentExpression:
-            case SyntaxKind::DivideAssignmentExpression:
-            case SyntaxKind::ModAssignmentExpression:
-            case SyntaxKind::AndAssignmentExpression:
-            case SyntaxKind::OrAssignmentExpression:
-            case SyntaxKind::XorAssignmentExpression:
-            case SyntaxKind::LogicalLeftShiftAssignmentExpression:
-            case SyntaxKind::LogicalRightShiftAssignmentExpression:
-            case SyntaxKind::ArithmeticLeftShiftAssignmentExpression:
-            case SyntaxKind::ArithmeticRightShiftAssignmentExpression:
-                return true;
-            default:
-                return false;
-        }
-    }
 
     using Formals = std::vector<std::pair<std::string_view, PortDir>>;
 

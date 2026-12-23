@@ -172,3 +172,41 @@ TEST_CASE("module facts: text of a node", "[module-facts]") {
     CHECK(compact_text(*parsed.module().members[0]).find("/*") == std::string::npos);
     CHECK(compact_text(*parsed.module().members[0]).find("b[3:0]") != std::string::npos);
 }
+
+TEST_CASE("module facts: a chain of operators is not walked by recursion", "[module-facts]") {
+    // It is nested as deep as it is long, and the parser does not limit it.  By
+    // recursion this overflows the stack of a worker (512 KB on macOS).
+    const auto chain = [](const std::string& op, int terms) {
+        std::string out = "a0";
+        for (int i = 1; i < terms; ++i)
+            out += " " + op + " a" + std::to_string(i % 50);
+        return out;
+    };
+    const auto text = [&](const std::string& op) {
+        return "module m (input clk, output reg q, output e);\n  reg [7:0] mem [0:3]; reg [1:0] wp, rp;\n"
+               "  always @(posedge clk) begin mem[wp] <= " + chain(op, 100000) +
+               "; if (" + chain(op, 1000) + ") wp <= wp + 1; end\n  assign e = " + chain(op, 100000) +
+               ";\nendmodule\n";
+    };
+    for (const std::string op : {"^", "+", "-", "=="}) {
+        const Parsed parsed(text(op));
+        const auto found = read_module_facts(parsed.module());
+        REQUIRE(found.edges.size() == 1);
+        CHECK(found.edges[0].port == "clk");
+    }
+}
+
+TEST_CASE("module facts: pointers in longer sums and comparisons", "[module-facts]") {
+    const auto fifo = [](const std::string& step, const std::string& empty) {
+        return facts("module m (input clk, push, pop, x, input [7:0] d, output [7:0] o, output e);\n"
+                     "  reg [7:0] mem [0:3]; reg [1:0] wp, rp;\n"
+                     "  always @(posedge clk) begin if (push) begin mem[wp] <= d; wp <= " + step +
+                     "; end if (pop) rp <= rp + 1; end\n  assign o = mem[rp]; assign e = " + empty +
+                     ";\nendmodule\n").pattern == ModulePattern::Fifo;
+    };
+    CHECK(fifo("wp + 1", "x && wp == rp"));
+    CHECK(fifo("wp + 1", "x + wp - rp == 0"));
+    CHECK(fifo("wp + 1 + 0", "rp == wp"));
+    CHECK_FALSE(fifo("wp + 1", "x && wp == 0"));
+    CHECK_FALSE(fifo("wp ^ 1", "wp == rp"));
+}

@@ -69,6 +69,7 @@ struct Occurrences : SyntaxVisitor<Occurrences> {
         ++count[node.identifier.valueText()];
         visitDefault(node);
     }
+    void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
     int of(Name name) const {
         const auto it = count.find(name);
         return it == count.end() ? 0 : it->second;
@@ -635,15 +636,20 @@ private:
                 choice = saved;
             }
             void handle(const BinaryExpressionSyntax& node) {
-                if (node.kind == SyntaxKind::AddExpression &&
-                    base(node.left) == name) {
-                    const auto* step = strip_parens(node.right);
-                    const bool constant = step && (step->kind == SyntaxKind::IntegerLiteralExpression ||
-                                                   step->kind == SyntaxKind::IntegerVectorExpression);
-                    found = choice + (constant ? "" : compact_text(*step));
+                const auto chain = operator_chain(node);
+                // `name + 1` can only be where the chain starts.
+                const auto* first = chain.empty() ? nullptr : chain.back();
+                if (!first || first->kind != SyntaxKind::AddExpression ||
+                    base(first->left) != name) {
+                    visit_operands(node, *this);
                     return;
                 }
-                visitDefault(node);
+                const auto* step = strip_parens(first->right);
+                const bool constant = step && (step->kind == SyntaxKind::IntegerLiteralExpression ||
+                                               step->kind == SyntaxKind::IntegerVectorExpression);
+                found = choice + (constant ? "" : compact_text(*step));
+                for (auto it = chain.rbegin() + 1; it != chain.rend(); ++it)
+                    (*it)->right->visit(*this);
             }
         } finder;
         finder.name = name;
@@ -719,19 +725,54 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
     struct Finder : SyntaxVisitor<Finder> {
         std::unordered_set<Name> from_write, from_read, up, down;
         bool met{false};
+        static bool any(const Occurrences& names, const std::unordered_set<Name>& set) {
+            return std::any_of(names.count.begin(), names.count.end(),
+                               [&](const auto& entry) { return set.contains(entry.first); });
+        }
         void handle(const BinaryExpressionSyntax& node) {
-            Occurrences left, right;
-            switch (node.kind) {
-                case SyntaxKind::AddExpression:
-                    node.left->visit(left);
-                    for (const auto& [name, count] : left.count)
-                        up.insert(name);
-                    break;
+            const auto chain = operator_chain(node);
+            if (!chain.empty()) {
+                // The names left of each operator grow along the chain; `up`
+                // and `down` take only what is new to them.
+                Occurrences left;
+                std::vector<Name> to_up, to_down;
+                bool writes = false, reads = false;
+                const auto add = [&](const ExpressionSyntax& operand) {
+                    Occurrences names;
+                    operand.visit(names);
+                    for (const auto& [name, count] : names.count) {
+                        if (!left.count.try_emplace(name, count).second)
+                            continue;
+                        to_up.push_back(name);
+                        to_down.push_back(name);
+                    }
+                    writes = writes || any(names, from_write);
+                    reads = reads || any(names, from_read);
+                };
+                add(*chain.back()->left);
+                for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                    const auto kind = (*it)->kind;
+                    if (kind == SyntaxKind::AddExpression) {
+                        up.insert(to_up.begin(), to_up.end());
+                        to_up.clear();
+                    } else if (kind == SyntaxKind::SubtractExpression) {
+                        down.insert(to_down.begin(), to_down.end());
+                        to_down.clear();
+                    }
+                    if (compares(kind)) {
+                        Occurrences right;
+                        (*it)->right->visit(right);
+                        met = met || (writes && any(right, from_read)) ||
+                              (reads && any(right, from_write));
+                    }
+                    add(*(*it)->right);
+                }
+            }
+            visit_operands(node, *this);
+        }
+        static bool compares(SyntaxKind kind) {
+            switch (kind) {
                 case SyntaxKind::SubtractExpression:
-                    node.left->visit(left);
-                    for (const auto& [name, count] : left.count)
-                        down.insert(name);
-                    [[fallthrough]];
                 case SyntaxKind::EqualityExpression:
                 case SyntaxKind::InequalityExpression:
                 case SyntaxKind::CaseEqualityExpression:
@@ -739,21 +780,9 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
                 case SyntaxKind::LessThanExpression:
                 case SyntaxKind::LessThanEqualExpression:
                 case SyntaxKind::GreaterThanExpression:
-                case SyntaxKind::GreaterThanEqualExpression: {
-                    Occurrences a, b;
-                    node.left->visit(a);
-                    node.right->visit(b);
-                    const auto any = [](const Occurrences& names, const auto& set) {
-                        return std::any_of(names.count.begin(), names.count.end(),
-                                           [&](const auto& entry) { return set.contains(entry.first); });
-                    };
-                    met = met || (any(a, from_write) && any(b, from_read)) ||
-                          (any(a, from_read) && any(b, from_write));
-                    break;
-                }
-                default: break;
+                case SyntaxKind::GreaterThanEqualExpression: return true;
+                default: return false;
             }
-            visitDefault(node);
         }
     } finder;
     finder.from_write = reached(write);
@@ -802,6 +831,7 @@ ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& m
     };
     struct Reader : SyntaxVisitor<Reader> {
         std::function<void(const IdentifierSelectNameSyntax&)> fn;
+        void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
         void handle(const IdentifierSelectNameSyntax& node) {
             fn(node);
             visitDefault(node);
@@ -878,6 +908,38 @@ std::string compact_text(const SyntaxNode& node) {
     return out;
 }
 
+bool is_assignment(SyntaxKind kind) {
+    switch (kind) {
+        case SyntaxKind::AssignmentExpression:
+        case SyntaxKind::NonblockingAssignmentExpression:
+        case SyntaxKind::AddAssignmentExpression:
+        case SyntaxKind::SubtractAssignmentExpression:
+        case SyntaxKind::MultiplyAssignmentExpression:
+        case SyntaxKind::DivideAssignmentExpression:
+        case SyntaxKind::ModAssignmentExpression:
+        case SyntaxKind::AndAssignmentExpression:
+        case SyntaxKind::OrAssignmentExpression:
+        case SyntaxKind::XorAssignmentExpression:
+        case SyntaxKind::LogicalLeftShiftAssignmentExpression:
+        case SyntaxKind::LogicalRightShiftAssignmentExpression:
+        case SyntaxKind::ArithmeticLeftShiftAssignmentExpression:
+        case SyntaxKind::ArithmeticRightShiftAssignmentExpression:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::vector<const BinaryExpressionSyntax*> operator_chain(const ExpressionSyntax& expr) {
+    std::vector<const BinaryExpressionSyntax*> out;
+    const auto* node = expr.as_if<BinaryExpressionSyntax>();
+    while (node && !is_assignment(node->kind)) {
+        out.push_back(node);
+        node = node->left->as_if<BinaryExpressionSyntax>();
+    }
+    return out;
+}
+
 const ExpressionSyntax* strip_parens(const ExpressionSyntax* expr) {
     while (const auto* paren = expr ? expr->as_if<ParenthesizedExpressionSyntax>() : nullptr)
         expr = paren->expression;
@@ -925,6 +987,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block) {
     const auto tests = [&](const ConditionalStatementSyntax& statement) {
         struct Reader : SyntaxVisitor<Reader> {
             std::unordered_set<std::string> read;
+            void handle(const BinaryExpressionSyntax& node) { visit_operands(node, *this); }
             void handle(const NameSyntax& node) { read.insert(compact_text(node)); }
             void handle(const IdentifierNameSyntax& node) { read.insert(compact_text(node)); }
             void handle(const IdentifierSelectNameSyntax& node) {
