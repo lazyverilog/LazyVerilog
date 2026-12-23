@@ -509,6 +509,31 @@ TEST_CASE("items: operator roles", "[formatter][items]") {
     CHECK(tok(v, "[").role == TokenRole::None);
 }
 
+TEST_CASE("items: a macro's line break continues its item or ends it, never both", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // `` st = en `SEMI `` / `if (...)`, `` x = `FOO `` / `end`: nothing
+    // carries the item on past the user's break, so the macro ends it
+    // (MacroItemEnd) and the next token starts an item; `` assign y = `A ``
+    // / `+ b;` goes on (MacroLineBreak), and `+` starts none.
+    auto v = items(in_module("always_comb begin\nst = en `SEMI\nif (!rst_n) st = '0;\nelse st = 1;\n"
+                             "x = `FOO\nend\nassign y = `A\n+ b;"));
+    CHECK(tok(v, "`SEMI").role == TokenRole::MacroItemEnd);
+    check_start(tok(v, "if"), ItemKind::BlockHeader, tok(v, "st").level, "always_comb");
+    CHECK(tok(v, "`FOO").role == TokenRole::MacroItemEnd);
+    CHECK(tok(v, "`A").role == TokenRole::MacroLineBreak);
+    CHECK_FALSE(tok(v, "+").starts);
+    // One fact per break: no MacroLineBreak is followed by an item start.
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].role != TokenRole::MacroLineBreak)
+            continue;
+        size_t n = i + 1;
+        while (n < v.size() && !v[n].code)
+            ++n;
+        CAPTURE(v[i].text);
+        CHECK((n == v.size() || !v[n].starts));
+    }
+}
+
 TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
     using svfmt::BracketKind;
     using svfmt::TokenRole;

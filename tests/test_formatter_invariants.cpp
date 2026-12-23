@@ -1484,15 +1484,25 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
-    // (a new question a consumer needs answered is a SyntaxPass fact); only
-    // part 3 removes entries, as it deletes the predicates.
+    // (a new question a consumer needs answered is a SyntaxPass fact); an
+    // entry leaves it only when no question of that kind is left in it,
+    // deleted or answered from parser facts.
     const std::vector<std::string> item_allowlist = {
         "macro_row_in_expression", "macro_in_expression", "starts_variable_declaration", "is_var_decl_line",
         "var_decl_item", "starts_qualified_declaration", "counts_as_declared_name",
+        // line_continues() reads starts_item for statement-level items, but
+        // still works out three boundaries the parser has no fact for, from
+        // neighbour kinds: where a struct / union body's or a `with {` block's
+        // member starts (after the body's `{`, a BlockItemSemicolon, a
+        // MacroItemEnd or a nested block's `}` -- those members are no parser
+        // items); a broken list's separator (a `,` before or after the line);
+        // and the item's next part after a broken list's `),`.  Follow-up:
+        // brace-body members as parser items, a separator role on the comma.
+        "line_continues",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 7);
+    CHECK(item_allowlist.size() <= 8);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {

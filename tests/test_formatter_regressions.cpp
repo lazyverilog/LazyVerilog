@@ -1754,15 +1754,51 @@ endmodule
     FormatOptions opts;
     opts.macros.statement_terminator_like = {"SEMI"};
     CHECK(format_stable(input, opts) == expected);
-    // Without the role the macro is an unknown operand in the middle of the
-    // assignment: the line break the user wrote after it stays, and the next
-    // line continues the assignment.  Only the role ends the statement there,
-    // on two lines or on one.
-    CHECK(format_stable(input) != expected);
+    // Without the role the macro is an unknown operand.  On two lines the
+    // user's break before a keyword that only starts a statement ends the
+    // statement there too (see the next test); on one line only the role
+    // ends it.
+    CHECK(format_stable(input) == expected);
     std::string one_line = input;
     one_line.replace(one_line.find("`SEMI\n    if"), 12, "`SEMI if");
     CHECK(format_stable(one_line, opts) == expected);
     CHECK(format_stable(one_line) != expected);
+}
+
+TEST_CASE("formatter regression: an unknown macro the user ended a line after ends its statement before a control keyword",
+          "[formatter][regression][continuation]") {
+    // `` st = en `SEMI `` / `if (!rst_n)`: an `if` cannot continue the
+    // assignment, so the statement ends at the macro, as the line break says;
+    // the `if` starts a statement, and its body and `else` nest under it.
+    const std::string input = "module m;\n"
+                              "always_comb begin\n"
+                              "st = en `SEMI\n"
+                              "if (!rst_n) st = '0;\n"
+                              "else st = 1;\n"
+                              "x = 1;\n"
+                              "end\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  always_comb begin\n"
+                                 "    st = en `SEMI\n"
+                                 "    if (!rst_n)\n"
+                                 "      st = '0;\n"
+                                 "    else\n"
+                                 "      st = 1;\n"
+                                 "    x = 1;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    // A line the user broke after the macro that an operator carries on
+    // still continues the assignment.
+    const std::string carried = "module m;\n"
+                                "assign y = `A\n"
+                                "+ b;\n"
+                                "endmodule\n";
+    CHECK(format_stable(carried) == "module m;\n"
+                                    "  assign y = `A\n"
+                                    "    + b;\n"
+                                    "endmodule\n");
 }
 
 // FORMAT_BUG_FIX3.md: K-1 .. K-15.
@@ -10944,6 +10980,27 @@ TEST_CASE("a timing control followed by a comment continues", "[formatter][regre
     CHECK(format_stable(expected) == expected);
 }
 
+TEST_CASE("an event control followed by a comment continues", "[formatter][regression][continuation]") {
+    // `@* // c` / `y = 1;` inside a block is one statement, as `#5 // wait` / `y = 1;` is.  (After
+    // `always @* // c` the body is an item of its own; that is the process header's.)
+    const std::string input =
+        "module m;\n"
+        "always begin\n"
+        "@* // c\n"
+        "y = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  always begin\n"
+        "    @* // c\n"
+        "      y = 1;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
 TEST_CASE("a statement label followed by a comment continues", "[formatter][regression]") {
     // `l1: // first` / `x = 1;` is one labelled statement: the line after the comment continues it.  A case
     // item's body is an item of its own, one level deeper, not a continuation.
@@ -11849,6 +11906,30 @@ TEST_CASE("a case item after a commented case inside header is an item", "[forma
         "    case (s) inside // c\n"
         "      1: x = 1;\n"
         "    endcase\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("an inline block comment between else and if nests the if", "[formatter][regression][continuation]") {
+    // `else /* c */ if (b)` -- a comment between them makes the `if` the else's body (as clang-format
+    // does), so it starts its own line one level in, whatever kind the comment is.
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "if (a) x = 1;\n"
+        "else /* c */ if (b) y = 1;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    if (a)\n"
+        "      x = 1;\n"
+        "    else /* c */\n"
+        "      if (b)\n"
+        "        y = 1;\n"
         "  end\n"
         "endmodule\n";
     CHECK(format_stable(input) == expected);

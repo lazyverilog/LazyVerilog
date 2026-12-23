@@ -1699,10 +1699,10 @@ inline bool macro_row_in_expression(const TokenStream& tokens, size_t callee) {
 // `l1: // first` / `x = 1;`), as clang-format indents the continuation
 // lines of an unwrapped line.  A line that starts an item (starts_item: a
 // statement, a declaration, a case item, a header, a footer, and a directive
-// or an own-line comment between items) continues nothing -- but for the
-// user's break after an unknown macro the parser says its item goes on past
-// (MacroLineBreak), which continues it.  The other rules are the item's own
-// layout, which no continuation adds to; each names the case it covers.
+// or an own-line comment between items) continues nothing; the user's break
+// after an unknown macro the parser says the item goes on past
+// (MacroLineBreak) continues it.  The other rules are the item's own layout,
+// which no continuation adds to; each names the case it covers.
 inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
     const Tok& t = tokens[i];
     if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
@@ -1727,14 +1727,15 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     if (prev == npos)
         return false;
     const Tok& p = tokens[prev];
-    // `` assign y = `A `` / `+ b;`, `` sub `INST_PARAMS `` / `u (...)` -- the
-    // break the user wrote after an unknown macro the item goes on past
-    // (MacroLineBreak) continues it, whatever the next line starts with.
-    if (p.immutable.syntax.role == TokenRole::MacroLineBreak)
-        return true;
     const SyntaxFacts& s = t.immutable.syntax;
     if (s.starts_item || s.item_first == npos)
         return false;
+    // `` assign y = `A `` / `+ b;`, `` sub `INST_PARAMS `` / `u (...)` -- the
+    // break the user wrote after an unknown macro the item goes on past
+    // (MacroLineBreak; the parser never sets it before an item start)
+    // continues it, whatever the next line starts with.
+    if (p.immutable.syntax.role == TokenRole::MacroLineBreak)
+        return true;
     // Allman blocks: a block's opener on a line of its own stands at its
     // header's column (`if (a) // c` / `begin`, `begin_newline`'s
     // `struct packed` / `{`), as clang-format puts a brace it breaks before.

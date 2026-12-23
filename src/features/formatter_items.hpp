@@ -407,7 +407,11 @@ private:
     //    (LexemeFacts::ends_source_line): a macro that starts an item ends it
     //    unless the next line carries the item on (an operator first,
     //    continues_after_line()); one that does not start an item keeps the
-    //    break before the line that continues it (MacroLineBreak).  A `,`
+    //    break before the line that continues it (MacroLineBreak).  Before
+    //    a keyword that only starts a statement (starts_controlled_statement():
+    //    `` st = en `SEMI `` / `if (!rst_n)`) or a token no item runs past
+    //    (stops_item(): `` x = `FOO `` / `end`) any such macro ends its item,
+    //    as nothing carries it on.  A `,`
     //    `;` `)` `]` `}` after it is the formatter's to place, as is the
     //    statement after a timing control's macro (owns_line_break());
     // 3. else, on the macro's own line, the shape of what follows
@@ -455,6 +459,12 @@ private:
         bool line = false;
         if (t_[e].lex.ends_source_line && next != npos) {
             if (owns_line_break(m, next)) {
+            } else if (starts_controlled_statement(next) || stops_item(next)) {
+                // `` st = en `SEMI `` / `if (!rst_n)`, `` x = `FOO `` / `end`:
+                // a keyword that only starts a statement, or a token no item
+                // runs past, cannot carry the item on, so the line break ends
+                // it there, as statement() ends it.
+                shape = true;
             } else if (!item_start || continues_after_line(m, next)) {
                 line = true;
             } else {
