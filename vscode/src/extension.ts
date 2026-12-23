@@ -9,6 +9,7 @@ import { createConfigWatcher, clearAllDebounceHandles } from "./watcher";
 import { ExecuteCommandRequest } from "vscode-languageserver-protocol";
 import { registerCommands } from "./commands";
 import { registerRtlTree } from "./rtltree";
+import { registerDiagram } from "./diagram";
 import { registerInterface } from "./interface";
 import { registerConnect } from "./connect";
 
@@ -115,6 +116,7 @@ export async function activate(
 
   registerCommands(context, client);
   registerRtlTree(context, client);
+  registerDiagram(context, client);
   registerInterface(context, client);
   registerConnect(context, client);
 

@@ -60,6 +60,7 @@
 #include "features/code_action.hpp"
 #include "features/connect.hpp"
 #include "features/definition.hpp"
+#include "features/diagram.hpp"
 #include "features/folding_range.hpp"
 #include "features/formatter.hpp"
 #include "features/hover.hpp"
@@ -1647,6 +1648,7 @@ void LazyVerilogServer::register_handlers() {
                 "lazyverilog.lintAll",
                 "lazyverilog.rescan",
                 "lazyverilog.autoinstRefused",
+                "lazyverilog.diagram",
             };
             caps.executeCommandProvider = exec_opts;
         } catch (const std::exception& e) {
@@ -2700,6 +2702,12 @@ void LazyVerilogServer::register_handlers() {
                     auto result = autoff_all(*state, config_for(uri)->autoff.register_pattern);
                     apply_ff_edits(result, uri, state->text);
                 }
+            } else if (cmd == "lazyverilog.diagram") {
+                // [uri, columns of the window, 1 for every wire on its own]
+                const auto json = diagram::provide_diagram(
+                    analyzer_, get_string(0), {.width = get_int(1), .full = get_int(2) != 0});
+                if (json != "null")
+                    rsp.result.SetJsonString(json, lsp::Any::kObjectType);
             } else if (cmd == "lazyverilog.rtlTree" || cmd == "lazyverilog.rtlTreeReverse") {
                 std::string uri = get_string(0);
                 if (auto tree = cmd == "lazyverilog.rtlTree" ? analyzer_.rtl_tree(uri)

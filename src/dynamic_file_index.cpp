@@ -1,4 +1,5 @@
 #include "dynamic_file_index.hpp"
+#include "module_facts.hpp"
 #include "port_order.hpp"
 #include "syntax_index_shared.hpp"
 #include "string_utils.hpp"
@@ -931,12 +932,14 @@ SyntaxIndex build_structural_index(const DocumentState& state, std::string_view 
             if (member.kind == SyntaxKind::InterfaceDeclaration) {
                 process_module(*mod, index, resolver, sm, state.text);
                 index.modules.back().port_order = port_orders.read(*mod);
+                index.modules.back().facts = read_module_facts(*mod);
                 index.interface_names.insert(token_value_text(mod->header->name));
             } else if (member.kind == SyntaxKind::PackageDeclaration) {
                 process_package(*mod, index, resolver, sm);
             } else {
                 process_module(*mod, index, resolver, sm, state.text);
                 index.modules.back().port_order = port_orders.read(*mod);
+                index.modules.back().facts = read_module_facts(*mod);
             }
         } else if (const auto* cls = member.as_if<ClassDeclarationSyntax>()) {
             // Same rule as SyntaxIndex::build(): a header's class is the header's.

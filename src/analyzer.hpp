@@ -721,6 +721,12 @@ class Analyzer {
     /// the background worker to become idle.
     void wait_for_background_index_idle() const;
 
+    /// Whether files are still to be indexed or published.  Never waits.
+    bool background_index_busy() const;
+
+    /// Whether the parser gave up on the newest text of @p uri: no tree will come.
+    bool parse_failed(const std::string& uri) const;
+
     /// Configure debounce for publishing the merged project index after shard updates.
     /// A value <= 0 publishes as soon as the background indexer can process the request.
     void set_project_index_publish_debounce_ms(int debounce_ms);
@@ -1396,6 +1402,7 @@ private:
 
     // Version tracking — under map_mutex_
     std::unordered_map<std::string, uint64_t> latest_version_;
+    std::unordered_map<std::string, uint64_t> failed_version_; ///< its parse threw
     std::atomic<uint64_t> version_counter_{0};
 
     // Parse job queue — coalesced per URI

@@ -15,6 +15,7 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 | `server.hpp` | Server class interface |
 | `analyzer.cpp` | AST construction and traversal over SystemVerilog source |
 | `analyzer.hpp` | Analyzer interface |
+| `module_facts.cpp/.hpp` | Clocks, resets, FIFOs and flop chains of a module, read from its syntax; kept in the index for `:Diagram` |
 | `syntax_index.cpp` | Fast symbol lookup index built from parsed AST |
 | `syntax_index.hpp` | Syntax index interface |
 | `background_compiler.cpp` | Incremental background parsing service |

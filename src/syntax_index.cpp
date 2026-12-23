@@ -1,5 +1,6 @@
 #include "syntax_index.hpp"
 #include "perf_trace.hpp"
+#include "module_facts.hpp"
 #include "port_order.hpp"
 #include "syntax_index_shared.hpp"
 #include "string_utils.hpp"
@@ -1333,10 +1334,12 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
 
     // process_member() files a module, interface or program last.
     const PortOrderReader port_orders(tree);
-    const auto add_port_order = [&](const MemberSyntax& member) {
+    const auto add_module_facts = [&](const MemberSyntax& member) {
         const auto* module = member.as_if<ModuleDeclarationSyntax>();
-        if (module && member.kind != SyntaxKind::PackageDeclaration)
+        if (module && member.kind != SyntaxKind::PackageDeclaration) {
             index.modules.back().port_order = port_orders.read(*module);
+            index.modules.back().facts = read_module_facts(*module);
+        }
     };
 
     if (const auto* compilation_unit = root.as_if<CompilationUnitSyntax>()) {
@@ -1347,7 +1350,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
             if (!member)
                 continue;
             process_member(*member, index, resolver, sm, source, depth, file_buffer);
-            add_port_order(*member);
+            add_module_facts(*member);
         }
     } else if (const auto* member = root.as_if<MemberSyntax>()) {
         // slang can expose a single-file design element directly as the
@@ -1366,7 +1369,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
         // otherwise live-open standalone files reached by go-to-definition can
         // be indexed differently from their disk extra-file snapshots.
         process_member(*member, index, resolver, sm, source, depth);
-        add_port_order(*member);
+        add_module_facts(*member);
     }
 
     add_skipped_modules(port_orders, index, resolver, sm);

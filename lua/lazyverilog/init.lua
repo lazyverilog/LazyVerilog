@@ -395,6 +395,9 @@ function M.setup(user_config)
 	rtltree_command("RtlTree", M.rtltree)
 	rtltree_command("RtlTreeReverse", M.rtltreereverse)
 
+	-- Register :Diagram [full] [module] user command.
+	require("lazyverilog.diagram").setup_command()
+
 	-- Register :Lint user command.
 	vim.api.nvim_create_user_command("Lint", function()
 		M.lint()
@@ -954,6 +957,12 @@ function M.rtltreereverse(opts)
 	_rtltree.command = cmd
 	_rtltree.align = opts and opts.align
 	_rtltree_request(vim.api.nvim_get_current_buf(), cmd, 3)
+end
+
+--- Draw the modules of the current buffer as ASCII art.
+---@param opts? { full?: boolean, module?: string }  see lua/lazyverilog/diagram.lua
+function M.diagram(opts)
+	require("lazyverilog.diagram").open(opts)
 end
 
 -- ---------------------------------------------------------------------------
