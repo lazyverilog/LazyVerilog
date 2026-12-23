@@ -1479,8 +1479,11 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         "procedural_body_start", "controlled_body_extents", "single_statement_control_body_start",
         "simple_statement_end_from", "begin_end_statement_end_from", "extend_over_conditional_branches",
         // Continuations (part 3): a line break inside an item continues it
-        // (line_continues() reads starts_item).
+        // (line_continues() reads starts_item, member_kind and the ItemComma /
+        // ListComma roles).
         "continues_from_prev", "continuation_context",
+        // Macro rows (part 3): TokenRole::ExpressionMacroEnd.
+        "macro_row_in_expression", "macro_in_expression",
     };
     // Part 3 (the item parser) replaces these: they ask where an item or a
     // statement starts or ends.  The list is closed: never add a name to it
@@ -1488,21 +1491,21 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
     // entry leaves it only when no question of that kind is left in it,
     // deleted or answered from parser facts.
     const std::vector<std::string> item_allowlist = {
-        "macro_row_in_expression", "macro_in_expression", "starts_variable_declaration", "is_var_decl_line",
-        "var_decl_item", "starts_qualified_declaration", "counts_as_declared_name",
-        // line_continues() reads starts_item for statement-level items, but
-        // still works out three boundaries the parser has no fact for, from
-        // neighbour kinds: where a struct / union body's or a `with {` block's
-        // member starts (after the body's `{`, a BlockItemSemicolon, a
-        // MacroItemEnd or a nested block's `}` -- those members are no parser
-        // items); a broken list's separator (a `,` before or after the line);
-        // and the item's next part after a broken list's `),`.  Follow-up:
-        // brace-body members as parser items, a separator role on the comma.
-        "line_continues",
+        // What a declaration is to the aligners: var_declaration's line
+        // reader, and the statement aligner's declaration and name-count
+        // exclusions, still read each rendered line.  One parser fact for
+        // both (where a declaration var_declaration lines up starts) aligns
+        // differently from them: a line the items put inside another item
+        // (`` x = `FOO `` / `logic y;`, a template's `% endif` / `bit b =
+        // 1;`), a net declaration beside statements (`tri0 t = 1'b0;`), and
+        // a statement with two names (`pkg::x = 1;`, `@e l: x = 1;`).  The
+        // owner's call.
+        "starts_variable_declaration", "is_var_decl_line", "var_decl_item", "starts_qualified_declaration",
+        "counts_as_declared_name",
     };
 
     // Only part 3 shrinks the allowlist; a new entry fails here.
-    CHECK(item_allowlist.size() <= 8);
+    CHECK(item_allowlist.size() <= 5);
 
     const std::vector<Span> bodies = function_bodies(text);
     auto listed = [](const std::vector<std::string>& names, const std::string& n) {

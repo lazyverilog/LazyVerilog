@@ -17,10 +17,11 @@
 // place that is decided).  Once the items are known, a second walk
 // (item_roles()) writes the roles and bracket kinds that read them: a `<=`'s,
 // an operator's position, a declarator's unpacked dimension, an instance's
-// and a gate's brackets, a delay's `#(`.  That walk is forward too, but one
-// step of it looks back: a `[`'s declarator test (element_start(),
-// declares()) walks back to where its list element starts, never past the
-// first token of its item.
+// and a gate's brackets, a delay's `#(`, a `,`'s ItemComma or ListComma, a
+// macro row's ExpressionMacroEnd, and the members of a brace body it crosses
+// whole (member_kind).  That walk is forward too, but one step of it looks
+// back: a `[`'s declarator test (element_start(), declares()) walks back to
+// where its list element starts, never past the first token of its item.
 //
 // The nesting is an explicit stack (no recursion), so a deep nest costs no
 // call stack, and the split visits every token a bounded number of times: one
@@ -70,32 +71,6 @@ inline size_t macro_invocation_start(const TokenStream& tokens, size_t end) {
         return npos;
     const size_t open = tokens[end].immutable.syntax.matching_token;
     return open != npos && open > 0 && tokens[open - 1].lex.kind == TK::MacroUsage ? open - 1 : npos;
-}
-
-// `` x = `A `` -- does the macro invocation starting at `macro`, with the
-// row of invocations side by side before it, sit inside an expression: after
-// an operator, an assignment's `=`, a `?` or an opening delimiter that is no
-// statement body?
-inline bool macro_in_expression(const TokenStream& tokens, size_t macro) {
-    auto prev = [&](size_t i) {
-        while (i-- > 0)
-            if (item_detail::code(tokens[i]))
-                return i;
-        return npos;
-    };
-    size_t before = prev(macro);
-    for (size_t first; before != npos && (first = macro_invocation_start(tokens, before)) != npos;)
-        before = prev(first);
-    if (before == npos)
-        return false;
-    const Tok& b = tokens[before];
-    const TK k = b.lex.kind;
-    if (is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenParenthesis ||
-        k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
-        return true;
-    if (k == TK::OpenBrace)
-        return !opens_brace_body(b);
-    return false;
 }
 
 class StructureParser {
@@ -685,7 +660,7 @@ private:
         const TK k = n.lex.kind;
         // `` x = `X(a) `` / `` `X(b) `` / `1;` -- a macro inside an expression
         // that has not ended: whatever comes next continues it.
-        if (n.immutable.syntax.in_property_expr || carries_on_item(n) || macro_in_expression(t_, macro))
+        if (n.immutable.syntax.in_property_expr || carries_on_item(n) || macro_in_expression(macro))
             return true;
         // A block's `}` ends the item, as `end` does.
         if (n.immutable.syntax.role == TokenRole::ScopeClose && k == TK::CloseBrace)
@@ -822,6 +797,127 @@ private:
         for (size_t i = 0; i < size(); ++i)
             if (kind(i) == TK::OpenBracket && code(t_[i]) && trailing_dimension(i))
                 set_role(i, TokenRole::TrailingDimensionOpen);
+        members();
+        commas();
+        macro_rows();
+    }
+
+    // ---- brace-body members --------------------------------------------------
+
+    // A brace body the walk crosses whole -- a struct or union body (a
+    // StructBody), a statement block inside brackets (`if (x.randomize()
+    // with { a < b; })`) -- holds members, which are no items.  A member
+    // starts at the body's first code token, after a member's `;`
+    // (BlockItemSemicolon), after a macro that ends one (MacroItemEnd), and
+    // after a nested statement block's `}` (`if (c) { x; }` / `y;`) -- not a
+    // nested struct body's, whose declarator follows it (`union packed {
+    // ... } u;`); the body's own `}` starts none.  Its kind is what an item
+    // starting there would be (classify()), read up to the next member's
+    // start or the body's `}`.  (One forward walk for the starts; each
+    // member's read crosses its own tokens once.)
+    bool member_start(size_t x) const {
+        if (!code(t_[x]) || t_[x].immutable.syntax.starts_item)
+            return false;
+        const size_t b = t_[x].immutable.syntax.enclosing_open;
+        if (b == npos || kind(b) != TK::OpenBrace || !opens_brace_body(t_[b]) || match(x) == b)
+            return false;
+        const size_t p = prev_code(x);
+        if (p == npos)
+            return false;
+        const TokenRole pr = role(p);
+        const size_t nested = pr == TokenRole::ScopeClose ? match(p) : npos;
+        return p == b || pr == TokenRole::BlockItemSemicolon || pr == TokenRole::MacroItemEnd ||
+               (nested != npos && opens_statement_block(t_[nested]) &&
+                t_[nested].immutable.syntax.enclosing_open == b);
+    }
+    void members() {
+        std::vector<size_t> starts;
+        for (size_t x = 0; x < size(); ++x)
+            if (member_start(x)) {
+                starts.push_back(x);
+                t_[x].immutable.syntax.member_kind = ItemKind::Unknown;
+            }
+        for (const size_t x : starts) {
+            const size_t b = t_[x].immutable.syntax.enclosing_open;
+            const size_t close = match(b);
+            size_t last = x;
+            for (size_t y = past_group(x); y != npos;) {
+                last = y;
+                y = next_code(y + 1);
+                if (y == npos || y == close || t_[y].immutable.syntax.member_kind != ItemKind::None ||
+                    t_[y].immutable.syntax.enclosing_open != b)
+                    break;
+                y = past_group(y);
+            }
+            size_t k = past_attributes(x);
+            while (k != npos && k < last && qualifier(k))
+                k = next_code(k + 1);
+            t_[x].immutable.syntax.member_kind = k == npos || k > last ? ItemKind::Unknown : classify(k, last);
+        }
+    }
+
+    // ---- commas --------------------------------------------------------------
+
+    // A `,` at the depth its item starts at (or directly in a brace body,
+    // where its member starts) is an ItemComma, between the item's
+    // declarators, instances, modport items or case labels; any other one a
+    // ListComma, between the elements of its bracket.
+    void commas() {
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]) || kind(x) != TK::Comma)
+                continue;
+            const SyntaxFacts& s = t_[x].immutable.syntax;
+            const size_t e = s.enclosing_open;
+            const size_t own = s.item_first == npos ? npos : t_[s.item_first].immutable.syntax.enclosing_open;
+            const bool body = e != npos && kind(e) == TK::OpenBrace && opens_brace_body(t_[e]);
+            set_role(x, e == own || body ? TokenRole::ItemComma : TokenRole::ListComma);
+        }
+    }
+
+    // ---- macro rows ----------------------------------------------------------
+
+    // `` x = `X(a) `X(b) `` -- an invocation right after another one is the
+    // next of a row of them; when the row sits inside an expression (see
+    // macro_in_expression()), the calls supply their own operators, and the
+    // invocation before each next one ends with an ExpressionMacroEnd -- but
+    // for one whose last token has a role already: a MacroItemEnd ends the
+    // item there, and at a MacroLineBreak the user's break stands.  One
+    // forward walk: each invocation knows its row's first.
+    void macro_rows() {
+        std::vector<size_t> head(size(), npos);
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]) || kind(x) != TK::MacroUsage)
+                continue;
+            const size_t before = prev_code(x);
+            const size_t prior = before == npos ? npos : macro_invocation_start(t_, before);
+            head[x] = prior != npos && head[prior] != npos ? head[prior] : x;
+            if (prior == npos || role(before) != TokenRole::None)
+                continue;
+            if (row_in_expression(head[x]))
+                set_role(before, TokenRole::ExpressionMacroEnd);
+        }
+    }
+    // `` x = `A `` -- does the macro invocation starting at `macro`, with the
+    // row of invocations side by side before it, sit inside an expression?
+    bool macro_in_expression(size_t macro) const {
+        size_t first = macro;
+        for (size_t before = prev_code(macro), start;
+             before != npos && (start = macro_invocation_start(t_, before)) != npos; before = prev_code(start))
+            first = start;
+        return row_in_expression(first);
+    }
+    // Does the row of invocations starting at `first` sit inside an
+    // expression: after an operator, an assignment's `=`, a `?` or an
+    // opening delimiter that is no statement body?
+    bool row_in_expression(size_t first) const {
+        const size_t before = prev_code(first);
+        if (before == npos)
+            return false;
+        const TK k = kind(before);
+        if (is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenParenthesis ||
+            k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
+            return true;
+        return k == TK::OpenBrace && !opens_brace_body(t_[before]);
     }
 
     ItemKind item_kind(size_t i) const { return t_[i].immutable.syntax.item_kind; }

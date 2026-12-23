@@ -134,6 +134,9 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
     case TokenRole::MacroItemEnd: return "MacroItemEnd";
     case TokenRole::MacroLineBreak: return "MacroLineBreak";
+    case TokenRole::ExpressionMacroEnd: return "ExpressionMacroEnd";
+    case TokenRole::ItemComma: return "ItemComma";
+    case TokenRole::ListComma: return "ListComma";
     }
     return "<unknown-token-role>";
 }
@@ -247,7 +250,8 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.role: " << token_role_name(imm.syntax.role) << "\n";
         out << "  immutable.syntax.item: first=" << npos_or_index(imm.syntax.item_first)
             << " parent=" << npos_or_index(imm.syntax.item_parent) << " starts=" << bool01(imm.syntax.starts_item)
-            << " kind=" << item_kind_name(imm.syntax.item_kind) << " level=" << imm.syntax.item_level << "\n";
+            << " kind=" << item_kind_name(imm.syntax.item_kind) << " level=" << imm.syntax.item_level
+            << " member=" << item_kind_name(imm.syntax.member_kind) << "\n";
 
         // CommentFacts: early-frozen comment role.
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";

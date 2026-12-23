@@ -27,6 +27,7 @@ struct ItemFacts {
     svfmt::BracketKind bracket = svfmt::BracketKind::None;
     int level = 0;
     svfmt::ItemBody body = svfmt::ItemBody::None;
+    ItemKind member = ItemKind::None;
     std::string parent;
     size_t first = svfmt::npos;
     size_t index = 0;
@@ -48,6 +49,7 @@ std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts =
         f.bracket = s.bracket;
         f.level = s.item_level;
         f.body = s.item_body;
+        f.member = s.member_kind;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
         f.first = s.item_first;
         f.index = i;
@@ -643,4 +645,64 @@ TEST_CASE("items: unknown macro boundaries", "[formatter][items]") {
     check_start(tok(v, "`M"), ItemKind::MacroItem, tok(v, "x").level, "initial");
     CHECK(tok(v, ")", 1).role == TokenRole::MacroItemEnd);
     check_start(tok(v, "y"), ItemKind::Statement, tok(v, "x").level, "initial");
+}
+
+TEST_CASE("items: brace-body members", "[formatter][items]") {
+    // A struct body's members are no items; each one's first token carries
+    // its kind: after the body's `{`, a member's `;`, a macro that ends one
+    // and a nested block's `}`.  The body's `}` starts none.
+    auto v = items(in_module("typedef struct packed {\n  logic [7:0] a;\n  `CSR(b)\n  my_t c;\n"
+                             "  union packed { logic x; } u;\n} s_t;"));
+    CHECK(tok(v, "typedef").starts);
+    CHECK(tok(v, "logic", 0).member == ItemKind::Declaration);
+    CHECK_FALSE(tok(v, "logic", 0).starts);
+    CHECK(tok(v, "`CSR").member == ItemKind::MacroItem);
+    CHECK(tok(v, "my_t").member == ItemKind::Declaration);
+    CHECK(tok(v, "union").member == ItemKind::Declaration);
+    CHECK(tok(v, "logic", 1).member == ItemKind::Declaration);
+    CHECK(tok(v, "u").member == ItemKind::None);
+    CHECK(tok(v, "}", 1).member == ItemKind::None);
+    CHECK(tok(v, "s_t").member == ItemKind::None);
+    // A statement block inside parentheses holds members; one the walk
+    // splits (`constraint c {`) holds items.
+    v = items("class k;\nfunction void f();\nif (!randomize() with { a < b; if (a) { b > 2; } c; }) x = 1;\n"
+              "endfunction\nconstraint cc { a < b; }\nendclass\n");
+    CHECK(tok(v, "a", 0).member == ItemKind::Statement);
+    CHECK(tok(v, "if", 1).member == ItemKind::Statement);
+    CHECK(tok(v, "b", 1).member == ItemKind::Statement);
+    CHECK(tok(v, "c").member == ItemKind::Statement);
+    CHECK(tok(v, "a", 2).starts);
+    CHECK(tok(v, "a", 2).member == ItemKind::None);
+}
+
+TEST_CASE("items: commas", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // A `,` at its item's (or brace-body member's) own depth separates the
+    // item's parts; any other one its bracket's elements.
+    auto v = items(in_module("logic a, b;\nsub u1 (.a(a), .b(b)), u2 ();\nassign c = {d, e};\n"
+                             "typedef struct packed { logic x, y; } s_t;"));
+    CHECK(tok(v, ",", 0).role == TokenRole::ItemComma);
+    CHECK(tok(v, ",", 1).role == TokenRole::ListComma);
+    CHECK(tok(v, ",", 2).role == TokenRole::ItemComma);
+    CHECK(tok(v, ",", 3).role == TokenRole::ListComma);
+    CHECK(tok(v, ",", 4).role == TokenRole::ItemComma);
+    v = items(in_module("always_comb case (s)\n  A, B: x = 1;\nendcase"));
+    CHECK(tok(v, ",").role == TokenRole::ItemComma);
+}
+
+TEST_CASE("items: macro rows in an expression", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // An invocation right after another one in an expression: the one
+    // before it ends with ExpressionMacroEnd.  A row that starts its item
+    // is none.
+    auto v = items(in_module("assign x = `X(a) `X(b) `Y;\nassign y = a + `P `Q(c);\n"
+                             "initial begin\n`REG `NAME(x);\nend"));
+    CHECK(tok(v, ")", 0).role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, ")", 1).role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, "`Y").role == TokenRole::None);
+    CHECK(tok(v, "`P").role == TokenRole::ExpressionMacroEnd);
+    CHECK(tok(v, "`REG").role == TokenRole::None);
+    // A break the user wrote after one stays (MacroLineBreak).
+    v = items(in_module("assign x = `X(a)\n`X(b);"));
+    CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
 }

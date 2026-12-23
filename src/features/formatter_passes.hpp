@@ -1678,21 +1678,6 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     return {};
 }
 
-// `` x = `X(a) `X(b) `` -- is the macro `callee` the next of a row of macro
-// invocations side by side (`` `M `` or `` `M(...) `` right before it) that
-// sits inside an expression: after an operator, an assignment's `=`, a `?`
-// or an opening delimiter that is no statement body?  Such calls supply
-// their own operators, so the line can end between two of them and the next
-// line continues the expression.  A row that starts a statement
-// (`` `REG `NAME(x); ``, macro items in a constraint) is none: there the
-// break, once in the source, makes each macro an item of its own.
-// (macro_invocation_start() and macro_in_expression() are the item
-// parser's, formatter_items.hpp.)
-inline bool macro_row_in_expression(const TokenStream& tokens, size_t callee) {
-    const size_t before = prev_code(tokens, callee);
-    return before != npos && macro_invocation_start(tokens, before) != npos && macro_in_expression(tokens, callee);
-}
-
 // Does the line `i` starts continue the item before it?  A line break inside
 // an item is a continuation: the line is indented one level past the item's
 // first line (`assign d = a +` / `b;`, `localparam // p` / `P = 1;`,
@@ -1701,8 +1686,9 @@ inline bool macro_row_in_expression(const TokenStream& tokens, size_t callee) {
 // statement, a declaration, a case item, a header, a footer, and a directive
 // or an own-line comment between items) continues nothing; the user's break
 // after an unknown macro the parser says the item goes on past
-// (MacroLineBreak) continues it.  The other rules are the item's own layout,
-// which no continuation adds to; each names the case it covers.
+// (MacroLineBreak) continues it, and a member of a brace body whose members
+// are no items (member_kind) does not.  The other rules are the item's own
+// layout, which no continuation adds to; each names the case it covers.
 inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
     const Tok& t = tokens[i];
     if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
@@ -1762,7 +1748,7 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
         // After a broken list's `),` the item's next part starts at its
         // column, as the list's `)` did (`logic a = ff(...),` / `b = 1;`,
         // `sub u1 (...),` / `u2 (...)`, `modport a (...),` / `b (...)`).
-        if (kind_is(p, TK::Comma)) {
+        if (p.immutable.syntax.role == TokenRole::ItemComma) {
             const size_t closer = layout_prev(tokens, prev);
             const size_t open = closer == npos ? npos : tokens[closer].immutable.syntax.matching_token;
             if (open != npos && open < closer && tokens[open].mutable_.wrap.list_kind != WrapListKind::None)
@@ -1776,30 +1762,25 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     if (t.lex.in_attribute_instance || p.lex.in_attribute_instance)
         return false;
     // A broken list's own lines: its opener (`begin_newline`'s `delay dist` /
-    // `{`), each item (after its `(`, a `,`, or a macro that ends an element
-    // there: `` `CONN `` / `.c(c)`), a leading comma (`.P0(0) // l` /
+    // `{`), each item (after its `(`, a ListComma, or a macro that ends an
+    // element there: `` `CONN `` / `.c(c)`), a leading comma (`.P0(0) // l` /
     // `, .P1(1)`) and its closer take the list's indent.
     if (t.mutable_.wrap.list_kind != WrapListKind::None)
         return false;
     if (enclosing != npos && tokens[enclosing].mutable_.wrap.list_open == enclosing &&
         tokens[enclosing].mutable_.wrap.list_kind != WrapListKind::None &&
-        (prev == enclosing || kind_is(p, TK::Comma) || kind_is(t, TK::Comma) ||
+        (prev == enclosing || p.immutable.syntax.role == TokenRole::ListComma ||
+         s.role == TokenRole::ListComma ||
          p.immutable.syntax.role == TokenRole::MacroItemEnd || s.matching_token == enclosing))
         return false;
-    // A brace body whose members are no items of the parser's (a struct
-    // body, a `with {` block): a member starts after the body's `{`, a
-    // member's `;` (BlockItemSemicolon: `struct packed {` / `logic a;` /
-    // `logic b;`), a macro that ends one (`` `DEFINE_CSR(a) `` / `logic b;`)
-    // or a nested block's `}` (`if (c) { x; }` / `y;`); the body's `}`
-    // closes at its opener's line.
-    if (enclosing != npos && kind_is(tokens[enclosing], TK::OpenBrace) && opens_brace_body(tokens[enclosing])) {
-        const TokenRole pr = p.immutable.syntax.role;
-        const size_t nested = pr == TokenRole::ScopeClose ? p.immutable.syntax.matching_token : npos;
-        if (prev == enclosing || s.matching_token == enclosing || pr == TokenRole::BlockItemSemicolon ||
-            pr == TokenRole::MacroItemEnd ||
-            (nested != npos && tokens[nested].immutable.syntax.enclosing_open == enclosing))
-            return false;
-    }
+    // A member of a brace body whose members are no items (a struct body, a
+    // `with {` block inside parentheses: `struct packed {` / `logic a;` /
+    // `logic b;`) starts afresh, as an item does (member_kind); the body's
+    // `}` closes at its opener's line.
+    if (s.member_kind != ItemKind::None)
+        return false;
+    if (enclosing != npos && s.matching_token == enclosing && opens_brace_body(tokens[enclosing]))
+        return false;
     // A closer starting a line closes at its opener's line, as clang-format
     // puts it (`` `DV(cp : coverpoint x { `` / ... / `}` / `)`), when the
     // delimiter's code starts on the opener's line.  When it starts on a
@@ -2479,6 +2460,7 @@ public:
             t.immutable.syntax.starts_item = false;
             t.immutable.syntax.item_level = 0;
             t.immutable.syntax.item_body = ItemBody::None;
+            t.immutable.syntax.member_kind = ItemKind::None;
         }
         mark_header_keywords(tokens);
         std::vector<size_t> parens, brackets, braces;
@@ -2920,10 +2902,11 @@ public:
         mark_header_owners(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
-        // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd
-        // and MacroLineBreak, a `<=`'s, PrefixOperator,
-        // TrailingDimensionOpen, a delay's DelayHash and Grouping, and
-        // InstancePorts, InstanceParams and GateTerminals.
+        // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
+        // MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
+        // TrailingDimensionOpen, a delay's DelayHash and Grouping,
+        // InstancePorts, InstanceParams and GateTerminals, a `,`'s
+        // ItemComma or ListComma, and a brace-body member's member_kind.
         if (items == Items::Parse)
             StructureParser(tokens).run();
     }
@@ -4044,18 +4027,20 @@ public:
                 tokens[open].immutable.syntax.bracket == BracketKind::SubroutineFormals) {
                 if (open < nested_argument_open.size() && nested_argument_open[open])
                     return;
-                // `` `X(a) `X(b) `X(c) `` -- macro calls side by side supply
-                // their own operators, so the line can end between two of
-                // them.  A call past the limit starts its own line there
-                // first; breaking inside its `(` put the argument far right
-                // and every call after it further right.
+                // `` `X(a) `X(b) `X(c) `` -- macro calls side by side in an
+                // expression supply their own operators, so the line can end
+                // between two of them (the call before ends with an
+                // ExpressionMacroEnd; a row that starts its item, `` `REG
+                // `NAME(x); ``, has none).  A call past the limit starts its
+                // own line there first; breaking inside its `(` put the
+                // argument far right and every call after it further right.
                 if (opts_.function_call.break_policy == "auto" && opts_.line_limit() > 0 && open > 0 &&
                     kind_is(tokens[open - 1], TK::MacroUsage) && !tokens[open - 1].lex.in_attribute_instance) {
                     const size_t callee = open - 1;
                     const size_t before = layout_prev(tokens, callee);
                     const bool after_macro = before != npos && before + 1 == callee &&
                                              !tokens[before].mutable_.wrap.must_break_after &&
-                                             macro_row_in_expression(tokens, callee);
+                                             tokens[before].immutable.syntax.role == TokenRole::ExpressionMacroEnd;
                     if (after_macro && geo.line_start(callee) != callee &&
                         geo.column(open) + geo.width(open, close + 1) > opts_.line_limit()) {
                         tokens[callee].mutable_.wrap.must_break_before = true;

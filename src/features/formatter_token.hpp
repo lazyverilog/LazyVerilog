@@ -447,6 +447,14 @@ enum class TokenRole : uint8_t {
     MacroLineBreak,      // the last token of an unconfigured macro the user ended a line after,
                          // before a line that continues its item (`` assign y = `A `` / `+ b;`):
                          // the break stands
+    ExpressionMacroEnd,  // the last token of a macro invocation inside an expression that another
+                         // invocation follows directly (`` x = `X(a) `X(b) ``): the calls supply
+                         // their own operators, so the line may end between them (one the user
+                         // ended a line after is a MacroLineBreak: the break stands)
+    ItemComma,           // a `,` at the depth its item or brace-body member starts at: between
+                         // declarators, instances, modport items, case labels (`logic a, b;`,
+                         // `sub u1 (...), u2 (...);`)
+    ListComma,           // any other `,`: between the elements of the bracket it is in (`f(a, b)`)
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
@@ -533,6 +541,11 @@ struct SyntaxFacts {
     uint16_t item_level{0};
     // On an item's first token: what the item owns as a header (ItemBody).
     ItemBody item_body{ItemBody::None};
+    // A brace body the item walk crosses whole -- a struct or union body, a
+    // statement block inside parentheses (`if (x.randomize() with {...})`)
+    // -- holds members that are no items.  On a member's first token: its
+    // kind, as an item starting there would have; None on every other token.
+    ItemKind member_kind{ItemKind::None};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes

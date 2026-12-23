@@ -11969,3 +11969,135 @@ TEST_CASE("a comment between else and if nests the if", "[formatter][regression]
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
 }
+
+TEST_CASE("align by item: what the aligners take as a declaration", "[formatter][regression][align]") {
+    // The aligners still read each rendered line as a declaration or not
+    // (starts_qualified_declaration(), counts_as_declared_name(),
+    // var_decl_item()): `const int c` and `local::x` (no declaration to the
+    // statement aligner) take var_declaration's columns, `pkg::y = 6;` and
+    // `@e l: z = 8;` keep out of the statement group, `tri0 t` joins it, and
+    // `logic y;`, which the items put inside `` x = `FOO ``'s statement,
+    // takes var_declaration's columns.  Pinned until the owner decides what
+    // the item parser's declaration fact changes here.
+    // Expected: the output before AlignPass read items.
+    FormatOptions opts;
+    opts.statement.align = true;
+    opts.var_declaration.align = true;
+    const std::string input =
+        "module m;\n"
+        "initial begin\n"
+        "a = 1;\n"
+        "const int c = 2;\n"
+        "bbb = 3;\n"
+        "local::x = 4;\n"
+        "cc = 5;\n"
+        "pkg::y = 6;\n"
+        "dd = 7;\n"
+        "@e l: z = 8;\n"
+        "eee = 9;\n"
+        "end\n"
+        "tri0 t = 1'b0;\n"
+        "assign f = g;\n"
+        "always_comb begin\n"
+        "x = `FOO\n"
+        "logic y;\n"
+        "end\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  initial begin\n"
+        "    a = 1;\n"
+        "    const int                               c                             = 2;\n"
+        "    bbb      = 3;\n"
+        "    local::                               x                             = 4;\n"
+        "    cc       = 5;\n"
+        "    pkg::y = 6;\n"
+        "    dd = 7;\n"
+        "    @e l : z = 8;\n"
+        "    eee = 9;\n"
+        "  end\n"
+        "  tri0                               t                             = 1'b0;\n"
+        "  assign f = g;\n"
+        "  always_comb begin\n"
+        "    x = `FOO\n"
+        "      logic                             y                             ;\n"
+        "  end\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}
+
+TEST_CASE("continuation: a brace-body member still formats the same", "[formatter][regression][continuation]") {
+    // A struct body's and a `with {` block's members start afresh after a
+    // `;`, a macro that ends one and a nested block's `}` (member_kind).
+    // Expected: the output before members were a parser fact.
+    const std::string input =
+        "module m;\n"
+        "typedef struct packed {\n"
+        "logic [7:0] a;\n"
+        "`DEFINE_CSR(b)\n"
+        "logic c;\n"
+        "union packed { logic x; logic y; } u;\n"
+        "} s_t;\n"
+        "function void f();\n"
+        "if (!randomize() with { a < b; // first\n"
+        "if (a) { b > 2; } // second\n"
+        "c; }) x = 1;\n"
+        "endfunction\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  typedef struct packed {\n"
+        "    logic [7:0] a;\n"
+        "    `DEFINE_CSR(b)\n"
+        "    logic c;\n"
+        "    union packed {\n"
+        "      logic x;\n"
+        "      logic y;\n"
+        "    } u;\n"
+        "  } s_t;\n"
+        "  function void f();\n"
+        "    if (!randomize() with {\n"
+        "      a < b; // first\n"
+        "      if (a) { b > 2; } // second\n"
+        "      c; })\n"
+        "      x = 1;\n"
+        "  endfunction\n"
+        "endmodule\n";
+    CHECK(format_stable(input) == expected);
+    CHECK(format_stable(expected) == expected);
+}
+
+TEST_CASE("continuation: the part after a broken list's comma still formats the same", "[formatter][regression][continuation]") {
+    // After a broken list's `),` (an ItemComma) the item's next part starts
+    // at its column; macro calls side by side in an expression break between
+    // the calls (ExpressionMacroEnd).
+    // Expected: the output before the comma and macro-row roles.
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::string input =
+        "module m;\n"
+        "logic a = ff(aaaaaaaa, bbbbbbbb, cccccccc), b = 1;\n"
+        "sub u1 (.a(aaaaaaaa), .b(bbbbbbbb), .c(cccccccc)), u2 (.a(a));\n"
+        "assign x = `X(aaaaaaaaaa, bbbbbbb) `X(ccccccccc, ddddddd);\n"
+        "endmodule\n";
+    const std::string expected =
+        "module m;\n"
+        "  logic a = ff(\n"
+        "              aaaaaaaa,\n"
+        "              bbbbbbbb,\n"
+        "              cccccccc\n"
+        "            ), b = 1;\n"
+        "  sub u1(\n"
+        "    .a(aaaaaaaa),\n"
+        "    .b(bbbbbbbb),\n"
+        "    .c(cccccccc)\n"
+        "  ), u2(\n"
+        "    .a(a)\n"
+        "  );\n"
+        "  assign x = `X(aaaaaaaaaa, bbbbbbb)\n"
+        "    `X(ccccccccc, ddddddd);\n"
+        "endmodule\n";
+    CHECK(format_stable(input, opts) == expected);
+    CHECK(format_stable(expected, opts) == expected);
+}
