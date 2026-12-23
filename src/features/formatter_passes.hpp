@@ -4009,9 +4009,10 @@ private:
     // The cost search (formatter_line_breaker.hpp), once every fixed break
     // and list decision is in.  A statement is searched as a whole: its
     // first line and each line after it that continues its expression
-    // (line_continues(): after a trailing `//` comment's break, a kept macro
-    // break, an own-line comment, a conditional directive's lines, which it
-    // steps over), the fixed breaks as breaks every layout takes, so a line
+    // (line_continues()) after a fixed break -- a trailing `//` comment's, a
+    // kept macro break, the break before or after an own-line comment, a
+    // conditional directive's lines, which it steps over -- the fixed
+    // breaks as breaks every layout takes, so a line
     // after one takes the column a break there would -- the first operand's,
     // as clang-format places it.  Without a column limit there is no search
     // (the fixed breaks keep their rule-based indent).  A statement the
@@ -4049,14 +4050,18 @@ private:
                     continue;
                 }
                 // The line continues the statement after one of the fixed
-                // breaks: a trailing `//` comment, a macro the user ended
-                // the line after (MacroLineBreak) or one the formatter breaks
-                // after in a row of calls (ExpressionMacroEnd -- read again,
-                // the same break is a MacroLineBreak, so the two take one
-                // column), a directive.  A break before an own-line comment
-                // keeps its rule's indent.
+                // breaks: a trailing or own-line `//` comment, the break
+                // before an own-line comment (the comment line goes where
+                // the code after it does, as clang-format puts it), a macro
+                // the user ended the line after (MacroLineBreak) or one the
+                // formatter breaks after in a row of calls
+                // (ExpressionMacroEnd -- read again, the same break is a
+                // MacroLineBreak, so the two take one column), a directive.
                 const Tok& before = tokens[k - 1];
-                const bool fixed = !directive_lines.empty() || before.lex.comment_kind == CommentLexemeKind::Line ||
+                const bool own_line_comment = tokens[k].lex.comment_kind != CommentLexemeKind::None &&
+                                              tokens[k].immutable.comment.role == CommentRole::OwnLine;
+                const bool fixed = !directive_lines.empty() || own_line_comment ||
+                                   before.lex.comment_kind == CommentLexemeKind::Line ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd;
                 if (!fixed || !line_continues(tokens, opts_, k))

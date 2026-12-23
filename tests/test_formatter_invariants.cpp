@@ -1714,6 +1714,8 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"add_fake_paren", "++rparens", 1},      // a count at a position, no step
             {"parse", "level + 1", 1},               // the next precedence level, no position
             {"parse", "++index", 1},                 // OperatorIndex of the next operator on a level
+            {"first_code", "p = s_.code_after(p)", 1},       // past the comments the segment starts with
+            {"advance", "cur_ = s_.code_after(cur_)", 1},    // the parser's cursor, one code token on
             // SegmentSearch: the state counters and the positions it places.
             {"solve", "++count", 1},                 // clang's tie break counter
             {"solve", "++expanded", 1},              // the state limit
@@ -1738,6 +1740,10 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         // A position neighbour's kind inside the search (`s_.kind(p - 1)`,
         // `tok(p + 1)`): the breaker's form of a layout neighbour's kind,
         // never sanctioned.
+        // A walk through the code positions: a variable stepped to its own
+        // code_before()/code_after() (`q = s_.code_before(q)`), which no
+        // index arithmetic shows.  Sanctioned like a walk.
+        const std::regex code_walk("\\b(\\w+)\\s*=\\s*s_\\s*\\.\\s*code_(before|after)\\s*\\(\\s*\\1\\s*\\)");
         const std::regex position_kind("\\b(s_\\s*\\.\\s*)?(kind|tok)\\s*\\(\\s*\\w+\\s*[-+]\\s*1\\s*\\)");
         const std::vector<Span> lb_bodies = function_bodies(lb_text);
         auto lb_inner = [&](size_t pos) {
@@ -1750,13 +1756,13 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         auto is_definition = [&](size_t pos) {
             return std::any_of(lb_bodies.begin(), lb_bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
         };
-        for (const std::regex* re : {&lb_call, &neighbour_kind, &position_kind, &walk}) {
+        for (const std::regex* re : {&lb_call, &neighbour_kind, &position_kind, &walk, &code_walk}) {
             for (std::sregex_iterator it(lb_text.begin(), lb_text.end(), *re), end; it != end; ++it) {
                 const size_t pos = static_cast<size_t>(it->position(0));
                 if (re == &lb_call && is_definition(pos))
                     continue;
                 const std::string inner = lb_inner(pos);
-                if (re == &walk) {
+                if (re == &walk || re == &code_walk) {
                     const auto entry = std::find_if(sanctioned.begin(), sanctioned.end(), [&](const Sanctioned& s) {
                         return s.fn == inner && s.text == it->str(0);
                     });

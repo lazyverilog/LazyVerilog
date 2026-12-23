@@ -609,14 +609,11 @@ struct ParenState {
     bool no_line_break_in_operand{false};
     bool last_operator_wrapped{true};
     bool chained_conditional{false};
-    int operand_column{-1};    // where the operand after this level's `=` started
-    size_t operand_anchor{npos};
 
     auto key() const {
         return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
                                contains_line_break, break_before_parameter, no_line_break,
-                               no_line_break_in_operand, last_operator_wrapped, chained_conditional,
-                               operand_column, operand_anchor);
+                               no_line_break_in_operand, last_operator_wrapped, chained_conditional);
     }
 };
 
@@ -852,11 +849,10 @@ private:
         const size_t prev = s_.code_before(p);
         if (prev != npos && s_.level(prev) == kAssignment)
             return {top.indent + step, top.anchor};
-        // Inside an assignment's operand that has no operator of its own
-        // (`` y = `X(a) `` / `` `X(b) ``): under the operand's first token,
-        // as an operator's level would put it.
-        if (top.operand_column >= 0)
-            return {top.operand_column, top.operand_anchor};
+        // An operand with no operator of its own (`` y = `X(a) `` /
+        // `` `X(b) ``) has no level of its own: its line takes the
+        // statement's continuation indent, as clang's does (it lines a
+        // right-hand side up only for a binary expression).
         if (top.indent == seg_.indent && starts_item_)
             return {top.indent + step, top.anchor};
         return {top.indent, top.anchor};
@@ -927,11 +923,6 @@ private:
                 top.question_column = st.column;
                 top.question_token = s_.index(p);
             }
-            const size_t prev = s_.code_before(p);
-            if (prev != npos && s_.level(prev) == kAssignment && !s_.comment(p)) {
-                top.operand_column = st.column;
-                top.operand_anchor = s_.index(p);
-            }
         }
         past_fake_lparens(st, newline);
         past_scope_closer(st);
@@ -960,8 +951,6 @@ private:
             next.contains_line_break = false;
             next.last_operator_wrapped = true;
             next.chained_conditional = false;
-            next.operand_column = -1; // an operator's level places its own lines
-            next.operand_anchor = npos;
             next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand;
             next.precedence = *level;
             next.bracket = false;

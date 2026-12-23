@@ -348,6 +348,70 @@ TEST_CASE("line breaker: fixed breaks stay inside the search", "[formatter][line
     CHECK(format_source(mixed_expected, opts) == mixed_expected);
 }
 
+// A fixed break inside an assignment's operand that has no operator of
+// its own: the line takes the statement's continuation indent, as
+// clang-format gives it (ContinuationIndent; it lines a right-hand side's
+// lines up only for a binary expression) -- statement + 4 inside a block,
+// the target's column after `assign`.  With an operator, under the operand.
+TEST_CASE("line breaker: a fixed break in an operand with no operator", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  always_comb begin\n"
+                              "    xxxxxxxxxx = `aaaa(aa) // c\n"
+                              "        `bbbb(cc);\n"
+                              "    xxxxxxxxxx <= `aaaa(aa) `MAC\n"
+                              "        `bbbb(cc);\n"
+                              "  end\n"
+                              "  assign yyyyyy = `aaaa(aa) // c\n"
+                              "       `bbbb(cc);\n"
+                              "  assign yyyyyy = aaaa(aa) + // c\n"
+                              "       bbbb(cc);\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  always_comb begin\n"
+                                 "    xxxxxxxxxx = `aaaa(aa) // c\n"
+                                 "        `bbbb(cc);\n"
+                                 "    xxxxxxxxxx <= `aaaa(aa) `MAC\n"
+                                 "        `bbbb(cc);\n"
+                                 "  end\n"
+                                 "  assign yyyyyy = `aaaa(aa) // c\n"
+                                 "         `bbbb(cc);\n"
+                                 "  assign yyyyyy = aaaa(aa) + // c\n"
+                                 "                  bbbb(cc);\n"
+                                 "endmodule\n";
+    CHECK(format_source(input, opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
+// An own-line comment inside an expression is a fixed break too: the
+// comment and the line after it take the search's column, as clang-format
+// puts them.
+TEST_CASE("line breaker: an own-line comment inside an expression", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    const std::string input = "module m;\n"
+                              "  assign y = aaaa_value + bbbb_value +\n"
+                              "      // note\n"
+                              "      cccc_value + dddd_value + eeee_value + ffff;\n"
+                              "  assign z = aaaa_value + bbbb_value + // why\n"
+                              "      cccc_value\n"
+                              "      // note\n"
+                              "      + dddd_value;\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  assign y = aaaa_value + bbbb_value +\n"
+                                 "             // note\n"
+                                 "             cccc_value + dddd_value +\n"
+                                 "             eeee_value + ffff;\n"
+                                 "  assign z = aaaa_value +\n"
+                                 "             bbbb_value + // why\n"
+                                 "             cccc_value\n"
+                                 "             // note\n"
+                                 "             + dddd_value;\n"
+                                 "endmodule\n";
+    CHECK(format_source(input, opts) == expected);
+    CHECK(format_source(expected, opts) == expected);
+}
+
 // Review Focus 2: each branch run searches its own segments, a directive
 // a break the statement must take (its lines under the first operand, as
 // clang-format puts them); the merged output is a fixed point.
