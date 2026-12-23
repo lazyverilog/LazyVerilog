@@ -69,6 +69,48 @@ bool may_be_queue_insert(const ExpressionSyntax& callee) {
            object->kind != SyntaxKind::ThisHandle && object->kind != SyntaxKind::SuperHandle;
 }
 
+/// The last name of @p expr, a class or a scope: `box` of `pkg::box #(int)`.
+std::string_view scope_name(const SyntaxNode& expr) {
+    if (const auto* name = expr.as_if<IdentifierNameSyntax>())
+        return name->identifier.valueText();
+    if (const auto* cls = expr.as_if<ClassNameSyntax>())
+        return cls->identifier.valueText();
+    if (const auto* scoped = expr.as_if<ScopedNameSyntax>())
+        return scope_name(*scoped->right);
+    return {};
+}
+
+/// Whether @p callee is a call every UVM user writes daily and reads without
+/// help, in the same shape each time: config_db, resource_db and the reports.
+/// Its names would be most of the hints of an agent.
+bool is_known_by_heart(const ExpressionSyntax& callee) {
+    const auto name = callee_name(callee).valueText();
+    if (name == "uvm_report" || name.starts_with("uvm_report_"))
+        return true;
+    const auto* scoped = callee.as_if<ScopedNameSyntax>();
+    if (!scoped || scoped->separator.kind != parsing::TokenKind::DoubleColon)
+        return false;
+    const auto cls = scope_name(*scoped->left);
+    return cls == "uvm_config_db" || cls == "uvm_resource_db" || cls == "uvm_config_int" ||
+           cls == "uvm_config_string" || cls == "uvm_config_object" || cls == "uvm_config_wrapper";
+}
+
+/// Whether @p call randomizes the object of the class it is written in, or
+/// variables: `randomize()`, `this.randomize()`, `std::randomize(x)`.
+bool randomizes_own_scope(const ExpressionSyntax& call) {
+    const auto* invocation = call.as_if<InvocationExpressionSyntax>();
+    const ExpressionSyntax& callee = invocation ? *invocation->left : call;
+    if (callee.kind == SyntaxKind::IdentifierName)
+        return true;
+    const SyntaxNode* object = nullptr;
+    if (const auto* member = callee.as_if<MemberAccessExpressionSyntax>())
+        object = member->left;
+    else if (const auto* scoped = callee.as_if<ScopedNameSyntax>())
+        object = scoped->left;
+    return object &&
+           (object->kind == SyntaxKind::ThisHandle || scope_name(*object) == "std");
+}
+
 /// Collects the calls of the classes of one file that could show a hint.
 struct CallCollector : public SyntaxVisitor<CallCollector> {
     const SourceManager& sm;
@@ -77,6 +119,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
     const int last_line;
     const bool has_classes;
     int class_depth{0};
+    int object_depth{0}; ///< inside `object.randomize() with { }`
     std::vector<Call> calls;
 
     CallCollector(const SourceManager& sm, BufferID file, int first_line, int last_line,
@@ -144,9 +187,26 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
     }
 
     void handle(const InvocationExpressionSyntax& node) {
-        if (node.arguments && !may_be_queue_insert(*node.left))
+        // A name in an inline constraint is the object's before it is this
+        // class's (LRM 18.7), unless `local::` says otherwise.
+        const bool objects = object_depth > 0 && node.getFirstToken().kind !=
+                                                     parsing::TokenKind::LocalKeyword;
+        if (node.arguments && !objects && !may_be_queue_insert(*node.left) &&
+            !is_known_by_heart(*node.left))
             add(callee_name(*node.left), *node.arguments);
         visitDefault(node);
+    }
+
+    void handle(const ArrayOrRandomizeMethodExpressionSyntax& node) {
+        node.method->visit(*this);
+        if (node.args)
+            node.args->visit(*this);
+        if (!node.constraints)
+            return;
+        const int objects = randomizes_own_scope(*node.method) ? 0 : 1;
+        object_depth += objects;
+        node.constraints->visit(*this);
+        object_depth -= objects;
     }
 
     void handle(const NewClassExpressionSyntax& node) {
@@ -300,7 +360,9 @@ bool speaks_for_itself(const ExpressionSyntax& value, const std::string& formal)
     if ((formal == "parent" || formal == "cntxt") &&
         value.kind == SyntaxKind::NullLiteralExpression)
         return true;
-    return says_name(name_of(value), formal);
+    // UVM_HEX, UVM_NONE: a constant whose name is its meaning.
+    const auto name = name_of(value);
+    return name.starts_with("UVM_") || says_name(name, formal);
 }
 
 /// Which formal each argument of @p call is for, by index; empty when they do

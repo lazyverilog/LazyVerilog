@@ -217,7 +217,7 @@ package my_pkg;
       super.new(name, parent);
     endfunction
     function void build_phase(uvm_phase phase);
-      if (!uvm_config_db#(virtual bus_if)::get(this, «inst_name:»"", «field_name:»"vif", «value:»vif)) return;
+      if (!uvm_config_db#(virtual bus_if)::get(this, "", "vif", vif)) return;
       set_report_severity_id_verbosity(«severity:»0, «id:»"DRV", «verbosity:»300);
       set_config_int(«inst_name:»"*", «field_name:»"depth", «value:»4);
     endfunction
@@ -233,7 +233,7 @@ package my_pkg;
     function void build_phase(uvm_phase phase);
       drv = my_driver::type_id::create("drv", this);
       foreach (extra[i]) extra[i] = my_driver::type_id::create($sformatf("extra%0d", i), this);
-      uvm_config_db#(int)::set(null, «inst_name:»"uvm_test_top.*", «field_name:»"depth", «value:»8);
+      uvm_config_db#(int)::set(null, "uvm_test_top.*", "depth", 8);
       my_driver::type_id::set_inst_override(«override_type:»1, «inst_path:»"a.b");
     endfunction
     task run_phase(uvm_phase phase);
@@ -285,7 +285,7 @@ package ral_pkg;
     task poke(int status, bit [63:0] value);
       ctrl.configure(this, «regfile_parent:»0, «hdl_path:»"u_ctrl");
       ctrl.write(status, value);
-      ctrl.write(status, «value:»'h1, «path:»UVM_BACKDOOR, , this);
+      ctrl.write(status, «value:»'h1, UVM_BACKDOOR, , this);
       ctrl.write(status, value, .parent(null));
       bank[2].write(status, «value:»1 << 4);
     endtask
@@ -779,6 +779,409 @@ TEST_CASE("argument hints: included files are not this one", "[inlay][arguments]
                files.uri("tb.sv"));
 }
 
+TEST_CASE("argument hints: a static call names the class of its package", "[inlay][arguments]") {
+    const std::string packages = R"(
+package vip_a;
+  class cfg; static function int make(int lanes, int speed); return 0; endfunction static cfg shared; endclass
+  class pool #(type T = int); static function int make(int depth, int width); return 0; endfunction endclass
+endpackage
+package vip_b;
+  class cfg; static function int make(int timeout, int limit); return 0; endfunction static cfg shared; endclass
+  cfg global_cfg;
+  class pool #(type T = int); static function int make(int first, int last); return 0; endfunction endclass
+endpackage
+package both; import vip_b::*; export vip_b::*; endpackage
+)";
+    const std::string uses = R"(
+package user;
+  class u;
+    function void f();
+      void'(vip_a::cfg::make(«lanes:»1, «speed:»2));
+      void'(vip_b::cfg::make(«timeout:»1, «limit:»2));
+      void'(vip_a::pool #(int)::make(«depth:»1, «width:»2));
+      void'(vip_b::pool #(int)::make(«first:»1, «last:»2));
+      void'(vip_a::cfg::shared.make(«lanes:»1, «speed:»2));
+      void'(vip_b::cfg::shared.make(«timeout:»1, «limit:»2));
+      void'(vip_b::global_cfg.make(«timeout:»1, «limit:»2));
+      void'(cfg::make(1, 2));
+    endfunction
+  endclass
+endpackage
+package importer;
+  import vip_b::*;
+  class u;
+    function void f();
+      void'(cfg::make(«timeout:»1, «limit:»2));
+      void'(pool #(int)::make(«first:»1, «last:»2));
+    endfunction
+  endclass
+endpackage
+package through;
+  import both::*;
+  class u;
+    function void f(); void'(cfg::make(«timeout:»1, «limit:»2)); endfunction
+  endclass
+endpackage
+package own;
+  import vip_a::*;
+  class cfg extends vip_b::cfg;
+    function void f();
+      void'(make(«timeout:»1, «limit:»2));
+      void'(cfg::make(«timeout:»1, «limit:»2));
+      void'(super.make(«timeout:»1, «limit:»2));
+      void'(own::cfg::make(«timeout:»1, «limit:»2));
+    endfunction
+  endclass
+endpackage
+)";
+    check(packages + uses);
+    check_with({{"vips.sv", packages}}, uses);
+    // Each package `include`s its classes, as most do.
+    const std::string a = "class cfg; static function int make(int lanes, int speed); return 0; "
+                          "endfunction endclass\n";
+    const std::string b = "class cfg; static function int make(int timeout, int limit); return 0; "
+                          "endfunction endclass\n";
+    check_with({{"a/cfg.svh", a},
+                {"b/cfg.svh", b},
+                {"a/pkg.sv", "package vip_a;\n`include \"cfg.svh\"\nendpackage\n"},
+                {"b/pkg.sv", "package vip_b;\n`include \"cfg.svh\"\nendpackage\n"}},
+               R"(
+package user;
+  import vip_b::*;
+  class u;
+    function void f();
+      void'(vip_a::cfg::make(«lanes:»1, «speed:»2));
+      void'(vip_b::cfg::make(«timeout:»1, «limit:»2));
+      void'(cfg::make(«timeout:»1, «limit:»2));
+    endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints, definition: a static call through typedefs of the package's class",
+          "[inlay][arguments]") {
+    check(R"(
+package pa;
+  class reg_c #(type T = int); static function T create(string label, int depth); endfunction endclass
+  class item; typedef reg_c #(item) type_id; static function void go(int a_len, int a_gap); endfunction endclass
+endpackage
+package pb;
+  class fab_c #(type T = int); static function T create(string title, int width); endfunction endclass
+  class item; typedef fab_c #(item) type_id; static function void go(int b_len, int b_gap); endfunction endclass
+  class more extends item; endclass
+  typedef item item_t;
+endpackage
+package user;
+  typedef pb::item item_t;
+  class u #(type OPEN = pa::item);
+    typedef pa::item mine_t;
+    function void f();
+      void'(pa::item::type_id::create(«label:»"x", «depth:»2));
+      void'(pb::item::type_id::create(«title:»"x", «width:»2));
+      void'(pb::more::type_id::create(«title:»"x", «width:»2));
+      void'(item_t::type_id::create(«title:»"x", «width:»2));
+      void'(mine_t::type_id::create(«label:»"x", «depth:»2));
+      item_t::go(«b_len:»1, «b_gap:»2);
+      pb::item_t::go(«b_len:»1, «b_gap:»2);
+      pb::more::go(«b_len:»1, «b_gap:»2);
+    endfunction
+  endclass
+endpackage
+)");
+}
+
+const std::string kItems = R"(
+package lib;
+  class item; virtual function void load(int addr, int data); endfunction
+    static function void make(int lo, int hi); endfunction endclass
+  class other; function void load(int x_pos, int y_pos); endfunction endclass
+  class box #(type T = item); T t; function T get(); return t; endfunction endclass
+  class drv #(type REQ = item, type RSP = REQ);
+    REQ req; RSP rsp; REQ q[$]; box #(REQ) boxed; box #(box #(RSP)) deep;
+    typedef REQ req_t; typedef box #(REQ) box_t;
+    req_t typed; box_t tbox;
+  endclass
+endpackage
+)";
+
+TEST_CASE("argument hints: an inherited type parameter is what `extends` gives",
+          "[inlay][arguments]") {
+    const std::string uses = R"(
+package tb;
+  import lib::*;
+  class wr extends lib::item; virtual function void load(int data, int addr); endfunction
+    static function void make(int hi, int lo); endfunction endclass
+  class wdrv extends drv #(wr);
+    REQ copy; RSP answer; req_t other_name; box #(REQ) mine; box_t theirs;
+    function void f(REQ arg);
+      REQ here; req_t there; box #(RSP) near;
+      req.load(«data:»1, «addr:»2); rsp.load(«data:»1, «addr:»2); q[0].load(«data:»1, «addr:»2);
+      typed.load(«data:»1, «addr:»2); boxed.t.load(«data:»1, «addr:»2); tbox.t.load(«data:»1, «addr:»2);
+      deep.t.t.load(«data:»1, «addr:»2);
+      copy.load(«data:»1, «addr:»2); answer.load(«data:»1, «addr:»2); other_name.load(«data:»1, «addr:»2);
+      mine.t.load(«data:»1, «addr:»2); theirs.t.load(«data:»1, «addr:»2);
+      arg.load(«data:»1, «addr:»2); here.load(«data:»1, «addr:»2); there.load(«data:»1, «addr:»2);
+      near.t.load(«data:»1, «addr:»2);
+      REQ::make(«hi:»1, «lo:»2); req_t::make(«hi:»1, «lo:»2);
+    endfunction
+  endclass
+  class mid #(type A = item, type B = other) extends drv #(.RSP(A), .REQ(B)); endclass
+  class far extends mid #(wr);
+    REQ copy; RSP answer;
+    function void f();
+      req.load(«x_pos:»1, «y_pos:»2); rsp.load(«data:»1, «addr:»2); deep.t.t.load(«data:»1, «addr:»2);
+      copy.load(«x_pos:»1, «y_pos:»2); answer.load(«data:»1, «addr:»2);
+    endfunction
+  endclass
+  class farther extends far;
+    RSP last;
+    function void f(); last.load(«data:»1, «addr:»2); boxed.t.load(«x_pos:»1, «y_pos:»2); endfunction
+  endclass
+  class plain extends drv;
+    REQ copy;
+    function void f(); copy.load(«addr:»1, «data:»2); endfunction
+  endclass
+  class env;
+    wdrv w; far r; drv #(wr) g; drv #(.RSP(wr)) n; typedef drv #(wr) drv_t; drv_t t;
+    function void f();
+      w.req.load(«data:»1, «addr:»2); w.typed.load(«data:»1, «addr:»2); w.copy.load(«data:»1, «addr:»2);
+      w.tbox.t.load(«data:»1, «addr:»2); r.answer.load(«data:»1, «addr:»2);
+      g.typed.load(«data:»1, «addr:»2); g.boxed.t.load(«data:»1, «addr:»2); t.typed.load(«data:»1, «addr:»2);
+      n.req.load(«addr:»1, «data:»2); n.rsp.load(«data:»1, «addr:»2);
+    endfunction
+  endclass
+  class mixin #(type BASE = item) extends BASE;
+    function void f(); load(«addr:»1, «data:»2); endfunction
+  endclass
+  class mixed extends mixin #(wr);
+    function void f(); load(«data:»1, «addr:»2); super.load(«data:»1, «addr:»2); BASE::make(«hi:»1, «lo:»2); endfunction
+  endclass
+endpackage
+)";
+    check(kItems + uses);
+    check_with({{"lib.sv", kItems}}, uses);
+}
+
+TEST_CASE("argument hints: a type means what it means where it is written",
+          "[inlay][arguments]") {
+    const std::string packages = R"(
+package deep;
+  class item; function void load(int d_one, int d_two); endfunction endclass
+  class leaf; function void load(int l_one, int l_two); endfunction endclass
+endpackage
+package vip;
+  import deep::leaf;
+  class item; function void load(int v_one, int v_two); endfunction endclass
+  class drv #(type REQ = item); REQ req; item own; leaf far; typedef item item_t; item_t typed; endclass
+endpackage
+)";
+    const std::string uses = R"(
+package tb;
+  import vip::*;
+  class item; function void load(int t_one, int t_two); endfunction endclass
+  class leaf; function void load(int u_one, int u_two); endfunction endclass
+  class wdrv extends vip::drv #(item);
+    REQ copy; item_t inherited;
+    function void f();
+      req.load(«t_one:»1, «t_two:»2); copy.load(«t_one:»1, «t_two:»2);
+      own.load(«v_one:»1, «v_two:»2); typed.load(«v_one:»1, «v_two:»2); inherited.load(«v_one:»1, «v_two:»2);
+      far.load(«l_one:»1, «l_two:»2);
+    endfunction
+  endclass
+  class dflt extends vip::drv;
+    REQ copy;
+    function void f(); req.load(«v_one:»1, «v_two:»2); copy.load(«v_one:»1, «v_two:»2); endfunction
+  endclass
+endpackage
+)";
+    check(packages + uses);
+    check_with({{"vip.sv", packages}}, uses);
+}
+
+TEST_CASE("argument hints: a header open beside the file that uses it", "[inlay][arguments]") {
+    // Alone it knows neither its package nor the macros that write its `new`.
+    const std::string header = "class part;\n  `OBJECT_UTILS(part)\n"
+                               "  function void go(int p_len, int p_gap); endfunction\nendclass\n";
+    const ClosedFiles files(
+        {{"part.svh", header},
+         {"macros.svh", "`define OBJECT_UTILS(T) typedef reg_c #(T) type_id; \\\n"
+                        "  function new(int n_len, int n_gap); endfunction\n"},
+         {"pkg.sv", "`include \"macros.svh\"\npackage lib;\n"
+                    "  class reg_c #(type T = int); static function T create(string label, int depth);"
+                    " endfunction endclass\n`include \"part.svh\"\nendpackage\n"},
+         {"far/part.svh", "class part; function void go(int f_len, int f_gap); endfunction endclass\n"},
+         {"far/pkg.sv", "package lib;\n`include \"part.svh\"\nendpackage\n"}});
+    const std::string use = R"(
+package user;
+  import lib::*;
+  class c;
+    part h;
+    function void f();
+      h = new(«n_len:»1, «n_gap:»2);
+      h.go(«p_len:»1, «p_gap:»2);
+    endfunction
+  endclass
+endpackage
+)";
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[2], files.paths[4]}); // as a filelist: no headers
+    analyzer.wait_for_background_index_idle();
+    check_open(analyzer, use, files.uri("tb.sv"));
+    analyzer.open(files.uri("far/part.svh"), "class part; function void go(int f_len, int f_gap); endfunction endclass\n");
+    analyzer.open(files.uri("part.svh"), header);
+    analyzer.wait_for_background_index_idle();
+    CHECK(shown(analyzer, files.uri("tb.sv"), without_hints(use)) == use);
+}
+
+TEST_CASE("argument hints: an inherited nested class", "[inlay][arguments]") {
+    check(R"(
+package p;
+  class outer; class node; function void go(int in_len, int in_gap); endfunction endclass node n; endclass
+  class node; function void go(int out_len, int out_gap); endfunction endclass
+  class outer2 extends outer;
+    node w;
+    function void f(); w.go(«in_len:»1, «in_gap:»2); n.go(«in_len:»1, «in_gap:»2); endfunction
+  endclass
+  class user;
+    outer2 o; outer2::node s; node p;
+    function void f(); o.w.go(«in_len:»1, «in_gap:»2); s.go(«in_len:»1, «in_gap:»2); p.go(«out_len:»1, «out_gap:»2); endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: names in an inline constraint are the object's", "[inlay][arguments]") {
+    check(R"(
+package p;
+  class leaf_o; function int calc(int o_len, int o_gap); return 0; endfunction endclass
+  class leaf_s; function int calc(int s_len, int s_gap); return 0; endfunction endclass
+  class obj;
+    rand int x; leaf_o cfg;
+    function int calc(int obj_len, int obj_gap); return 0; endfunction
+  endclass
+  class seq;
+    rand int x; leaf_s cfg; obj o;
+    function int calc(int seq_len, int seq_gap); return 0; endfunction
+    constraint c { x == calc(«seq_len:»1, «seq_gap:»2); }
+    task f();
+      int q[$], r[$], y;
+      void'(o.randomize() with { x == calc(1, 2); x != cfg.calc(1, 2); x != this.calc(1, 2); });
+      void'(o.randomize() with { x < local::calc(«seq_len:»1, «seq_gap:»2); x > local::cfg.calc(«s_len:»1, «s_gap:»2); });
+      void'(o.randomize(x) with { x inside {[calc(1, 2):calc(3, 4)]}; });
+      void'(o.randomize with { x == calc(1, 2); });
+      void'(std::randomize(y) with { y == calc(«seq_len:»1, «seq_gap:»2); });
+      void'(randomize() with { x == calc(«seq_len:»1, «seq_gap:»2); });
+      void'(this.randomize() with { x == calc(«seq_len:»1, «seq_gap:»2); });
+      r = q.find(it) with (it == calc(«seq_len:»1, «seq_gap:»2));
+      y = calc(«seq_len:»1, «seq_gap:»2);
+    endtask
+  endclass
+endpackage
+)");
+    check(R"(
+`define DO_WITH(ITEM, CONSTRAINTS) begin void'(ITEM.randomize() with CONSTRAINTS); end
+package p;
+  class obj; function bit in_window(int first, int last); return 1; endfunction endclass
+  class seq;
+    obj req;
+    function bit in_window(int base, int size); return 1; endfunction
+    task body(); `DO_WITH(req, { in_window(0, 4096); }) endtask
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: calls every UVM user knows by heart get none", "[inlay][arguments]") {
+    check_with({{"uvm_pkg.sv", kUvm}}, R"(
+package p;
+  import uvm_pkg::*;
+  class c extends uvm_component;
+    function void uvm_report_info(string id, string message, int verbosity = 0); endfunction
+    function void show(int value, int radix, int width); endfunction
+    function void f(int v);
+      void'(uvm_config_db #(int)::get(this, "", "speed", v));
+      uvm_config_db #(int)::set(null, "*", "speed", v + 1);
+      uvm_pkg::uvm_config_db #(int)::set(null, "*", "speed", v + 1);
+      uvm_report_info("ID", "text", 3);
+      this.uvm_report_info("ID", "text", 3);
+      show(«value:»3, UVM_HEX, «width:»4);
+      show(«value:»3, uvm_pkg::UVM_HEX, «width:»4);
+      set_report_severity_id_verbosity(«severity:»1, «id:»"ID", «verbosity:»2);
+    endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: a method of what a static call returns", "[inlay][arguments]") {
+    check(R"(
+package u;
+  class root; static function root get(); return null; endfunction
+    function void set_timeout(int limit, bit overridable); endfunction endclass
+  class one #(type T = root); static function T get(); return null; endfunction endclass
+  class c;
+    function void f();
+      root::get().set_timeout(«limit:»1, «overridable:»0);
+      u::root::get().set_timeout(«limit:»1, «overridable:»0);
+      one #(root)::get().set_timeout(«limit:»1, «overridable:»0);
+      nobody::get().set_timeout(1, 0);
+      root::gone().set_timeout(1, 0);
+    endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: two variables of one name whose scopes share a line",
+          "[inlay][arguments]") {
+    check(R"(
+package p;
+  class x_c; function void go(int x_len, int x_gap); endfunction endclass
+  class y_c; function void go(int y_len, int y_gap); endfunction endclass
+  class c;
+    x_c m;
+    function void f();
+      x_c v;
+      begin y_c v; end v.go(1, 2);
+      begin y_c m; end m.go(1, 2);
+      v.go(«x_len:»1, «x_gap:»2);
+      begin
+        y_c v;
+        v.go(«y_len:»1, «y_gap:»2);
+      end
+      begin y_c w; w.go(«y_len:»1, «y_gap:»2); end
+    endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: two ranges of one file in turn", "[inlay][arguments]") {
+    const std::string text = "class c;\n"
+                             "  function void go(int g_len, int g_gap); endfunction\n"
+                             "  function void to(int t_len, int t_gap); endfunction\n"
+                             "  function void f();\n"
+                             "    go(1, 2);\n"
+                             "    to(1, 2);\n"
+                             "  endfunction\n"
+                             "endclass\n";
+    Analyzer analyzer;
+    analyzer.open(kUri, text);
+    const auto labels = [&](int first, int last) {
+        std::string all;
+        for (const auto& hint : provide_inlay_hints(analyzer, kUri, first, last, nullptr,
+                                                    std::chrono::seconds(10)))
+            all += hint.label;
+        return all;
+    };
+    for (int round = 0; round < 2; ++round) {
+        CHECK(labels(4, 4) == "g_len:g_gap:");
+        CHECK(labels(5, 5) == "t_len:t_gap:");
+        CHECK(labels(4, 5) == "g_len:g_gap:t_len:t_gap:");
+    }
+}
+
 TEST_CASE("argument hints: a callee that is not known shows nothing", "[inlay][arguments]") {
     check(R"(
 class other_c; task go(int first, int second); endtask function new(int a_id, int a_kind); endfunction endclass
@@ -851,6 +1254,21 @@ TEST_CASE("argument hints: a call being typed, and what stands around it", "[inl
             expected.replace(expected.find(hint), hint.size(), hint.substr(hint.size() - 1));
         check(expected);
     }
+}
+
+TEST_CASE("argument hints: classes that go round in circles", "[inlay][arguments]") {
+    // Every class extends and parameterizes the others, so each name can be
+    // looked up through all of them at every level.
+    std::string text = "package p;\n";
+    const std::string names = "abcdef";
+    for (const char c : names) {
+        text += std::string("class ") + c + " #(type T = a #(b #(c)), type U = T, type V = U) extends ";
+        text += std::string(1, names[(c - 'a' + 1) % names.size()]) + " #(V, d #(T), U);\n";
+        text += "  V h0; e #(T, U) h1; U::T h2;\n";
+        text += "  function void f();\n    h0.go(1, 2); h1.h0.h2.go(1, 2); h2.h1.go(1, 2); go(1, 2);\n"
+                "    T::V::go(1, 2); super.h0.go(1, 2); U::T::h0.go(1, 2);\n  endfunction\nendclass\n";
+    }
+    check(text + "endpackage\n");
 }
 
 TEST_CASE("argument hints: broken code answers without a crash", "[inlay][arguments]") {
