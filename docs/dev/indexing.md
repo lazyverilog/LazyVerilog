@@ -169,6 +169,29 @@ Two consequences worth knowing before writing a feature:
   parses=3`, the header fell off the seed list, and the next file read it whole.
   That put the carrier count at 2 about one burst in 60.
 
+## A file's two shards in the on-disk cache
+
+One URI can hold two indexes in one burst: its **own** shard, as a filelist
+entry parsed with its own project's inputs, and its **header** shard, built for
+an includer with that includer's inputs.  They differ whenever the file is a
+fragment (it parses alone, without the includer's macros and package, to a
+different index) or the two inputs differ (a file of one project `include`d from
+another).  The published index keeps both, and lookups find either.
+
+The shard cache (`IndexCache::ShardRole`) stores them as two files, `name.<hash>.idx`
+and `name.h.<hash>.idx`; a header shard is keyed on the includer's config.  A
+warm start reads each role from its own file, with the parse path's one
+exception: a filelist entry with the includer's inputs that stands alone is its
+own header shard, and the parse path never builds another, so the warm start
+reads the own file for it too.
+
+They used to share one file.  The second write replaced the first, and a warm
+start served what was left in both roles, so a restart lost answers a cold
+start gave: in core-v-verif, enum members of `uvma_isacov_tdefs.sv` (listed by
+the implicit project, `include`d by its package) found nothing after a restart.
+The guard is `[cold-warm]`: a warm launch publishes exactly the facts of the
+cold one.
+
 ## Editing a header: what an unsaved keystroke refreshes
 
 Typing in a header used to queue every file that `include`s it, on every

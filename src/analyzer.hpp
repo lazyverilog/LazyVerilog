@@ -960,10 +960,15 @@ class Analyzer {
     /// the shard itself records.
     /// @param include_resolutions  how the `include`s written *in this file*
     ///        resolved, filtered from the parse that produced @p index.
+    /// @param role  which of the file's shards this is; a Header shard is
+    ///        keyed on @p config_uri's config, the includer it was built for,
+    ///        whose defines and include directories the parse read.
     void store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
                               const std::vector<IncludeResolution>& include_resolutions,
                               const std::string& extra_dependency_uri = {},
-                              bool stands_alone = false) const;
+                              bool stands_alone = false,
+                              IndexCache::ShardRole role = IndexCache::ShardRole::Own,
+                              const std::string& config_uri = {}) const;
     /// What a publish builds its snapshot from: every shard in publish order,
     /// or the installed snapshot plus the shards that replaced some of its own.
     struct ProjectIndexPublishInput {
@@ -1280,6 +1285,11 @@ class Analyzer {
         std::vector<IncludeResolution> include_resolutions;
         std::string extra_dependency_uri;
         bool stands_alone{false};
+        /// A header shard is stored apart from the file's own; see ShardRole.
+        IndexCache::ShardRole role{IndexCache::ShardRole::Own};
+        /// For a header shard: the includer it was built for, whose config
+        /// keys it.
+        std::string config_uri;
         uint64_t generation{0};
         /// Files the preload knows are on disk, for prune_only entries: their
         /// shards are skipped by name instead of opened to read one back.

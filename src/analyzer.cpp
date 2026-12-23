@@ -9818,7 +9818,8 @@ void Analyzer::perform_shard_write(PendingShardWrite write) const {
         if (current_generation) {
             if (write.index)
                 store_shard_in_cache(write.uri, *write.index, write.include_resolutions,
-                                     write.extra_dependency_uri, write.stands_alone);
+                                     write.extra_dependency_uri, write.stands_alone, write.role,
+                                     write.config_uri);
             if (write.prune_only)
                 prune_cache_once_per_generation(write.generation, write.live_uris);
         }
@@ -10009,7 +10010,8 @@ std::optional<IndexCache::Digest> Analyzer::parsed_file_digest(const std::string
 void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
                                     const std::vector<IncludeResolution>& include_resolutions,
                                     const std::string& extra_dependency_uri,
-                                    bool stands_alone) const {
+                                    bool stands_alone, IndexCache::ShardRole role,
+                                    const std::string& config_uri) const {
     std::shared_ptr<IndexCacheStorage> storage;
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
     uint64_t generation = 0;
@@ -10031,8 +10033,14 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
 
     // The digest this shard is keyed on is this file's project's, not the
     // session's.  Keying every shard on one digest would make a second project
-    // invalidate the first one's shards on every launch.
-    const auto config_digest = parse_inputs->for_uri(uri).config_digest;
+    // invalidate the first one's shards on every launch.  A header shard was
+    // parsed with its includer's inputs, which need not be its own project's,
+    // so it is keyed on those.
+    const auto config_digest =
+        parse_inputs->for_uri(role == IndexCache::ShardRole::Header && !config_uri.empty()
+                                  ? config_uri
+                                  : uri)
+            .config_digest;
 
     // Digests come from what the burst's parses read, never from a fresh read
     // of the file.  A shard keyed on bytes other than the ones it was built
@@ -10066,7 +10074,7 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
     if (!add_dependency(extra_dependency_uri))
         return;
 
-    cache->store(uri, key, index, stands_alone);
+    cache->store(uri, key, index, stands_alone, role);
 }
 
 void Analyzer::preload_cached_shards(uint64_t generation) const {
@@ -10206,11 +10214,14 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // which no digest can -- a header created for the first time, or one added
     // to a directory earlier in the search order, changes no file the key
     // hashes.
-    const auto still_valid = [&](const std::string& uri, const IndexCache::Key& key) {
+    // @p config_uri is the file whose config the shard must have been parsed
+    // with: the file itself for its own shard, the includer for a header's.
+    const auto still_valid = [&](const std::string& uri, const IndexCache::Key& key,
+                                 const std::string& config_uri) {
         // This file's project's digest.  A burst can span projects, and keying
         // every shard on one of them would make every launch discard the other
         // project's shards as config-stale.
-        if (!(key.config == parse_inputs->for_uri(uri).config_digest))
+        if (!(key.config == parse_inputs->for_uri(config_uri).config_digest))
             return false;
         const auto content = digest_of(uri);
         if (!content || !(*content == key.content))
@@ -10242,8 +10253,12 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         bool stands_alone{false};
     };
     std::mutex                                header_mutex;
+    // Keyed by memo_key(): one file has two shards (ShardRole), and a header's
+    // is valid only for an includer with the config it was parsed with.
     std::unordered_map<std::string, HeaderHit> header_hits;
     std::unordered_set<std::string> header_misses;
+    // Every file whose shard was read and validated, for the sweep below.
+    std::unordered_set<std::string> validated_uris;
 
     // Checking one file is independent of checking any other: read a shard,
     // hash what it was built from, and decide.  Nothing in it touches analyzer
@@ -10268,33 +10283,64 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // entry that another file `include`s has one shard file serving both as
     // its own shard and as the header's, and reading it twice per launch was
     // a third of a warm start's shard opens on a glob-built filelist.
-    const auto load_valid = [&](const std::string& uri) -> std::optional<HeaderHit> {
+    const auto load_valid = [&](const std::string& uri, IndexCache::ShardRole role,
+                                const std::string& config_uri) -> std::optional<HeaderHit> {
+        std::string memo_key = role == IndexCache::ShardRole::Own
+                                   ? std::string("o\n")
+                                   : "h\n" + parse_inputs->for_uri(config_uri).config_digest.hex() +
+                                         "\n";
+        memo_key += uri;
         {
             std::lock_guard<std::mutex> header_lock(header_mutex);
-            if (header_misses.count(uri))
+            if (header_misses.count(memo_key))
                 return std::nullopt;
-            if (const auto known = header_hits.find(uri); known != header_hits.end())
+            if (const auto known = header_hits.find(memo_key); known != header_hits.end())
                 return known->second;
         }
         // Read and validate with the map unlocked; see the header loop below.
         const IndexCache* cache = storage->for_uri(uri);
-        auto loaded = cache ? cache->load(uri) : std::optional<IndexCache::Loaded>{};
-        const bool usable = loaded && still_valid(uri, loaded->key);
+        auto loaded = cache ? cache->load(uri, role) : std::optional<IndexCache::Loaded>{};
+        const bool usable = loaded && still_valid(uri, loaded->key, config_uri);
         std::lock_guard<std::mutex> header_lock(header_mutex);
         if (!usable) {
-            header_misses.insert(uri);
+            header_misses.insert(memo_key);
             return std::nullopt;
         }
+        validated_uris.insert(uri);
         return header_hits
-            .try_emplace(uri, HeaderHit{std::make_shared<const SyntaxIndex>(std::move(loaded->index)),
-                                        loaded->stands_alone})
+            .try_emplace(memo_key,
+                         HeaderHit{std::make_shared<const SyntaxIndex>(std::move(loaded->index)),
+                                   loaded->stands_alone})
             .first->second;
+    };
+
+    // Filelist entries of this burst: the only headers that also have a shard
+    // of their own the parse path could serve the header from.
+    std::unordered_set<std::string> listed_uris;
+    listed_uris.reserve(files.size());
+    for (const auto& path : files)
+        listed_uris.insert(uri_from_path(path));
+
+    // A header's shard, as the parse path would have it for @p includer_uri.
+    // A filelist entry parsed with the includer's inputs that stood alone is
+    // its own header shard -- the parse path claims none for it -- so its own
+    // shard answers; any other header has the shard built for an includer.
+    const auto load_header = [&](const std::string& header_uri,
+                                 const std::string& includer_uri) -> std::optional<HeaderHit> {
+        if (listed_uris.contains(header_uri) &&
+            parse_inputs->for_uri(header_uri).config_digest ==
+                parse_inputs->for_uri(includer_uri).config_digest) {
+            if (auto own = load_valid(header_uri, IndexCache::ShardRole::Own, header_uri);
+                own && own->stands_alone)
+                return own;
+        }
+        return load_valid(header_uri, IndexCache::ShardRole::Header, includer_uri);
     };
 
     const auto check_one = [&](size_t index) {
         const auto& path = files[index];
         const auto  uri  = uri_from_path(path);
-        const auto own = load_valid(uri);
+        const auto own = load_valid(uri, IndexCache::ShardRole::Own, uri);
         if (!own)
             return;
 
@@ -10313,7 +10359,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
             // included from two designs is one file in one project, and looking
             // for its shard under the includer's root would miss it from one
             // side and write a second copy from the other.
-            const auto header = load_valid(dependency);
+            const auto header = load_header(dependency, uri);
             if (!header)
                 return;
             hit.headers.emplace_back(dependency, header->index, header->stands_alone);
@@ -10407,8 +10453,8 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         live_uris.reserve(files.size() + header_hits.size());
         for (const auto& path : files)
             live_uris.insert(uri_from_path(path));
-        for (const auto& [header_uri, header_hit] : header_hits)
-            live_uris.insert(header_uri);
+        for (const auto& validated : validated_uris)
+            live_uris.insert(validated);
 
         reserve_shard_writes(1);
         queue_shard_write(PendingShardWrite{.prune_only = true,
@@ -12154,12 +12200,12 @@ void Analyzer::background_index_loop() const {
                                                                    .uri = header.uri,
                                                                    .index = header.own_index,
                                                                });
-                            // A fragment's derived header shard below goes to
-                            // the same cache file, queued after this one, so
-                            // writing this one too would only be overwritten.
-                            if (header.stands_alone)
-                                adopted_to_cache.emplace_back(header.uri, header.own_index,
-                                                              header.stands_alone);
+                            // Written whether it stands alone or not: a
+                            // fragment's derived header shard below is a file
+                            // of its own (ShardRole::Header), and this is what
+                            // the file's own entry in the index holds.
+                            adopted_to_cache.emplace_back(header.uri, header.own_index,
+                                                          header.stands_alone);
                         }
                         listed_parse_stands_alone_[header.uri] = {generation, header.stands_alone};
                         // Standing alone, the file's shard *is* the header's
@@ -12251,6 +12297,10 @@ void Analyzer::background_index_loop() const {
             // A header that did not stand alone was sharded from this file's
             // tree, so its shard is only valid while that file is unchanged --
             // nothing inside the shard records that, so it is passed in.
+            //
+            // Its own file, never the header's own shard: a listed header can
+            // have both in this burst, and they differ (see ShardRole).  Keyed
+            // on this file's config, which is what the header was parsed with.
             queue_shard_write(PendingShardWrite{
                 .uri = header_uri,
                 .index = std::move(header_index),
@@ -12258,6 +12308,8 @@ void Analyzer::background_index_loop() const {
                     resolutions_written_in(state->include_resolutions, header_uri),
                 .extra_dependency_uri = stands_alone ? std::string{} : uri,
                 .stands_alone = stands_alone,
+                .role = IndexCache::ShardRole::Header,
+                .config_uri = uri,
                 .generation = generation,
             });
         }

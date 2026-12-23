@@ -39,6 +39,29 @@
 ///     miss is the behaviour this server had before the cache existed.
 class IndexCache {
 public:
+    /// Which of a file's two indexes a shard holds.  One URI can have both in
+    /// one burst, and they differ:
+    ///
+    ///     pkg.sv     `define FN(n) function void n(); endfunction
+    ///                package p; `include "frag.sv" endpackage
+    ///     frag.sv    typedef enum {RED} c_t;  `FN(f)      (also in the filelist)
+    ///
+    /// frag.sv's own parse knows no `FN` and no package, so its own shard has
+    /// `c_t` at file scope; the shard built for pkg.sv's `include` has `c_t`
+    /// and `f` in package `p`.  The index keeps both.  Stored under one name,
+    /// the second write replaced the first, and a warm launch served what was
+    /// left in both roles: answers a cold launch gave were gone after a
+    /// restart.  So each role has a file of its own.
+    enum class ShardRole : uint8_t {
+        /// A filelist entry's own parse, with its own project's inputs.
+        Own,
+        /// The shard a file gets as an `include`d header, built for an
+        /// includer with that includer's inputs -- parsed on its own when it
+        /// stands alone, derived from the includer's tree when it does not.
+        /// Keyed on the includer's config, which is what the parse read.
+        Header,
+    };
+
     /// 128-bit content digest.  Two independent 64-bit streams rather than one:
     /// a project has O(10^4) files and O(10^9) launches over its life, and a
     /// silent collision here serves a wrong index with no way for the user to
@@ -148,7 +171,7 @@ public:
     /// truncated or corrupt.  Validating the returned key against the working
     /// tree is the caller's job: it can memoize digests across shards, and a
     /// header shared by hundreds of files must not be hashed once per shard.
-    std::optional<Loaded> load(std::string_view uri) const;
+    std::optional<Loaded> load(std::string_view uri, ShardRole role = ShardRole::Own) const;
 
     /// Write @p index for @p uri.  Written to a temporary and renamed, so a
     /// reader either sees the previous shard or this one, never a half-written
@@ -156,7 +179,7 @@ public:
     /// Failures are silent by design; a cache that cannot be written is a
     /// cache that misses.
     void store(std::string_view uri, const Key& key, const SyntaxIndex& index,
-               bool stands_alone = false) const;
+               bool stands_alone = false, ShardRole role = ShardRole::Own) const;
 
     /// Delete every shard whose source file no longer exists, and every shard
     /// this build's format cannot read.
@@ -180,7 +203,7 @@ public:
 
 private:
     explicit IndexCache(std::filesystem::path directory) : directory_(std::move(directory)) {}
-    std::filesystem::path shard_path(std::string_view uri) const;
+    std::filesystem::path shard_path(std::string_view uri, ShardRole role = ShardRole::Own) const;
 
     std::filesystem::path directory_;
 };

@@ -43,7 +43,10 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 25: modules carry what their body proves about clocks, resets and FIFOs.
 // 26: the reset branch of a flop may be the `else`.
 // 27: a reset compared with `1'h1` or `1'd0` has a level.
-constexpr uint32_t kFormatVersion = 27;
+// 28: a file's shard as an `include`d header is a file apart from its own shard,
+//     keyed on the includer's config.  A 27 cache can hold one role's shard
+//     under the other's name.
+constexpr uint32_t kFormatVersion = 28;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -1095,7 +1098,7 @@ std::vector<const IndexCache*> IndexCacheStorage::opened() const {
     return result;
 }
 
-fs::path IndexCache::shard_path(std::string_view uri) const {
+fs::path IndexCache::shard_path(std::string_view uri, ShardRole role) const {
     // Basename for a human reading the directory, path hash for uniqueness:
     // two files with the same name in different directories are the normal
     // case in an RTL tree, not an edge case.
@@ -1108,17 +1111,23 @@ fs::path IndexCache::shard_path(std::string_view uri) const {
     // a basename and a truncated hash map to one shard: each launch overwrites
     // the other's, so both miss forever, and nothing anywhere says why.  The
     // extra 16 characters of filename buy that away.
-    const auto hash = digest_bytes(uri);
+    //
+    // A header shard hashes the URI with a role suffix no URI contains, and
+    // its name says `.h` for the reader: the two roles of one file are two
+    // shards, see ShardRole.
+    const auto hash = role == ShardRole::Own ? digest_bytes(uri)
+                                             : digest_bytes(std::string(uri) + "\n#header");
     std::array<char, 33> hex{};
     std::snprintf(hex.data(), hex.size(), "%016llx%016llx",
                   static_cast<unsigned long long>(hash.lo),
                   static_cast<unsigned long long>(hash.hi));
-    return openable_path(directory_ / (name + "." + std::string(hex.data()) + ".idx"),
+    const char* separator = role == ShardRole::Own ? "." : ".h.";
+    return openable_path(directory_ / (name + separator + std::string(hex.data()) + ".idx"),
                          kTempSuffixLength);
 }
 
-std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri) const {
-    const auto bytes = read_file_text_or_empty(shard_path(uri));
+std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri, ShardRole role) const {
+    const auto bytes = read_file_text_or_empty(shard_path(uri, role));
     if (bytes.empty())
         return std::nullopt;
     return deserialize_index_shard(bytes);
@@ -1127,9 +1136,11 @@ std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri) const {
 size_t IndexCache::prune_missing_sources(const std::unordered_set<std::string>& live_uris) const {
     // By shard name, so the check below is a lookup rather than a read.
     std::unordered_set<std::string> live_names;
-    live_names.reserve(live_uris.size());
-    for (const auto& uri : live_uris)
-        live_names.insert(shard_path(uri).filename().string());
+    live_names.reserve(2 * live_uris.size());
+    for (const auto& uri : live_uris) {
+        live_names.insert(shard_path(uri, ShardRole::Own).filename().string());
+        live_names.insert(shard_path(uri, ShardRole::Header).filename().string());
+    }
 
     // Header only: magic, version, byte order, then the length-prefixed URI.
     // Enough for any path a filesystem will hand back, and a short read simply
@@ -1220,8 +1231,8 @@ size_t IndexCache::prune_missing_sources(const std::unordered_set<std::string>& 
 }
 
 void IndexCache::store(std::string_view uri, const Key& key, const SyntaxIndex& index,
-                       bool stands_alone) const {
-    const auto final_path = shard_path(uri);
+                       bool stands_alone, ShardRole role) const {
+    const auto final_path = shard_path(uri, role);
 
     // Recorded from the argument rather than trusted from the caller's key:
     // the shard's name is derived from this same string, so the two cannot
