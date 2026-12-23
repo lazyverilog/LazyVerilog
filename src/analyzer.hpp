@@ -460,6 +460,33 @@ struct DefinitionTreeQueries;
 struct FormalArgument;
 struct OverrideClassTable;
 
+/// The class declarations one request asks about, in the asking file, the other
+/// open buffers and the published snapshot.  A class is followed to the
+/// declaration its `extends` means, never by bare name, so
+/// `mine::agent extends vend::agent extends uvm_agent` ends where it should.
+/// Index facts only; a name costs the declarations it has, not the project.
+class ClassFinder {
+  public:
+    ClassFinder(const DocumentState& state, std::shared_ptr<const ProjectIndexSnapshot> snapshot,
+                std::shared_ptr<const std::vector<OpenIndexShard>> opened);
+    ~ClassFinder();
+
+    /// The class type text @p written names at 1-based @p line, 0-based @p col
+    /// of the asking file, inside the classes and package @p scopes, innermost
+    /// first.  Null when a written package does not declare it.
+    const ClassEntry* at(std::string_view written, const std::vector<std::string>& scopes, int line,
+                         int col);
+    /// The class @p written names in the body of @p cls, a class found here.
+    const ClassEntry* in_class(std::string_view written, const ClassEntry& cls);
+    /// @p cls and the classes it inherits from, nearest first, each once: ends
+    /// on a cycle.
+    std::vector<const ClassEntry*> with_bases(const ClassEntry& cls);
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class Analyzer {
   public:
     Analyzer() = default;

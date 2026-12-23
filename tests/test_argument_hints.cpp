@@ -6,6 +6,7 @@
 // too many fails as well as one too few.
 #include "analyzer.hpp"
 #include "features/inlay_hints.hpp"
+#include "features/signature_help.hpp"
 #include "formal_arguments.hpp"
 #include "string_utils.hpp"
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <thread>
 
 namespace {
@@ -859,7 +861,7 @@ endpackage
 )");
 }
 
-TEST_CASE("argument hints, definition: a static call through typedefs of the package's class",
+TEST_CASE("argument hints: a static call through typedefs of the package's class",
           "[inlay][arguments]") {
     check(R"(
 package pa;
@@ -889,6 +891,49 @@ package user;
   endclass
 endpackage
 )");
+}
+
+TEST_CASE("definition, signature help: a static call names the class of its package",
+          "[definition][signature][arguments]") {
+    const std::string text = "class reg_c #(type T = int); static function int make(int r); endfunction endclass package pa;\n"
+                             "  class cfg; static function int make(int a_len); endfunction typedef reg_c #(cfg) kind_t; endclass\n"
+                             "endpackage\n"
+                             "package pb;\n"
+                             "  class cfg; static function int make(int b_len); endfunction typedef reg_c #(cfg) kind_t; endclass\n"
+                             "  class more extends cfg; typedef reg_c #(more) kind_t; endclass\n"
+                             "endpackage\n"
+                             "class user; import pb::*;\n"
+                             "  pb::more::kind_t k;\n"
+                             "  int v = pb::cfg::make(1);\n"
+                             "  int w = pa::cfg::make(1);\n"
+                             "  int x = pb::more::make(1);\n"
+                             "  int y = pb::more::kind_t::make(1);\n"
+                             "endclass\n";
+    Analyzer analyzer;
+    analyzer.open(kUri, text);
+    const auto defined_at = [&](int line, const std::string& name) {
+        std::istringstream lines(text);
+        std::string content;
+        for (int i = 0; i <= line; ++i)
+            std::getline(lines, content);
+        const auto found = analyzer.definition_of(kUri, line, (int)content.find(name) + 1);
+        return found ? found->line : -1;
+    };
+    CHECK(defined_at(8, "kind_t") == 5);
+    CHECK(defined_at(12, "kind_t") == 5); // not the one of its base
+    CHECK(defined_at(9, "make") == 4);
+    CHECK(defined_at(10, "make") == 1);
+    CHECK(defined_at(11, "make") == 4);
+    const auto label = [&](int line, int column) {
+        lsTextDocumentPositionParams params;
+        params.textDocument.uri.raw_uri_ = kUri;
+        params.position = lsPosition(line, column);
+        const auto help = provide_signature_help(analyzer, params);
+        return help && !help->signatures.empty() ? help->signatures.front().label : std::string{};
+    };
+    CHECK(label(9, 24).find("b_len") != std::string::npos);
+    CHECK(label(10, 24).find("a_len") != std::string::npos);
+    CHECK(label(11, 25).find("b_len") != std::string::npos);
 }
 
 const std::string kItems = R"(
@@ -999,17 +1044,40 @@ endpackage
     check_with({{"vip.sv", packages}}, uses);
 }
 
+TEST_CASE("definition: the `type_id` a macro writes, not the one of the base", "[definition][arguments]") {
+    const ClosedFiles files(
+        {{"macros.svh", "`define UTILS(T) \\\n  typedef reg_c #(T) type_id;\n"},
+         {"pkg.sv", "`include \"macros.svh\"\npackage lib;\n"
+                    "class reg_c #(type T = int); static function T create(string label); endfunction endclass\n"
+                    "`include \"comp.svh\"\n`include \"part.svh\"\nendpackage\n"},
+         {"comp.svh", "class comp; typedef reg_c #(comp) type_id; endclass\n"},
+         {"part.svh", "class part extends comp;\n  `UTILS(part)\nendclass\n"}});
+    const std::string use = "class c; lib::part h;\n  function void f(); h = lib::part::type_id::create(\"h\");"
+                            " endfunction\nendclass\n";
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[1]});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(kUri, use);
+    const auto found =
+        analyzer.definition_of(kUri, 1, (int)std::string("  function void f(); h = lib::part::ty").size());
+    REQUIRE(found.has_value());
+    CHECK(found->uri == files.uri("macros.svh"));
+}
+
 TEST_CASE("argument hints: a header open beside the file that uses it", "[inlay][arguments]") {
     // Alone it knows neither its package nor the macros that write its `new`.
-    const std::string header = "class part;\n  `OBJECT_UTILS(part)\n"
+    // The `new` of its base, which the header does show, is another one.
+    const std::string header = "class part extends part_base;\n  `OBJECT_UTILS(part)\n"
                                "  function void go(int p_len, int p_gap); endfunction\nendclass\n";
     const ClosedFiles files(
         {{"part.svh", header},
-         {"macros.svh", "`define OBJECT_UTILS(T) typedef reg_c #(T) type_id; \\\n"
+         {"macros.svh", "`define OBJECT_UTILS(T) \\\n"
                         "  function new(int n_len, int n_gap); endfunction\n"},
          {"pkg.sv", "`include \"macros.svh\"\npackage lib;\n"
                     "  class reg_c #(type T = int); static function T create(string label, int depth);"
-                    " endfunction endclass\n`include \"part.svh\"\nendpackage\n"},
+                    " endfunction endclass\n"
+                    "  class part_base; function new(int b_len, int b_gap); endfunction endclass\n"
+                    "`include \"part.svh\"\nendpackage\n"},
          {"far/part.svh", "class part; function void go(int f_len, int f_gap); endfunction endclass\n"},
          {"far/pkg.sv", "package lib;\n`include \"part.svh\"\nendpackage\n"}});
     const std::string use = R"(
@@ -1032,6 +1100,15 @@ endpackage
     analyzer.open(files.uri("part.svh"), header);
     analyzer.wait_for_background_index_idle();
     CHECK(shown(analyzer, files.uri("tb.sv"), without_hints(use)) == use);
+
+    // An editor that restores its files opens them before the project is read.
+    Analyzer restored;
+    restored.open(files.uri("part.svh"), header);
+    restored.open(files.uri("tb.sv"), without_hints(use));
+    restored.wait_for_background_index_idle();
+    restored.set_extra_files({files.paths[2], files.paths[4]});
+    restored.wait_for_background_index_idle();
+    CHECK(shown(restored, files.uri("tb.sv"), without_hints(use)) == use);
 }
 
 TEST_CASE("argument hints: an inherited nested class", "[inlay][arguments]") {
@@ -1269,6 +1346,25 @@ TEST_CASE("argument hints: classes that go round in circles", "[inlay][arguments
                 "    T::V::go(1, 2); super.h0.go(1, 2); U::T::h0.go(1, 2);\n  endfunction\nendclass\n";
     }
     check(text + "endpackage\n");
+}
+
+TEST_CASE("argument hints: circles across files end", "[inlay][arguments]") {
+    // Cut down from a random text that kept the server busy for good: each
+    // level of the lookup asks for two more, and none is ever the end.
+    const std::string first = "package s;\nimport p::*;\nclass c extends b #(a);\ntypedef b a;\n"
+                              "endclass\nclass b extends c #(a);\ntypedef a #(c) b;\n";
+    const std::string second = "package s;\nimport s::*;\nclass b #(type T = a::a) extends c::a;\n"
+                               "function a::T f2(int x1y, int z1w); endfunction\n"
+                               "function void go();\nh1 = new(1, 2);\nendclass\n"
+                               "class a extends a::T;\ntypedef s::c T;\n";
+    const ClosedFiles files({{"first.sv", first}, {"second.sv", second}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("first.sv"), first);
+    analyzer.open(files.uri("second.sv"), second);
+    CHECK(shown(analyzer, files.uri("second.sv"), second) == second);
+    CHECK(shown(analyzer, files.uri("first.sv"), first) == first);
 }
 
 TEST_CASE("argument hints: broken code answers without a crash", "[inlay][arguments]") {

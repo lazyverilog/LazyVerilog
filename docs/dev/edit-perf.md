@@ -458,10 +458,13 @@ holds the other worker; on one CPU it always is.
 `append_argument_hints()` walks the tree once for the calls in the requested lines and asks
 `Analyzer::callee_formals()` about all of them together.  That is the inference of
 `definition_of_state()`, once per call, so everything a second call would ask again is kept for
-the request in `DefinitionTreeQueries` (class tables, typedefs per scope, the methods a class
-inherits).  The answer is kept on the `DocumentState` until the buffer, another open buffer or
-the project snapshot changes, because the editor asks again while the parse runs and gets the old
-tree's answer.
+the request in `DefinitionTreeQueries` (classes by name, what a class extends, the methods it
+inherits).  A name is followed through at most `kMaxTypeNames` others, or classes that extend and
+parameterize each other in circles would never end; a lookup cut short shows nothing.  The answer
+is kept on the `DocumentState` until the buffer, another open buffer or the project snapshot
+changes, because the editor asks again while the parse runs and gets the old tree's answer.  One
+answer is kept, for one set of calls: a request for another range, right after scrolling, is
+worked out again.
 
 Server round trip on Windows, whole file, uvm-core indexed, a generated register model:
 

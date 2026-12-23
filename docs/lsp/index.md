@@ -51,29 +51,41 @@ Inside classes, a positional argument of a call shows the name of the formal it 
 
 ```systemverilog
 en.configure(this, size: 1, lsb_pos: 0, access: "RW", volatile: 0, reset: 1'h0, has_reset: 1, ...);
-uvm_config_db#(virtual bus_if)::set(null, inst_name: "uvm_test_top.*", field_name: "vif", value: bus);
+uvm_config_db#(virtual bus_if)::set(null, "uvm_test_top.*", "vif", bus);  // nothing: known by heart
 super.new(name, parent);                          // nothing: the arguments say it
 drv = my_driver::type_id::create("drv", this);    // nothing
 phase.raise_objection(this);                      // nothing: one argument
 ```
 
-The call is resolved as for signature help: through the declared type of the handle, typedefs,
-packages, type parameters and inheritance. These show nothing:
+The call is resolved through the declared type of the handle, typedefs, packages, type parameters and
+inheritance. Where signature help offers the likeliest of several classes, a hint is only shown when
+the class is known. These show nothing:
 
 - a call that cannot be resolved, for example on a handle whose class is not indexed;
+- the calls every UVM user knows by heart: `uvm_config_db` and `uvm_resource_db` (also as
+  `uvm_config_int`, `uvm_config_string`, `uvm_config_object` and `uvm_config_wrapper`), and
+  `uvm_report_info` and the other report calls;
 - a call that does not fit the declaration: too many arguments, or one missing that has no default.
   A call you are typing gets its hints once it is complete;
 - a call with one argument, a named argument (`.size(8)`), and a call written inside a macro's body;
-- an argument that contains the formal's name (`m_cfg.addr` for `addr`), `this`, a text for `name`, and
-  `null` for `parent` or `cntxt`;
+- an argument that contains the formal's name (`m_cfg.addr` for `addr`), `this`, a text for `name`,
+  `null` for `parent` or `cntxt`, and a `UVM_...` constant;
+- a call inside `obj.randomize() with { ... }`, whose names are those of `obj` first; `local::f(...)`
+  there is a call of your own class and gets its hints;
 - a formal called `a` or `x1`, whose name would not help.
 
 A name longer than 24 characters is cut with `…`. Calls outside classes show nothing.
 
-Not resolved yet, so without names: `insert` on an object (it may be a queue's own), tasks of a
-virtual interface, `sample` of a covergroup, a static call through another package's typedef
-(`uvm_config_int::set`), and a file that is included into the middle of a class body and opened on
-its own.
+Known limits:
+
+- **Type parameters.** Inside a generic class, a handle of type `T` is read as the default of `T`,
+  because the class is written once for every use. If a user of the class passes an unrelated type,
+  its methods may name their arguments differently. Outside the class, and in a class that extends
+  it, the type given in `#(...)` counts.
+- **No names yet** for `insert` on an object (it may be a queue's own), tasks of a virtual interface,
+  `sample` of a covergroup, a package's function called from a class inside a module, some
+  `type_id::create` calls whose `type_id` a macro writes into a header that is not open, and a file
+  that is included into the middle of a class body and opened on its own.
 
 ```toml
 [inlay_hint]
