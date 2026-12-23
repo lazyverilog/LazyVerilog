@@ -84,8 +84,14 @@ struct ElabModule {
 /// `g_lane[3].u_x` -> `g_lane.u_x`; an unnamed `genblk1` has no name in the
 /// source, and none in the diagram.
 std::string relative_name(const Symbol& symbol, const InstanceBodySymbol& body) {
-    std::string out(symbol.name);
+    // An element of an instance array has no name; the array has it.
+    const Symbol* named = &symbol;
     const Scope* scope = symbol.getParentScope();
+    while (scope && scope->asSymbol().kind == SymbolKind::InstanceArray) {
+        named = &scope->asSymbol();
+        scope = named->getParentScope();
+    }
+    std::string out(named->name);
     while (scope && &scope->asSymbol() != &body) {
         const auto& parent = scope->asSymbol();
         if (parent.kind == SymbolKind::InstanceBody || parent.kind == SymbolKind::CompilationUnit)

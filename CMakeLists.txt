@@ -805,6 +805,12 @@ target_link_libraries(lazyverilog-rtltree PRIVATE lazyverilog-core)
 add_executable(lazyverilog-diagram-check tools/diagram_check.cpp tools/cli_project.cpp)
 target_include_directories(lazyverilog-diagram-check PRIVATE tools tests)
 target_link_libraries(lazyverilog-diagram-check PRIVATE lazyverilog-core)
+add_test(
+    NAME diagram-check-elements
+    COMMAND lazyverilog-diagram-check
+            -f ${CMAKE_CURRENT_SOURCE_DIR}/tests/diagram_check/elements.f
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/diagram_check
+)
 
 add_executable(lazyverilog-rtl-format-test tests/rtl_format_sweep.cpp)
 add_test(

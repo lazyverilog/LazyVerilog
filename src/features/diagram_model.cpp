@@ -1022,6 +1022,8 @@ private:
             it->second = add_net(std::move(net));
             if (whole)
                 interfaces_.insert(it->second);
+            if (!key.empty())
+                elements_[block].push_back({name, whole ? "" : member, subscripts(path)});
         }
         const auto dir = target.kind == BlockKind::Interface ? PinDir::InOut
                          : !target.resolved || member.empty() ? PinDir::Unknown
@@ -1030,6 +1032,43 @@ private:
         const auto shown = !whole ? pin + "." + member : pin.empty() ? std::string("(all)") : pin;
         add_pin({.block = block, .net = it->second, .dir = dir, .name = shown});
         return it->second;
+    }
+
+    static std::vector<std::string> subscripts(std::span<const NamePart> path) {
+        std::vector<std::string> out;
+        for (const auto& part : path)
+            if (part.selects)
+                for (const auto* select : part.selects->selectors)
+                    out.push_back(compact_text(*select));
+        return out;
+    }
+
+    /// Lines that may stand for one thing: `arr[i]` of one loop and `arr[j]` of
+    /// the next, but not `arr[0]` and `arr[1]`.
+    void note_shared_elements() {
+        const auto apart = [](const auto& a, const auto& b) {
+            const auto number = [](const std::string& text) {
+                return text.find_first_not_of("[]0123456789") == std::string::npos;
+            };
+            for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+                if (a[i] != b[i] && number(a[i]) && number(b[i]))
+                    return true;
+            return false;
+        };
+        for (const auto& [block, elements] : elements_) {
+            if (elements.size() > 200) // each is compared with each
+                continue;
+            std::vector<std::string> names;
+            for (size_t i = 0; i < elements.size(); ++i)
+                for (size_t k = 0; k < elements.size(); ++k)
+                    if (i != k && elements[i].member == elements[k].member &&
+                        !apart(elements[i].subscripts, elements[k].subscripts)) {
+                        names.push_back(elements[i].name);
+                        break;
+                    }
+            if (!names.empty())
+                out_.notes.push_back("may be the same: " + join(names));
+        }
     }
 
     /// Where the names in the selects of @p path are declared: the `i` of one
@@ -2539,6 +2578,7 @@ private:
             out_.notes.push_back("not declared in this file or an indexed package: " +
                                  join(unknown_names_));
 
+        note_shared_elements();
         if (!outside_.empty())
             out_.notes.push_back("signals from outside the module, not drawn: " + join(outside_));
         if (!unknown_calls_.empty())
@@ -2594,6 +2634,13 @@ private:
     std::set<std::string> unknown_calls_;
     std::unordered_map<const HierarchicalInstanceSyntax*, int> block_of_;
     std::map<std::string, int> instance_nets_;
+    /// By block: the elements of an array that the module names.
+    struct Element {
+        std::string name;
+        std::string member; ///< of the instance; empty: all of it
+        std::vector<std::string> subscripts;
+    };
+    std::map<int, std::vector<Element>> elements_;
     std::unordered_map<int, std::string> array_names_; ///< by block, without the dimensions
     std::span<const NamePart> path_; ///< the name nets_of() looks up, and from where
     const Scope* path_scope_{nullptr};

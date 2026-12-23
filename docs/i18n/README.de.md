@@ -1,4 +1,4 @@
-> Dies ist eine automatisierte Übersetzung, erstellt von Claude. Maßgeblich ist das englische Original: [README.md](../../README.md).
+> Dies ist eine automatisierte Übersetzung, erstellt von Claude; maßgeblich ist das englische Original: [README.md](../../README.md).
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -41,7 +41,7 @@
   ·
   <a href="#comparison">Vergleich</a>
   ·
-  <a href="#features">Funktionen</a>
+  <a href="#features">Features</a>
   ·
   <a href="#getting-started">Erste Schritte</a>
 </p>
@@ -57,7 +57,7 @@
 </p>
 
 <p align="center">
-  <sub>Wenn dir LazyVerilog Zeit spart, hilft ein ⭐ anderen RTL-Entwicklern, das Projekt zu finden.</sub>
+  <sub>Wenn LazyVerilog dir Zeit spart, hilft ein ⭐ anderen RTL-Entwicklerinnen und -Entwicklern, es zu finden.</sub>
 </p>
 
 &nbsp;
@@ -184,7 +184,7 @@
 
 ## ⚖️ Vergleich
 
-Vergleich von LazyVerilog mit den beiden am weitesten verbreiteten Open-Source-LSPs für SystemVerilog:
+Vergleich von LazyVerilog mit den beiden am häufigsten eingesetzten Open-Source-SystemVerilog-LSPs:
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
  und [`svlangserver`](https://github.com/imc-trading/svlangserver).
 
@@ -193,7 +193,7 @@ Vergleich von LazyVerilog mit den beiden am weitesten verbreiteten Open-Source-L
 | UVM, Klassen, Packages | ✅ | ⚠️ | ❌ |
 | Laufzeitumgebung | C++ | C++ | Node.js |
 | Parser | slang | Verible | eigener Indexer |
-| Diagnosen | Parse, Lint, semantisch | Parse, Lint | Verilator |
+| Diagnosen | Parsing, Lint, Semantik | Parsing, Lint | Verilator |
 | Formatierung | ✅ | ✅ | über Verible |
 | Gehe zu Definition | ✅ | ✅ | ✅ |
 | Referenzen suchen | ✅ | ✅ | ❌ |
@@ -214,14 +214,14 @@ Vergleich von LazyVerilog mit den beiden am weitesten verbreiteten Open-Source-L
 
 <a name="features"></a>
 
-## 📊 Funktionen
+## 📊 Features
 
 Was LazyVerilog derzeit unterstützt:
 
-| Funktion | Status | Anmerkungen |
+| Feature | Status | Hinweise |
 |---------|--------|-------|
 | Formatierung | ✅ | Konfigurierbar über `lazyverilog.toml` |
-| Lint-Diagnosen | ✅ | Parse-Diagnosen, optionale semantische Diagnosen sowie konfigurierbare Lint- und Style-Regeln |
+| Lint-Diagnosen | ✅ | Parsing-Diagnosen, optionale semantische Diagnosen sowie konfigurierbare Lint- und Style-Regeln |
 | Lint-Quick-Fixes | ⚠️ | Fehlendes `default` ergänzen, `automatic`-Lifetime ergänzen |
 | Gehe zu Definition | ✅ | Module, Instanzen, Ports, benannte Argumente, Symbole und Makros |
 | Referenzen suchen | ✅ | Symbole und Makros über geöffnete Dateien und konfigurierte Projektdateien hinweg |
@@ -233,7 +233,8 @@ Was LazyVerilog derzeit unterstützt:
 | Dokumentsymbole | ✅ | Gliederung der aktuellen Datei |
 | Workspace-Symbole | ✅ | Module, Interfaces, Packages, Klassen und Methoden; Funktionen, Tasks und Typedefs; `pkg::name`-Abfragen |
 | RTL-Baum | ✅ | Hierarchie der Modulinstanziierungen |
-| Auto-Instanziierung / Auto-Wire / Auto-Arg / Auto-Function / Auto-FF | ✅ | Diverse Code Actions zur RTL-Generierung |
+| Diagramm | ✅ | Module, Blöcke und Wires des aktuellen Buffers als ASCII-Art |
+| Auto-Instanziierung / Auto-Wire / Auto-Arg / Auto-Function / Auto-FF | ✅ | Verschiedene Code Actions zur RTL-Generierung |
 | Projektlokale Konfiguration | ✅ | Vollständig anpassbar über `lazyverilog.toml` im Projektstammverzeichnis |
 
 &nbsp;

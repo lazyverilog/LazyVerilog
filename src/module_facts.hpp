@@ -51,7 +51,7 @@ struct Clocking {
     /// The `if` conditions that test the resets; reading a reset there is what
     /// makes it one and is not a use of its own.
     std::vector<const slang::syntax::SyntaxNode*> reset_tests;
-    /// What runs outside reset: `body`, or the last `else` behind the resets.
+    /// What runs outside reset: `body`, or the branch the resets leave.
     const slang::syntax::SyntaxNode* running{nullptr};
 };
 

@@ -1447,6 +1447,81 @@ TEST_CASE("diagram: an asynchronous load is not called a reset", "[diagram]") {
           Rows{clk, "async reset, active low -> regs"});
 }
 
+TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
+    using Rows = std::vector<std::string>;
+    const auto of = [](const std::string& edge, const std::string& body) {
+        const auto picture = draw("module m (input clk, r, s, d, e, output reg q);\n"
+                                  "  always @(posedge clk or " + edge + ") " + body + "\nendmodule\n");
+        auto rows = clock_rows(picture);
+        CHECK(rows.at(0) == "clock, rising edge -> regs");
+        rows.erase(rows.begin());
+        return rows;
+    };
+    const Rows low{"async reset, active low -> regs"}, high{"async reset, active high -> regs"};
+    CHECK(of("negedge r", "if (r) q <= d; else q <= 0;") == low);
+    CHECK(of("negedge r", "if (r == 1'b1) begin if (e) q <= d; end else q <= 0;") == low);
+    CHECK(of("negedge r", "if (1'b1 == r) q <= d; else q <= 0;") == low);
+    CHECK(of("negedge r", "if (r != 1'b0) q <= d; else q <= 0;") == low);
+    CHECK(of("negedge r", "if (r && e) q <= d; else q <= 0;") == low);
+    CHECK(of("posedge r", "if (!r) q <= d; else q <= 0;") == high);
+    CHECK(of("posedge r", "begin if (~r) begin q <= d; end else begin q <= 0; end end") == high);
+    CHECK(of("posedge r", "if (r == 1'b0) q <= d; else q <= 0;") == high);
+    // Several statements, each with a reset of its own.
+    CHECK(of("negedge r", "begin if (r) q <= d; else q <= 0; if (!r) q <= 1; else q <= e; end") == low);
+    // The next reset is in the branch that runs.
+    CHECK(of("negedge r or negedge s", "if (r) begin if (s) q <= d; else q <= 1; end else q <= 0;") ==
+          Rows{"async reset, active low -> regs", "async reset, active low -> regs"});
+
+    // A load in the else is a load.
+    CHECK(of("negedge r", "if (r) q <= d; else q <= e;") ==
+          Rows{"async reset or load, active low -> regs"});
+    // The constant is where the signal is inactive, or there is no else: a contradiction.
+    CHECK(of("negedge r", "if (r) q <= 0; else q <= d;") ==
+          Rows{"async reset, edge and test contradict -> regs"});
+    CHECK(of("posedge r", "if (!r) q <= 0; else q <= d;") ==
+          Rows{"async reset, edge and test contradict -> regs"});
+    CHECK(of("negedge r", "if (r) q <= 0;") ==
+          Rows{"async reset, edge and test contradict -> regs"});
+
+    // A block with such an instance, and the flops it makes.
+    const std::string sync = "module s (input ck, rn, d, output reg q);\n  reg m;\n"
+                             "  always @(posedge ck or negedge rn)\n"
+                             "    if (rn) begin m <= d; q <= m; end else begin m <= 0; q <= 0; end\n"
+                             "endmodule\n";
+    const auto top = draw("module top (input c, rst_n, x, output y);\n"
+                          "  s u (.ck(c), .rn(rst_n), .d(x), .q(y));\nendmodule\n" + sync);
+    INFO(joined(top));
+    CHECK(has(top, "async reset, active low -> u"));
+    CHECK(has(top, "2 flops in a row"));
+}
+
+TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
+    const auto of = [](const std::string& body) {
+        return draw(kBus + "module m #(parameter Z = 0) (input clk, input [3:0] go, output [3:0] s);\n"
+                           "  bus_if arr [4] (.clk(clk));\n" + body + "endmodule\n");
+    };
+    const std::string drive = "  for (genvar i = 0; i < 4; i++) begin : g drv d (.b(arr[i]), .go(go[i])); ";
+    const auto two = of(drive + "end\n  for (genvar j = 0; j < 4; j++) begin : h "
+                                "mon m (.b(arr[j]), .seen(s[j])); end\n");
+    INFO(joined(two));
+    CHECK(has(two, "may be the same: arr[i], arr[j]"));
+    CHECK(has(of(drive + "end\n  mon m (.b(arr[0]), .seen(s[0]));\n"),
+              "may be the same: arr[i], arr[0]"));
+    CHECK(has(of("  drv d (.b(arr[0]), .go(go[0]));\n  mon m (.b(arr[Z]), .seen(s[0]));\n"),
+              "may be the same: arr[0], arr[Z]"));
+    // One loop, or numbers: nothing to tell.
+    CHECK_FALSE(has(of(drive + "mon m (.b(arr[i]), .seen(s[i])); end\n"), "may be the same"));
+    CHECK_FALSE(has(of("  drv d (.b(arr[0]), .go(go[0]));\n  mon m (.b(arr[1]), .seen(s[0]));\n"),
+                    "may be the same"));
+    // Two signals of one element are two signals.
+    const std::string pair = "module pair (output y, q);\n  assign y = 1; assign q = 0;\nendmodule\n"
+                             "module n #(parameter Z = 0) (output [2:0] o);\n  pair u [2] ();\n";
+    CHECK_FALSE(has(draw(pair + "  assign o = {u[0].y, u[0].q, u[1].y};\nendmodule\n"),
+                    "may be the same"));
+    CHECK(has(draw(pair + "  assign o = {u[0].y, u[Z].y, u[Z].q};\nendmodule\n"),
+              "may be the same: u[0].y, u[Z].y"));
+}
+
 TEST_CASE("diagram: an expression is never driven, whatever the module is", "[diagram]") {
     CHECK_WIRES("module top (input a, b, output y);\n  nowhere u (.p(a & b), .q(y));\nendmodule\n",
                 ({"u.p i a*", "u.p i b*", "u.q ? y => y"}));
