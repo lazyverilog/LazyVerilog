@@ -252,6 +252,78 @@ for _ in range(100):
         self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=0.5)))
         self.assertLess(time.monotonic() - start, 3.0)
 
+class ServerDeath(ClientCase):
+    def assert_exit_is_reported(self, client: lsp_client.Client, code: int | None = None):
+        """A request fails as soon as the server is gone, not at its timeout."""
+        start = time.monotonic()
+        with self.assertRaises(lsp_client.ServerExited) as caught:
+            client.request("m/x", {}, timeout=30)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("m/x", str(caught.exception))
+        if code is not None:
+            self.assertIn(f"code {code}", str(caught.exception))
+
+    def wait_eof(self, client: lsp_client.Client):
+        with client.cv:
+            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=10))
+
+    def test_exit_while_a_request_waits(self):
+        self.assert_exit_is_reported(self.client(SERVER + "read()\nsys.exit(3)\n"), code=3)
+
+    def test_server_exited_is_still_a_timeout_error(self):
+        # Callers such as rename_smoke.py treat TimeoutError as "no reply".
+        self.assertTrue(issubclass(lsp_client.ServerExited, TimeoutError))
+
+    def test_request_after_the_server_is_gone(self):
+        client = self.client("raise SystemExit(4)")
+        self.wait_eof(client)
+        self.assert_exit_is_reported(client, code=4)
+        self.assert_exit_is_reported(client, code=4)
+        client.notify("still/quiet", {})
+
+    def test_response_sent_before_exit_is_still_returned(self):
+        client = self.client(SERVER + """
+send(id=read()["id"], result="last words")
+""")
+        client.send({"jsonrpc": "2.0", "id": 1, "method": "m", "params": {}})
+        self.wait_eof(client)
+        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "last words")
+
+    def test_exit_inside_a_body_is_not_a_bad_message(self):
+        client = self.client(SERVER + """
+read()
+sys.stdout.buffer.write(b'Content-Length: 100\\r\\n\\r\\n{"id": 1')
+""")
+        self.assert_exit_is_reported(client)
+        self.assertEqual(client.bad_messages, [])
+
+    def test_header_without_a_length_ends_the_session(self):
+        # What a dying server's stray print to stdout looks like.
+        client = self.client(SERVER + """
+read()
+sys.stdout.buffer.write(b"Assertion failed!\\r\\n\\r\\n")
+sys.stdout.buffer.flush()
+read()
+""")
+        self.assert_exit_is_reported(client)
+        self.assertEqual(client.bad_messages, [b"Assertion failed!\r\n\r\n"])
+
+    def test_message_that_is_not_an_object(self):
+        client = self.client(SERVER + """
+rid = read()["id"]
+sys.stdout.buffer.write(b"Content-Length: 1\\r\\n\\r\\n5")
+send(id=rid, result="ok")
+read()
+""")
+        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "ok")
+        self.assertEqual(client.bad_messages, [b"5"])
+
+    def test_wait_diagnostics_returns_when_the_server_is_gone(self):
+        client = self.client("pass")
+        start = time.monotonic()
+        self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=30)))
+        self.assertLess(time.monotonic() - start, 10)
+
 
 if __name__ == "__main__":
     unittest.main()
