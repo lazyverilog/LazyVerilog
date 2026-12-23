@@ -3815,6 +3815,8 @@ struct ObjectType {
     std::string name;
     /// The package or outer class written before it: `pa` in `pa::drv`.
     std::string qualifier;
+    /// What is written before that: `pa` in `pa::outer::node`.
+    std::string outer;
     /// `#(...)` arguments as written, `name` empty for a positional one.
     std::vector<ClassParamEntry> args;
     /// The class whose body the type is written in, empty outside one: where a
@@ -3875,13 +3877,17 @@ static ObjectType object_type_from_text(std::string_view text, std::string scope
     ObjectType type;
     type.scope_class = std::move(scope_class);
     type.scope_qualifier = std::move(scope_qualifier);
+    const auto whole = text;
     for (;;) {
+        const size_t start = whole.size() - text.size(); // behind a `::`, or 0
+        const auto before = start < 2 ? std::string_view{} : whole.substr(0, start - 2);
         const size_t hash = text.find('#');
         const size_t scope = text.find("::");
         // `pkg::` / `outer_c #(4)::`: the qualifier, whose own arguments do not
         // matter to which class is meant.
         if (scope != std::string_view::npos && scope < hash) {
             type.qualifier = canonical_type_name_from_text(text.substr(0, scope));
+            type.outer = before;
             text.remove_prefix(scope + 2);
             continue;
         }
@@ -3902,6 +3908,7 @@ static ObjectType object_type_from_text(std::string_view text, std::string scope
         if (const size_t next = text.find_first_not_of(" \t\r\n");
             next != std::string_view::npos && text.compare(next, 2, "::") == 0) {
             type.qualifier = type.name;
+            type.outer = before;
             text.remove_prefix(next + 2);
             continue;
         }
@@ -4320,6 +4327,15 @@ static std::optional<std::string> typedef_alias_text(const SyntaxIndex& index,
             return value.default_value;
     }
     return std::nullopt;
+}
+
+/// Whether the identifier @p name stands in @p text.
+static bool contains_identifier(std::string_view text, std::string_view name) {
+    for (auto at = text.find(name); at != std::string_view::npos; at = text.find(name, at + 1))
+        if ((at == 0 || !is_identifier_char(text[at - 1])) &&
+            (at + name.size() == text.size() || !is_identifier_char(text[at + name.size()])))
+            return true;
+    return false;
 }
 
 /// `owner::alias` as written, when @p owner is a package or class of @p index
@@ -7555,6 +7571,8 @@ struct ClassScopes {
     /// what it extends, and where it or a base declares a method.
     std::unordered_map<const ClassEntry*, std::optional<ObjectType>> bases;
     std::map<std::pair<const ClassEntry*, std::string>, std::optional<Location>> methods;
+    /// The tasks and functions of interfaces, by interface and name.
+    std::map<std::pair<std::string, std::string>, std::optional<Location>> interface_members;
 };
 
 /// The walks of one document's tree that definition_of_state() makes, done
@@ -8438,47 +8456,84 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             it->second = declared();
         return it->second;
     };
-    // The typedef @p alias of @p decl itself.  Two packages of one file can have
-    // a class of that name, and the file's table keeps one typedef of theirs.
-    const auto find_class_alias = [&](const ClassDecl& decl, const std::string& alias) {
-        auto text = scoped_typedef_text(*decl.index, decl.cls->name, alias);
-        const ClassEntry* next = nullptr;
-        bool alone = true;
-        for (const auto& other : classes_named(decl.cls->name)) {
-            if (other.index != decl.index || other.cls == decl.cls)
-                continue;
-            alone = false;
-            if (other.uri == decl.uri && other.cls->line > decl.cls->line &&
-                (!next || other.cls->line < next->line))
-                next = other.cls;
-        }
-        // What a macro writes is filed under the file of the macro.  Two classes
-        // of one name have the same there: `type_id` is registry #(this class).
-        if (!text) {
-            std::set<std::string> texts;
-            const auto collect = [&](const ExtraFileInfo& extra) {
-                const auto& index = extra.index_ref();
-                if (index.package_type_by_scoped_name.contains(
-                        package_scoped_key(decl.cls->name, alias)))
-                    for (const auto& td : index.typedefs)
-                        if (td.name == alias && td.parent_scope == decl.cls->name &&
-                            td.fields.empty() && !td.resolved.empty() &&
-                            index.source_uri(td.file_id) != decl.uri)
-                            texts.insert(td.resolved);
-                return std::optional<std::string>{};
+    // Whether what stands at @p line of @p file, in a class called like @p decl,
+    // stands in @p decl: no answer when no class of that name starts above it, as
+    // for what a macro writes or a file included in the middle of a class.
+    const auto written_in = [&](const ClassDecl& decl, const std::string& file,
+                                int line) -> std::optional<bool> {
+        const ClassDecl* around = nullptr;
+        for (const auto& other : classes_named(decl.cls->name))
+            if (other.uri == file && other.cls->line <= line &&
+                (!around || other.cls->line > around->cls->line))
+                around = &other;
+        if (!around)
+            return std::nullopt;
+        return around->uri == decl.uri && around->cls->line == decl.cls->line;
+    };
+    // The typedef @p alias of @p decl itself.  The index files it under the name
+    // of the class, which another package can have too, so where it is written
+    // decides.  Nothing when @p decl has none and its base is to be asked; an
+    // empty text when it may have one, but whose it is cannot be told.
+    const auto find_class_alias = [&](const ClassDecl& decl,
+                                      const std::string& alias) -> std::optional<std::string> {
+        std::optional<std::string> own;
+        std::set<std::string> loose; // written outside every class of that name
+        bool shared = false;         // and another class of that name may be meant
+        const auto collect = [&](const SyntaxIndex& index, const std::string& shard_uri) {
+            if (!index.package_type_by_scoped_name.contains(
+                    package_scoped_key(decl.cls->name, alias)))
+                return;
+            const auto file_of = [&](SourceFileID id) {
+                auto file = index.source_uri(id);
+                return file.empty() ? shard_uri : std::string(file);
             };
-            nearest_alias_answer(alias, collect);
-            return texts.size() == 1 ? std::optional(*texts.begin()) : std::nullopt;
-        }
-        if (alone)
+            for (const auto& td : index.typedefs) {
+                if (td.name != alias || td.parent_scope != decl.cls->name)
+                    continue;
+                // A struct is no class, and hides one of the base.
+                const auto text = td.fields.empty() ? td.resolved : std::string{};
+                if (const auto here = written_in(decl, file_of(td.file_id), td.line)) {
+                    // Of an open file the buffer says what it holds.
+                    if (*here && &index == decl.index)
+                        own = text;
+                    continue;
+                }
+                if (text.empty())
+                    continue;
+                // A macro wrote it into a class this index has seen.
+                bool ours = false, others = false;
+                for (const auto& cls : index.classes)
+                    if (cls.name == decl.cls->name)
+                        (file_of(cls.file_id) == decl.uri ? ours : others) = true;
+                if (others && !ours)
+                    continue;
+                if (!ours || others)
+                    shared = true;
+                loose.insert(text);
+            }
+        };
+        collect(*decl.index, decl.shard_uri);
+        if (own)
+            return own->empty() && !hints ? std::nullopt : own;
+        // The index the class is in knows best what a macro wrote into it; another
+        // one may spell the same type in another way.
+        if (loose.size() == 1 && !shared)
+            return *loose.begin();
+        nearest_alias_answer(alias, [&](const ExtraFileInfo& extra) {
+            if (&extra.index_ref() != decl.index)
+                collect(extra.index_ref(), extra.uri);
+            return std::optional<std::string>{};
+        });
+        if (loose.empty())
+            return std::nullopt;
+        // `type_id` is registry #(this class) in every class that has one.
+        const auto& text = *loose.begin();
+        const bool sure = loose.size() == 1 &&
+                          (!shared || classes_named(decl.cls->name).size() < 2 ||
+                           contains_identifier(text, decl.cls->name));
+        if (sure || (!hints && loose.size() == 1))
             return text;
-        text.reset();
-        for (const auto& td : decl.index->typedefs)
-            if (td.name == alias && td.parent_scope == decl.cls->name &&
-                td.file_id == decl.cls->file_id && td.line >= decl.cls->line &&
-                (!next || td.line < next->line) && td.fields.empty() && !td.resolved.empty())
-                text = td.resolved;
-        return text;
+        return hints ? std::optional<std::string>(std::in_place) : std::nullopt;
     };
     const auto class_alias_text = [&](const ClassDecl& decl, const std::string& alias) {
         const auto [known, added] = scopes.class_aliases.try_emplace({decl.cls, alias});
@@ -8611,11 +8666,23 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             const auto self = std::make_shared<const ObjectType>(*cur);
             if ((found.alias = class_parameter(name, *cls, self)))
                 return found;
-            for (const auto& nested : classes_named(name))
-                if (nested.scope == cls->name &&
-                    (!found.cls || (cur->decl && nested.uri == cur->decl->uri &&
-                                    found.cls->uri != nested.uri)))
+            const ClassDecl* loose = nullptr; // of a class of that name, no telling which
+            for (const auto& nested : classes_named(name)) {
+                if (nested.scope != cls->name)
+                    continue;
+                const auto here = cur->decl
+                                      ? written_in(*cur->decl, nested.uri, nested.cls->line)
+                                      : std::nullopt;
+                if (here.value_or(false) && !found.cls)
                     found.cls = &nested;
+                else if (!here && !loose)
+                    loose = &nested;
+            }
+            if (!found.cls && loose) {
+                if (hints && classes_named(cls->name).size() > 1)
+                    return Meaning{.ambiguous = true};
+                found.cls = loose;
+            }
             if (found)
                 return found;
             const auto text =
@@ -8644,12 +8711,14 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 return found;
             }
             // `outer::node`.  The arguments of `outer #(4)::` are not kept.
-            ObjectType owner{.name = type.qualifier,
-                             .scope_class = type.scope_class,
-                             .scope_qualifier = type.scope_qualifier,
-                             .scope = type.scope,
-                             .in_header = type.in_header,
-                             .args_unknown = true};
+            auto owner = type.outer.empty()
+                             ? ObjectType{.name = type.qualifier}
+                             : object_type_from_text(type.outer + "::" + type.qualifier);
+            owner.scope_class = type.scope_class;
+            owner.scope_qualifier = type.scope_qualifier;
+            owner.scope = type.scope;
+            owner.in_header = type.in_header;
+            owner.args_unknown = true;
             if (owner = resolve(std::move(owner), depth + 1).value_or(ObjectType{}); owner.decl)
                 return member_type(name, owner, depth + 1);
             // A package nobody has indexed.
@@ -9181,8 +9250,36 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             }
         }
 
-        if (hints && class_type)
-            return member_of(*class_type, target.name, true);
+        if (hints && class_type) {
+            if (class_type->decl)
+                return member_of(*class_type, target.name, true);
+            // `virtual bus_if vif`: no class, and the one interface of that name.
+            if (!class_type->qualifier.empty() || !classes_named(class_type->name).empty())
+                return std::nullopt;
+            const auto [known, added] =
+                scopes.interface_members.try_emplace({class_type->name, target.name});
+            if (added) {
+                bool several = false;
+                const auto look = [&](const SyntaxIndex& index, const std::string& file) {
+                    auto loc = find_interface_member_definition(index, file, class_type->name,
+                                                                target.name);
+                    if (!loc)
+                        return;
+                    several |= known->second && (known->second->uri != loc->uri ||
+                                                 known->second->line != loc->line);
+                    known->second = std::move(loc);
+                };
+                look(get_dynamic_index(state), uri);
+                for (const auto& [file, index] : live.shards)
+                    look(*index, file);
+                for (const auto* extra : ranked)
+                    if (!skip_extra(extra) && !live.uris.contains(extra->uri))
+                        look(extra->index_ref(), extra->uri);
+                if (several)
+                    known->second.reset();
+            }
+            return known->second;
+        }
 
         if (class_type) {
             // The object type may name either a class or a typedef'd aggregate.

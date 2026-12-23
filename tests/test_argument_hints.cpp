@@ -1044,6 +1044,240 @@ endpackage
     check_with({{"vip.sv", packages}}, uses);
 }
 
+namespace {
+// Two vendors, each with a class `agent` over one base.
+const std::string kBasePackage = R"(package base_pkg;
+  class bcfg;
+    function new(int bn_a = 0, int bn_b = 0); endfunction
+    function int set(int bc_a, int bc_b); return 0; endfunction
+    static function int mk(int bm_a, int bm_b); return 0; endfunction
+  endclass
+  class base_agent; typedef bcfg cfg_t; endclass
+endpackage
+)";
+const std::string kVendorConfig = R"(  class acfg extends bcfg;
+    function new(int an_a = 0, int an_b = 0); endfunction
+    function int set(int ac_a, int ac_b); return 0; endfunction
+    static function int mk(int am_a, int am_b); return 0; endfunction
+  endclass
+)";
+const std::string kInheritedTypedef = R"(package vip_b;
+  import base_pkg::*;
+  class agent extends base_agent;
+    cfg_t field;
+    function void run();
+      cfg_t c;
+      void'(c.set(«bc_a:»1, «bc_b:»2));
+      void'(cfg_t::mk(«bm_a:»1, «bm_b:»2));
+      c = new(«bn_a:»1, «bn_b:»2);
+      void'(field.set(«bc_a:»1, «bc_b:»2));
+    endfunction
+  endclass
+endpackage
+package third;
+  class more extends vip_b::agent;
+    cfg_t m;
+    function void run();
+      void'(m.set(«bc_a:»1, «bc_b:»2));
+      void'(field.set(«bc_a:»1, «bc_b:»2));
+      void'(vip_b::agent::cfg_t::mk(«bm_a:»1, «bm_b:»2));
+    endfunction
+  endclass
+endpackage
+)";
+} // namespace
+
+TEST_CASE("argument hints: an inherited typedef is not another class's of the same name",
+          "[inlay][arguments]") {
+    const auto shown_beside = [](const std::string& vendor) {
+        const ClosedFiles files({{"base.sv", kBasePackage}, {"vip_a.sv", vendor}});
+        Analyzer analyzer;
+        analyzer.set_extra_files(files.paths);
+        analyzer.wait_for_background_index_idle();
+        check_open(analyzer, kInheritedTypedef, files.uri("vip_b.sv"));
+        // With the other vendor's file open too.
+        analyzer.open(files.uri("vip_a.sv"), vendor);
+        CHECK(shown(analyzer, files.uri("vip_b.sv"), without_hints(kInheritedTypedef)) ==
+              kInheritedTypedef);
+    };
+    const std::string head = "package vip_a;\n  import base_pkg::*;\n" + kVendorConfig;
+    shown_beside(head + "  class agent extends base_agent; typedef acfg cfg_t; endclass\nendpackage\n");
+    shown_beside(head + "  class agent; typedef acfg cfg_t; endclass\nendpackage\n");
+}
+
+TEST_CASE("argument hints: an inherited typedef beside one a macro writes", "[inlay][arguments]") {
+    // The other vendor's typedef comes from a macro, so it stands in no file
+    // that declares an `agent`.
+    const ClosedFiles files(
+        {{"base.sv", kBasePackage},
+         {"macros.svh", "`define CFG(T) typedef T cfg_t;\nclass macros_in_here; endclass\n"},
+         {"agent.svh", "class agent extends base_agent;\n  `CFG(acfg)\nendclass\n"},
+         {"vip_a.sv", "`include \"macros.svh\"\npackage vip_a;\n  import base_pkg::*;\n" + kVendorConfig +
+                          "`include \"agent.svh\"\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[0], files.paths[3]});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("vip_b.sv"), without_hints(kInheritedTypedef));
+    const auto text = shown(analyzer, files.uri("vip_b.sv"), without_hints(kInheritedTypedef));
+    INFO(text);
+    CHECK(text.find("«a") == std::string::npos); // right or nothing
+    CHECK(text == kInheritedTypedef);
+}
+
+TEST_CASE("definition, signature help: an inherited typedef is not another class's",
+          "[definition][signature][arguments]") {
+    const std::string vendor = "package vip_a;\n  import base_pkg::*;\n" + kVendorConfig +
+                               "  class agent extends base_agent; typedef acfg cfg_t; endclass\nendpackage\n";
+    const ClosedFiles files({{"base.sv", kBasePackage}, {"vip_a.sv", vendor}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    analyzer.wait_for_background_index_idle();
+    const auto text = without_hints(kInheritedTypedef);
+    analyzer.open(files.uri("vip_b.sv"), text);
+    std::istringstream lines(text);
+    std::string content;
+    int asked = 0;
+    for (int line = 0; std::getline(lines, content); ++line) {
+        for (const std::string call : {".set(", "::mk("}) {
+            const auto at = content.find(call);
+            if (at == std::string::npos)
+                continue;
+            INFO(content);
+            const int name = (int)at + (call[0] == '.' ? 1 : 2);
+            const auto found = analyzer.definition_of(files.uri("vip_b.sv"), line, name);
+            REQUIRE(found.has_value());
+            CHECK(found->uri == files.uri("base.sv"));
+            lsTextDocumentPositionParams params;
+            params.textDocument.uri.raw_uri_ = files.uri("vip_b.sv");
+            params.position = lsPosition(line, (int)(at + call.size()));
+            const auto help = provide_signature_help(analyzer, params);
+            REQUIRE(help.has_value());
+            REQUIRE_FALSE(help->signatures.empty());
+            CHECK(help->signatures.front().label.find("int b") != std::string::npos);
+            ++asked;
+        }
+    }
+    CHECK(asked == 6);
+}
+
+TEST_CASE("argument hints: tasks of a virtual interface", "[inlay][arguments]") {
+    const std::string bus = R"(interface bus_if #(int W = 8)(input logic clk);
+  task drive(input int b_addr, input int b_data); endtask
+  function int peek(int b_index, int b_bank); return 0; endfunction
+endinterface
+)";
+    const auto use = [](const std::string& a, const std::string& b) {
+        return "package user;\n  class cfg_c; virtual bus_if #(16) vif; endclass\n"
+               "  class c #(type V = virtual bus_if);\n    virtual bus_if bus; cfg_c cfg;\n    task run();\n"
+               "      bus.drive(" + a + "1, " + b + "2);\n      cfg.vif.drive(" + a + "1, " + b + "2);\n"
+               "      bus.nothing(1, 2);\n    endtask\n  endclass\nendpackage\n";
+    };
+    const auto named = use("«b_addr:»", "«b_data:»");
+    const auto none = use("", "");
+    const auto with_files = [](std::vector<std::pair<std::string, std::string>> texts,
+                               const std::string& expected) {
+        const ClosedFiles files(std::move(texts));
+        Analyzer analyzer;
+        analyzer.set_extra_files(files.paths);
+        analyzer.wait_for_background_index_idle();
+        check_open(analyzer, expected, files.uri("use.sv"));
+    };
+    with_files({{"bus.sv", bus}}, named);
+    // The index of an open file has no argument lists of interface tasks.
+    // Nothing, then, and not what the file said before it was edited.
+    check(bus + none);
+    const ClosedFiles files({{"bus.sv", bus}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("bus.sv"), "// one\n// two\n" + bus);
+    check_open(analyzer, none, files.uri("use.sv"));
+    // Or its arguments renamed.
+    Analyzer renamed;
+    renamed.set_extra_files(files.paths);
+    renamed.wait_for_background_index_idle();
+    auto edited = bus;
+    edited.replace(edited.find("b_addr"), 6, "c_addr");
+    renamed.open(files.uri("bus.sv"), edited);
+    check_open(renamed, none, files.uri("use.sv"));
+    // Two interfaces of the name, or a class of it: no telling.
+    with_files({{"bus.sv", bus}, {"other.sv", "interface bus_if;\n\n  task drive(int o_a, int o_b); endtask\nendinterface\n"}},
+               none);
+    with_files({{"bus.sv", bus}, {"cls.sv", "package q; class bus_if; endclass endpackage\n"}}, none);
+    with_files({{"bus.sv", bus},
+                {"cls.sv", "package q; class bus_if; endclass endpackage\n"
+                           "package r; class bus_if; endclass endpackage\n"}},
+               none);
+}
+
+TEST_CASE("argument hints: a class's own struct hides a typedef of its base", "[inlay][arguments]") {
+    check(R"(package p;
+  class cfg; function void go(int c_len, int c_gap); endfunction endclass
+  class base; typedef cfg item_t; endclass
+  class same extends base; item_t i; function void f(); i.go(«c_len:»1, «c_gap:»2); endfunction endclass
+  class own extends base;
+    typedef struct { int x; } item_t;
+    item_t i;
+    function void f(); i.go(1, 2); endfunction
+  endclass
+endpackage
+)");
+}
+
+TEST_CASE("argument hints: nested classes of one name in two classes of one name",
+          "[inlay][arguments]") {
+    const auto vendor = [](const std::string& p) {
+        return "package vip_" + p + ";\n  class agent;\n    class node; function void go(int " + p +
+               "_len, int " + p + "_gap); endfunction endclass\n    typedef node node_t;\n    node n;\n"
+               "  endclass\nendpackage\n";
+    };
+    const std::string use = R"(package user;
+  class c;
+    vip_a::agent a; vip_a::agent::node an; vip_a::agent::node_t at;
+    vip_b::agent b; vip_b::agent::node bn; vip_b::agent::node_t bt;
+    function void f();
+      a.n.go(«a_len:»1, «a_gap:»2); an.go(«a_len:»1, «a_gap:»2); at.go(«a_len:»1, «a_gap:»2);
+      b.n.go(«b_len:»1, «b_gap:»2); bn.go(«b_len:»1, «b_gap:»2); bt.go(«b_len:»1, «b_gap:»2);
+    endfunction
+  endclass
+endpackage
+)";
+    const ClosedFiles files({{"a.sv", vendor("a")}, {"b.sv", vendor("b")}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    analyzer.wait_for_background_index_idle();
+    check_open(analyzer, use, files.uri("use.sv"));
+    check(vendor("a") + vendor("b") + use); // all in one file
+}
+
+TEST_CASE("argument hints: the `type_id` a macro writes, seen by two indexes", "[inlay][arguments]") {
+    // The open header and the package that includes it both know the typedef,
+    // and need not spell it the same way.
+    const std::string item = "class item extends base_item;\n  `UTILS(item)\nendclass\n";
+    const ClosedFiles files(
+        {{"macros.svh", "`define UTILS(T) `M_UTILS(T,T)\n"
+                        "`define M_UTILS(T,S) \\\n  typedef reg_c #(T,`\"S`\") type_id; \\\n"
+                        "  static function type_id get_type(); return type_id::get(); endfunction\n"},
+         {"pkg.sv", "`include \"macros.svh\"\npackage lib;\n"
+                    "class reg_c #(type T = int, string N = \"\");\n"
+                    "  static function T create(string label, int depth); endfunction\nendclass\n"
+                    "class base_item; endclass\n`include \"item.svh\"\n`include \"use.svh\"\nendpackage\n"},
+         {"item.svh", item},
+         {"use.svh", "class c; endclass\n"}});
+    const std::string use = "class c;\n  function void f();\n"
+                            "    item i = item::type_id::create(«label:»\"i\", «depth:»2);\n"
+                            "  endfunction\nendclass\n";
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[1]});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(files.uri("item.svh"), item);
+    analyzer.open(files.uri("macros.svh"), "`define UTILS(T) `M_UTILS(T,T)\n"
+                        "`define M_UTILS(T,S) \\\n  typedef reg_c #(T,`\"S`\") type_id; \\\n"
+                        "  static function type_id get_type(); return type_id::get(); endfunction\n");
+    analyzer.wait_for_background_index_idle();
+    check_open(analyzer, use, files.uri("use.svh"));
+}
+
 TEST_CASE("definition: the `type_id` a macro writes, not the one of the base", "[definition][arguments]") {
     const ClosedFiles files(
         {{"macros.svh", "`define UTILS(T) \\\n  typedef reg_c #(T) type_id;\n"},

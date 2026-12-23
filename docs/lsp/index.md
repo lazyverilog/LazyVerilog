@@ -82,8 +82,9 @@ Known limits:
   because the class is written once for every use. If a user of the class passes an unrelated type,
   its methods may name their arguments differently. Outside the class, and in a class that extends
   it, the type given in `#(...)` counts.
-- **No names yet** for `insert` on an object (it may be a queue's own), tasks of a virtual interface,
-  `sample` of a covergroup, a package's function called from a class inside a module, some
+- **Virtual interfaces.** Their tasks get names while the file of the interface is closed. Once it is
+  open, or when the interface is in the same file, they show none.
+- **No names yet** for `insert` on an object (it may be a queue's own), `sample` of a covergroup, a package's function called from a class inside a module, some
   `type_id::create` calls whose `type_id` a macro writes into a header that is not open, and a file
   that is included into the middle of a class body and opened on its own.
 
