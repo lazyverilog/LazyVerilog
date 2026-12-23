@@ -133,6 +133,56 @@ struct PortOrder {
     bool operator==(const PortOrder&) const = default;
 };
 
+/// How a module's own always blocks use one of its ports as an edge.
+enum EdgeRole : uint8_t {
+    kClockPosedge = 1,
+    kClockNegedge = 2,
+    kResetHigh = 4, ///< asynchronous, `posedge rst`
+    kResetLow = 8,  ///< asynchronous, `negedge rst_n`
+    kResetLoads = 16,       ///< the reset branch takes a signal: it may be a load
+    kResetContradicts = 32, ///< `negedge rst` where the code tests `if (rst)`
+};
+
+struct PortEdge {
+    std::string port;
+    uint8_t roles{0}; ///< of EdgeRole
+
+    bool operator==(const PortEdge&) const = default;
+};
+
+/// A port handed on to an instance with `.name`, which InstanceEntry records
+/// without a signal.
+struct PortHandOver {
+    std::string port;
+    std::string module;
+    int position{-1}; ///< in a positional list; -1: handed to the port of its name
+
+    bool operator==(const PortHandOver&) const = default;
+};
+
+/// What a module's body is, where the statements prove it.  Never from a name.
+enum class ModulePattern : uint8_t {
+    Other,
+    Fifo,      ///< a memory with its own write and read pointer, one clock
+    AsyncFifo, ///< the same with a clock for each pointer
+    FlopChain, ///< nothing but `chain_in` through flops in a row to `chain_out`
+    HasFifo,      ///< a Fifo beside other things
+    HasAsyncFifo, ///< an AsyncFifo beside other things
+};
+
+/// Facts the diagram marks an instance with.  See module_facts.hpp.
+struct ModuleFacts {
+    std::vector<PortEdge> edges;
+    std::vector<PortHandOver> handed_over;
+    ModulePattern pattern{ModulePattern::Other};
+    std::string depth; ///< flops of the chain, a number or the text of a range
+    std::string chain_in;
+    std::string chain_out;
+    std::string chain_clock;
+
+    bool operator==(const ModuleFacts&) const = default;
+};
+
 struct ModuleEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
@@ -154,6 +204,7 @@ struct ModuleEntry {
     std::vector<ModportEntry> modports;
     std::unordered_map<std::string, size_t> port_by_name;
     PortOrder port_order; // stays Broken for a package
+    ModuleFacts facts;    // empty for a package
 };
 
 struct NamedPortConn {

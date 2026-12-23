@@ -39,6 +39,10 @@ features:
     title: RTL tree
     details: Browse the module hierarchy, forward or reverse.
     link: /rtl-tree/
+  - icon: 📐
+    title: Diagram
+    details: The current buffer's modules, blocks and wires as ASCII art.
+    link: /diagram/
   - icon: 🔌
     title: Connect
     details: Wire an output of one instance to an input of another.

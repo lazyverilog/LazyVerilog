@@ -148,6 +148,15 @@ bool follows_conditional_directive(const Token& token) {
     return found;
 }
 
+std::vector<SourceLocation> skipped_branches(const Token& token) {
+    std::vector<SourceLocation> out;
+    for_each_directive(token, [&](const SyntaxNode& directive) {
+        if (const auto* tokens = disabled_tokens(directive); tokens && !tokens->empty())
+            out.push_back(directive.getFirstToken().location());
+    });
+    return out;
+}
+
 bool module_name_is_conditional(const HierarchyInstantiationSyntax& statement, const Token& end) {
     int depth = 0; // of the chains opened after the name
     bool after_name = false;

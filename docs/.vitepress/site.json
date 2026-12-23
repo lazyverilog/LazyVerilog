@@ -32,6 +32,7 @@
         { "text": "Completion", "link": "/lsp/completion" },
         { "text": "Folding ranges", "link": "/folding/" },
         { "text": "RTL tree", "link": "/rtl-tree/" },
+        { "text": "Diagram", "link": "/diagram/" },
         { "text": "Connect", "link": "/connect" },
         { "text": "Interface", "link": "/interface" }
       ]

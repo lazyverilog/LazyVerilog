@@ -1934,7 +1934,15 @@ void Analyzer::parse_worker_loop() {
             continue;
         }
 
-        auto state = make_state(job.uri, job.pending->text); // outside all locks
+        std::shared_ptr<DocumentState> state;
+        try {
+            state = make_state(job.uri, job.pending->text); // outside all locks
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(map_mutex_);
+            if (latest_version_.contains(job.uri))
+                failed_version_[job.uri] = job.version;
+            throw;
+        }
         state->doc_version = job.version;
         // What a request waiting on this edit would have waited: queueing and
         // the worker's other jobs included, not just make_state().
@@ -2019,6 +2027,7 @@ void Analyzer::close(const std::string& uri) {
         std::lock_guard<std::mutex> lock(map_mutex_);
         docs_.erase(uri);
         latest_version_.erase(uri);
+        failed_version_.erase(uri);
         semantic_diagnostics_.erase(uri);
         invalidate_open_file_snapshot_locked(uri);
         // A closed document never gets its parse, so release anyone waiting on
@@ -11686,6 +11695,20 @@ void Analyzer::wait_for_background_index_idle() const {
         return background_pending_files_.empty() && background_index_active_ == 0 &&
                !background_publish_requested_ && background_publish_building_ == 0;
     });
+}
+
+bool Analyzer::parse_failed(const std::string& uri) const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    const auto failed = failed_version_.find(uri);
+    const auto latest = latest_version_.find(uri);
+    return failed != failed_version_.end() && latest != latest_version_.end() &&
+           failed->second == latest->second;
+}
+
+bool Analyzer::background_index_busy() const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    return !background_pending_files_.empty() || background_index_active_ != 0 ||
+           background_publish_requested_ || background_publish_building_ != 0;
 }
 
 std::vector<const Analyzer::ExtraFileCacheEntry*>

@@ -18,6 +18,8 @@
     "onCommand:lazyverilog.rtlTree",
     "onCommand:lazyverilog.rtlTreeReverse",
     "onCommand:lazyverilog.rtlTreeRefresh",
+    "onCommand:lazyverilog.diagram",
+    "onCommand:lazyverilog.diagramFull",
     "onCommand:lazyverilog.interface",
     "onCommand:lazyverilog.connect"
   ],
@@ -93,6 +95,14 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "lazyverilog.diagram",
+        "title": "LazyVerilog: Diagram of Current File"
+      },
+      {
+        "command": "lazyverilog.diagramFull",
+        "title": "LazyVerilog: Diagram of Current File (Every Wire)"
+      },
+      {
         "command": "lazyverilog.interface",
         "title": "LazyVerilog: Interface"
       },
@@ -117,6 +127,12 @@
           "type": "string",
           "default": "",
           "description": "Path to lazyverilog-lsp binary. If empty, uses PATH or auto-installs."
+        },
+        "lazyverilog.diagramWidth": {
+          "type": "number",
+          "default": 120,
+          "minimum": 80,
+          "description": "Columns the diagram overview fits into."
         }
       }
     }

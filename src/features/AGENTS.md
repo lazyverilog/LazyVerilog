@@ -19,6 +19,9 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `autofunc.cpp/.hpp` | Auto-generate functions |
 | `autoarg.cpp/.hpp` | Auto-generate arguments |
 | `connect.cpp/.hpp` | Port connection utilities (`lazyverilog.connectInfo`, `lazyverilog.connectApply`, etc.) |
+| `diagram.cpp/.hpp` | `lazyverilog.diagram` — the buffer's modules as ASCII art |
+| `diagram_model.cpp/.hpp` | What the diagram draws: nets, blocks and pins read from the syntax tree and the index |
+| `diagram_render.cpp` | Placement, lanes and text of the diagram |
 | `definition.cpp/.hpp` | `textDocument/definition` — go-to-definition |
 | `references.cpp/.hpp` | `textDocument/references` — find all references |
 | `hover.cpp/.hpp` | `textDocument/hover` — hover documentation |
@@ -43,7 +46,7 @@ Formatting is **token-based** and **idempotent**: formatting twice must yield th
 Config options: `../../docs/formatter/options.md`
 
 ### Registered LSP executeCommand Commands
-`lazyverilog.rtlTree`, `lazyverilog.rtlTreeReverse`, `lazyverilog.autowire`, `lazyverilog.autowirepreview`, `lazyverilog.connectInfo`, `lazyverilog.connectApply`, `lazyverilog.connectApplyPreview`, `lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, `lazyverilog.autoffAllPreview`, `lazyverilog.autoffAllApply`, `lazyverilog.interface`, `lazyverilog.interfaceConnect`, `lazyverilog.interfaceDisconnect`, `lazyverilog.singleInterface`, `lazyverilog.lint`
+`lazyverilog.rtlTree`, `lazyverilog.rtlTreeReverse`, `lazyverilog.autowire`, `lazyverilog.autowirepreview`, `lazyverilog.connectInfo`, `lazyverilog.connectApply`, `lazyverilog.connectApplyPreview`, `lazyverilog.autoffPreview`, `lazyverilog.autoffApply`, `lazyverilog.autoffAllPreview`, `lazyverilog.autoffAllApply`, `lazyverilog.interface`, `lazyverilog.interfaceConnect`, `lazyverilog.interfaceDisconnect`, `lazyverilog.singleInterface`, `lazyverilog.lint`, `lazyverilog.diagram`
 
 ### Working In This Directory
 - New feature: add `feature.cpp` + `feature.hpp`, register handler in `../server.cpp`, add `../../tests/test_feature.cpp`

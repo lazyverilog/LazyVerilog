@@ -23,6 +23,8 @@ Open the Command Palette with `Ctrl+Shift+P`:
 | `LazyVerilog: Show RTL Hierarchy` | Open the [module hierarchy](../rtl-tree/index.md) |
 | `LazyVerilog: Show RTL Hierarchy (Reverse)` | Open the reverse hierarchy from the current module |
 | `LazyVerilog: Refresh RTL Tree` | Rebuild the tree shown in the RTL Hierarchy view |
+| `LazyVerilog: Diagram of Current File` | Draw the file's modules as ASCII art ([Diagram](../diagram/index.md)) |
+| `LazyVerilog: Diagram of Current File (Every Wire)` | The same with every wire on its own |
 | `LazyVerilog: Interface` | Inspect and edit instance connections ([Interface](../interface.md)) |
 | `LazyVerilog: Connect` | Connect two modules through the hierarchy ([Connect](../connect.md)) |
 
