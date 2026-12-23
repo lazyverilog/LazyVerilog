@@ -41,7 +41,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 23: modules carry their header port order, files the modules an `ifdef skips.
 // 24: a constructor written by a macro is named `new`, not the invocation.
 // 25: modules carry what their body proves about clocks, resets and FIFOs.
-constexpr uint32_t kFormatVersion = 25;
+// 26: the reset branch of a flop may be the `else`.
+constexpr uint32_t kFormatVersion = 26;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
