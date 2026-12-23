@@ -1878,8 +1878,8 @@ endclass
     endtask
     static function base #(T, W) create();
     endfunction
-    function void do_it(input int a,
-                        output int bbbbbbbbbb);
+    function void do_it(
+        input int a, output int bbbbbbbbbb);
     endfunction
     logic [3:0]       a       ;
 endclass
@@ -3061,7 +3061,10 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
-TEST_CASE("formatter regression: calls inside brackets are not broken per argument", "[formatter][regression]") {
+// `break_policy = "always"` breaks every call with more than one argument,
+// one inside a dimension or a select too (the brief's Global constraint;
+// it used to keep those whole).
+TEST_CASE("formatter regression: break_policy always breaks calls inside brackets too", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 logic [clog(A,B,C)-1:0] w;
 logic [7:0] q;
@@ -3069,10 +3072,19 @@ always_comb y = mem[hash(a,b,c)];
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  logic [clog(A, B, C)-1:0] w;
+  logic [clog(
+           A,
+           B,
+           C
+         )-
+             1:0] w;
   logic [7:0] q;
   always_comb
-    y = mem[hash(a, b, c)];
+    y = mem[hash(
+              a,
+              b,
+              c
+            )];
 endmodule
 )SV";
     FormatOptions opts;
@@ -3133,8 +3145,9 @@ endfunction
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  function automatic logic f(input logic a,
-                             input logic [7:0] b);
+  function automatic logic f(
+      input logic a,
+      input logic [7:0] b);
     return a;
   endfunction
 endmodule
@@ -3381,18 +3394,17 @@ function int add(int alpha, int beta); return alpha + beta; endfunction
 initial x = foo(alpha_arg, beta_arg);
 endmodule
 )SV";
-    // Each parameter is past the limit of 20 at the hanging column: the
-    // search breaks it at its `=` (the target + 4).
-    const std::string expected = R"SV(module exprs #( parameter int W =
-                    32,
-                parameter type T =
-                    logic )(
+    // At 32 the calls hang, their lines under the first item after `( `;
+    // the parameter list, past the limit hanging, breaks after its `#(`
+    // (clang's Align: the items at the ContinuationIndent).
+    const std::string expected = R"SV(module exprs #(
+    parameter int W = 32,
+    parameter type T = logic )(
   input logic a
 );
   function int add( int alpha,
                     int beta );
-    return alpha +
-           beta;
+    return alpha + beta;
   endfunction
   initial
     x = foo( alpha_arg,
@@ -3402,7 +3414,7 @@ endmodule
     FormatOptions opts;
     opts.function_call.layout = "hanging";
     opts.function_call.space_inside_paren = true;
-    opts.column_limit = 20;
+    opts.column_limit = 32;
     opts.function_declaration.layout = "hanging";
     opts.module.parameter_layout = "hanging";
     opts.spacing.space_inside_parens = true;
@@ -9209,12 +9221,16 @@ TEST_CASE("formatter regression: a call in a struct body in a broken list is mea
     // opener's line; inside another body, or after one; and for a line of an
     // item that is in no body but continues the item's expression.
     const std::string call = "zz(aaaaaaa, bbbbbbb)";
-    auto keeps_call = [&](const std::string& formals, int limit) {
+    auto format_at = [&](const std::string& formals, int limit) {
         opts.column_limit = limit;
-        const std::string out =
-            format_stable("module t;\nfunction void f(" + formals + ");\nendfunction\nendmodule\n", opts);
-        INFO("limit " << limit << " formatted:\n" << out);
-        return out.find(call) != std::string::npos;
+        return format_stable("module t;\nfunction void f(" + formals + ");\nendfunction\nendmodule\n", opts);
+    };
+    auto fits_limit = [](const std::string& out, int limit) {
+        std::istringstream lines(out);
+        for (std::string line; std::getline(lines, line);)
+            if (static_cast<int>(line.size()) > limit)
+                return false;
+        return true;
     };
     const std::string member = "int a = " + call + ";\n";
     const std::pair<std::string, int> cases[] = {
@@ -9229,10 +9245,19 @@ TEST_CASE("formatter regression: a call in a struct body in a broken list is mea
         // the comment does (clang-format).
         {"int q, int a = 1 +\n// own\n" + call, 44},
     };
+    // One column less, the layout changes and still fits: the call breaks,
+    // or (the comment cases) the formals break after `f(` and the call
+    // stays whole on the line they then start.
     for (const auto& [formals, width] : cases) {
         INFO(formals);
-        CHECK(keeps_call(formals, width));
-        CHECK_FALSE(keeps_call(formals, width - 1));
+        const std::string at = format_at(formals, width);
+        INFO("limit " << width << " formatted:\n" << at);
+        CHECK(at.find(call) != std::string::npos);
+        CHECK(fits_limit(at, width));
+        const std::string less = format_at(formals, width - 1);
+        INFO("limit " << width - 1 << " formatted:\n" << less);
+        CHECK(less != at);
+        CHECK(fits_limit(less, width - 1));
     }
 }
 

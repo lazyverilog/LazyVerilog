@@ -1712,8 +1712,11 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             // positions inside one list -- bounded by its opener and its
             // matching close, both facts -- and its line starts.
             {"read_lists", "++c", 1},                // the candidates
-            {"read_lists", "open + 1", 1},           // a fixed start inside the list
-            {"read_lists", "++p", 1},
+            {"read_lists", "open + 1", 2},           // a fixed start inside the list; one besides the first item
+            {"read_lists", "++p", 2},
+            {"first_layout", "for (const ListLayout layout : ", 1}, // the layouts in order
+            {"solve", "for (const ListLayout layout : ", 1},        // the other layouts of a list
+            {"solve", "for (Node& other : ", 1},                    // ... enqueued after the first
             {"read_lists", "for (const size_t k : ", 1}, // ListCandidate::line_starts
             {"read_lists", "for (const size_t p : ", 1}, // the starts kept
             {"list_state", "++s", 1},                // the stack, from the top

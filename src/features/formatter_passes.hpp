@@ -3566,10 +3566,9 @@ public:
         // breaks clang-format keeps are kept once every other break is in,
         // before break_long_lines()).
         user_broke_list_.assign(tokens.size(), false);
-        user_broke_after_open_.assign(tokens.size(), false);
         std::vector<bool> kept_breaks(tokens.size(), false);
         if (!opts_.has_line_limit())
-            read_input_breaks(tokens, user_broke_list_, user_broke_after_open_, kept_breaks);
+            read_input_breaks(tokens, user_broke_list_, kept_breaks);
 
         // Each bracketed list: one the cost search lays out
         // (classify_list()) is broken now when it must be and is a
@@ -3591,8 +3590,12 @@ public:
                 return;
             if (list_candidate(tokens, open)) {
                 const ListChoice choice = classify_list(tokens, opts_, open);
-                if (choice == ListChoice::MustNotBreak)
+                // `foo(` / `a, b);` under `never`: the user's break after the
+                // opener goes too.
+                if (choice == ListChoice::MustNotBreak) {
+                    kept_breaks[open] = false;
                     return;
+                }
                 const WrapListKind kind = broken_list_kind(tokens, open);
                 const bool block = list_kind_is_block(kind);
                 if (choice == ListChoice::MustBreak)
@@ -3788,16 +3791,43 @@ private:
     // places (break_long_lines()); one at a list's own level --
     // after its opener, at one of its commas, before its closer -- breaks
     // the list (decide_list() lays it out, one item per line, as the
-    // options say; `user_broke_list`; `user_broke_after_open`, the lists
-    // broken right after their opener, a break only a block layout keeps).
-    // Any other is joined, a break before a binary operator too.  Where the
-    // user broke is read from the lexer's LexemeFacts::ends_source_line,
-    // nothing else of the input's layout.
+    // options say; `user_broke_list`) -- except one right after a list's
+    // opener, which is kept like an operator's (clang keeps `x = {` /
+    // `a, b};`): the search then lays the list out broken after its opener
+    // (ListLayout), or in a block layout, whose first line starts there.
+    // Any other is joined, a break before a binary operator too.  So is
+    // every break inside a list after one of its items started on the line
+    // of the comma before it: the list's items then share a line, and a
+    // list of one item per line (clang's BinPackArguments: false) may not
+    // break after that (ContinuationIndenter: AvoidBinPacking and
+    // startsNextParameter() set NoLineBreak, which the lists opened in it
+    // inherit) -- `foo(a, b,` / `c)` and `foo(a, bar(` / `b))` are joined.
+    // Where the user broke is read from the lexer's
+    // LexemeFacts::ends_source_line, nothing else of the input's layout.
     static void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
-                                  std::vector<bool>& user_broke_after_open, std::vector<bool>& kept_breaks) {
+                                  std::vector<bool>& kept_breaks) {
+        // The lists open at i, and whether one item of each started on the
+        // line of the comma before it; `packed`: how many did.
+        std::vector<std::pair<size_t, bool>> lists;
+        size_t packed = 0;
         for (size_t i = 0; i < tokens.size(); ++i) {
+            const SyntaxFacts& facts = tokens[i].immutable.syntax;
+            if (!lists.empty() && facts.matching_token == lists.back().first) {
+                packed -= lists.back().second ? 1 : 0;
+                lists.pop_back();
+            }
+            if (is_code_token(tokens[i]) && facts.matching_token != npos && facts.matching_token > i &&
+                list_candidate(tokens, i))
+                lists.emplace_back(i, false);
+            if (facts.role == TokenRole::ListComma && !lists.empty() && facts.enclosing_open == lists.back().first &&
+                !lists.back().second && item_follows_on_line(tokens, i)) {
+                lists.back().second = true;
+                ++packed;
+            }
             if (!is_code_token(tokens[i]) || !tokens[i].lex.ends_source_line ||
                 tokens[i].mutable_.macro.suppress_wrapping)
+                continue;
+            if (packed > 0)
                 continue;
             const size_t end = input_break_end(tokens, i);
             if (end == npos)
@@ -3805,7 +3835,7 @@ private:
             const size_t next = end + 1;
             if (!input_break_counts(tokens, i, next))
                 continue;
-            if (keeps_input_break(tokens, i, next)) {
+            if (keeps_input_break(tokens, i, next) || list_candidate(tokens, i)) {
                 kept_breaks[end] = true;
                 continue;
             }
@@ -3820,12 +3850,19 @@ private:
                 open = left.enclosing_open;
             else if (right.role == TokenRole::ListComma)
                 open = right.enclosing_open; // before a comma
-            if (open != npos && open < user_broke_list.size()) {
+            if (open != npos && open < user_broke_list.size())
                 user_broke_list[open] = true;
-                if (open == i)
-                    user_broke_after_open[open] = true;
-            }
         }
+    }
+
+    // The input has code after the comma `i` on its line (block comments
+    // between): the next item starts on the comma's line.
+    static bool item_follows_on_line(const TokenStream& tokens, size_t i) {
+        size_t k = i;
+        while (!tokens[k].lex.ends_source_line && k + 1 < tokens.size() &&
+               tokens[k + 1].lex.comment_kind == CommentLexemeKind::Block)
+            ++k;
+        return !tokens[k].lex.ends_source_line && k + 1 < tokens.size() && is_code_token(tokens[k + 1]);
     }
 
     // The token the input's line ends with after the code token `i` (which
@@ -3855,7 +3892,8 @@ private:
             return false;
         const size_t prev = layout_prev(tokens, k);
         return prev != npos && tokens[prev].lex.ends_source_line && input_break_end(tokens, prev) == k - 1 &&
-               keeps_input_break(tokens, prev, k);
+               input_break_counts(tokens, prev, k) &&
+               (keeps_input_break(tokens, prev, k) || list_candidate(tokens, prev));
     }
 
     // What the search of one pass reads: the stream's lines as decided so
@@ -3972,9 +4010,20 @@ private:
         const size_t item = tokens[first].immutable.syntax.item_first;
         while (item != npos && end + 1 < tokens.size() && tokens[end + 1].immutable.syntax.item_first == item)
             ++end;
-        for (const size_t open : plan.expanded_lists) {
+        for (size_t n = 0; n < plan.expanded_lists.size(); ++n) {
+            const size_t open = plan.expanded_lists[n];
             const ListCandidate& list = s.lists[static_cast<size_t>(s.list_of[open])];
-            apply_list(open, list.broken_kind, list.block, list.block, list.block);
+            switch (plan.expanded_layouts[n]) {
+            case ListLayout::OpenPacked: // only the line after the opener
+                tokens[open].mutable_.wrap.must_break_after = true;
+                break;
+            case ListLayout::OpenEach:
+                apply_list(open, list.broken_kind, true, false, true);
+                break;
+            default:
+                apply_list(open, list.broken_kind, list.block, list.block, list.block);
+                break;
+            }
         }
         for (const size_t b : plan.break_after)
             tokens[b].mutable_.wrap.must_break_after = true;
@@ -4112,54 +4161,33 @@ private:
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
         }
-        // A call.  `always` and `arg_count` break a call of its own, not
-        // one that is an operand of a dimension, a select or another list
-        // (`logic [clog(A, B)-1:0]`, `mem[h(a, b)]`, `f(g(a, b))`): broken
-        // one argument per line it would split what holds it; the search
-        // breaks it if it must.
+        // A call.  `always` and `arg_count` break every call they reach, one
+        // inside a dimension, a select or another list too
+        // (`logic [clog(A, B)-1:0]`, `f(g(a, b))`).
         const std::string& policy = opts.function_call.break_policy;
         if (policy == "never")
             return ListChoice::MustNotBreak;
-        const bool operand = call_is_operand(tokens, open);
-        if (policy == "always" && items > 1 && !operand)
+        if (policy == "always" && items > 1)
             return ListChoice::MustBreak;
-        if (policy == "auto" && opts.function_call.arg_count >= 0 && !operand &&
+        if (policy == "auto" && opts.function_call.arg_count >= 0 &&
             static_cast<int>(items) >= opts.function_call.arg_count)
             return ListChoice::MustBreak;
-        // `foo(a, // first` / `b, c);` -- a comment that ends a line between
-        // the arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among
+        // `foo( // why` / `a, b);` -- a comment right after the `(`;
+        // `foo(a, // first` / `b, c);` -- one that ends a line between the
+        // arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among
         // them, laid out in a branch run of its own.
-        return comment_inside_list(tokens, open, false) || user || directive_at_depth() ? ListChoice::MustBreak
-                                                                             : ListChoice::Free;
-    }
-
-    // The call `open` opens is an operand: inside a dimension or select, or
-    // inside another list's parentheses -- a call's, a `#(`, a port list
-    // (`.a(f(x, y))`) -- (a struct or union body
-    // between holds declarations, whose calls are statements' calls).
-    static bool call_is_operand(const TokenStream& tokens, size_t open) {
-        if (tokens[open].immutable.syntax.bracket_depth > 0)
-            return true;
-        for (size_t o = tokens[open].immutable.syntax.enclosing_open; o != npos;
-             o = tokens[o].immutable.syntax.enclosing_open) {
-            const Tok& e = tokens[o];
-            if (e.immutable.syntax.bracket == BracketKind::StructBody)
-                return false;
-            if (kind_is(e, TK::OpenParenthesis) &&
-                (is_paren_list(e.immutable.syntax.bracket) ||
-                 opens_delay(tokens, o)))
-                return true;
-        }
-        return false;
+        return comment_after_open(tokens, open) || comment_inside_list(tokens, open, false) || user ||
+                       directive_at_depth()
+                   ? ListChoice::MustBreak
+                   : ListChoice::Free;
     }
 
     // The layout the list `open` opens (list_candidate()) breaks in: its
     // option's, or a block when nothing is there to hang the items from (a
     // comment right after the opener, a directive at the list's edge).  A
-    // concatenation or pattern hangs after its brace unless the user broke
-    // right after the brace with no column limit: that break is kept
-    // (clang-format's ColumnLimit: 0 keeps an input break where it can
-    // break), and only the block layout has it.
+    // concatenation or pattern hangs after its brace (clang-format's
+    // AlignAfterOpenBracket: Align; the search may also break it right
+    // after the brace, ListLayout).
     WrapListKind broken_list_kind(const TokenStream& tokens, size_t open) const {
         const Tok& o = tokens[open];
         const size_t close = o.immutable.syntax.matching_token;
@@ -4174,8 +4202,7 @@ private:
                                   (tokens[close - 1].lex.comment_kind == CommentLexemeKind::Line ||
                                    tokens[close - 1].immutable.comment.role == CommentRole::OwnLine);
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
-            return after_open || edge || before_close || user_broke_after_open_[open] ? WrapListKind::BraceBlock
-                                                                                       : WrapListKind::ConcatenationHanging;
+            return after_open || edge || before_close ? WrapListKind::BraceBlock : WrapListKind::ConcatenationHanging;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {
             const bool instance = bracket == BracketKind::InstanceParams;
             const std::string& layout = instance ? opts_.instance.parameter_layout : opts_.module.parameter_layout;
@@ -4214,6 +4241,8 @@ private:
                 list.anchor = bracket_owner(tokens, open);
         }
         const auto items = top_level_list_items(tokens, open + 1, close);
+        if (!list.block && !items.empty())
+            list.first_item = items.front().first;
         if (list.block) {
             // `( /* a */` -- comments trailing the opener stay on its line.
             size_t start = open + 1;
@@ -4443,10 +4472,8 @@ private:
     }
 
     const FormatOptions& opts_;
-    // With no column limit, the lists the user broke inside, and those
-    // broken right after the opener (by opener).
+    // With no column limit, the lists the user broke inside (by opener).
     std::vector<bool> user_broke_list_;
-    std::vector<bool> user_broke_after_open_;
 };
 
 // IndentPass owns IndentMetadata and reads wrap/source facts.  The level is a

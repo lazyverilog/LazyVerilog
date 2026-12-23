@@ -313,6 +313,18 @@ struct LineMeasure {
     std::function<int(size_t)> gap;
 };
 enum class ListChoice : uint8_t { Free, MustBreak, MustNotBreak };
+// How the search lays a list out: kept on its line (Whole), broken one item
+// per line in its kind's layout (Broken), or -- a hanging list, clang-format's
+// AlignAfterOpenBracket: Align -- broken right after its opener, the items
+// on the next line at its ContinuationIndent, all on that line
+// (OpenPacked: AllowAllArgumentsOnNextLine) or one per line (OpenEach:
+// BinPackArguments: false), the closer after the last item.
+enum class ListLayout : uint8_t { Whole, Broken, OpenPacked, OpenEach };
+
+// The layouts in the order a list tries them (first_layout()).
+inline constexpr ListLayout kListLayouts[] = {ListLayout::Whole, ListLayout::Broken, ListLayout::OpenPacked,
+                                              ListLayout::OpenEach};
+
 // A bracketed list the search lays out (WrapPass's classify_list()): kept
 // on its line, or broken one item per line in `broken_kind`'s layout.  A
 // MustBreak list is broken already (its lines are fixed starts); a Free one
@@ -321,7 +333,8 @@ enum class ListChoice : uint8_t { Free, MustBreak, MustNotBreak };
 // start a line (each item's line, and the `)` for a block list); a hanging
 // list's items line up after the bracket, a block list's at `item_offset`
 // past `anchor`'s column (npos: the indent of the opener's line), its `)`
-// at that column.
+// at that column.  `first_item`: a hanging list's first item, the line the
+// layouts broken after the opener start.
 struct ListCandidate {
     size_t open;
     size_t close;
@@ -331,6 +344,7 @@ struct ListCandidate {
     size_t anchor{npos};
     int item_offset{0};
     std::vector<size_t> line_starts{};
+    size_t first_item{npos};
 };
 // Tokens [first, last]; `first` starts a line at column `indent`.  A
 // statement whose lines a fixed break ends (a trailing `//` comment, a kept
@@ -348,6 +362,7 @@ struct Segment {
 struct BreakPlan {
     std::vector<size_t> break_after;                // tokens that end a line
     std::vector<size_t> expanded_lists;             // `open` of each list laid out broken
+    std::vector<ListLayout> expanded_layouts;       // ... and how (parallel to expanded_lists)
     std::vector<std::pair<size_t, size_t>> anchors; // line-start token -> token it lines up with
     std::vector<std::pair<size_t, int>> indents;    // line-start token -> its column
     std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
@@ -685,13 +700,14 @@ struct ParenState {
     // stand at `indent`, its `)` at `close_column`.
     int list{-1};
     bool expanded{false};
+    ListLayout layout{ListLayout::Whole};
     int close_column{-1};
 
     auto key() const {
         return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
                                contains_line_break, break_before_parameter, no_line_break,
                                no_line_break_in_operand, last_operator_wrapped, chained_conditional, list,
-                               expanded, close_column);
+                               expanded, layout, close_column);
     }
 };
 
@@ -741,7 +757,8 @@ public:
             bool newline;
             int line_column;
             size_t line_anchor;
-            int expanded_list; // the Free list this step laid out broken, else -1
+            int expanded_list; // the list this step laid out broken, else -1
+            ListLayout expanded_layout;
         };
         std::vector<Node> nodes;
         using Item = std::tuple<long long, long long, size_t>; // penalty, count (clang's tie break), node
@@ -753,25 +770,34 @@ public:
             queue.emplace(node.penalty, count, nodes.size());
             nodes.push_back(std::move(node));
         };
-        // A Free list's opener: the layout that keeps the list on its line
-        // and, where its parent may break, the one that breaks it.
-        // On a tie the list stays whole (enqueued first).
+        // A list's opener: its first layout the fixed breaks allow (kept
+        // whole if they do), and each other one, where the list may break.
+        // On a tie the first stays (enqueued first).
         auto place = [&](Node&& node) {
             const size_t placed = node.state.next - 1;
             const int c = list_at_[placed];
-            std::optional<Node> broken;
-            if (c >= 0 && lists_[c].choice == ListChoice::Free && node.state.stack.back().list == c) {
-                if (node.state.stack.back().expanded) {
+            std::vector<Node> others;
+            if (c >= 0 && node.state.stack.back().list == c) {
+                const ListLayout first = node.state.stack.back().layout;
+                if (first != ListLayout::Whole) {
                     node.expanded_list = c; // forced: a fixed break inside
-                } else if (may_expand(node.state)) {
-                    broken = node;
-                    lay_out_list(broken->state, placed, node.state.column - s_.width(placed), true);
-                    broken->expanded_list = c;
+                    node.expanded_layout = first;
                 }
+                if (forced_[static_cast<size_t>(c)] || may_expand(node.state))
+                    for (const ListLayout layout : kListLayouts) {
+                        if (layout == ListLayout::Whole || layout == first ||
+                            !layout_allowed(static_cast<size_t>(c), layout))
+                            continue;
+                        Node other = node;
+                        lay_out_list(other.state, placed, node.state.column - s_.width(placed), layout);
+                        other.expanded_list = c;
+                        other.expanded_layout = layout;
+                        others.push_back(std::move(other));
+                    }
             }
             enqueue(std::move(node));
-            if (broken)
-                enqueue(std::move(*broken));
+            for (Node& other : others)
+                enqueue(std::move(other));
         };
 
         LineState start;
@@ -779,10 +805,10 @@ public:
         start.line_column = seg_.indent;
         start.stack.push_back(ParenState{seg_.indent});
         const long long first = advance(start, false);
-        place({start, first, npos, false, 0, npos, -1});
+        place({start, first, npos, false, 0, npos, -1, ListLayout::Whole});
 
         auto push = [&](size_t from, bool newline) {
-            Node child{nodes[from].state, nodes[from].penalty, from, newline, 0, npos, -1};
+            Node child{nodes[from].state, nodes[from].penalty, from, newline, 0, npos, -1, ListLayout::Whole};
             if (newline) {
                 const auto [column, anchor] = new_line_column(child.state);
                 child.line_column = column;
@@ -826,8 +852,10 @@ public:
         plan.cost = nodes[done].penalty;
         std::vector<int> line_column(s_.size(), -1);
         for (size_t id = done; id != npos; id = nodes[id].parent) {
-            if (nodes[id].expanded_list >= 0)
+            if (nodes[id].expanded_list >= 0) {
                 plan.expanded_lists.push_back(lists_[static_cast<size_t>(nodes[id].expanded_list)].open);
+                plan.expanded_layouts.push_back(nodes[id].expanded_layout);
+            }
             if (nodes[id].parent == npos || !nodes[id].newline)
                 continue;
             const size_t placed = nodes[nodes[id].parent].state.next;
@@ -844,6 +872,7 @@ public:
         }
         std::reverse(plan.break_after.begin(), plan.break_after.end());
         std::reverse(plan.expanded_lists.begin(), plan.expanded_lists.end());
+        std::reverse(plan.expanded_layouts.begin(), plan.expanded_layouts.end());
         std::reverse(plan.indents.begin(), plan.indents.end());
         std::reverse(plan.anchors.begin(), plan.anchors.end());
         align_chained_conditionals(line_column, plan);
@@ -857,13 +886,20 @@ private:
     // as clang-format's BreakBeforeParameter reaches every enclosing level:
     // `f(g(a, // c` / `b), d)` breaks `f` too.  A Free list one of whose
     // lines could not start there (a macro's arguments around it) is no
-    // candidate.  Outer lists first, so an inner one sees its parent.
+    // candidate.  Outer lists first, so an inner one sees its parent.  The
+    // layouts each list may take (layout_allowed()): kept whole only with no
+    // fixed break inside; broken after a hanging list's opener only where
+    // its first item may start a line, packed on that line only with no
+    // other fixed break inside; hanging after the opener only if its first
+    // item does not start a line already.
     void read_lists() {
         const size_t n = s_.size();
         list_at_.assign(n, -1);
         structural_.assign(n, -1);
         closes_list_.assign(n, false);
+        first_item_.assign(n, false);
         forced_.assign(lists_.size(), false);
+        allowed_.assign(lists_.size(), 0);
         for (size_t c = 0; c < lists_.size(); ++c) {
             const ListCandidate& list = lists_[c];
             const size_t open = s_.position(list.open);
@@ -888,13 +924,65 @@ private:
             }
             if (!placeable && !must && !fixed_inside)
                 continue;
+            const size_t first = list.block || list.first_item == npos ? npos : s_.position(list.first_item);
+            const bool open_break = first != npos && first > open && first < close &&
+                                    brackets_allow_break(first, list.open);
+            const bool fixed_first = first != npos && s_.fixed_start(first);
+            bool fixed_other = false;
+            for (size_t p = open + 1; p <= close; ++p)
+                fixed_other = fixed_other || (p != first && s_.fixed_start(p));
+            unsigned allowed = 0;
+            auto allow = [&](ListLayout layout) { allowed |= 1u << static_cast<unsigned>(layout); };
+            if (!must && !fixed_inside)
+                allow(ListLayout::Whole);
+            if (list.block || !fixed_first)
+                allow(ListLayout::Broken);
+            if (open_break) {
+                allow(ListLayout::OpenEach);
+                if (!list.line_starts.empty() && !must && !fixed_other)
+                    allow(ListLayout::OpenPacked);
+            }
+            if (allowed == 0)
+                continue;
             list_at_[open] = static_cast<int>(c);
             forced_[c] = must || fixed_inside;
+            allowed_[c] = allowed;
             for (const size_t p : starts) {
                 structural_[p] = static_cast<int>(c);
                 closes_list_[p] = list.block && p == close;
             }
+            if (open_break) {
+                structural_[first] = static_cast<int>(c);
+                first_item_[first] = true;
+            }
         }
+    }
+
+    bool layout_allowed(size_t c, ListLayout layout) const {
+        return (allowed_[c] >> static_cast<unsigned>(layout)) & 1u;
+    }
+
+    // The first layout list `c` may take: whole if it may, else broken.
+    ListLayout first_layout(size_t c) const {
+        for (const ListLayout layout : kListLayouts)
+            if (layout_allowed(c, layout))
+                return layout;
+        return ListLayout::Broken;
+    }
+
+    // Whether the line the list's layout may start at p starts there: each
+    // item's (and a block list's `)`) when broken, not the first item of a
+    // hanging list, which stays after the bracket; only that first item's
+    // when broken after the opener and packed; each item's when broken
+    // after the opener one per line.
+    bool layout_breaks_at(const ParenState& list, size_t p) const {
+        switch (list.layout) {
+        case ListLayout::Whole: return false;
+        case ListLayout::Broken: return !first_item_[p];
+        case ListLayout::OpenPacked: return first_item_[p];
+        case ListLayout::OpenEach: return true;
+        }
+        return false;
     }
 
     // The opener of the list whose broken layout starts a line at p, else npos.
@@ -920,16 +1008,34 @@ private:
     }
 
     // Lays the list just opened (the stack's top; its opener at position
-    // `open`, column `open_column`) out whole or broken: kept whole,
-    // nothing inside it breaks; broken, each of its lines starts as the
-    // layout says -- a hanging list's after the bracket (set when its first
-    // item is placed), a block list's at its item column.
-    void lay_out_list(LineState& st, size_t open, int open_column, bool expand) const {
+    // `open`, column `open_column`) out as `layout` says: kept whole,
+    // nothing inside it breaks; broken, each of its lines starts as its
+    // kind says -- a hanging list's after the bracket (set when its first
+    // item is placed), a block list's at its item column; broken after the
+    // opener, its items at the ContinuationIndent from the level holding it
+    // (clang's LastSpace: where that level's expression starts -- an
+    // assignment's target, the enclosing bracket's first item -- or the
+    // line's start if later), packed ones not breaking inside.
+    void lay_out_list(LineState& st, size_t open, int open_column, ListLayout layout) const {
         ParenState& list = st.stack.back();
         const ParenState& parent = st.stack[st.stack.size() - 2];
         const ListCandidate& candidate = lists_[static_cast<size_t>(list.list)];
+        const bool expand = layout != ListLayout::Whole;
         list.expanded = expand;
-        list.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !expand;
+        list.layout = layout;
+        list.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !expand ||
+                             layout == ListLayout::OpenPacked;
+        if (layout == ListLayout::OpenPacked || layout == ListLayout::OpenEach) {
+            int base = st.line_column;
+            size_t anchor = s_.index(st.line_first);
+            if (parent.indent > base && parent.anchor != npos) {
+                base = parent.indent;
+                anchor = parent.anchor;
+            }
+            list.indent = base + BreakCost::kContinuationIndent;
+            list.anchor = anchor;
+            return;
+        }
         if (!expand || !candidate.block)
             return;
         // list_indent_rule(): from the callee's column when it starts on
@@ -1068,7 +1174,7 @@ private:
             return true;
         if (structural_[p] >= 0)
             if (const ParenState* list = list_state(st, structural_[p]))
-                return list->expanded;
+                return layout_breaks_at(*list, p);
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -1085,7 +1191,7 @@ private:
             return true; // a fixed break: every layout takes it
         if (structural_[p] >= 0)
             if (const ParenState* list = list_state(st, structural_[p]))
-                return list->expanded; // one item per line, never bin-packed
+                return layout_breaks_at(*list, p); // one item per line, never bin-packed
         if (!candidate_[p])
             return false;
         const ParenState& top = st.stack.back();
@@ -1311,7 +1417,7 @@ private:
         next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !breaks_inside(s_.tok(p));
         st.stack.push_back(next);
         if (next.list >= 0)
-            lay_out_list(st, p, st.column, forced_[static_cast<size_t>(next.list)]);
+            lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
     }
 
     void past_fake_rparens(LineState& st) const {
@@ -1447,6 +1553,8 @@ private:
     std::vector<int> structural_;  // position a broken list starts a line at -> its index, else -1
     std::vector<bool> closes_list_; // ... the `)` of a block list
     std::vector<bool> forced_;     // by list: broken in every layout
+    std::vector<bool> first_item_; // position: a hanging list's first item (its line after the opener)
+    std::vector<unsigned> allowed_; // by list: the layouts it may take (bits by ListLayout)
 };
 
 } // namespace line_breaker_detail

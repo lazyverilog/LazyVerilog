@@ -752,9 +752,18 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "               third\n"
               "             );\n"
               "endmodule\n");
+        // After `aa, bb` shared a line the list may not break (clang's
+        // NoLineBreak): `{aa, bb,` / `cc}` is joined.
         check("module m;\n"
-              "  assign w = {aa, bb,\n"
+              "  assign v = {aa, bb,\n"
               "  cc};\n"
+              "endmodule\n",
+              "module m;\n"
+              "  assign v = {aa, bb, cc};\n"
+              "endmodule\n");
+        check("module m;\n"
+              "  assign w = {aa,\n"
+              "  bb, cc};\n"
               "  sub #(.W(8),\n"
               "  .D(2)) u (.a(a));\n"
               "endmodule\n",
@@ -806,9 +815,10 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "              e};\n"
               "endmodule\n");
     }
-    SECTION("right after a pattern's or concatenation's brace: the block layout") {
-        // Only a block keeps the break after `'{` (hanging puts the first
-        // element on the brace's line); one after an element hangs.
+    SECTION("right after a list's opener: kept, the items on the next line") {
+        // clang (Align, ColumnLimit 0) keeps `= {` / `a, b};`: the items at
+        // the target + 4, all on that line, the closer after them; with a
+        // break at a comma too, one per line (BinPackArguments: false).
         check("module m;\n"
               "  localparam t c = '{\n"
               "  XLEN: unsigned'(X),\n"
@@ -820,15 +830,12 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
               "endmodule\n",
               "module m;\n"
               "  localparam t c = '{\n"
-              "    XLEN: unsigned'(X),\n"
-              "    V: 1\n"
-              "  };\n"
+              "      XLEN: unsigned'(X),\n"
+              "      V: 1};\n"
               "  assign y = {a,\n"
               "              b};\n"
               "  assign z = {\n"
-              "    a,\n"
-              "    b\n"
-              "  };\n"
+              "             a, b};\n"
               "endmodule\n");
     }
     SECTION("inside a list break_policy = never keeps joined") {

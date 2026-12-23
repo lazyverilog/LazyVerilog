@@ -1400,10 +1400,15 @@ endmodule
     auto change = it->edit->changes->find(uri);
     REQUIRE(change != it->edit->changes->end());
     REQUIRE(change->second.size() == 1);
+    // AutoFunc writes `add_number(` / one argument per line; with no limit
+    // the formatter keeps that break after the `(` (clang-format, ColumnLimit
+    // 0, keeps `f(` / `a, b);`) and lays the arguments out one per line at
+    // the ContinuationIndent, the `)` after the last.
     CHECK(change->second[0].newText ==
-          "add_number(.a(a3),\n"
-          "                   .b(b),\n"
-          "                   .result(result));");
+          "add_number(\n"
+          "            .a(a3),\n"
+          "            .b(b),\n"
+          "            .result(result));");
 }
 
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {

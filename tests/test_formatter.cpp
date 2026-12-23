@@ -4498,9 +4498,11 @@ TEST_CASE("formatter: function declaration block and hanging layouts", "[formatt
     CHECK(format_source("class c;\nfunction automatic int add(input int a, input int b, input int c);\nendfunction\nendclass\n", opts) ==
           "class c;\n    function automatic int add(\n        input int a,\n        input int b,\n        input int c\n    );\n    endfunction\nendclass\n");
 
+    // Hanging runs past 40 (`input int c);` at 31): broken after the `(`,
+    // the formals one per line at the ContinuationIndent (clang's Align).
     opts.function_declaration.layout = "hanging";
     CHECK(format_source("class c;\nfunction automatic int add(input int a, input int b, input int c);\nendfunction\nendclass\n", opts) ==
-          "class c;\n    function automatic int add(input int a,\n                               input int b,\n                               input int c);\n    endfunction\nendclass\n");
+          "class c;\n    function automatic int add(\n        input int a,\n        input int b,\n        input int c);\n    endfunction\nendclass\n");
 }
 
 TEST_CASE("formatter: function declaration space_before_paren is independent from calls",
@@ -4712,9 +4714,11 @@ TEST_CASE("formatter: memory_top regression function-call wrapping boundaries", 
     std::string macro_fmt = format_source(macro_src, opts);
     CHECK(macro_fmt.find("add_number(1, 2, 3)") != std::string::npos);
 
+    // arg_count reaches a call nested in another call too.
     std::string nested_fmt = format_source(
         "module top;\ninitial begin\nadd_number(a, add_number(a, b, c), c);\nend\nendmodule\n", opts);
-    CHECK(nested_fmt.find("add_number(a, b, c),") != std::string::npos);
+    CHECK(nested_fmt.find("add_number(a, b, c),") == std::string::npos);
+    CHECK(format_source(nested_fmt, opts) == nested_fmt);
 
     std::string pp_fmt = format_source(
         "module top;\ninitial begin\nadd_number(\n`ifdef HI\n.a(a3),\n`endif\n.b(b), .result(result));\nend\nendmodule\n", opts);
