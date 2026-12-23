@@ -4480,7 +4480,7 @@ struct OverrideClassTable {
     /// the old one alive).  A node is read only while its shard is the one
     /// the request's snapshot holds; an expired shard's nodes are hidden.
     std::vector<std::pair<std::string, std::weak_ptr<const SyntaxIndex>>> shards;
-    std::vector<OverrideClassNode> nodes; ///< snapshot order, i.e. sorted by path
+    std::deque<OverrideClassNode> nodes; ///< snapshot order, i.e. sorted by path
     std::unordered_map<std::string, std::vector<size_t>> by_name;
     std::unordered_map<std::string, std::vector<size_t>> by_base;
 
@@ -4650,6 +4650,239 @@ class OverrideClassView {
     const std::unordered_set<std::string>& hidden_;
     OverrideClassTable open_;
 };
+
+/// The open buffers' live indexes, which stand in for their own shards: for a
+/// moment after an edit the published snapshot still holds the old ones.
+struct LiveClassShards {
+    std::shared_ptr<const std::vector<OpenIndexShard>> opened; ///< owns the indexes
+    std::vector<std::pair<std::string, const SyntaxIndex*>> shards;
+    std::unordered_set<std::string> uris;
+
+    LiveClassShards() = default;
+    explicit LiveClassShards(std::shared_ptr<const std::vector<OpenIndexShard>> open)
+        : opened(std::move(open)) {
+        for (const auto& shard : *opened) {
+            // The last parse stands in for a buffer whose reparse is running.
+            const auto* doc =
+                shard.state->tree ? shard.state.get() : shard.state->previous_parsed.get();
+            if (!doc)
+                continue;
+            shards.emplace_back(shard.uri, &get_dynamic_index(*doc));
+            uris.insert(shard.uri);
+            uris.insert(uri_from_path(doc->normalized_path));
+        }
+    }
+};
+
+/// Every declaration of the class names one request asks about, gathered a name
+/// at a time through the snapshot's class_slots: no pass over the shards.  The
+/// asking file and the @p live buffers stand in for their own shards.
+class RequestClasses {
+  public:
+    RequestClasses(const SyntaxIndex& current, const std::string& uri,
+                   const ProjectIndexSnapshot* snapshot, const LiveClassShards& live)
+        : current_(current), uri_(uri), snapshot_(snapshot), live_(live) {}
+    RequestClasses(const RequestClasses&) = delete;
+    RequestClasses& operator=(const RequestClasses&) = delete;
+
+    /// The declarations of @p name; the pointers stay valid.
+    std::vector<const OverrideClassNode*> named(const std::string& name) {
+        if (added_.insert(name).second) {
+            const auto add_all = [&](const SyntaxIndex& index, const std::string& uri) {
+                if (find_class_entry(index, name))
+                    for (const auto& cls : index.classes)
+                        if (cls.name == name)
+                            table_.add_class(cls, index, uri);
+            };
+            add_all(current_, uri_);
+            if (snapshot_)
+                if (const auto it = snapshot_->class_slots.find(name);
+                    it != snapshot_->class_slots.end())
+                    for (const auto& [slot, i] : it->second)
+                        if (const auto& shard = snapshot_->shards[slot];
+                            shard.uri != uri_ && i < shard.index->classes.size() &&
+                            !live_.uris.contains(shard.uri))
+                            table_.add_class(shard.index->classes[i], *shard.index, shard.uri);
+            for (const auto& [uri, index] : live_.shards)
+                add_all(*index, uri);
+        }
+        return view_.named(name);
+    }
+
+    /// A shard newer than the snapshot.
+    void add_class(const ClassEntry& cls, const SyntaxIndex& index, const std::string& uri) {
+        table_.add_class(cls, index, uri);
+    }
+
+    /// The class @p name declared in the package or class @p scope, empty for
+    /// the file level: in @p uri itself, else the nearest to it.
+    const OverrideClassNode* in_scope(const std::string& name, std::string_view scope,
+                                      const std::string& uri, std::string_view path) {
+        const OverrideClassNode* best = nullptr;
+        std::pair<bool, PathProximityScore> best_rank;
+        for (const auto* candidate : named(name)) {
+            if (view_.scope_of(*candidate) != scope)
+                continue;
+            const std::pair rank{candidate->uri == uri,
+                                 path_proximity_score(path, candidate->path)};
+            if (!best || rank.first > best_rank.first ||
+                (rank.first == best_rank.first && rank.second > best_rank.second)) {
+                best = candidate;
+                best_rank = rank;
+            }
+        }
+        return best;
+    }
+
+    /// The class @p derived extends.  `class agent extends vend::agent`: the
+    /// package written decides, or the class would be taken for its own base.
+    const OverrideClassNode* base_of(const OverrideClassNode& derived) {
+        if (derived.base.empty())
+            return nullptr;
+        named(derived.base);
+        const auto qualifier = class_qualifier(derived.cls->base_class);
+        if (qualifier)
+            if (const auto* base =
+                    in_scope(derived.base, *qualifier, derived.uri, derived.path))
+                return base;
+        return view_.base_of(derived);
+    }
+
+    /// What is written before the class name in @p written, `$unit` as the empty
+    /// name of the file level; nothing when it is unqualified.
+    static std::optional<std::string> class_qualifier(std::string_view written) {
+        if (trim_copy(std::string(written.substr(0, written.find("::")))) == "$unit")
+            return std::string{};
+        auto qualifier = object_type_from_text(written).qualifier;
+        return qualifier.empty() ? std::nullopt : std::optional(std::move(qualifier));
+    }
+
+    const OverrideClassView& view() const { return view_; }
+
+  private:
+    const SyntaxIndex& current_;
+    const std::string& uri_;
+    const ProjectIndexSnapshot* snapshot_;
+    const LiveClassShards& live_;
+    std::unordered_set<std::string> added_;
+    OverrideClassTable table_;
+    const std::unordered_set<std::string> hidden_; // none: named() leaves stale shards out
+    OverrideClassView view_{table_, hidden_};
+};
+
+struct ClassFinder::Impl {
+    const DocumentState& state;
+    std::shared_ptr<const ProjectIndexSnapshot> snapshot;
+    LiveClassShards live;
+    RequestClasses classes;
+
+    Impl(const DocumentState& state, std::shared_ptr<const ProjectIndexSnapshot> snapshot,
+         std::shared_ptr<const std::vector<OpenIndexShard>> opened)
+        : state(state), snapshot(std::move(snapshot)), live(std::move(opened)),
+          classes(get_dynamic_index(state), state.uri, this->snapshot.get(), live) {}
+
+    const OverrideClassNode* node_of(const ClassEntry& cls) {
+        for (const auto* node : classes.named(cls.name))
+            if (node->cls == &cls)
+                return node;
+        return nullptr;
+    }
+
+    const OverrideClassNode* imported(const std::string& name,
+                                      const std::vector<ImportEntry>& imports,
+                                      const std::string& uri, std::string_view path) {
+        for (const bool wildcard : {false, true})
+            for (const auto& import : imports)
+                if (import.wildcard == wildcard && (wildcard || import.symbol_name == name))
+                    if (const auto* node =
+                            classes.in_scope(name, import.package_name, uri, path))
+                        return node;
+        return nullptr;
+    }
+
+    /// The class @p name means inside @p scopes, innermost first: declared in
+    /// one of them, then imported there, then at file level, then what rename's
+    /// ranking gives.
+    const OverrideClassNode* unqualified(const std::string& name,
+                                         const std::vector<std::string>& scopes,
+                                         const std::vector<ImportEntry>& imports,
+                                         const std::string& uri, std::string_view path) {
+        for (const auto& scope : scopes)
+            if (const auto* node = scope.empty() ? nullptr : classes.in_scope(name, scope, uri, path))
+                return node;
+        if (!scopes.empty()) {
+            if (const auto* node = imported(name, imports, uri, path))
+                return node;
+            if (const auto* node = classes.in_scope(name, {}, uri, path))
+                return node;
+        }
+        return classes.view().resolve(name, uri, path, {}, imports);
+    }
+
+    /// The imports a class of the package or class @p scope sees.
+    static std::vector<ImportEntry> imports_of(const OverrideClassNode& node,
+                                               std::string_view scope) {
+        std::vector<ImportEntry> out;
+        for (const auto& import : node.index->imports)
+            if (import.parent_scope.empty() || import.parent_scope == scope)
+                out.push_back(import);
+        return out;
+    }
+
+    const OverrideClassNode* find(std::string_view written, const std::vector<std::string>& scopes,
+                                  const std::vector<ImportEntry>& imports, const std::string& uri,
+                                  std::string_view path) {
+        const auto name = object_type_from_text(written).name;
+        if (name.empty() || classes.named(name).empty())
+            return nullptr;
+        if (const auto qualifier = RequestClasses::class_qualifier(written))
+            return classes.in_scope(name, *qualifier, uri, path);
+        return unqualified(name, scopes, imports, uri, path);
+    }
+
+    const OverrideClassNode* base_of(const OverrideClassNode& derived) {
+        const std::string scope(classes.view().scope_of(derived));
+        if (!derived.base.empty() && !scope.empty() &&
+            !RequestClasses::class_qualifier(derived.cls->base_class))
+            return find(derived.base, {scope}, imports_of(derived, scope), derived.uri,
+                        derived.path);
+        return classes.base_of(derived);
+    }
+};
+
+ClassFinder::ClassFinder(const DocumentState& state,
+                         std::shared_ptr<const ProjectIndexSnapshot> snapshot,
+                         std::shared_ptr<const std::vector<OpenIndexShard>> opened)
+    : impl_(std::make_unique<Impl>(state, std::move(snapshot), std::move(opened))) {}
+ClassFinder::~ClassFinder() = default;
+
+const ClassEntry* ClassFinder::at(std::string_view written, const std::vector<std::string>& scopes,
+                                  int line, int col) {
+    const auto& state = impl_->state;
+    const auto* node = impl_->find(
+        written, scopes, imports_in_effect_at(get_dynamic_index(state).imports, line, col),
+        state.uri, state.normalized_path);
+    return node ? node->cls : nullptr;
+}
+
+const ClassEntry* ClassFinder::in_class(std::string_view written, const ClassEntry& cls) {
+    const auto* where = impl_->node_of(cls);
+    if (!where)
+        return nullptr;
+    const std::string scope(impl_->classes.view().scope_of(*where));
+    const auto* node = impl_->find(written, {cls.name, scope}, impl_->imports_of(*where, scope),
+                                   where->uri, where->path);
+    return node ? node->cls : nullptr;
+}
+
+std::vector<const ClassEntry*> ClassFinder::with_bases(const ClassEntry& cls) {
+    std::vector<const ClassEntry*> chain;
+    std::unordered_set<const OverrideClassNode*> visited;
+    for (const auto* node = impl_->node_of(cls); node && visited.insert(node).second;
+         node = impl_->base_of(*node))
+        chain.push_back(node->cls);
+    return chain;
+}
 
 /// The methods one virtual method stands for: renaming any of them without the
 /// rest silently turns an override into an unrelated method.
@@ -7430,22 +7663,8 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
     // an edit it still holds the open buffer's old classes, and a position from
     // it names nothing in the new text.  A call being typed cannot wait: the
     // buffers stand in for their own shards, as they do for rename.
-    std::shared_ptr<const std::vector<OpenIndexShard>> opened;
-    std::vector<std::pair<std::string, const SyntaxIndex*>> live;
-    std::unordered_set<std::string> live_uris;
-    if (callee) {
-        opened = opened_file_index_shards(uri);
-        for (const auto& shard : *opened) {
-            // The last parse stands in for a buffer whose reparse is running.
-            const auto* doc =
-                shard.state->tree ? shard.state.get() : shard.state->previous_parsed.get();
-            if (!doc)
-                continue;
-            live.emplace_back(shard.uri, &get_dynamic_index(*doc));
-            live_uris.insert(shard.uri);
-            live_uris.insert(uri_from_path(doc->normalized_path));
-        }
-    }
+    const LiveClassShards live =
+        callee ? LiveClassShards(opened_file_index_shards(uri)) : LiveClassShards();
     const auto import_ranked_class = [&](const std::string& name, std::string_view member,
                                          const ObjectType& written =
                                              {}) -> std::optional<RankedClass> {
@@ -7472,42 +7691,15 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 declared += snapshot->shards[slot].uri != uri;
         if (declared < 2 && !callee)
             return std::nullopt;
-        OverrideClassTable table;
-        const auto add_named = [&](const std::string& class_name) {
-            if (find_class_entry(current_index, class_name))
-                for (const auto& cls : current_index.classes)
-                    if (cls.name == class_name)
-                        table.add_class(cls, current_index, uri);
-            if (const auto it = slots.find(class_name); it != slots.end())
-                for (const auto& [slot, i] : it->second)
-                    if (const auto& shard = snapshot->shards[slot];
-                        shard.uri != uri && i < shard.index->classes.size() &&
-                        !live_uris.contains(shard.uri))
-                        table.add_class(shard.index->classes[i], *shard.index, shard.uri);
-            for (const auto& [open_uri, index] : live)
-                if (find_class_entry(*index, class_name))
-                    for (const auto& cls : index->classes)
-                        if (cls.name == class_name)
-                            table.add_class(cls, *index, open_uri);
-        };
-        add_named(name);
+        RequestClasses classes(current_index, uri, snapshot.get(), live);
         // A shard newer than the snapshot.
-        if (table.nodes.empty())
+        if (classes.named(name).empty())
             for (const auto* extra : ranked)
                 if (const auto* cls = find_class_entry(extra->index_ref(), name)) {
-                    table.add_class(*cls, extra->index_ref(), extra->uri);
+                    classes.add_class(*cls, extra->index_ref(), extra->uri);
                     break;
                 }
-        // Every class named along the `extends` chain, so base_of() can rank
-        // each hop the way rename's chain does.
-        if (!member.empty()) {
-            std::unordered_set<std::string> seen{name};
-            for (size_t i = 0; i < table.nodes.size(); ++i)
-                if (const auto base = table.nodes[i].base; !base.empty() && seen.insert(base).second)
-                    add_named(base);
-        }
-        static const std::unordered_set<std::string> kNoHidden;
-        const OverrideClassView view(table, kNoHidden);
+        const OverrideClassView& view = classes.view();
         const auto imports =
             imports_in_effect_at(get_dynamic_index(state).imports, use_line_one_based, col);
         // A nested class of a class around the use hides one outside it, and a
@@ -7549,20 +7741,10 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             (!scope.empty() && package_member_visible(scope, name, target.scope_module,
                                                       target.scope_package, imports,
                                                       use_line_one_based));
-        // `class agent extends vend::agent`: the package written decides, or the
-        // class would be taken for its own base.
-        const auto base_of = [&](const OverrideClassNode& derived) {
-            const auto package = object_type_from_text(derived.cls->base_class).qualifier;
-            if (!package.empty())
-                for (const auto* candidate : view.named(derived.base))
-                    if (view.scope_of(*candidate) == package)
-                        return candidate;
-            return view.base_of(derived);
-        };
         std::optional<Location> found;
         std::unordered_set<const OverrideClassNode*> walked;
         for (const auto* cur = member.empty() ? nullptr : node;
-             cur && !found && walked.insert(cur).second; cur = base_of(*cur))
+             cur && !found && walked.insert(cur).second; cur = classes.base_of(*cur))
             found = class_member_location(*cur->cls, *cur->index, cur->shard_uri, member);
         const int cls_line = to_lsp_line(node->cls->line);
         return RankedClass{Location{node->uri, cls_line, node->cls->col, cls_line,
