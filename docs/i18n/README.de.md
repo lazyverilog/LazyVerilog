@@ -1,4 +1,4 @@
-> ⚙️ Dies ist eine automatisierte Übersetzung, die von Claude erstellt wurde. Verbindlich ist das englische Original: [README.md](../../README.md).
+> Dies ist eine automatisierte Übersetzung, erstellt von Claude. Maßgeblich ist das englische Original: [README.md](../../README.md).
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -49,7 +49,7 @@
 
 <p align="center">
   LazyVerilog ist ein in C++ geschriebener SystemVerilog-LSP mit Unterstützung für Neovim und VS Code.
-  Er bietet Formatierung, Linting, Navigation, Hover, Autovervollständigung, Inlay Hints und RTL-Code-Actions für echte SystemVerilog-Projekte.
+  Er bietet Formatierung, Linting, Navigation, Hover, Autovervollständigung, Inlay Hints und RTL-Code-Actions für reale SystemVerilog-Projekte.
 </p>
 
 <p align="center">
@@ -57,7 +57,7 @@
 </p>
 
 <p align="center">
-  <sub>Wenn LazyVerilog dir Zeit spart, hilft ein ⭐ anderen RTL-Entwicklern, das Projekt zu finden.</sub>
+  <sub>Wenn dir LazyVerilog Zeit spart, hilft ein ⭐ anderen RTL-Entwicklern, das Projekt zu finden.</sub>
 </p>
 
 &nbsp;
@@ -102,14 +102,14 @@
 </details>
 
 <details>
-<summary><b>🧭 Gehe zur Definition</b></summary>
+<summary><b>🧭 Gehe zu Definition</b></summary>
 
 ![Go to definition](../../assets/videos/GoToDef.gif)
 
 </details>
 
 <details>
-<summary><b>🔗 Interface-Verbindung</b></summary>
+<summary><b>🔗 Interface-Verdrahtung</b></summary>
 
 ![Interface connect](../../assets/videos/InterfaceConnect.gif)
 
@@ -151,7 +151,7 @@
 </details>
 
 <details>
-<summary><b>🔍 Referenzen finden</b></summary>
+<summary><b>🔍 Referenzen suchen</b></summary>
 
 ![Find references](../../assets/videos/get_reference.gif)
 
@@ -184,7 +184,7 @@
 
 ## ⚖️ Vergleich
 
-Vergleich von LazyVerilog mit den zwei am häufigsten verwendeten Open-Source-SystemVerilog-LSPs:
+Vergleich von LazyVerilog mit den beiden am weitesten verbreiteten Open-Source-LSPs für SystemVerilog:
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
  und [`svlangserver`](https://github.com/imc-trading/svlangserver).
 
@@ -195,8 +195,8 @@ Vergleich von LazyVerilog mit den zwei am häufigsten verwendeten Open-Source-Sy
 | Parser | slang | Verible | eigener Indexer |
 | Diagnosen | Parse, Lint, semantisch | Parse, Lint | Verilator |
 | Formatierung | ✅ | ✅ | über Verible |
-| Gehe zur Definition | ✅ | ✅ | ✅ |
-| Referenzen finden | ✅ | ✅ | ❌ |
+| Gehe zu Definition | ✅ | ✅ | ✅ |
+| Referenzen suchen | ✅ | ✅ | ❌ |
 | Umbenennen | ✅ | ❌ | ❌ |
 | Hover | ✅ | ⚠️ | ✅ |
 | Autovervollständigung | ✅ | ❌ | ✅ |
@@ -206,7 +206,7 @@ Vergleich von LazyVerilog mit den zwei am häufigsten verwendeten Open-Source-Sy
 | Automatische Lint-Korrekturen | ✅ (`--fix`) | ✅ | ❌ |
 | RTL-Codegenerierung | ✅ | ❌ | ❌ |
 | RTL-Hierarchieansicht | ✅ | ❌ | ✅ |
-| Interface und Verbindung | ✅ | ❌ | ❌ |
+| Interface und Verdrahtung | ✅ | ❌ | ❌ |
 
 ⚠️ bedeutet teilweise oder experimentell.
 
@@ -223,18 +223,18 @@ Was LazyVerilog derzeit unterstützt:
 | Formatierung | ✅ | Konfigurierbar über `lazyverilog.toml` |
 | Lint-Diagnosen | ✅ | Parse-Diagnosen, optionale semantische Diagnosen sowie konfigurierbare Lint- und Style-Regeln |
 | Lint-Quick-Fixes | ⚠️ | Fehlendes `default` ergänzen, `automatic`-Lifetime ergänzen |
-| Gehe zur Definition | ✅ | Module, Instanzen, Ports, benannte Argumente, Symbole und Makros |
-| Referenzen finden | ✅ | Symbole und Makros über offene Dateien und konfigurierte Projektdateien hinweg |
-| Symbol umbenennen | ✅ | Best-Effort über alle Projektdateien |
-| Hover | ✅ | Symboldetails für Module, Ports, Signale, Parameter, Typedefs, Subroutinen und Makros |
-| Autovervollständigung | ✅ | Kontextsensitive Vorschläge |
-| Signaturhilfe | ✅ | Funktionen und Tasks |
+| Gehe zu Definition | ✅ | Module, Instanzen, Ports, benannte Argumente, Symbole und Makros |
+| Referenzen suchen | ✅ | Symbole und Makros über geöffnete Dateien und konfigurierte Projektdateien hinweg |
+| Symbol umbenennen | ✅ | Nach bestem Bemühen über alle Projektdateien hinweg |
+| Hover | ✅ | Symboldetails zu Modulen, Ports, Signalen, Parametern, Typedefs, Subroutinen und Makros |
+| Autovervollständigung | ✅ | Kontextabhängige Vervollständigungen |
+| Signaturhilfe | ✅ | Funktionen, Tasks, Methoden und Konstruktoren |
 | Inlay Hints | ✅ | Portrichtungen bei der Instanziierung |
 | Dokumentsymbole | ✅ | Gliederung der aktuellen Datei |
 | Workspace-Symbole | ✅ | Module, Interfaces, Packages, Klassen und Methoden; Funktionen, Tasks und Typedefs; `pkg::name`-Abfragen |
 | RTL-Baum | ✅ | Hierarchie der Modulinstanziierungen |
-| Auto-Instanziierung / Auto-Wire / Auto-Arg / Auto-Function / Auto-FF | ✅ | Verschiedene Code Actions zur RTL-Generierung |
-| Projektlokale Konfiguration | ✅ | Vollständig anpassbar über `lazyverilog.toml` im Projektwurzelverzeichnis |
+| Auto-Instanziierung / Auto-Wire / Auto-Arg / Auto-Function / Auto-FF | ✅ | Diverse Code Actions zur RTL-Generierung |
+| Projektlokale Konfiguration | ✅ | Vollständig anpassbar über `lazyverilog.toml` im Projektstammverzeichnis |
 
 &nbsp;
 
@@ -242,6 +242,6 @@ Was LazyVerilog derzeit unterstützt:
 
 ## 🚀 Erste Schritte
 
-Installation, Nutzung und Konfiguration für Neovim und VS Code: **https://lazyverilog.github.io**
+Installation, Verwendung und Konfiguration für Neovim und VS Code: **https://lazyverilog.github.io**
 
 Voraussetzungen: **Neovim 0.11 oder neuer** für das Neovim-Plugin; VS Code benötigt keine zusätzliche Einrichtung.

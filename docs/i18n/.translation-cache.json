@@ -2,53 +2,53 @@
   "version": 1,
   "entries": {
     "de": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:40.679Z",
-      "costUsd": 0.1521
+      "generatedAt": "2026-12-23T02:46:22.235Z",
+      "costUsd": 0.13960499999999998
     },
     "es": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:39.356Z",
-      "costUsd": 0.14677499999999996
+      "generatedAt": "2026-12-23T02:46:19.840Z",
+      "costUsd": 0.13591999999999996
     },
     "fr": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:49.771Z",
-      "costUsd": 0.17118000000000003
+      "generatedAt": "2026-12-23T02:46:25.521Z",
+      "costUsd": 0.14415499999999998
     },
     "ja": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:42.715Z",
-      "costUsd": 0.14792
+      "generatedAt": "2026-12-23T02:46:28.863Z",
+      "costUsd": 0.149345
     },
     "ko": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:39.083Z",
-      "costUsd": 0.14312
+      "generatedAt": "2026-12-23T02:46:29.320Z",
+      "costUsd": 0.153035
     },
     "pt": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:33.455Z",
-      "costUsd": 0.137372
+      "generatedAt": "2026-12-23T02:46:23.520Z",
+      "costUsd": 0.141842
     },
     "zh-CN": {
-      "sourceHash": "422d39f22d385b866ca11e9f8630235124528e6e0676901e6b36ff8eb850da03",
+      "sourceHash": "e8ed045e52a86a604054695e081c0c63499b1cad81f1729e714168b7551d45db",
       "model": "claude-opus-5",
       "promptVersion": 1,
-      "generatedAt": "2026-12-01T14:24:38.763Z",
-      "costUsd": 0.144121
+      "generatedAt": "2026-12-23T02:46:32.293Z",
+      "costUsd": 0.155901
     }
   }
 }

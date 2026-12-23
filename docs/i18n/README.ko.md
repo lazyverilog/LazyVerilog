@@ -1,4 +1,4 @@
-> 이 문서는 Claude가 생성한 자동 번역본이며, 정식 기준은 영문 원문 [README.md](../../README.md)입니다.
+> 이 문서는 Claude가 생성한 자동 번역본이며, 정식 기준은 영문 원본 [README.md](../../README.md)입니다.
 
 <p align="center">
   <img src="../../docs/public/logo.webp" alt="LazyVerilog logo" width="260">
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lazyverilog/LazyVerilog/blob/main/README.md">English</a>
+  <a href="../../README.md">English</a>
   ·
   <b>한국어</b>
 </p>
@@ -48,7 +48,7 @@
 
 
 <p align="center">
-  LazyVerilog는 C++로 작성된 SystemVerilog LSP이며 neovim과 vscode를 지원합니다.
+  LazyVerilog는 C++로 작성된 SystemVerilog LSP로, neovim과 vscode를 지원합니다.
   실제 SystemVerilog 프로젝트를 위한 포매팅, 린팅, 코드 탐색, 호버, 자동 완성, 인레이 힌트, RTL 코드 액션을 제공합니다.
 </p>
 
@@ -57,7 +57,7 @@
 </p>
 
 <p align="center">
-  <sub>LazyVerilog가 시간을 아껴주었다면, ⭐ 하나가 다른 RTL 엔지니어들이 이 프로젝트를 발견하는 데 도움이 됩니다.</sub>
+  <sub>LazyVerilog가 시간을 아껴줬다면, ⭐ 하나가 다른 RTL 엔지니어들이 이 프로젝트를 발견하는 데 도움이 됩니다.</sub>
 </p>
 
 &nbsp;
@@ -95,7 +95,7 @@
 </details>
 
 <details>
-<summary><b>📂 코드 폴딩</b></summary>
+<summary><b>📂 코드 접기</b></summary>
 
 ![Folding](../../assets/videos/Folding.gif)
 
@@ -130,7 +130,7 @@
 </details>
 
 <details>
-<summary><b>🛠️ 자동 포트 선언</b></summary>
+<summary><b>🛠️ 자동 포트 목록 생성</b></summary>
 
 ![Auto-arg](../../assets/videos/AutoArg.gif)
 
@@ -184,9 +184,9 @@
 
 ## ⚖️ 비교
 
-LazyVerilog와 가장 널리 쓰이는 두 오픈소스 SystemVerilog LSP인
+LazyVerilog와, 가장 널리 쓰이는 두 오픈소스 SystemVerilog LSP인
 [`verible`](https://github.com/chipsalliance/verible/blob/master/verible/verilog/tools/ls/README.md)
- 및 [`svlangserver`](https://github.com/imc-trading/svlangserver)의 비교입니다.
+및 [`svlangserver`](https://github.com/imc-trading/svlangserver)의 비교입니다.
 
 | | ⚡ LazyVerilog | Verible LS | svlangserver |
 |---|---|---|---|
@@ -194,7 +194,7 @@ LazyVerilog와 가장 널리 쓰이는 두 오픈소스 SystemVerilog LSP인
 | 런타임 | C++ | C++ | Node.js |
 | 파서 | slang | Verible | 자체 인덱서 |
 | 진단 | 파싱, 린트, 시맨틱 | 파싱, 린트 | Verilator |
-| 포매팅 | ✅ | ✅ | Verible 사용 |
+| 포매팅 | ✅ | ✅ | Verible 경유 |
 | 정의로 이동 | ✅ | ✅ | ✅ |
 | 참조 찾기 | ✅ | ✅ | ❌ |
 | 이름 변경 | ✅ | ❌ | ❌ |
@@ -205,10 +205,10 @@ LazyVerilog와 가장 널리 쓰이는 두 오픈소스 SystemVerilog LSP인
 | 심볼 | ✅ | ✅ | ✅ |
 | 린트 자동 수정 | ✅ (`--fix`) | ✅ | ❌ |
 | RTL 코드 생성 | ✅ | ❌ | ❌ |
-| RTL 계층 뷰 | ✅ | ❌ | ✅ |
+| RTL 계층 구조 뷰 | ✅ | ❌ | ✅ |
 | 인터페이스 및 연결 | ✅ | ❌ | ❌ |
 
-⚠️는 부분 지원 또는 실험적 기능을 의미합니다.
+⚠️는 부분 지원 또는 실험적 지원을 의미합니다.
 
 &nbsp;
 
@@ -222,18 +222,18 @@ LazyVerilog가 현재 지원하는 기능:
 |---------|--------|-------|
 | 포매팅 | ✅ | `lazyverilog.toml`로 설정 가능 |
 | 린트 진단 | ✅ | 파싱 진단, 선택적 시맨틱 진단, 설정 가능한 린트/스타일 규칙 |
-| 린트 퀵 픽스 | ⚠️ | 누락된 `default` 추가, `automatic` 라이프타임 추가 |
-| 정의로 이동 | ✅ | 모듈, 인스턴스, 포트, 명명된 인자, 심볼, 매크로 |
-| 참조 찾기 | ✅ | 열린 파일과 설정된 프로젝트 파일 전체의 심볼 및 매크로 |
-| 심볼 이름 변경 | ✅ | 프로젝트 파일 전반에 대해 최선 노력 방식으로 동작 |
-| 호버 | ✅ | 모듈, 포트, 신호, 파라미터, typedef, 서브루틴, 매크로의 심볼 정보 |
+| 린트 빠른 수정 | ⚠️ | 누락된 `default` 추가, `automatic` 수명 지정자 추가 |
+| 정의로 이동 | ✅ | 모듈, 인스턴스, 포트, 네임드 인자, 심볼, 매크로 |
+| 참조 찾기 | ✅ | 열린 파일과 설정된 프로젝트 파일 전반의 심볼 및 매크로 |
+| 심볼 이름 변경 | ✅ | 프로젝트 파일 전반에 대해 최선 노력(best-effort) 방식으로 동작 |
+| 호버 | ✅ | 모듈, 포트, 신호, 파라미터, typedef, 서브루틴, 매크로의 심볼 상세 정보 |
 | 자동 완성 | ✅ | 문맥을 인식하는 자동 완성 |
-| 시그니처 도움말 | ✅ | function과 task |
+| 시그니처 도움말 | ✅ | 함수, 태스크, 메서드, 생성자 |
 | 인레이 힌트 | ✅ | 인스턴스화 시 포트 방향 표시 |
 | 문서 심볼 | ✅ | 현재 파일의 아웃라인 |
-| 워크스페이스 심볼 | ✅ | 모듈, 인터페이스, 패키지, 클래스 및 메서드, function, task, typedef, `pkg::name` 형식 질의 |
+| 워크스페이스 심볼 | ✅ | 모듈, 인터페이스, 패키지, 클래스 및 메서드, 함수, 태스크, typedef, `pkg::name` 형태의 질의 |
 | RTL 트리 | ✅ | 모듈 인스턴스화 계층 구조 |
-| 자동 인스턴스화 / 자동 와이어 / 자동 포트 선언 / 자동 function / 자동 FF | ✅ | RTL 생성을 위한 다양한 Code Action |
+| 자동 인스턴스화 / 자동 와이어 / 자동 포트 목록 / 자동 함수 / 자동 FF | ✅ | RTL 생성을 위한 다양한 Code Action |
 | 프로젝트 로컬 설정 | ✅ | 프로젝트 루트의 `lazyverilog.toml`로 전체 커스터마이징 가능 |
 
 &nbsp;
@@ -244,4 +244,4 @@ LazyVerilog가 현재 지원하는 기능:
 
 Neovim과 VS Code용 설치, 사용법, 설정 안내: **https://lazyverilog.github.io**
 
-요구 사항: Neovim 플러그인에는 **Neovim 0.11 이상**이 필요하며, VS Code는 추가 설정이 필요하지 않습니다.
+요구 사항: Neovim 플러그인에는 **Neovim 0.11 이상**이 필요하며, VS Code는 별도의 추가 설정이 필요 없습니다.
