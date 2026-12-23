@@ -18,6 +18,7 @@ repository. The external corpora are fetched on demand with
 |---|---|
 | format, lint or print a hierarchy from the shell | [Command-line tools](#command-line-tools) |
 | check the formatter | [Formatter checks](#formatter-checks) |
+| check the wires of `:Diagram` | [Diagram check](#diagram-check) |
 | measure speed | [Benchmarks](#benchmarks) |
 | test or trace the server | [Server testing and debugging](#server-testing-and-debugging) |
 | try the plugin, record demos | [Editor and demos](#editor-and-demos) |
@@ -130,6 +131,21 @@ python3 tools/mutate_formatter.py [--build build] [--jobs 6] [--only NAME...] \
 - **Edits `src/features/formatter_passes.hpp`** and restores it. If a run is
   killed outright, restore from `formatter_passes.hpp.unmutated` beside it.
 - The test binary is left built from the last mutant; rebuild before using it.
+
+## Diagram check
+
+### `diagram_check.cpp` → `lazyverilog-diagram-check`
+
+Draws every file of a design as `:Diagram` does, reads the wires back out of the picture and compares
+them with slang's elaboration. Exit code 1 when anything differs.
+
+```bash
+build/lazyverilog-diagram-check -f <filelist> <dir or file>    # check; --quiet for less output
+build/lazyverilog-diagram-check --print [--full] [--width N] [-f <filelist>] <file>    # show the picture
+```
+
+CTest runs it on `tests/diagram_check` (`diagram-check-elements`);
+`scripts/check-diagram-corpora.sh` runs it on the RTL corpora.
 
 ## Benchmarks
 
@@ -311,6 +327,7 @@ python3 -I tools/<script> --binary build/lazyverilog-lsp
 | Script | CTest name | Checks |
 |---|---|---|
 | `autoinst_smoke.py` | `autoinst-smoke` | `[autoinst]` config, the code action, why a positional list is refused |
+| `diagram_smoke.py` | `diagram-smoke` | `lazyverilog.diagram`: unsaved edits, modules from the index, a broken buffer |
 | `implicit_project_smoke.py` | `implicit-project-smoke` | a workspace folder with no `lazyverilog.toml` |
 | `include_completion_smoke.py` | `include-completion-smoke` | `` `include `` completion after files appear or go |
 | `inlay_refresh_smoke.py` | `inlay-refresh-smoke` | when `workspace/inlayHint/refresh` is sent |
