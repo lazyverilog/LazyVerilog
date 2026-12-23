@@ -1,4 +1,4 @@
-// lb: column_limit=59 reference=clang pending
+// lb: column_limit=59 reference=clang
 module m;
   always_comb begin
     if (req_valid && !stall && grant[idx] && ready_q && en)

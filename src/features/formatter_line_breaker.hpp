@@ -347,6 +347,16 @@ constexpr int kArrowAndPeriodLevel = 17; // PrecedenceArrowAndPeriod
 constexpr int kOperand = -1;
 
 inline bool opens_bracket(TK k) { return is_open_scope(k); }
+
+// A bracket whose insides the search breaks: parentheses that group an
+// expression (Grouping), and a control header's -- `if (`, `while (`,
+// `for (`, `repeat (`, `wait (`, `case (` -- whose condition breaks as
+// clang-format breaks an `if (` condition (its lines after the `(`).  A
+// list's insides are decide_list()'s.
+inline bool breaks_inside(const Tok& open) {
+    const BracketKind k = open.immutable.syntax.bracket;
+    return k == BracketKind::Grouping || k == BracketKind::ControlHeader;
+}
 inline bool closes_bracket(TK k) {
     return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
 }
@@ -477,6 +487,7 @@ public:
         const size_t n = s.size();
         lparens.resize(n);
         rparens.assign(n, 0);
+        ends_binary.assign(n, false);
         operator_index.assign(n, 0);
         next_operator.assign(n, false);
         question_of_colon.assign(n, npos);
@@ -494,6 +505,7 @@ public:
 
     std::vector<std::vector<int>> lparens;
     std::vector<int> rparens;
+    std::vector<bool> ends_binary; // EndsBinaryExpression: ends a fake paren above kUnknown
     std::vector<int> operator_index;
     std::vector<bool> next_operator;
     std::vector<size_t> question_of_colon;
@@ -525,8 +537,11 @@ private:
 
     void add_fake_paren(size_t start, int level) {
         lparens[start].push_back(level);
-        if (prev_ != npos)
+        if (prev_ != npos) {
             ++rparens[prev_];
+            if (level > kUnknown)
+                ends_binary[prev_] = true;
+        }
     }
 
     void parse(int level) {
@@ -746,12 +761,14 @@ private:
     }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
-    // operator (an assignment's included), before a ternary's `?` and `:`.
-    // Only at the segment's own level or inside parentheses that group
-    // (Grouping): a list's insides are decide_list()'s, a condition's its
-    // header's.  Not after a macro: a line the user ends after an unknown
-    // macro keeps its break (MacroLineBreak), so one placed there would not
-    // be found again.  Never before a comment (clang's canBreakBefore: only
+    // operator (an assignment's included), before a ternary's `?` and `:`,
+    // after a `for` header's `;` (clang: a break after `;` costs 0) and
+    // after a control header's `(`.
+    // Only at the segment's own level or inside brackets breaks_inside()
+    // takes: a list's insides are decide_list()'s.  Not after a macro: a
+    // line the user ends after an unknown macro keeps its break
+    // (MacroLineBreak), so one placed there would not be found again.
+    // Never before a comment (clang's canBreakBefore: only
     // where the input broke, which the formatter does not read); after a
     // block comment at clang's cost for it (split_penalty(): 1000).
     bool can_break_before(size_t p) const {
@@ -773,21 +790,41 @@ private:
             return false;
         if (!brackets_allow_break(p))
             return false;
-        return s_.binary(prev) || s_.conditional(p);
+        return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev);
     }
 
-    // Brackets around p: one opened in the segment groups; one opened
-    // before it groups too, or is a broken list whose item the segment is --
-    // not a control header's condition (its breaks are Task 4's), nor a
-    // macro's arguments, which the parser does not split into items
-    // (`` `M(case (s) 1: a = 1; ...) ``).  The search has a column only for
-    // a line that starts where it may break.
+    // A control header's `(`: clang may break after it (`while (` / the
+    // condition at the header's indent + 4), at split_penalty()'s cost --
+    // 1000 after `if (` / `for (`, 19 after any other.
+    bool opens_control_header(size_t p) const {
+        return s_.opens(p) && s_.tok(p).immutable.syntax.bracket == BracketKind::ControlHeader;
+    }
+
+    // A `;` ending a clause of a `for` header (`for (i = 0;` / `i < n;`).
+    bool for_clause_end(size_t p) const {
+        if (p == npos || s_.role(p) != TokenRole::ForHeaderSemicolon)
+            return false;
+        const size_t open = s_.tok(p).immutable.syntax.enclosing_open;
+        return open != npos && role_of(t_[open]) == TokenRole::ForHeaderOpen;
+    }
+
+    // Brackets around p: one opened in the segment is one breaks_inside()
+    // takes; one opened before it groups (Grouping) or is a broken list
+    // whose item the segment is -- not a control header a line of its own
+    // started in (after a broken list's `)`: that line's column is not the
+    // search's), nor a macro's arguments, which the parser does not split
+    // into items (`` `M(case (s) 1: a = 1; ...) ``).  The search has a
+    // column only for a line that starts where it may break.
     bool brackets_allow_break(size_t p) const {
-        for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open)
-            if (role_of(t_[o]) == TokenRole::MacroArguments ||
-                (t_[o].immutable.syntax.bracket != BracketKind::Grouping &&
-                 (o >= seg_.first || t_[o].mutable_.wrap.list_kind == WrapListKind::None)))
+        for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
+            if (role_of(t_[o]) == TokenRole::MacroArguments)
                 return false;
+            const bool allowed = o >= seg_.first ? breaks_inside(t_[o])
+                                                 : t_[o].immutable.syntax.bracket == BracketKind::Grouping ||
+                                                       t_[o].mutable_.wrap.list_kind != WrapListKind::None;
+            if (!allowed)
+                return false;
+        }
         return true;
     }
 
@@ -823,7 +860,30 @@ private:
         const ParenState& top = st.stack.back();
         if (s_.conditional(p) && !s_.question(s_.code_before(p)) && top.break_before_parameter)
             return true;
+        // `Previous.is(tok::semi) && BreakBeforeParameter`: once a `for`
+        // header broke, its later clauses each start a line (clang, one
+        // item per line: AvoidBinPacking keeps BreakBeforeParameter).
+        if (for_clause_end(s_.code_before(p)) && header_broke(st))
+            return true;
+        // A level that broke inside the left operand of a binary operator
+        // breaks after the operator too, so the layout shows the precedence
+        // (`if (a &&` / `(b ||` / `c) &&` / `d)`); a comparison only when
+        // its left operand is a binary expression itself.
+        const size_t prev = s_.code_before(p);
+        if (s_.binary(prev) && s_.level(prev) != kAssignment && top.break_before_parameter) {
+            const int level = s_.level(prev);
+            const bool comparison = level == kRelational || level == kEquality || level == kSpaceship;
+            const size_t lhs_end = s_.code_before(prev);
+            if (!comparison || (lhs_end != npos && shape_.ends_binary[lhs_end]))
+                return true;
+        }
         return top.chained_conditional && s_.ternary_colon(p);
+    }
+
+    // The innermost bracket on the stack has a line break inside it.
+    static bool header_broke(const LineState& st) {
+        const auto open = std::find_if(st.stack.rbegin(), st.stack.rend(), [](const ParenState& s) { return s.bracket; });
+        return open != st.stack.rend() && (open->break_before_parameter || open->contains_line_break);
     }
 
     // ContinuationIndenter::getNewLineColumn: where the token after a break
@@ -872,6 +932,10 @@ private:
             top.break_before_parameter = false;
         if (s_.question(p) || s_.question(prev))
             top.break_before_parameter = true;
+        // A binary operator that starts the line (after a fixed break:
+        // `) // c` / `| (1 << 2)`) starts its operand afresh.
+        if (s_.binary(p))
+            top.break_before_parameter = false;
         // Any break on this level means the parent levels have broken.
         for (size_t k = 0; k < st.stack.size() && &st.stack[k] != &top; ++k)
             st.stack[k].break_before_parameter = true;
@@ -992,9 +1056,8 @@ private:
         next.anchor = parent.anchor;
         next.bracket = true;
         next.close = s_.closer(p);
-        // Only grouping parentheses are broken inside here.
-        next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand ||
-                             s_.tok(p).immutable.syntax.bracket != BracketKind::Grouping;
+        // Only the brackets breaks_inside() takes are broken inside here.
+        next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !breaks_inside(s_.tok(p));
         st.stack.push_back(next);
     }
 
