@@ -226,7 +226,7 @@ What LazyVerilog currently supports:
 | Rename symbol | ✅ | Best-effort across project files |
 | Hover | ✅ | Symbol details for modules, ports, signals, parameters, typedefs, subroutines, and macros |
 | Completion | ✅ | Context-aware auto-completions |
-| Signature help | ✅ | Functions and tasks |
+| Signature help | ✅ | Functions, tasks, methods and constructors |
 | Inlay hints | ✅ | Port directions on instantiation |
 | Document symbols | ✅ | Outline of the current file |
 | Workspace symbols | ✅ | Modules, interfaces, packages, classes and methods; functions, tasks and typedefs; `pkg::name` queries |

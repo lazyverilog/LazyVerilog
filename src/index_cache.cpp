@@ -39,7 +39,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 21: built by slang v12.2, with the macro argument concat loop patched.
 // 22: only used on a branch, never on main.
 // 23: modules carry their header port order, files the modules an `ifdef skips.
-constexpr uint32_t kFormatVersion = 23;
+// 24: a constructor written by a macro is named `new`, not the invocation.
+constexpr uint32_t kFormatVersion = 24;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is

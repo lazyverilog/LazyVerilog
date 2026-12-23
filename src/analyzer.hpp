@@ -562,6 +562,15 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
+    /// The subroutine called at @p line:@p col, the position of its name in
+    /// `recv.f(...)`, `C::f(...)`, `super.new(...)` or `target = new(...)`.
+    ///
+    /// Differs from definition_of() in two ways.  `new` is a name here: the
+    /// constructor of the class assigned to.  And a receiver or target whose
+    /// type is not known gives nothing, where a click still tries the bare name:
+    /// a caller about to show parameters must not show some other subroutine's.
+    std::optional<Location> callee_definition(const std::string& uri, int line, int col) const;
+
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
                                                       int col) const;
@@ -855,8 +864,9 @@ class Analyzer {
     /// files and 455us on 5000, against a go-to-definition that otherwise
     /// answers in single-digit microseconds.
     ///
-    /// Holding @p files keeps the pointers valid and makes its address a sound
-    /// cache key; without that a freed snapshot could be replaced by a new one
+    /// The answer holds @p files, so its pointers stay valid for as long as the
+    /// caller keeps it.  The cache holding @p files too makes the address a
+    /// sound key; without that a freed snapshot could be replaced by a new one
     /// at the same address and this would hand back pointers into it.
     ///
     /// @p layout numbers the full build @p files was patched from (the same
@@ -866,6 +876,11 @@ class Analyzer {
     std::shared_ptr<const std::vector<const ExtraFileInfo*>>
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
+
+    /// What a definition is for: see callee_definition() for a callee.  A member
+    /// is what its receiver's type declares, never a same-named declaration the
+    /// receiver does not lead to; find_references() asks so of `handle.name`.
+    enum class DefinitionUse { Navigation, Callee, Member };
 
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
@@ -877,7 +892,8 @@ class Analyzer {
     definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr,
-                        DefinitionTreeQueries* tree_queries = nullptr) const;
+                        DefinitionTreeQueries* tree_queries = nullptr,
+                        DefinitionUse use = DefinitionUse::Navigation) const;
 
     struct ExtraFileCacheEntry {
         std::string path;

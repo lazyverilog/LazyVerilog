@@ -454,6 +454,8 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
             auto [ml, mc] = token_pos_line1_col0(sm, name_tok);
             entry.methods.push_back(MethodEntry{.name = id_name
                                                     ? std::string(id_name->identifier.valueText())
+                                                : is_constructor(proto)
+                                                    ? std::string("new")
                                                     : node_text_raw(sm, *proto.name),
                                                 .return_type = node_text_raw(sm, *proto.returnType),
                                                 .params = proto.portList
@@ -475,7 +477,8 @@ void process_class(const ClassDeclarationSyntax& cls, SyntaxIndex& index,
             auto [ml, mc] = token_pos_line1_col0(sm, name_tok);
             entry.methods.push_back(
                 MethodEntry{.name = id_name ? std::string(id_name->identifier.valueText())
-                                            : node_text_raw(sm, *proto.name),
+                                    : is_constructor(proto) ? std::string("new")
+                                                            : node_text_raw(sm, *proto.name),
                             .return_type = node_text_raw(sm, *proto.returnType),
                             .params = proto.portList ? trim_copy(proto.portList->toString())
                                                      : std::string{},

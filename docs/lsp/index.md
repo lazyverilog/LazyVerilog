@@ -11,7 +11,7 @@ Standard Language Server Protocol features. None of these need configuration exc
 | Document highlight | Marks every occurrence of the symbol under the cursor in the current file; for a class method, every occurrence of its override chain |
 | Selection range | Expands the selection step by step to each enclosing piece of syntax (smart selection) |
 | Completion | Context-aware suggestions; see [Completion](completion.md) |
-| Signature help | Parameters while typing a call or a `#(...)` list; triggers on `(` and `,` |
+| Signature help | Parameters while typing a call or a `#(...)` list; triggers on `(` and `,`. `handle.method(`, `target = new(` and `super.new(` follow the declared type through typedefs, packages, type parameters and inheritance; when the type is not known, or its class declares no constructor, nothing is shown |
 | Document symbols | Outline of the current file; see below |
 | Workspace symbols | Search across the project; see below |
 | Inlay hints | See below |
