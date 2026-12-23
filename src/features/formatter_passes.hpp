@@ -136,8 +136,6 @@ inline bool can_begin_unary_expression(TK k) {
            k == TK::DoublePlus || k == TK::DoubleMinus;
 }
 inline bool is_type_keyword(TK k) { return has_trait(k, TypeKeyword); }
-// The net types `wire` is not: `tri0 t;`, `supply0 gnd;`, `wand w;`.
-inline bool is_net_type_keyword(TK k) { return has_trait(k, NetType); }
 
 
 inline bool is_code_token(const Tok& t) {
