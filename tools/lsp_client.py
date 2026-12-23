@@ -136,9 +136,9 @@ class Client:
         start = time.perf_counter()
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         with self.cv:
-            while rid not in self.responses:
-                if not self.cv.wait(timeout):
-                    raise TimeoutError(method)
+            # wait_for: `timeout` bounds the whole wait, not each silence.
+            if not self.cv.wait_for(lambda: rid in self.responses, timeout):
+                raise TimeoutError(method)
             arrived, msg = self.responses.pop(rid)
         return (arrived - start) * 1000.0, msg
 
@@ -153,11 +153,13 @@ class Client:
                 self.cv.wait(quiet - idle)
 
     def wait_diagnostics(self, uri: str, after: float, timeout: float = 30.0) -> float:
+        def found():
+            for arrived, method, params in self.notifications:
+                if (arrived > after and method == "textDocument/publishDiagnostics"
+                        and params and params.get("uri") == uri):
+                    return (arrived - after) * 1000.0
+            return None
+
         with self.cv:
-            while True:
-                for arrived, method, params in self.notifications:
-                    if (arrived > after and method == "textDocument/publishDiagnostics"
-                            and params and params.get("uri") == uri):
-                        return (arrived - after) * 1000.0
-                if not self.cv.wait(timeout):
-                    return float("nan")
+            ms = self.cv.wait_for(found, timeout)
+        return float("nan") if ms is None else ms

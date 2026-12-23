@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -39,6 +41,26 @@ data = sys.stdin.buffer.read({size})
 body = json.dumps({{"jsonrpc": "2.0", "method": "got",
                     "params": {{"raw": data.decode("latin-1")}}}}).encode()
 sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
+"""
+
+
+# A scripted server: read() takes the client's next message, send() writes one.
+SERVER = r"""
+import json, sys, time
+
+def read():
+    header = b""
+    while not header.endswith(b"\r\n\r\n"):
+        ch = sys.stdin.buffer.read(1)
+        if not ch:
+            sys.exit(0)
+        header += ch
+    return json.loads(sys.stdin.buffer.read(int(header.split()[1])))
+
+def send(**fields):
+    body = json.dumps({"jsonrpc": "2.0", **fields}).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
 """
 
 
@@ -129,6 +151,106 @@ class Writing(ClientCase):
         with client.cv:
             self.assertTrue(client.cv.wait_for(lambda: client.notifications, timeout=10))
         self.assertEqual(client.notifications[0][2]["raw"].encode("latin-1"), expected)
+
+class Matching(ClientCase):
+    def test_request_sends_a_new_id_and_returns_its_response(self):
+        client = self.client(SERVER + """
+while True:
+    msg = read()
+    send(id=msg["id"], result=[msg["method"], msg["params"]])
+""")
+        ms, first = client.request("m/a", {"n": 1}, timeout=10)
+        _, second = client.request("m/b", {}, timeout=10)
+        self.assertEqual((first["id"], first["result"]), (1, ["m/a", {"n": 1}]))
+        self.assertEqual((second["id"], second["result"]), (2, ["m/b", {}]))
+        self.assertGreaterEqual(ms, 0)
+        self.assertEqual(client.responses, {})
+
+    def test_error_response_is_returned_not_raised(self):
+        client = self.client(SERVER + """
+send(id=read()["id"], error={"code": -32601, "message": "no"})
+read()
+""")
+        _, msg = client.request("m", {}, timeout=10)
+        self.assertEqual(msg["error"], {"code": -32601, "message": "no"})
+
+    def test_response_to_another_id_is_not_taken(self):
+        client = self.client(SERVER + """
+rid = read()["id"]
+send(id=rid + 1, result="other")
+send(id=str(rid), result="string id")
+send(id=rid, result="mine")
+read()
+read()
+""")
+        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "mine")
+        # The early answer to id 2 was kept for the request that gets that id.
+        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "other")
+
+    def test_server_request_with_the_same_id_is_answered_not_taken(self):
+        client = self.client(SERVER + """
+rid = read()["id"]
+send(id=rid, method="server/asks", params={})
+send(id=rid, result=read())
+read()
+""")
+        _, msg = client.request("m", {}, timeout=10)
+        self.assertEqual(msg["result"], {"jsonrpc": "2.0", "id": 1, "result": None})
+
+
+class Timeout(ClientCase):
+    def assert_times_out(self, client: lsp_client.Client):
+        start = time.monotonic()
+        with self.assertRaises(TimeoutError) as caught:
+            client.request("m/slow", {}, timeout=0.5)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertIn("m/slow", str(caught.exception))
+
+    def test_unanswered_request_times_out(self):
+        self.assert_times_out(self.client(SERVER + "read()\nread()\n"))
+
+    def test_notifications_do_not_restart_the_timeout(self):
+        self.assert_times_out(self.client(SERVER + """
+read()
+for _ in range(100):
+    send(method="$/progress", params={})
+    time.sleep(0.05)
+"""))
+
+    def test_late_response_does_not_answer_the_next_request(self):
+        client = self.client(SERVER + """
+first = read()["id"]
+second = read()["id"]
+send(id=first, result="late")
+send(id=second, result="on time")
+read()
+""")
+        with self.assertRaises(TimeoutError):
+            client.request("m", {}, timeout=0.2)
+        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "on time")
+
+    def test_wait_diagnostics_finds_the_uri_after_the_time_given(self):
+        client = self.client(SERVER + """
+read()
+send(method="textDocument/publishDiagnostics", params={"uri": "file:///other"})
+send(method="textDocument/publishDiagnostics", params={"uri": "file:///a"})
+read()
+""")
+        after = time.monotonic()
+        client.notify("go", {})
+        self.assertGreaterEqual(client.wait_diagnostics("file:///a", after, timeout=10), 0)
+        self.assertTrue(math.isnan(
+            client.wait_diagnostics("file:///a", time.monotonic() + 1, timeout=0.2)))
+
+    def test_notifications_do_not_restart_the_diagnostics_timeout(self):
+        client = self.client(SERVER + """
+for _ in range(100):
+    send(method="$/progress", params={})
+    time.sleep(0.05)
+""")
+        start = time.monotonic()
+        self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=0.5)))
+        self.assertLess(time.monotonic() - start, 3.0)
 
 
 if __name__ == "__main__":
