@@ -2946,6 +2946,14 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     return false;
 }
 
+// Whether `brace` opens a statement block kept on its line
+// (is_in_inline_brace_block() of what it holds).
+inline bool opens_inline_brace_block(const TokenStream& tokens, size_t brace) {
+    const Tok& b = tokens[brace];
+    return b.immutable.syntax.bracket == BracketKind::BraceBlock && b.immutable.syntax.matching_token != npos &&
+           b.immutable.syntax.matching_token > brace + 1 && is_in_inline_brace_block(tokens, brace + 1);
+}
+
 inline std::string extract_define_name(const std::string& raw_text) {
     constexpr std::string_view define_keyword = "define";
     size_t pos = 0;
@@ -3913,8 +3921,10 @@ private:
     // (a verbatim region, a directive, a whitespace-sensitive macro), no
     // comment spanning lines, no bracket with lines inside it that its own
     // rules lay out (a port list, an enum, struct or statement body: only a
-    // list the search lays out, or a bracket it breaks inside), one item at
-    // each level.
+    // list the search lays out, a bracket it breaks inside, or a statement
+    // block kept on its line, `if (randomize(x) with { x < f(` / `a); })`,
+    // whose lines continue the statement around it as clang-format breaks
+    // inside any nested scope), one item at each level.
     bool searchable(const Search& s, size_t first, size_t last, const std::vector<size_t>& skipped,
                     const std::vector<size_t>& line_starts) const {
         const TokenStream& tokens = s.tokens;
@@ -3940,7 +3950,7 @@ private:
                 return false;
             const size_t match = t.immutable.syntax.matching_token;
             if (match == npos || match <= k || match > last || s.list_of[k] >= 0 ||
-                line_breaker_detail::breaks_inside(t))
+                line_breaker_detail::breaks_inside(t) || opens_inline_brace_block(tokens, k))
                 continue;
             const auto inside = std::upper_bound(line_starts.begin(), line_starts.end(), k);
             if (inside != line_starts.end() && *inside <= match)
