@@ -56,6 +56,19 @@ parsing::Token callee_name(const ExpressionSyntax& callee) {
     return {};
 }
 
+/// Whether @p callee may be `queue.insert(index, item)`, the one built-in method
+/// of an array with two arguments.  The type found for `queue` is that of its
+/// elements, whose class can have an `insert` too (uvm_queue has).
+bool may_be_queue_insert(const ExpressionSyntax& callee) {
+    const SyntaxNode* object = nullptr;
+    if (const auto* member = callee.as_if<MemberAccessExpressionSyntax>())
+        object = member->left;
+    else if (const auto* scoped = callee.as_if<ScopedNameSyntax>())
+        object = scoped->separator.kind == parsing::TokenKind::Dot ? scoped->left.get() : nullptr;
+    return object && callee_name(callee).valueText() == "insert" &&
+           object->kind != SyntaxKind::ThisHandle && object->kind != SyntaxKind::SuperHandle;
+}
+
 /// Collects the calls of the classes of one file that could show a hint.
 struct CallCollector : public SyntaxVisitor<CallCollector> {
     const SourceManager& sm;
@@ -131,7 +144,7 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
     }
 
     void handle(const InvocationExpressionSyntax& node) {
-        if (node.arguments)
+        if (node.arguments && !may_be_queue_insert(*node.left))
             add(callee_name(*node.left), *node.arguments);
         visitDefault(node);
     }

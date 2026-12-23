@@ -70,9 +70,10 @@ packages, type parameters and inheritance. These show nothing:
 
 A name longer than 24 characters is cut with `…`. Calls outside classes show nothing.
 
-Not resolved yet, so without names: tasks of a virtual interface, `sample` of a covergroup, a static
-call through another package's typedef (`uvm_config_int::set`), and a file that is `` `include``d into
-the middle of a class body and opened on its own.
+Not resolved yet, so without names: `insert` on an object (it may be a queue's own), tasks of a
+virtual interface, `sample` of a covergroup, a static call through another package's typedef
+(`uvm_config_int::set`), and a file that is included into the middle of a class body and opened on
+its own.
 
 ```toml
 [inlay_hint]

@@ -7275,6 +7275,7 @@ struct DefinitionTreeQueries {
     /// question is about.  The shards do not change within a request.
     std::shared_ptr<const LiveShards> live;
     std::string own_path;
+    std::optional<std::unordered_set<std::string>> unit_subroutines; ///< outside any package
     std::unordered_map<std::string, std::vector<const ExtraFileInfo*>> shards_with_alias;
     std::unordered_map<std::string, std::optional<std::string>> scoped_typedefs;
     std::unordered_map<std::string, std::optional<std::string>> scoped_typedef_bases;
@@ -7526,8 +7527,8 @@ Analyzer::compute_callee_formals(const DocumentState& state,
 
 /// The function or task @p name that a bare call at @p line:@p col of a class of
 /// @p package means: the package's own, else the one a package it imports
-/// declares, else one outside any package in this file.  Nothing when two
-/// imported packages declare it.
+/// declares.  Nothing when two imported packages declare it, or when this file
+/// declares one outside any package, which hides an import beside it.
 static std::optional<Location>
 package_subroutine(const DocumentState& state, const std::string& uri, int line, int col,
                    const std::string& name, const std::string& package,
@@ -7566,9 +7567,23 @@ package_subroutine(const DocumentState& state, const std::string& uri, int line,
         return found;
     };
 
-    if (!package.empty())
-        if (auto found = declared_in(package))
-            return found;
+    if (package.empty()) {
+        // The index leaves these out.
+        if (!queries.unit_subroutines) {
+            queries.unit_subroutines.emplace();
+            if (const auto* unit =
+                    state.tree->root().as_if<slang::syntax::CompilationUnitSyntax>())
+                for (const auto* member : unit->members)
+                    if (const auto* sub =
+                            member->as_if<slang::syntax::FunctionDeclarationSyntax>())
+                        queries.unit_subroutines->emplace(
+                            sub->prototype->name->getLastToken().valueText());
+        }
+        if (queries.unit_subroutines->contains(name))
+            return std::nullopt;
+    } else if (auto found = declared_in(package)) {
+        return found;
+    }
 
     // The imports in effect here, and the package's own when it `include`s this
     // file.
@@ -7605,9 +7620,6 @@ package_subroutine(const DocumentState& state, const std::string& uri, int line,
             return found;
     }
 
-    for (const auto& value : own_index.values)
-        if (value.parent_scope.empty() && value.name == name && is_subroutine(value))
-            return location_of(value, own_index, uri);
     return std::nullopt;
 }
 
@@ -8395,9 +8407,23 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                 if (!methods.complete)
                     return std::nullopt;
                 const auto seen_class = import_ranked_class(class_type->name, {}, *class_type);
-                return package_subroutine(
-                    state, uri, line, col, target.name,
-                    seen_class ? seen_class->scope : class_type->scope_qualifier, ranked, *queries);
+                const auto& scope = seen_class ? seen_class->scope : class_type->scope_qualifier;
+                // So may a module or a class around this one, whose subroutines
+                // are not looked up here, and an import inside the class.
+                if (target.scope_module != target.scope_package ||
+                    (!scope.empty() && class_of_type(ObjectType{.name = scope})))
+                    return std::nullopt;
+                int class_line = 0;
+                each_own_class(class_type->name, [&](const ClassEntry& cls) {
+                    if (cls.line <= use_line_one_based)
+                        class_line = std::max(class_line, cls.line);
+                });
+                for (const auto& import : imports_in_effect_at(
+                         get_dynamic_index(state).imports, use_line_one_based, col))
+                    if (import.start_line > class_line && class_line > 0)
+                        return std::nullopt;
+                return package_subroutine(state, uri, line, col, target.name, scope, ranked,
+                                          *queries);
             }
         }
 

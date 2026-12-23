@@ -525,6 +525,54 @@ endpackage
 )");
 }
 
+TEST_CASE("argument hints: a nearer declaration hides an imported subroutine",
+          "[inlay][arguments]") {
+    const std::string lib = "package lib_pkg;\n"
+                            "  function void mix(int lib_a, int lib_b); endfunction\n"
+                            "  function void other(int lib_a, int lib_b); endfunction\n"
+                            "endpackage\n";
+    SECTION("the module's around the class") {
+        check(lib + R"(
+module top;
+  import lib_pkg::*;
+  function void mix(int own_a, int own_b); endfunction
+  class c; function void f(); mix(1, 2); endfunction endclass
+endmodule
+)");
+    }
+    SECTION("the outer class's") {
+        check(lib + R"(
+package p;
+  import lib_pkg::*;
+  class outer;
+    static function void mix(int own_a, int own_b); endfunction
+    class inner; function void f(); mix(1, 2); endfunction endclass
+  endclass
+endpackage
+)");
+    }
+    SECTION("the compilation unit's") {
+        check(lib + R"(
+import lib_pkg::*;
+function void mix(int own_a, int own_b); endfunction
+class c; function void f(); mix(1, 2); other(«lib_a:»1, «lib_b:»2); endfunction endclass
+)");
+    }
+    SECTION("an import in the method") {
+        // Its range in the index is the rest of the package, so `g` loses too.
+        check(lib + R"(
+package p;
+  function void mix(int own_a, int own_b); endfunction
+  class c;
+    function void e(); mix(«own_a:»1, «own_b:»2); endfunction
+    function void f(); import lib_pkg::*; mix(1, 2); endfunction
+    function void g(); mix(1, 2); endfunction
+  endclass
+endpackage
+)");
+    }
+}
+
 TEST_CASE("argument hints: a class header sees its package's subroutines", "[inlay][arguments]") {
     const Files files{{"lib.sv", "package lib_pkg;\n"
                                  "  function void from_lib(int lib_a, int lib_b); endfunction\n"
@@ -615,6 +663,72 @@ endclass
     const auto found = analyzer.definition_of(kUri, 7, 5);
     REQUIRE(found.has_value());
     CHECK(found->line == 4);
+}
+
+TEST_CASE("argument hints: a queue's own methods are not its elements'", "[inlay][arguments]") {
+    // The type found for `many` is item_c: no telling the two apart, so none.
+    check(R"(
+class item_c;
+  function void insert(int item_pos, int item_val); endfunction
+  function void f(); insert(«item_pos:»1, «item_val:»2); this.insert(«item_pos:»1, «item_val:»2); endfunction
+endclass
+typedef item_c item_q[$];
+class holder_c; item_c kept[$]; endclass
+class c;
+  item_c one, many[$], fixed[4], grid[2][3], by_name[string];
+  item_q named;
+  holder_c holder;
+  function void f(item_c formal[$]);
+    item_c here[$];
+    one.insert(1, 2);
+    many[0].insert(1, 2);
+    fixed[0].insert(1, 2);
+    grid[0][1].insert(1, 2);
+    by_name["a"].insert(1, 2);
+    holder.kept[0].insert(1, 2);
+    many.insert(0, one);
+    this.many.insert(0, one);
+    named.insert(0, one);
+    here.insert(0, one);
+    formal.insert(0, one);
+    holder.kept.insert(0, one);
+  endfunction
+endclass
+)");
+}
+
+TEST_CASE("argument hints: parameterized classes and locals that hide members",
+          "[inlay][arguments]") {
+    // Inside box_c, `T` is its default: an override keeps the names (LRM 8.20).
+    check(R"(
+class a_c; task go(int a_len, int a_gap); endtask endclass
+class b_c; task go(int b_len, int b_gap); endtask endclass
+class box_c #(type T = a_c, int N = 1);
+  T item;
+  typedef box_c #(T, N) this_t;
+  static function this_t make(string label, int count); return null; endfunction
+  function void f(); item.go(«a_len:»1, «a_gap:»2); endfunction
+endclass
+class wrap_c #(type BASE = a_c) extends BASE;
+  function void f(); go(«a_len:»1, «a_gap:»2); super.go(«a_len:»1, «a_gap:»2); endfunction
+endclass
+class c;
+  a_c h;
+  box_c #(b_c) boxed;
+  box_c #(.N(2)) plain;
+  function void f(b_c h);
+    h.go(«b_len:»1, «b_gap:»2);
+    this.h.go(«a_len:»1, «a_gap:»2);
+    begin
+      a_c h;
+      h.go(«a_len:»1, «a_gap:»2);
+    end
+    boxed.item.go(«b_len:»1, «b_gap:»2);
+    plain.item.go(«a_len:»1, «a_gap:»2);
+    boxed = box_c #(b_c)::make(«label:»"x", «count:»2);
+  endfunction
+endclass
+)");
 }
 
 TEST_CASE("argument hints: a callee that is not known shows nothing", "[inlay][arguments]") {
