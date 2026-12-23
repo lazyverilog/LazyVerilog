@@ -468,7 +468,7 @@ Guarded by `./build/lazyverilog-tests "[module-proximity]"`.
 
 ## What a module's body proves
 
-`:Diagram` draws an instance of a closed file with its clock, reset, FIFO and synchronizer marks, and
+`:Diagram` draws an instance of a closed file with its clock, reset, FIFO and flop chain marks, and
 a request may not parse that file.  So the indexer reads them once: `ModuleEntry::facts`
 (`src/module_facts.cpp`) holds the ports whose edges clock or reset the module, the ports handed on to
 an instance's port, and whether the body is a FIFO or a chain of flops.  Roles through the hierarchy

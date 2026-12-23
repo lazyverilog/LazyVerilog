@@ -61,6 +61,7 @@ constexpr auto kEverything =
 
 struct ElabPin {
     Names nets;
+    Names elements; ///< of an array of interfaces: `g[0].bus[1]`
     char dir{'?'};
     bool bad{false}; ///< slang could not resolve the connection
 };
@@ -99,6 +100,69 @@ std::string relative_name(const Symbol& symbol, const InstanceBodySymbol& body) 
         scope = parent.getParentScope();
     }
     return scope ? out : std::string{};
+}
+
+/// The same with the index of every array on the way: `g_lane[3].bus[1]`.
+std::string indexed_name(const Symbol& symbol, const InstanceBodySymbol& body) {
+    std::string out;
+    const Symbol* at = &symbol;
+    std::string index;
+    while (true) {
+        const Scope* scope = at->getParentScope();
+        if (!scope)
+            return {};
+        const auto& parent = scope->asSymbol();
+        const auto* array = parent.as_if<InstanceArraySymbol>();
+        const auto* block = at->as_if<GenerateBlockSymbol>();
+        const bool unnamed = block && block->isUnnamed;
+        if (array) {
+            for (size_t i = 0; i < array->elements.size(); ++i)
+                if (array->elements[i] == at)
+                    index = "[" + std::to_string(array->range.lower() + int32_t(i)) + "]" + index;
+        } else if (parent.kind == SymbolKind::GenerateBlockArray) {
+            if (block && block->getArrayIndex())
+                index = "[" + block->getArrayIndex()->toString(slang::LiteralBase::Decimal, false) +
+                        "]" + index;
+        } else {
+            const auto* loop = at->as_if<GenerateBlockArraySymbol>();
+            if (!at->name.empty() && !unnamed && !(loop && loop->isUnnamed))
+                out = std::string(at->name) + index + (out.empty() ? "" : "." + out);
+            index.clear();
+        }
+        if (&parent == &body)
+            return out;
+        if (parent.kind == SymbolKind::InstanceBody || parent.kind == SymbolKind::CompilationUnit)
+            return {};
+        at = &parent;
+    }
+}
+
+/// What @p drawn says about the element of an array is what @p real is: a
+/// literal index is that index, and a missing one hides which element it is.
+bool same_element(const std::string& drawn, const std::string& real) {
+    size_t a = 0, b = 0;
+    while (b < real.size()) {
+        if (real[b] != '[') {
+            if (a >= drawn.size() || drawn[a++] != real[b++])
+                return false;
+            continue;
+        }
+        const auto end = real.find(']', b);
+        if (a < drawn.size() && drawn[a] == '[') {
+            const auto close = drawn.find(']', a);
+            if (close == std::string::npos)
+                return false;
+            const auto index = drawn.substr(a + 1, close - a - 1);
+            if (index.find_first_not_of("0123456789") == std::string::npos &&
+                index != real.substr(b + 1, end - b - 1))
+                return false;
+            a = close + 1;
+        } else if (real.find('.', end) == std::string::npos) {
+            return false; // the array itself; inside its loop a block has no index
+        }
+        b = end + 1;
+    }
+    return a == drawn.size() || drawn[a] == '.' || drawn[a] == '*';
 }
 
 bool is_net(const Symbol& symbol) {
@@ -289,6 +353,12 @@ struct Collector : ASTVisitor<Collector, kEverything> {
                         connected_nets(*expr, body, 'b', pin, out.hierarchical);
                     if (pin.nets.empty())
                         pin.nets.insert("?iface");
+                    // Each of an instance array gets an element of the whole.
+                    const bool whole = named != &instance ||
+                                       !port.as<InterfacePortSymbol>().getDeclaredRange().value_or(
+                                           std::span<const slang::ConstantRange>{}).empty();
+                    if (const auto name = indexed_name(*symbol, body); !whole && !name.empty())
+                        pin.elements.insert(name);
                 }
                 continue;
             }
@@ -504,7 +574,7 @@ public:
         for (const auto& block : drawn.blocks)
             for (const auto& wire : block.wires)
                 if (!wire.left && wire.rail >= 0) {
-                    const auto name = drawn_net(wire.name);
+                    const auto name = drawn_net(wire.name) + element_of(wire.name, bodies);
                     on_rail[wire.rail].insert(name);
                     rails_of[name].insert(wire.rail);
                 }
@@ -512,7 +582,7 @@ public:
             if (names.size() != 1)
                 fail("one rail joins " + text(names));
         for (const auto& [name, rails] : rails_of)
-            if (rails.size() != 1)
+            if (rails.size() != 1 && !has_name_in_index(name)) // `bus[i]` of two loops
                 fail("several rails for " + name);
 
         // Instances.
@@ -643,6 +713,48 @@ public:
     }
 
 private:
+    /// The indices in @p label when it names an interface or something in an
+    /// instance: those are apart, while the bits of a signal share its rail.
+    static std::string element_of(const std::string& label, const std::vector<ElabModule>& bodies) {
+        const auto plain = diagram_trace::without_selects(label);
+        std::string best;
+        for (const auto& body : bodies)
+            for (const auto* names : {&body.interfaces, &body.hierarchical})
+                for (const auto& name : *names)
+                    if (name.size() > best.size() && plain.starts_with(name) &&
+                        (plain.size() == name.size() || plain[name.size()] == '.' ||
+                         plain[name.size()] == '*'))
+                        best = name;
+        if (best.empty())
+            return {};
+        std::string out;
+        size_t seen = 0;
+        for (size_t at = 0; at < label.size(); ++at) {
+            if (label[at] == '[') {
+                const auto end = std::min(label.find(']', at), label.size() - 1);
+                out += "#" + std::to_string(seen) + label.substr(at, end - at + 1);
+                at = end;
+            } else if (++seen > best.size()) {
+                break;
+            }
+        }
+        return out;
+    }
+    /// The pin `[0].n`, or `g[0].u.n` of the block `g.u`, is `.n` of an
+    /// element; `[0]` is the element itself, and empty here.
+    static std::string own_part(const std::string& pin, const std::string& block) {
+        if (pin.find('[') == std::string::npos)
+            return pin;
+        const auto plain = diagram_trace::without_selects(pin);
+        return plain.starts_with(block) ? plain.substr(block.size()) : plain;
+    }
+    static bool has_name_in_index(const std::string& name) {
+        for (auto at = name.find('['); at != std::string::npos; at = name.find('[', at + 1))
+            if (name.substr(at + 1, name.find(']', at) - at - 1).find_first_not_of("0123456789:") !=
+                std::string::npos)
+                return true;
+        return false;
+    }
     static bool is_alias_target(const std::string& name, const diagram_trace::Module& drawn) {
         return std::any_of(drawn.same.begin(), drawn.same.end(),
                            [&](const auto& pair) { return pair.first == name; }) ||
@@ -660,6 +772,11 @@ private:
         std::map<std::string, ElabPin> drawn;
         std::map<std::string, std::set<char>> dirs;
         for (const auto& wire : block.wires) {
+            const auto want = expected.find(wire.pin);
+            if (want != expected.end() && !want->second.bad)
+                for (const auto& element : want->second.elements)
+                    if (!same_element(wire.name, element))
+                        fail(block.name + "." + wire.pin + ": drawn " + wire.name + ", is " + element);
             drawn[wire.pin].nets.insert(drawn_net(wire.name));
             dirs[wire.pin].insert(wire.dir);
         }
@@ -690,13 +807,14 @@ private:
                 fail(block.name + "." + pin + ": direction drawn " +
                      std::string(dirs[pin].begin(), dirs[pin].end()) + ", is " + want.dir);
         }
-        for (const auto& [pin, have] : drawn)
-            if (!expected.contains(pin) && !(pin.starts_with('.') && body.hierarchical.contains(name + pin)) &&
+        for (const auto& [written, have] : drawn)
+            if (const auto pin = own_part(written, name);
+                !expected.contains(pin) && !pin.empty() && !(pin.starts_with('.') && body.hierarchical.contains(name + pin)) &&
                 // One that slang could not follow either is counted, not compared.
                 !(pin.starts_with('.') && (body.bad || !body.unknown_instances.empty()) && ++skipped) &&
                 pin != "(all)" && notes.find(" has no port " + pin) == std::string::npos &&
                 // A signal used by name in a branch that is not elaborated.
-                !(body.partial && (pin.starts_with('.') || dirs[pin] == std::set<char>{'o'})))
+                !(body.partial && (pin.starts_with('.') || dirs[written] == std::set<char>{'o'})))
                 fail(block.name + "." + pin + ": no such port");
     }
 };

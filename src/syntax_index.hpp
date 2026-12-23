@@ -139,6 +139,8 @@ enum EdgeRole : uint8_t {
     kClockNegedge = 2,
     kResetHigh = 4, ///< asynchronous, `posedge rst`
     kResetLow = 8,  ///< asynchronous, `negedge rst_n`
+    kResetLoads = 16,       ///< the reset branch takes a signal: it may be a load
+    kResetContradicts = 32, ///< `negedge rst` where the code tests `if (rst)`
 };
 
 struct PortEdge {
@@ -164,6 +166,8 @@ enum class ModulePattern : uint8_t {
     Fifo,      ///< a memory with its own write and read pointer, one clock
     AsyncFifo, ///< the same with a clock for each pointer
     FlopChain, ///< nothing but `chain_in` through flops in a row to `chain_out`
+    HasFifo,      ///< a Fifo beside other things
+    HasAsyncFifo, ///< an AsyncFifo beside other things
 };
 
 /// Facts the diagram marks an instance with.  See module_facts.hpp.

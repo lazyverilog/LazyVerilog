@@ -34,6 +34,9 @@ struct EdgeEvent {
     const slang::syntax::ExpressionSyntax* expr{nullptr};
     bool posedge{true};
     bool negedge{false};
+    // Of a reset only.
+    bool loads{false};       ///< its branch takes a signal: `if (load) q <= d;`
+    bool contradicts{false}; ///< `negedge rst` where the code tests `if (rst)`
 };
 
 /// The event list of a procedural block, told apart into clock and resets.
@@ -55,7 +58,9 @@ struct Clocking {
 /// Reads `always @(posedge clk or negedge rst_n) if (!rst_n) ... else ...`.
 /// With several edges, the resets are the ones the leading `if`s test and the
 /// clock is the one left over; any other shape has edges but no clock.
-Clocking read_clocking(const slang::syntax::ProceduralBlockSyntax& block);
+/// @p is_signal tells a signal from a constant, by name.
+Clocking read_clocking(const slang::syntax::ProceduralBlockSyntax& block,
+                       const std::function<bool(std::string_view)>& is_signal);
 
 /// Calls @p fn for each member of @p members and of the generate blocks in
 /// them, with whether it is inside one.  Does not enter nested modules.

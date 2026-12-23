@@ -40,6 +40,19 @@ std::string cut(const std::string& text, size_t width) {
     return text.substr(0, width - 2 - tail) + ".." + text.substr(text.size() - tail);
 }
 
+/// `g[0].w[1]` -> `g.w`.
+std::string without_selects(std::string_view text) {
+    std::string out;
+    int depth = 0;
+    for (const char c : text) {
+        depth += c == '[';
+        if (depth == 0)
+            out += c;
+        depth -= c == ']';
+    }
+    return out;
+}
+
 std::string ascii(std::string text) {
     for (char& c : text)
         if (c < 0x20 || c > 0x7e)
@@ -108,6 +121,12 @@ private:
         int row{-1};
     };
 
+    struct Other {
+        int block{0};
+        PinDir dir{PinDir::Unknown};
+        int count{0}; ///< pins of the block on this wire
+    };
+
     /// One wire right of the blocks; several nets when they are bundled.
     struct Wire {
         std::vector<int> nets;
@@ -118,6 +137,10 @@ private:
         int lane{-1};
         int exit{-1}; ///< the row it leaves the module in
         int clocked{0}; ///< clock and reset pins, which are written, not drawn
+        bool undriven{false};
+        std::vector<int> position;  ///< in ends, by the order they were added
+        std::vector<Other> others;  ///< every (block, direction) once, by row
+        std::vector<Other> drivers; ///< those of them that are no reader
 
         int top() const { return ends.front().row; }
         int bottom() const { return ends.back().row; }
@@ -303,26 +326,55 @@ private:
             (pin.text[own.name.size()] == '[' || pin.text[own.name.size()] == '.') &&
             pin.text.find_first_of(" ,{}?&|^~+*/<>=") == std::string::npos)
             return {own.name, pin.text.substr(own.name.size())};
+        if (const auto label = path_label(own.name, pin.text); !label.name.empty())
+            return label;
         part_ = true;
         return {net(root_[size_t(pin.net)]).name + "*", {}};
     }
 
-    static std::string role_words(uint8_t roles) {
-        std::string out;
-        const auto add = [&](const char* text) { out += (out.empty() ? "" : ", ") + std::string(text); };
-        if ((roles & kClockPosedge) && (roles & kClockNegedge))
-            add("clock, both edges");
-        else if (roles & kClockPosedge)
-            add("clock, rising edge");
-        else if (roles & kClockNegedge)
-            add("clock, falling edge");
-        if ((roles & kResetHigh) && (roles & kResetLow))
-            add("async reset, both levels");
-        else if (roles & kResetHigh)
-            add("async reset, active high");
-        else if (roles & kResetLow)
-            add("async reset, active low");
+    /// `g[0].w[1]` where the net is `g.w`: the name as written, whole and with
+    /// the scope it is in, and the select or member behind it.  Empty when
+    /// @p text is anything but the path of a net @p name.
+    static Label path_label(const std::string& name, const std::string& text) {
+        if (text.find_first_of(" ,{}?&|^~!+*/<>='\"()") != std::string::npos)
+            return {};
+        const auto plain = without_selects(name);
+        Label out;
+        int depth = 0;
+        for (size_t at = 1; at <= text.size(); ++at) {
+            depth += text[at - 1] == '[' ? 1 : text[at - 1] == ']' ? -1 : 0;
+            if (depth || (at < text.size() && text[at] != '.' && text[at] != '['))
+                continue;
+            const auto head = without_selects(std::string_view(text).substr(0, at));
+            if (!plain.ends_with(head) ||
+                (plain.size() > head.size() && plain[plain.size() - head.size() - 1] != '.'))
+                continue;
+            // The select of `w[1]` stays behind the net `w`; that of `bus[1]`
+            // is a part of the net's name.
+            if (out.name.empty() || text[at - 1] != ']' || name.ends_with(text.substr(0, at)))
+                out = {plain.substr(0, plain.size() - head.size()) + text.substr(0, at),
+                       text.substr(at)};
+        }
         return out;
+    }
+
+    static std::string clock_words(uint8_t roles) {
+        if ((roles & kClockPosedge) && (roles & kClockNegedge))
+            return "clock, both edges";
+        return roles & kClockPosedge   ? "clock, rising edge"
+               : roles & kClockNegedge ? "clock, falling edge"
+                                       : "";
+    }
+    static std::string reset_words(uint8_t roles) {
+        if (!(roles & (kResetHigh | kResetLow)))
+            return "";
+        // A reset sets constants; what takes a signal may load it instead.
+        const std::string what = roles & kResetLoads ? "async reset or load, " : "async reset, ";
+        if (roles & kResetContradicts)
+            return what + "edge and test contradict";
+        return what + ((roles & kResetHigh) && (roles & kResetLow) ? "both levels"
+                       : roles & kResetHigh                       ? "active high"
+                                                                  : "active low");
     }
 
     std::string list(const std::string& title, const std::vector<std::string>& items,
@@ -431,7 +483,10 @@ private:
         const bool clock = pin.roles & (kClockPosedge | kClockNegedge);
         const bool reset = pin.roles & (kResetHigh | kResetLow);
         const auto name = pin.text.empty() ? net(root).name : pin.text;
-        std::string out = clock && reset ? "clock+reset " : clock ? "clock " : "reset ";
+        std::string out = clock && reset             ? "clock+reset "
+                          : clock                    ? "clock "
+                          : pin.roles & kResetLoads ? "reset/load "
+                                                     : "reset ";
         out += pin.name;
         if (name != pin.name)
             out += " <- " + clip(name);
@@ -457,8 +512,7 @@ private:
         }
         ++row;
         for (auto& wire : wires_) {
-            std::sort(wire.ends.begin(), wire.ends.end(),
-                      [](const End& a, const End& b) { return a.row < b.row; });
+            settle(wire);
             if (wire.outputs.empty())
                 continue;
             // Out of the module beside what drives it.
@@ -481,6 +535,31 @@ private:
         last_ = passes_.empty() ? row - 1 : row;
     }
 
+    /// Sorts the ends by row and sums them up: a bus may be on thousands of
+    /// blocks, and each of them asks.
+    void settle(Wire& wire) {
+        std::sort(wire.ends.begin(), wire.ends.end(),
+                  [](const End& a, const End& b) { return a.row < b.row; });
+        wire.position.resize(wire.ends.size());
+        std::map<std::pair<int, PinDir>, size_t> seen;
+        const auto add = [&](int block, PinDir dir) {
+            const auto [it, added] = seen.try_emplace({block, dir}, wire.others.size());
+            if (added)
+                wire.others.push_back({block, dir, 0});
+            ++wire.others[it->second].count;
+        };
+        for (size_t i = 0; i < wire.ends.size(); ++i) {
+            wire.position[size_t(wire_of_pin_[size_t(wire.ends[i].pin)].second)] = int(i);
+            add(wire.ends[i].block, wire.ends[i].dir);
+        }
+        for (const auto& [block, dir] : wire.hidden)
+            add(block, dir);
+        for (const auto& other : wire.others)
+            if (other.dir != PinDir::In)
+                wire.drivers.push_back(other);
+        wire.undriven = wire.drivers.empty();
+    }
+
     struct ClockRow {
         Label port; ///< in the gutter; empty for a wire of the module
         bool bus{false};
@@ -489,37 +568,69 @@ private:
         PinDir outer{PinDir::In};
     };
 
+    /// A row for each edge of a clock and each kind of reset, in that order: a
+    /// block is in the row of what it does itself.
     void make_clock_rows() {
-        // `b.clk` and `b.rst_n` of one interface are a row each.
-        std::set<std::pair<int, std::string>> seen;
+        struct Signal { ///< `b.clk` and `b.rst_n` of one interface are two
+            int root{0};
+            const std::string* text{nullptr};
+            std::map<int, uint8_t> users; ///< roles by block
+            std::vector<int> order;
+        };
+        std::vector<Signal> signals;
+        std::map<std::pair<int, std::string_view>, size_t> seen;
         for (const auto& pin : m_.pins) {
-            const int root = root_[size_t(pin.net)];
-            if (!pin.roles || !seen.emplace(root, pin.text).second)
+            if (!pin.roles)
                 continue;
-            uint8_t roles = 0;
-            std::vector<std::string> users, drivers;
-            std::set<std::pair<int, bool>> named;
-            for (const int index : pins_of_[size_t(root)]) {
-                const auto& other = m_.pins[size_t(index)];
-                if (other.roles && other.text != pin.text)
-                    continue;
-                roles |= other.roles;
-                if ((other.roles || other.dir != PinDir::In) &&
-                    named.emplace(other.block, other.roles != 0).second)
-                    (other.roles ? users : drivers).push_back(short_name(other.block));
-            }
+            const int root = root_[size_t(pin.net)];
+            const auto [it, added] = seen.try_emplace({root, pin.text}, signals.size());
+            if (added)
+                signals.push_back({root, &pin.text, {}, {}});
+            auto& signal = signals[it->second];
+            const auto [user, first] = signal.users.try_emplace(pin.block, pin.roles);
+            user->second |= pin.roles;
+            if (first)
+                signal.order.push_back(pin.block);
+        }
+        std::map<int, std::string> from_of; // `ck[0]`, `ck[1]` .. have the same drivers
+        for (const auto& signal : signals) {
+            const int root = signal.root;
             const bool port = from_left(root);
-            std::string text = !pin.text.empty() ? clip(pin.text) + ": "
-                               : port            ? ""
-                                                 : net(root).name + net(root).range + ": ";
-            text += role_words(roles);
-            if (!port)
-                text += drivers.empty() ? (net(root).port == PortDir::None && !net(root).constant
-                                               ? " (no driver)"
-                                               : "")
-                                        : list(", from", drivers, 3);
-            clocks_.push_back({port ? Label{net(root).name, net(root).range} : Label{}, net(root).bus,
-                               ascii(text) + " -> ", std::move(users), port_pin(net(root).port)});
+            auto& from = from_of[root];
+            std::string head = !signal.text->empty() ? clip(*signal.text) + ": "
+                               : port                ? ""
+                                                     : net(root).name + net(root).range + ": ";
+            if (!port && from.empty()) {
+                std::vector<std::string> drivers;
+                std::set<int> named;
+                for (const int index : pins_of_[size_t(root)]) {
+                    const auto& pin = m_.pins[size_t(index)];
+                    if (!pin.roles && pin.dir != PinDir::In && named.insert(pin.block).second)
+                        drivers.push_back(short_name(pin.block));
+                }
+                if (!drivers.empty())
+                    from = list(", from", drivers, 3);
+                else if (net(root).port == PortDir::None && !net(root).constant)
+                    from = " (no driver)";
+            }
+            const auto add = [&](const std::string& words, auto&& words_of) {
+                std::vector<std::string> users;
+                for (const int block : signal.order)
+                    if (words_of(signal.users.at(block)) == words)
+                        users.push_back(short_name(block));
+                if (!users.empty())
+                    clocks_.push_back({port ? Label{net(root).name, net(root).range} : Label{},
+                                       net(root).bus, ascii(head + words + from) + " -> ",
+                                       std::move(users), port_pin(net(root).port)});
+            };
+            for (const int roles : {kClockPosedge, kClockNegedge, kClockPosedge | kClockNegedge})
+                add(clock_words(uint8_t(roles)), clock_words);
+            std::set<std::string> resets; // few, and sorted so that nothing moves
+            for (const auto& [block, roles] : signal.users)
+                if (const auto words = reset_words(roles); !words.empty())
+                    resets.insert(words);
+            for (const auto& words : resets)
+                add(words, reset_words);
         }
     }
 
@@ -569,13 +680,7 @@ private:
         std::string tail;
         if (wire.nets.size() > 1)
             tail = " " + plus_more(wire.nets.size() - 1);
-        const auto all = [&](auto&& test) {
-            return std::all_of(wire.ends.begin(), wire.ends.end(),
-                               [&](const End& e) { return test(e.dir); }) &&
-                   std::all_of(wire.hidden.begin(), wire.hidden.end(),
-                               [&](const auto& e) { return test(e.second); });
-        };
-        if (all([](PinDir dir) { return dir == PinDir::In; })) {
+        if (wire.undriven) {
             if (net(wire.nets[0]).constant) // bundled only with its like
                 tail += brief ? " (init)" : " (initial value)";
             else
@@ -642,6 +747,21 @@ private:
         return out + others(all_peers.count - count);
     }
 
+    /// Whether @p end is the only pin of its block and direction on @p wire.
+    /// Such pins are in rows next to each other.
+    static bool alone(const Wire& wire, const End& end) {
+        const auto at = std::lower_bound(wire.ends.begin(), wire.ends.end(), end.row,
+                                         [](const End& e, int row) { return e.row < row; });
+        const auto same = [&](const End& e) { return e.block == end.block && e.dir == end.dir; };
+        for (auto it = at; it != wire.ends.begin() && std::prev(it)->block == end.block; --it)
+            if (same(*std::prev(it)))
+                return false;
+        for (auto it = std::next(at); it != wire.ends.end() && it->block == end.block; ++it)
+            if (same(*it))
+                return false;
+        return true;
+    }
+
     struct Peers {
         std::vector<std::string> names; ///< the first ones; more never fit
         size_t count{0};
@@ -649,23 +769,20 @@ private:
 
     /// `>u_alu`: goes there; `<u_dec`: comes from there.
     Peers peers_of(const Wire& wire, const End& end) const {
-        std::vector<std::pair<int, PinDir>> others;
-        for (const auto& other : wire.ends)
-            if (other.row != end.row)
-                others.emplace_back(other.block, other.dir);
-        others.insert(others.end(), wire.hidden.begin(), wire.hidden.end());
         // A reader wants to know the driver; the other readers are its business.
-        const auto drives = [](const auto& other) { return other.second != PinDir::In; };
-        if (end.dir == PinDir::In && std::any_of(others.begin(), others.end(), drives))
-            std::erase_if(others, [&](const auto& other) { return !drives(other); });
+        const auto& others = end.dir == PinDir::In && !wire.undriven ? wire.drivers : wire.others;
+        const auto itself = [&](const Other& other) {
+            return other.block == end.block && other.dir == end.dir && other.count == 1;
+        };
         Peers out;
-        std::set<std::pair<int, PinDir>> seen;
-        for (const auto& [block, dir] : others) {
-            if (!seen.emplace(block, dir).second)
-                continue;
-            ++out.count;
+        // Of a reader among drivers there is nothing to take out.
+        out.count = others.size() - (&others == &wire.others && alone(wire, end) ? 1 : 0);
+        for (const auto& other : others) {
             if (out.names.size() == (full_ ? kPeersFull : 32))
+                break;
+            if (itself(other))
                 continue;
+            const auto [block, dir] = std::pair(other.block, other.dir);
             const char* mark = dir == PinDir::In      ? ">"
                                : dir == PinDir::Out   ? "<"
                                : dir == PinDir::InOut ? "<>"
@@ -754,17 +871,23 @@ private:
             return left_ + 1 + gap_ + box_ + zone_ + 2 * lanes_ + 2 + 1 + right_;
         };
         const int zone_least = std::max(17, int(brief) + 5);
-        while (total() > width_) {
+        // Below what reads well only where the window leaves no choice.
+        for (int give = 0; total() > width_ && give <= 6;) {
             // The column that is widest above what it needs to stay readable.
             const int box_least = width_ >= 100 ? 28 : 20;
             const std::pair<int, int*> columns[] = {
-                {left_ - 13, &left_}, {box_ - box_least, &box_}, {zone_ - zone_least, &zone_}, {right_ - 13, &right_}};
+                {left_ - 13 + give / 2, &left_},
+                {box_ - box_least + give, &box_},
+                {zone_ - zone_least, &zone_},
+                {right_ - 13 + give / 2, &right_}};
             const auto widest = std::max_element(std::begin(columns), std::end(columns),
                                                  [](const auto& a, const auto& b) {
                                                      return a.first < b.first;
                                                  });
-            if (widest->first <= 0)
-                break;
+            if (widest->first <= 0) {
+                give += 2;
+                continue;
+            }
             *widest->second -= std::min({4, widest->first, total() - width_});
         }
     }
@@ -780,10 +903,8 @@ private:
     /// The end of a wire by the row it was given in place(): sorting moved it.
     int pin_at(const std::pair<int, int>& at) const { return end_at(at).pin; }
     const End& end_at(const std::pair<int, int>& at) const {
-        const auto& ends = wires_[size_t(at.first)].ends;
-        return *std::find_if(ends.begin(), ends.end(), [&](const End& end) {
-            return wire_of_pin_[size_t(end.pin)].second == at.second;
-        });
+        const auto& wire = wires_[size_t(at.first)];
+        return wire.ends[size_t(wire.position[size_t(at.second)])];
     }
 
     // ── Paint ────────────────────────────────────────────────────────────────
@@ -809,9 +930,37 @@ private:
         return cut(ascii(label.name), size_t(std::max(width, 0)));
     }
 
+    /// A port beside the module.  Cut names keep both ends, and where those
+    /// fit another cut port too, more of the end that tells them apart.
+    std::string fit_port(const Label& label, int width) const {
+        const auto usual = fit(label, width);
+        const auto name = ascii(label.name);
+        if (width < 8 || name.size() <= size_t(width) || m_.ports.size() > 1000)
+            return usual;
+        const auto [it, added] = port_cuts_.try_emplace({name, width}, usual);
+        if (!added)
+            return it->second;
+        const size_t room = size_t(width) - 2;
+        const auto only = [&](size_t tail) {
+            const auto head = std::string_view(name).substr(0, room - tail);
+            const auto end = std::string_view(name).substr(name.size() - tail);
+            return std::none_of(m_.ports.begin(), m_.ports.end(), [&](int port) {
+                const auto other = port_label(port).name;
+                return other.size() > size_t(width) && other != name && other.starts_with(head) &&
+                       other.ends_with(end);
+            });
+        };
+        for (size_t step = 0; step < room / 2; ++step)
+            for (const size_t tail : {room / 2 + step, room / 2 - step})
+                if (tail >= 1 && tail + 1 <= room && only(tail))
+                    return it->second = name.substr(0, room - tail) + ".." +
+                                        name.substr(name.size() - tail);
+        return usual;
+    }
+
     void paint_left(int row, const Label& name, PinDir outer, bool bus) {
         const char wire = bus ? '=' : '-';
-        const auto text = fit(name, left_ - 5);
+        const auto text = fit_port(name, left_ - 5);
         put(row, 0, text + " ");
         put(row, int(text.size()) + 1,
             left_glyph(outer, wire, size_t(left_) - text.size() - 1));
@@ -819,7 +968,7 @@ private:
 
     void paint_exit(int row, const Label& name, const std::string& more, bool bus) {
         put(row, border_ + 1,
-            (bus ? "===> " : "---> ") + fit(name, right_ - 5 - int(more.size())) + more);
+            (bus ? "===> " : "---> ") + fit_port(name, right_ - 5 - int(more.size())) + more);
     }
 
     void paint() {
@@ -1099,6 +1248,7 @@ private:
     std::vector<std::vector<int>> outputs_of_;
     mutable std::set<std::pair<int, int>> self_reads_;
     mutable std::unordered_map<std::string, int> leaves_;
+    mutable std::map<std::pair<std::string, int>, std::string> port_cuts_;
     std::map<int, std::vector<int>> internal_;
     std::vector<Wire> wires_;
     std::vector<std::pair<int, int>> wire_of_pin_; ///< wire, end before sorting

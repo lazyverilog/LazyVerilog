@@ -1,0 +1,77 @@
+# Temporary, for the :Diagram pull request only: removed before it is ready.
+name: diagram-tmp
+on:
+  pull_request:
+concurrency:
+  group: diagram-tmp-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { kind: [old, new] }
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - name: The new tests on the old code
+        if: matrix.kind == 'old'
+        run: git checkout acecf83 -- src
+      - run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-diagram-check lazyverilog-lsp index-bench
+          mkdir bins; cp build/lazyverilog-tests build/lazyverilog-diagram-check build/lazyverilog-lsp build/index-bench bins/
+      - run: ./bins/lazyverilog-tests "[diagram],[module-facts]" 2>&1 | tee t.txt | tail -400; grep -A1 '^-----' t.txt | grep '^\(diagram\|module facts\):' | sort -u
+      - if: ${{ !cancelled() }}
+        run: |
+          cd .review
+          for f in wires/r1.sv wires/w*.sv marks/m.sv; do echo "##### $f"; printf '+incdir+.\n%s\n%s\n' $PWD/wires/lib.sv $PWD/$f > l.f; [ $f = marks/m.sv ] && echo $PWD/$f > l.f; ../bins/lazyverilog-diagram-check -f l.f $PWD/$f | tail -30; done
+          printf '%s\n%s\n' $PWD/wires/lib.sv $PWD/wires/r1.sv > l.f; ../bins/lazyverilog-diagram-check --print --width 100 -f l.f wires/r1.sv
+          echo $PWD/marks/m.sv > l.f; ../bins/lazyverilog-diagram-check --print --width 140 -f l.f marks/m.sv
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: "bins-${{ matrix.kind }}", path: bins }
+  drive:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { part: [designs-a, designs-b, corpora, latency, indep] }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: bins-new, path: bins }
+      - uses: actions/download-artifact@v7
+        with: { name: bins-old, path: binsold }
+      - run: |
+          chmod +x bins/* binsold/*; mkdir -p out
+          case ${{ matrix.part }} in
+          designs-a) cd .review; for n in picorv32 serv vaxi veth darkriscv zipcpu afifo; do echo "=== $n"; bash corp.sh $n 2>&1; python3 cutnames.py ../out/$n | cut -c1-300; done;;
+          designs-b) cd .review; for n in wb2axip scr1 wally hazard3 veer bjump; do echo "=== $n"; bash corp.sh $n 2>&1; python3 cutnames.py ../out/$n | cut -c1-300; done;;
+          corpora) scripts/fetch-corpora.sh ibex cv32e40p cva6 opentitan; bad=0
+            for c in ibex cv32e40p cva6 opentitan; do scripts/check-diagram-corpora.sh bins/lazyverilog-diagram-check $c > $c.txt 2>&1 || { echo "FAILED $c"; bad=1; }; head -40 $c.txt | cut -c1-240; tail -1 $c.txt; done; exit $bad;;
+          latency) cd .review; for b in ../binsold ../bins; do echo "== $b"; timeout 900 python3 lat.py $b/lazyverilog-lsp; timeout 900 python3 net.py $b/lazyverilog-lsp; done;;
+          indep) pip -q install pyslang; cd .review; mkdir -p c ../out/x; for n in picorv32 scr1 veth vaxi serv hazard3 darkriscv; do echo "=== $n"; bash corp.sh $n > c/$n.log 2>&1; (cd c; timeout 600 python3 ../indep.py $n $n.f ../../out/$n/full.txt 2>&1 | tail -14 | cut -c1-260); done;;
+          esac
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with: { name: "out-${{ matrix.part }}", path: out, if-no-files-found: ignore }
+  mutate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O1
+          cmake --build build --parallel 4 --target lazyverilog-tests
+          bash .review/mut.sh
+  asan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=address,undefined
+          cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-diagram-check
+          ./build/lazyverilog-tests "[diagram]~[scaling],[module-facts],[index-cache]"
+          scripts/fetch-corpora.sh ibex
+          scripts/check-diagram-corpora.sh build/lazyverilog-diagram-check ibex | tail -3

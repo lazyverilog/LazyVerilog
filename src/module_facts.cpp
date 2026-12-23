@@ -169,7 +169,12 @@ struct ModuleScan {
 
     static std::string packed(const DataTypeSyntax& type) {
         if (const auto* integer = type.as_if<IntegerTypeSyntax>())
-            return dims_text(integer->dimensions);
+            // `int a` is no single bit.
+            return (type.kind == SyntaxKind::LogicType || type.kind == SyntaxKind::RegType ||
+                            type.kind == SyntaxKind::BitType
+                        ? std::string{}
+                        : std::string(integer->keyword.valueText())) +
+                   dims_text(integer->dimensions);
         if (const auto* implicit = type.as_if<ImplicitTypeSyntax>())
             return dims_text(implicit->dimensions);
         return compact_text(type);
@@ -291,7 +296,8 @@ struct ModuleScan {
     }
 
     void add_block(const ProceduralBlockSyntax& block) {
-        auto clocking = read_clocking(block);
+        auto clocking =
+            read_clocking(block, [&](Name name) { return dimensions.contains(name); });
         if (clocking.edges.empty()) {
             if (block.kind == SyntaxKind::AlwaysFFBlock)
                 ++other_items;
@@ -431,6 +437,10 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             if (process < 0)
                 return false;
             const auto& other = scan.clocked[size_t(process)];
+            // A flop that is loaded passes on more than its input.
+            if (std::any_of(other.clocking.resets.begin(), other.clocking.resets.end(),
+                            [](const EdgeEvent& reset) { return reset.loads; }))
+                return false;
             return other.clock == block.clock &&
                    other.clocking.clock->posedge == block.clocking.clock->posedge &&
                    other.clocking.clock->negedge == block.clocking.clock->negedge;
@@ -441,7 +451,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                     return false;
             return true;
         };
-        if (!first_of_clock())
+        if (!same_clock(int(index)) || !first_of_clock())
             continue;
         Occurrences in_reset;
         for (size_t i = index; i < scan.clocked.size(); ++i)
@@ -798,6 +808,118 @@ bool tracks_fill(const ModuleScan& scan, const ModuleDeclarationSyntax& module, 
     });
 }
 
+/// Whether a module does little but keep the FIFO of @p memory: nearly all it
+/// assigns is the memory, its pointers, what is worked out from them, what
+/// they take to step, or the entry that is read.  A UART or a cache with a
+/// FIFO in it assigns much more.
+bool little_else(const ModuleScan& scan, const std::unordered_set<Name>& memory, Name write,
+                 Name read, bool one_clock) {
+    struct Uses {
+        std::vector<Name> targets;
+        std::unordered_set<Name> from;
+        const Assignment* assignment;
+        bool reads_memory{false};
+    };
+    const auto words = [](const std::string& text, std::unordered_set<Name>& out) {
+        for (size_t at = 0; at < text.size();) {
+            size_t end = at;
+            while (end < text.size() && is_word(text[end]))
+                ++end;
+            if (end > at)
+                out.insert(Name(text).substr(at, end - at));
+            at = std::max(end, at + 1);
+        }
+    };
+    std::vector<Uses> all;
+    for (const auto& assignment : scan.assignments) {
+        Uses uses{.targets = {}, .from = {}, .assignment = &assignment};
+        const std::function<void(const ExpressionSyntax*)> add = [&](const ExpressionSyntax* expr) {
+            expr = strip_parens(expr);
+            if (const auto name = plain_identifier(expr); !name.empty())
+                uses.targets.push_back(name);
+            else if (const auto* select = expr->as_if<IdentifierSelectNameSyntax>())
+                uses.targets.push_back(select->identifier.valueText());
+            else if (const auto* scoped = expr->as_if<ScopedNameSyntax>())
+                add(scoped->left);
+            else if (const auto* list = expr->as_if<ConcatenationExpressionSyntax>())
+                for (const auto* part : list->expressions)
+                    add(part);
+        };
+        add(assignment.left);
+        Occurrences used;
+        assignment.right->visit(used);
+        for (const auto& [name, count] : used.count) {
+            uses.from.insert(name);
+            uses.reads_memory = uses.reads_memory || memory.contains(name);
+        }
+        all.push_back(std::move(uses));
+    }
+
+    std::unordered_set<Name> own(memory);
+    own.insert(write);
+    own.insert(read);
+    // What is worked out from the pointers, but not from the entries.
+    const auto grow = [&](const auto& joins) {
+        for (bool more = true; more;) {
+            more = false;
+            for (const auto& uses : all)
+                if (joins(uses))
+                    for (const auto target : uses.targets)
+                        more = own.insert(target).second || more;
+        }
+    };
+    const auto from_own = [&](const Uses& uses) {
+        return !uses.reads_memory && std::any_of(uses.from.begin(), uses.from.end(), [&](Name name) {
+            return own.contains(name) && !memory.contains(name);
+        });
+    };
+    grow(from_own);
+    if (!one_clock) // a pointer crosses through the instance of a synchronizer
+        for (const auto& names : scan.connected)
+            if (std::any_of(names.begin(), names.end(), [&](Name name) { return own.contains(name); }))
+                own.insert(names.begin(), names.end());
+    grow(from_own);
+    // The combinational logic that says when to step.
+    std::unordered_set<Name> steps;
+    for (const auto& uses : all) {
+        if (std::none_of(uses.targets.begin(), uses.targets.end(), [&](Name target) {
+                return target == write || target == read || memory.contains(target);
+            }))
+            continue;
+        words(uses.assignment->conditions, steps);
+        if (!uses.targets.empty() && !memory.contains(uses.targets[0]))
+            steps.insert(uses.from.begin(), uses.from.end());
+    }
+    for (const auto& uses : all)
+        if (uses.assignment->process < 0)
+            for (const auto target : uses.targets)
+                if (steps.contains(target))
+                    own.insert(target);
+    // The entry, up to the first register behind the memory.
+    std::unordered_set<Name> entry;
+    for (const auto& uses : all)
+        if (uses.reads_memory)
+            for (const auto target : uses.targets) {
+                own.insert(target);
+                if (uses.assignment->process < 0)
+                    entry.insert(target);
+            }
+    for (const auto& uses : all)
+        if (std::any_of(uses.from.begin(), uses.from.end(),
+                        [&](Name name) { return entry.contains(name); }))
+            own.insert(uses.targets.begin(), uses.targets.end());
+
+    std::unordered_set<Name> mine, others;
+    for (const auto& uses : all)
+        for (const auto target : uses.targets)
+            (own.contains(target) ? mine : others).insert(target);
+    size_t other_instances = 0;
+    for (const auto& names : scan.connected)
+        other_instances += one_clock || std::none_of(names.begin(), names.end(),
+                                                     [&](Name name) { return own.contains(name); });
+    return other_instances == 0 && others.size() * 4 <= mine.size();
+}
+
 ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& module) {
     if (scan.arrays.empty() || scan.clocked.empty())
         return ModulePattern::Other;
@@ -871,6 +993,7 @@ ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& m
         }
         return out;
     };
+    auto found = ModulePattern::Other;
     for (const auto& [name, indices] : used) {
         if (indices.other || scan.twice.contains(name))
             continue;
@@ -878,10 +1001,18 @@ ModulePattern read_fifo(const ModuleScan& scan, const ModuleDeclarationSyntax& m
         const auto read = only(indices.read);
         // The same condition for both is a delay line, not a queue.
         if (write && read && write->name != read->name && write->when != read->when &&
-            tracks_fill(scan, module, write->name, read->name))
-            return write->clock == read->clock ? ModulePattern::Fifo : ModulePattern::AsyncFifo;
+            tracks_fill(scan, module, write->name, read->name)) {
+            std::unordered_set<Name> group;
+            for (const auto& entry : memory)
+                if (find(entry.first) == name)
+                    group.insert(entry.first);
+            const bool one_clock = write->clock == read->clock;
+            if (little_else(scan, group, write->name, read->name, one_clock))
+                return one_clock ? ModulePattern::Fifo : ModulePattern::AsyncFifo;
+            found = one_clock ? ModulePattern::HasFifo : ModulePattern::HasAsyncFifo;
+        }
     }
-    return ModulePattern::Other;
+    return found;
 }
 
 } // namespace
@@ -961,7 +1092,100 @@ const ExpressionSyntax* connection_expression(const PropertyExprSyntax* expr) {
                                              : nullptr;
 }
 
-Clocking read_clocking(const ProceduralBlockSyntax& block) {
+namespace {
+
+/// Whether the assignments of a reset branch take anything but constants.
+struct LoadReader : SyntaxVisitor<LoadReader> {
+    const std::function<bool(Name)>& is_signal;
+    std::unordered_set<Name> counters; ///< of `for` loops
+    bool reading{false};
+    bool found{false};
+
+    explicit LoadReader(const std::function<bool(Name)>& is_signal) : is_signal(is_signal) {}
+
+    void use(Name name) {
+        found = found || (reading && !counters.contains(name) && is_signal(name));
+    }
+    void handle(const IdentifierNameSyntax& node) { use(node.identifier.valueText()); }
+    void handle(const IdentifierSelectNameSyntax& node) {
+        use(node.identifier.valueText());
+        visitDefault(node);
+    }
+    void handle(const ScopedNameSyntax& node) {
+        if (node.separator.kind != TokenKind::DoubleColon) // a member is no name of its own
+            node.left->visit(*this);
+    }
+    void handle(const AssignmentPatternItemSyntax& node) { node.expr->visit(*this); }
+    void handle(const InvocationExpressionSyntax& node) {
+        const auto name = compact_text(*node.left);
+        if (name != "$bits" && name != "$size") // of the type, not the value
+            visitDefault(node);
+    }
+    void handle(const ForLoopStatementSyntax& node) {
+        for (const auto* start : node.initializers) {
+            if (const auto* assign = start->as_if<BinaryExpressionSyntax>())
+                counters.insert(plain_identifier(assign->left));
+            else if (const auto* variable = start->as_if<ForVariableDeclarationSyntax>())
+                counters.insert(variable->declarator->name.valueText());
+        }
+        node.statement->visit(*this);
+    }
+    void handle(const BinaryExpressionSyntax& node) {
+        if (!is_assignment(node.kind)) {
+            visit_operands(node, *this);
+            return;
+        }
+        const bool before = std::exchange(reading, true);
+        node.right->visit(*this);
+        reading = before;
+    }
+};
+
+enum class Level { Unknown, High, Low };
+
+/// The level of the signal written @p name at which @p expr holds.
+Level tested_level(const ExpressionSyntax* expr, const std::string& name, int depth = 0) {
+    expr = strip_parens(expr);
+    if (!expr || depth > 16)
+        return Level::Unknown;
+    const auto inverted = [](Level level) {
+        return level == Level::High ? Level::Low : level == Level::Low ? Level::High : level;
+    };
+    if (expr->kind == SyntaxKind::UnaryLogicalNotExpression ||
+        expr->kind == SyntaxKind::UnaryBitwiseNotExpression)
+        return inverted(
+            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, depth + 1));
+    if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
+        if (expr->kind == SyntaxKind::LogicalOrExpression ||
+            expr->kind == SyntaxKind::BinaryOrExpression) {
+            // As long as it is written: down the left side in a loop.
+            const ExpressionSyntax* rest = expr;
+            for (; rest->kind == expr->kind; rest = rest->as<BinaryExpressionSyntax>().left)
+                if (const auto level = tested_level(rest->as<BinaryExpressionSyntax>().right, name,
+                                                    depth + 1);
+                    level != Level::Unknown)
+                    return level;
+            return tested_level(rest, name, depth + 1);
+        }
+        const bool equal = expr->kind == SyntaxKind::EqualityExpression ||
+                           expr->kind == SyntaxKind::CaseEqualityExpression;
+        const bool differs = expr->kind == SyntaxKind::InequalityExpression ||
+                             expr->kind == SyntaxKind::CaseInequalityExpression;
+        if ((!equal && !differs) || compact_text(*binary->left) != name)
+            return Level::Unknown;
+        const auto value = compact_text(*binary->right);
+        const auto level = value == "0" || value == "1'b0" || value == "'0"   ? Level::Low
+                           : value == "1" || value == "1'b1" || value == "'1" ? Level::High
+                                                                              : Level::Unknown;
+        return differs ? inverted(level) : level;
+    }
+    return compact_text(*expr) == name ? Level::High : Level::Unknown;
+}
+
+} // namespace
+
+Clocking read_clocking(const ProceduralBlockSyntax& block,
+                       const std::function<bool(std::string_view)>& is_signal) {
     Clocking out;
     if (block.kind != SyntaxKind::AlwaysBlock && block.kind != SyntaxKind::AlwaysFFBlock)
         return out;
@@ -996,12 +1220,23 @@ Clocking read_clocking(const ProceduralBlockSyntax& block) {
             void handle(const ScopedNameSyntax& node) { read.insert(compact_text(node)); }
         } reader;
         statement.predicate->visit(reader);
+        const auto& conditions = statement.predicate->conditions;
+        const ExpressionSyntax* condition =
+            conditions.size() == 1 ? static_cast<const ExpressionSyntax*>(conditions[0]->expr)
+                                   : nullptr;
         bool any = false;
         for (size_t i = 0; i < names.size(); ++i) {
-            if (reader.read.contains(names[i])) {
-                tested[i] = true;
-                any = true;
-            }
+            if (!reader.read.contains(names[i]))
+                continue;
+            tested[i] = true;
+            any = true;
+            auto& edge = out.edges[i];
+            const auto level = tested_level(condition, names[i]);
+            if (edge.posedge != edge.negedge && level != Level::Unknown)
+                edge.contradicts = edge.contradicts || edge.posedge != (level == Level::High);
+            LoadReader loads(is_signal);
+            statement.statement->visit(loads);
+            edge.loads = edge.loads || loads.found;
         }
         if (any)
             out.reset_tests.push_back(statement.predicate);
@@ -1119,17 +1354,20 @@ ModuleFacts read_module_facts(const ModuleDeclarationSyntax& module) {
                             facts.handed_over.end());
 
     std::map<Name, uint8_t> roles;
-    const auto note = [&](const EdgeEvent& edge, EdgeRole on_posedge, EdgeRole on_negedge) {
+    const auto note = [&](const EdgeEvent& edge, int on_posedge, int on_negedge) {
         const auto* select = edge.expr->as_if<IdentifierSelectNameSyntax>();
         const auto name = select ? select->identifier.valueText() : plain_identifier(edge.expr);
         if (const auto port = scan.input_port(name); !port.empty() && !scan.twice.contains(name))
             roles[port] |= uint8_t((edge.posedge ? on_posedge : 0) | (edge.negedge ? on_negedge : 0));
     };
+    const auto reset_role = [](const EdgeEvent& reset, int level) {
+        return level | (reset.loads ? kResetLoads : 0) | (reset.contradicts ? kResetContradicts : 0);
+    };
     for (const auto& block : scan.clocked) {
         if (block.clocking.clock)
             note(*block.clocking.clock, kClockPosedge, kClockNegedge);
         for (const auto& reset : block.clocking.resets)
-            note(reset, kResetHigh, kResetLow);
+            note(reset, reset_role(reset, kResetHigh), reset_role(reset, kResetLow));
     }
     for (const auto& [port, role] : roles)
         facts.edges.push_back({std::string(port), role});

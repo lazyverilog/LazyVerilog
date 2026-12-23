@@ -54,7 +54,7 @@ i_valid ------------>|----->| valid                 we |--- we -------|-----+   
 | `--->\|`, `\|<---` | The block reads the wire |
 | `\|---` | The block drives the wire |
 | `<->`, `-?-` | Both directions; the direction is not known |
-| `+` | The wires are joined |
+| `+` | The wires are joined. A line is the whole signal: `n[7:0]` and `n[15:8]` are on one, and the labels show the bits |
 | `-\|-` | The wires cross and are **not** joined |
 | `>u_alu`, `<u_alu` | The wire goes to, or comes from, that block. It is named because there was no room to draw it |
 | `name*` | The signal is part of an expression in the connection |
@@ -78,11 +78,16 @@ These come from the code, never from a signal's name:
 |-------|------|
 | `clock` | The signal's edge triggers an always block, here or inside an instance |
 | `reset` | An asynchronous reset: its edge is in the event list and the block tests it first |
-| `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries |
-| `synchronizer` | A chain of flops whose input is registered on another clock, where both clocks come from outside the module |
-| `N flops in a row` | The same chain when the input's clock is not known, or a clock is made inside the module |
+| `reset or load` | The same, but the branch takes a signal and not only constants, so it may be an asynchronous load |
+| `edge and test contradict` | `negedge rst` with `if (rst)`, or the other way round |
+| `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries, in a module that does little else |
+| `has a FIFO` | The same in a module that does more, such as a UART or a cache |
+| `N flops in a row` | Flops that only pass a signal on, one to the next |
+| `N flops in a row: a -> b` | The same, and the signal comes from a register on another clock. Both clocks come from outside the module |
+| `synchronizer?` | A guess: such a chain of one bit between two clocks. The code does not say whether the clocks are related. A bus never gets this mark, because two flops do not make a bus safe |
 
 Clocks and resets are listed at the top of the module and in each block, and are not drawn as wires.
+A clock has a row for each edge; `both edges` lists only blocks that use both themselves.
 A synchronous reset cannot be told from an enable, so it is drawn as an ordinary wire.
 
 ## What is left out
@@ -104,6 +109,19 @@ Those lines also name everything that could not be resolved:
 
 The diagram is made from the syntax and the project's index, without elaboration: both branches of a
 `generate if` are drawn, and parameters are shown as written.
+
+Each element of an array of interfaces (`bus[0]`, `bus[1]`) has a line of its own. Elements are told
+apart by how they are written: `bus[i]` in a generate loop and `bus[0]` are two lines, which meet at
+the block of the array.
+
+Known limits:
+
+- An undriven part of a bus is not reported when another part is driven.
+- Two instances of one name in two branches of a `generate` have the same name in lists. Their blocks
+  show the conditions.
+- An `` `ifdef `` in the port list of a module leaves the ports of its positional instances without a
+  direction. The lines below the diagram say so.
+- Renamed ports such as `.ext(inner)` in an old-style header are drawn as `-?-`.
 
 ## Neovim
 

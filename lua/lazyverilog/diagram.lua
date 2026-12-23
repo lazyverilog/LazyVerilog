@@ -93,7 +93,7 @@ local function set_syntax()
 		syntax match LazyVerilogDiagramNote   /^  [^ |+-].*/ contains=LazyVerilogDiagramWarn
 		syntax match LazyVerilogDiagramModule /\(| \)\@<=\(module\|interface\|program\) \S\+/
 		syntax match LazyVerilogDiagramModule /\( : \)\@<=\S\+/
-		syntax match LazyVerilogDiagramMark   /\[\(FIFO\|synchronizer\|interface\|\S\+ flops\)[^\]]*\]/
+		syntax match LazyVerilogDiagramMark   /\[\(\(has a \)\?FIFO\|synchronizer?\|interface\|\S\+ flops\)[^\]]*\]/
 		syntax match LazyVerilogDiagramWarn   /(module not found)\|(no driver)\|-?-\|=?=/
 		syntax match LazyVerilogDiagramWarn   /^  \(syntax error\|module not found\|outputs without\|code an\).*/
 	]=])

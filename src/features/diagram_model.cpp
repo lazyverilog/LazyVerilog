@@ -957,7 +957,11 @@ private:
             Token name;
             if (instance->decl) {
                 name = instance->decl->name;
-                block.name = scope.prefix + text_of(name) + dims_text(instance->decl->dimensions);
+                block.name = scope.prefix + text_of(name);
+                if (!instance->decl->dimensions.empty()) {
+                    array_names_[int(out_.blocks.size())] = block.name;
+                    block.name += dims_text(instance->decl->dimensions);
+                }
             }
             block.line = design_.line_of(name ? name : statement.type);
             if (block.name.empty())
@@ -982,11 +986,34 @@ private:
 
     /// The net that stands for an instance read or written by name.  An
     /// interface is one net with all it holds; `u_a.x` of a module is `x`.
-    int instance_net(int block, const std::string& member, bool written) {
+    /// `bus[0]` and `bus[1]` are two things, and so are `g[0].bus` and
+    /// `g[1].bus`: each is a net of its own, named as @p path writes it.
+    int instance_net(int block, std::span<const NamePart> path, const std::string& member,
+                     bool written) {
         const auto& target = out_.blocks[size_t(block)];
         const bool whole = target.kind == BlockKind::Interface || !target.resolved || member.empty();
-        const auto name = whole ? target.name : target.name + "." + member;
-        const auto [it, added] = instance_nets_.try_emplace(name, -1);
+        const auto array = array_names_.find(block);
+        auto name = array == array_names_.end() ? target.name : array->second;
+        std::string pin, key;
+        if (std::any_of(path.begin(), path.end(), [](const auto& part) { return part.selects; })) {
+            const auto plain = text_of_parts(path);
+            std::string as_written;
+            for (const auto& part : path) {
+                as_written += (as_written.empty() ? "" : ".") + std::string(part.name);
+                if (part.selects)
+                    for (const auto* select : part.selects->selectors)
+                        as_written += compact_text(*select);
+            }
+            // Under the scope it is declared in, which the source may leave out.
+            const auto scope = name.ends_with(plain) ? name.substr(0, name.size() - plain.size())
+                                                     : std::string{};
+            pin = path.size() == 1 ? as_written.substr(plain.size()) : as_written;
+            name = scope + as_written;
+            key = "#" + index_scopes(path);
+        }
+        if (!whole)
+            name += "." + member;
+        const auto [it, added] = instance_nets_.try_emplace(name + key, -1);
         if (added) {
             Net net;
             net.name = name;
@@ -1000,8 +1027,32 @@ private:
                          : !target.resolved || member.empty() ? PinDir::Unknown
                          : written                            ? PinDir::In
                                                               : PinDir::Out;
-        add_pin({.block = block, .net = it->second, .dir = dir, .name = whole ? "(all)" : "." + member});
+        const auto shown = !whole ? pin + "." + member : pin.empty() ? std::string("(all)") : pin;
+        add_pin({.block = block, .net = it->second, .dir = dir, .name = shown});
         return it->second;
+    }
+
+    /// Where the names in the selects of @p path are declared: the `i` of one
+    /// generate loop is not that of the next.
+    std::string index_scopes(std::span<const NamePart> path) const {
+        struct Reader : SyntaxVisitor<Reader> {
+            std::vector<std::string_view> names;
+            void handle(const IdentifierNameSyntax& node) {
+                names.push_back(node.identifier.valueText());
+            }
+        } reader;
+        for (const auto& part : path)
+            if (part.selects)
+                for (const auto* select : part.selects->selectors)
+                    select->visit(reader);
+        std::string out;
+        for (const auto name : reader.names)
+            for (const auto* scope = path_scope_; scope; scope = scope->parent)
+                if (scope->names.contains(name)) {
+                    out += std::to_string(reinterpret_cast<uintptr_t>(scope)) + ",";
+                    break;
+                }
+        return out;
     }
 
     /// A name nothing here declares: an implicit net, or something of a file
@@ -1050,6 +1101,8 @@ private:
                 note_package_value(package, std::string(parts[0].name));
             return out;
         }
+        path_ = parts;
+        path_scope_ = &scope;
         if (!add_nets(*symbol, parts, written, out))
             out.push_back(undeclared_net(text_of_parts(parts)));
         return out;
@@ -1063,7 +1116,8 @@ private:
                 out.push_back(symbol.index);
                 return true;
             case Symbol::Kind::Instance:
-                out.push_back(instance_net(symbol.index, text_of_parts(parts.subspan(1)), written));
+                out.push_back(instance_net(symbol.index, path_.first(path_.size() - parts.size() + 1),
+                                           text_of_parts(parts.subspan(1)), written));
                 return true;
             case Symbol::Kind::Outside:
                 outside_.insert(text_of_parts(parts));
@@ -1939,7 +1993,12 @@ private:
     }
 
     void read_process(const ProceduralBlockSyntax& process, const Scope& scope) {
-        const auto clocking = read_clocking(process);
+        const auto clocking = read_clocking(process, [&](std::string_view name) {
+            const auto* symbol = lookup(name, &scope);
+            return symbol && (symbol->kind == Symbol::Kind::Net ||
+                              symbol->kind == Symbol::Kind::Instance ||
+                              symbol->kind == Symbol::Kind::Outside);
+        });
         const int line = design_.line_of(process.keyword);
         Access access;
         CodeReader reader(*this, scope, access);
@@ -1995,7 +2054,8 @@ private:
             for (const auto& reset : clocking.resets)
                 if (reset.expr == edge.expr) {
                     role = uint8_t((edge.posedge ? kResetHigh : 0) |
-                                   (edge.negedge ? kResetLow : 0));
+                                   (edge.negedge ? kResetLow : 0) | (reset.loads ? kResetLoads : 0) |
+                                   (reset.contradicts ? kResetContradicts : 0));
                     reader.resets.insert(compact_text(*edge.expr));
                 }
             // `bus.clk` leaves the rest of bus to be read as data.
@@ -2360,13 +2420,30 @@ private:
                               out_.nets[size_t(clock)].port == PortDir::InOut);
     }
 
-    /// "synchronizer" only where the source is registered on another clock.
-    std::string chain_mark(const std::string& depth, int source, int clock) const {
+    /// The flops are a fact, and so is the clock their source is registered
+    /// on.  That they are there to synchronize is not: it is asked of one bit
+    /// between two clocks, and never of a bus, which two flops do not make safe.
+    void mark_chain(Block& block, const std::string& depth, int source, int clock,
+                    const std::string& ends) const {
         const int from = source < 0 ? -1 : domain_of(source);
-        if (independent(from) && independent(clock) && from != clock)
-            return "synchronizer, " + depth + " flops: " + out_.nets[size_t(from)].name + " -> " +
-                   out_.nets[size_t(clock)].name;
-        return depth + " flops in a row";
+        const bool crosses = independent(from) && independent(clock) && from != clock;
+        block.marks.push_back(depth + " flops in a row" +
+                              (crosses ? ": " + out_.nets[size_t(from)].name + " -> " +
+                                             out_.nets[size_t(clock)].name
+                                       : std::string{}) +
+                              ends);
+        if (crosses && out_.nets[size_t(source)].declared && !out_.nets[size_t(source)].bus)
+            block.marks.push_back("synchronizer?" + ends);
+    }
+
+    static const char* fifo_mark(ModulePattern pattern) {
+        switch (pattern) {
+            case ModulePattern::Fifo: return "FIFO";
+            case ModulePattern::AsyncFifo: return "FIFO, two clocks";
+            case ModulePattern::HasFifo: return "has a FIFO";
+            case ModulePattern::HasAsyncFifo: return "has a FIFO, two clocks";
+            default: return nullptr;
+        }
     }
 
     int pin_net(int block, const std::string& name) const {
@@ -2387,21 +2464,17 @@ private:
             if (!child)
                 continue;
             const auto& facts = child->facts;
-            if (facts.pattern == ModulePattern::Fifo)
-                block.marks.push_back("FIFO");
-            else if (facts.pattern == ModulePattern::AsyncFifo)
-                block.marks.push_back("FIFO, two clocks");
-            else if (facts.pattern == ModulePattern::FlopChain) {
+            if (const auto* mark = fifo_mark(facts.pattern)) {
+                block.marks.push_back(mark);
+            } else if (facts.pattern == ModulePattern::FlopChain) {
                 const int clock = pin_net(int(i), facts.chain_clock);
-                block.marks.push_back(chain_mark(facts.depth, pin_net(int(i), facts.chain_in),
-                                                 clock < 0 ? -1 : out_.root(clock)));
+                mark_chain(block, facts.depth, pin_net(int(i), facts.chain_in),
+                           clock < 0 ? -1 : out_.root(clock), {});
             }
         }
         const auto facts = read_module_facts(node_);
-        if (facts.pattern == ModulePattern::Fifo)
-            out_.marks.push_back("FIFO");
-        else if (facts.pattern == ModulePattern::AsyncFifo)
-            out_.marks.push_back("FIFO, two clocks");
+        if (const auto* mark = fifo_mark(facts.pattern))
+            out_.marks.push_back(mark);
 
         const auto net_named = [&](const std::string& name) {
             const auto it = top_.names.find(name);
@@ -2421,8 +2494,8 @@ private:
                 const auto& pin = out_.pins[size_t(index)];
                 auto& block = out_.blocks[size_t(pin.block)];
                 if (block.kind == BlockKind::Registers && pin.dir == PinDir::Out) {
-                    block.marks.push_back(chain_mark(chain.depth, source, out_.root(clock)) +
-                                          " (" + chain.in + " to " + chain.out + ")");
+                    mark_chain(block, chain.depth, source, out_.root(clock),
+                               " (" + chain.in + " to " + chain.out + ")");
                     break;
                 }
             }
@@ -2521,6 +2594,9 @@ private:
     std::set<std::string> unknown_calls_;
     std::unordered_map<const HierarchicalInstanceSyntax*, int> block_of_;
     std::map<std::string, int> instance_nets_;
+    std::unordered_map<int, std::string> array_names_; ///< by block, without the dimensions
+    std::span<const NamePart> path_; ///< the name nets_of() looks up, and from where
+    const Scope* path_scope_{nullptr};
     std::map<std::string, int> undeclared_;
     std::unordered_map<const FunctionDeclarationSyntax*, Access> effects_;
     std::unordered_map<const FunctionDeclarationSyntax*, OwnEffects> own_effects_;

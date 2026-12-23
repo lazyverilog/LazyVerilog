@@ -562,7 +562,7 @@ TEST_CASE("diagram: a synchronizer needs two clocks", "[diagram]") {
     const std::string head = kSync2 + "module top (input a, b, input d, output q);\n  reg r;\n"
                                       "  sync2 u (.ck(b), .d(r), .q(q));\n";
     CHECK(has(draw(head + "  always @(posedge a) r <= d;\nendmodule\n"),
-              "[synchronizer, 2 flops: a -> b]"));
+              "[synchronizer?]"));
     // Same clock, or a source nobody can place: only what it is.
     for (const std::string body : {"  always @(posedge b) r <= d;\n", "  always @* r = d;\n"}) {
         const auto picture = draw(head + body + "endmodule\n");
@@ -788,7 +788,8 @@ TEST_CASE("diagram: modules of other files come from the index", "[diagram]") {
     CHECK(wires(diagram_trace::trace(picture, 0)) ==
           Set{"u.ck clk c", "u.rn clk r", "u.i i d[7:0]", "u.o o q[7:0] => q[7:0]", "regs i d[7:0]",
               "regs o f", "v.ck clk c2", "v.d i f", "v.q o s => s", "comb i f", "comb o t => t"});
-    CHECK(has(picture, "[synchronizer, 2 flops: c -> c2]"));
+    CHECK(has(picture, "[2 flops in a row: c -> c2]"));
+    CHECK(has(picture, "[synchronizer?]"));
     REQUIRE(picture.blocks.size() == 4);
     CHECK(picture.blocks[0].def_uri == uri_from_path(wrap));
     matches_model(modules);
@@ -939,8 +940,9 @@ TEST_CASE("diagram: the synchronizer is where its last flop is", "[diagram]") {
     INFO(joined(draw(text)));
     REQUIRE(modules[0].blocks.size() >= 3);
     CHECK(modules[0].blocks[0].marks.empty());
-    REQUIRE(modules[0].blocks[2].marks.size() == 1);
-    CHECK(modules[0].blocks[2].marks[0] == "synchronizer, 2 flops: clkb -> clk (src to s2)");
+    CHECK(modules[0].blocks[2].marks ==
+          std::vector<std::string>{"2 flops in a row: clkb -> clk (src to s2)",
+                                   "synchronizer? (src to s2)"});
 
     // One clock under two names, or one made of the other, is no crossing.
     for (const std::string made : {"wire ck = clk;", "wire ck; assign ck = ~clk;",
@@ -1242,4 +1244,296 @@ TEST_CASE("diagram: long lists and expressions are cut and said to be", "[diagra
     const auto picture = draw(many + "endmodule\n");
     CHECK(has(picture, "(module not found)"));
     CHECK(has(picture, "u19"));
+}
+
+// ── What the independent review found ────────────────────────────────────────
+
+namespace {
+
+const std::string kBus =
+    "interface bus_if (input logic clk); logic [7:0] data; logic v;\n"
+    "  modport m (output data, v, input clk); modport s (input data, v, clk);\nendinterface\n"
+    "module drv (bus_if.m b, input go); assign b.v = go; endmodule\n"
+    "module mon (bus_if.s b, output logic seen); assign seen = b.v; endmodule\n";
+
+/// The rails each label is on.
+std::map<std::string, std::set<int>> rails(const std::string& text, size_t index) {
+    const auto picture = draw(text);
+    std::map<std::string, std::set<int>> out;
+    for (const auto& block : diagram_trace::trace(picture, index).blocks)
+        for (const auto& wire : block.wires)
+            if (wire.rail >= 0)
+                out[wire.name].insert(wire.rail);
+    return out;
+}
+
+/// The lines of @p picture on top of a module that list a clock or a reset.
+std::vector<std::string> clock_rows(const diagram::Picture& picture) {
+    std::vector<std::string> out;
+    for (const auto& line : picture.lines)
+        for (const std::string word : {"clock, ", "async reset"})
+            if (const auto at = line.find(word);
+                at != std::string::npos && line.find(" -> ", at) != std::string::npos) {
+                out.push_back(line.substr(at, line.find_last_not_of(" |") + 1 - at));
+                break;
+            }
+    return out;
+}
+
+size_t widest(const diagram::Picture& picture) {
+    size_t out = 0;
+    for (const auto& line : picture.lines)
+        out = std::max(out, line.size());
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("diagram: each interface of an array is a wire of its own", "[diagram]") {
+    const std::string text =
+        kBus + "module r1 (input logic clk, go0, go1, output logic s0, s1);\n"
+               "  bus_if arr [2] (.clk(clk));\n"
+               "  drv d0 (.b(arr[0]), .go(go0));\n  drv d1 (.b(arr[1]), .go(go1));\n"
+               "  mon m0 (.b(arr[0]), .seen(s0));\n  mon m1 (.b(arr[1].s), .seen(s1));\nendmodule\n";
+    INFO(joined(draw(text)));
+    CHECK(wires(text, 3) == Set{"arr[2].clk i clk", "arr[2].[0] b arr[0]", "arr[2].[1] b arr[1]",
+                                "d0.b b arr[0]", "d0.go i go0", "d1.b b arr[1]", "d1.go i go1",
+                                "m0.b b arr[0]", "m0.seen o s0 => s0", "m1.b b arr[1].s",
+                                "m1.seen o s1 => s1"});
+    auto on = rails(text, 3);
+    CHECK(on["arr[0]"].size() == 1);
+    CHECK(on["arr[1]"].size() == 1);
+    CHECK(on["arr[1]"] == on["arr[1].s"]);
+    CHECK(on["arr[0]"] != on["arr[1]"]);
+    matches_model(model(text));
+}
+
+TEST_CASE("diagram: elements of an array named by a loop, a member or a scope", "[diagram]") {
+    // Two loops may run over different elements: `arr[i]` of one is not that of the other.
+    const std::string loops =
+        kBus + "module m (input clk, input [3:0] go, output [3:0] s);\n  genvar i;\n"
+               "  bus_if arr [4] (.clk(clk));\n"
+               "  for (i = 0; i < 2; i++) begin : g_a drv d (.b(arr[i]), .go(go[i]));\n"
+               "    mon n (.b(arr[i]), .seen(s[i])); end\n"
+               "  for (i = 2; i < 4; i++) begin : g_b mon n (.b(arr[i]), .seen(s[i])); end\nendmodule\n";
+    INFO(joined(draw(loops)));
+    CHECK(rails(loops, 3)["arr[i]"].size() == 2);
+
+    const std::string scopes =
+        kBus + "module m (input clk, a, b, output x, y, z);\n"
+               "  for (genvar i = 0; i < 2; i++) begin : g bus_if bi (.clk(clk)); end\n"
+               "  drv d0 (.b(g[0].bi), .go(a));\n  drv d1 (.b(g[1].bi), .go(b));\n"
+               "  assign x = g[0].bi.v;\n  assign y = g[1].bi.v;\nendmodule\n";
+    INFO(joined(draw(scopes)));
+    auto on = rails(scopes, 3);
+    CHECK(on["g[0].bi"].size() == 1);
+    CHECK(on["g[1].bi"].size() == 1);
+    CHECK(on["g[0].bi"] != on["g[1].bi"]);
+    CHECK(on["g[0].bi.v"] == on["g[0].bi"]);
+
+    const std::string inside = "module leaf (input a, output y); wire n = ~a; assign y = n; endmodule\n"
+                               "module m (input a, output x, y);\n  leaf u [2] (.a(a), .y());\n"
+                               "  assign x = u[0].n;\n  assign y = u[1].n;\nendmodule\n";
+    INFO(joined(draw(inside)));
+    const auto drawn = wires(inside, 1);
+    CHECK(drawn.contains("u[2].[0].n o u[0].n"));
+    CHECK(drawn.contains("u[2].[1].n o u[1].n"));
+}
+
+TEST_CASE("diagram: a select of a signal in a generate block is shown as written", "[diagram]") {
+    const std::string text = "module leaf (input a, output y); assign y = a; endmodule\n"
+                             "module m (input [1:0] a, output y);\n"
+                             "  for (genvar i = 0; i < 2; i++) begin : g\n    wire [1:0] w;\n"
+                             "    leaf u (.a(a[i]), .y(w[0])); leaf v (.a(a[i]), .y(w[1])); end\n"
+                             "  leaf z (.a(g[1].w[0]), .y(y));\nendmodule\n";
+    INFO(joined(draw(text)));
+    const auto drawn = wires(text, 1);
+    CHECK(drawn.contains("g.u.y o g.w[0]"));
+    CHECK(drawn.contains("z.a i g[1].w[0]"));
+}
+
+TEST_CASE("diagram: flops in a row are a fact, a synchronizer is a guess", "[diagram]") {
+    const auto of = [](const std::string& width, const std::string& clock) {
+        return draw("module m (input ca, cb, input " + width + " a, output reg " + width + " y);\n"
+                    "  reg " + width + " op, st;\n  always @(posedge ca) op <= a;\n"
+                    "  always @(posedge " + clock + ") begin st <= op; y <= st; end\nendmodule\n");
+    };
+    const auto bus = of("[31:0]", "cb");
+    INFO(joined(bus));
+    CHECK(has(bus, "[2 flops in a row: ca -> cb (op to y)]"));
+    CHECK_FALSE(has(bus, "synchronizer"));
+    CHECK_FALSE(has(of("data_t", "cb"), "synchronizer")); // a type of unknown width
+    CHECK_FALSE(has(of("int", "cb"), "synchronizer"));
+    CHECK_FALSE(has(of("", "ca"), "synchronizer"));
+    const auto bit = of("", "cb");
+    INFO(joined(bit));
+    CHECK(has(bit, "[2 flops in a row: ca -> cb (op to y)]"));
+    CHECK(has(bit, "[synchronizer? (op to y)]"));
+}
+
+TEST_CASE("diagram: a flop that something else reads ends the chain", "[diagram]") {
+    const auto of = [](const std::string& tap) {
+        return draw("module m (input ca, cb, d, output reg s2, output leak);\n  reg r, s1;\n"
+                    "  always @(posedge ca) r <= d;\n"
+                    "  always @(posedge cb) begin s1 <= r; s2 <= s1; end\n" + tap + "endmodule\n");
+    };
+    CHECK(has(of(""), "2 flops in a row"));
+    const auto tapped = of("  assign leak = s1;\n");
+    INFO(joined(tapped));
+    CHECK_FALSE(has(tapped, "flops in a row"));
+    CHECK_FALSE(has(tapped, "synchronizer"));
+}
+
+TEST_CASE("diagram: a module with a FIFO in it is not called one", "[diagram]") {
+    const std::string uart =
+        "module uart (input clk, rx, wr, rd, input [7:0] d, output reg tx, output [7:0] q, output irq);\n"
+        "  reg [7:0] m [0:7]; reg [3:0] w, r; reg [7:0] baud, sh; reg [3:0] st;\n"
+        "  always @(posedge clk) begin baud <= baud + 1;\n"
+        "    if (baud == 0) begin sh <= {rx, sh[7:1]}; st <= st + 1; tx <= sh[0]; end\n"
+        "    if (wr) begin m[w[2:0]] <= d; w <= w + 1; end if (rd) r <= r + 1; end\n"
+        "  assign q = m[r[2:0]]; assign irq = w == r;\nendmodule\n";
+    const auto picture =
+        draw(uart + "module soc (input clk, rx, wr, rd, input [7:0] d, output tx, output [7:0] q,\n"
+                    "            output irq);\n  uart u_uart (.*);\nendmodule\n");
+    INFO(joined(picture));
+    CHECK(has(picture, "module uart [has a FIFO]"));
+    CHECK(has(picture, "| [has a FIFO]"));
+    CHECK_FALSE(has(picture, "[FIFO]"));
+}
+
+TEST_CASE("diagram: a clock has a row for each edge", "[diagram]") {
+    const std::string flops =
+        "module neg (input ck, d, output reg q); always @(negedge ck) q <= d; endmodule\n"
+        "module pos (input ck, d, output reg q); always @(posedge ck) q <= d; endmodule\n"
+        "module two (input ck, d, output reg q, p); always @(posedge ck) q <= d;\n"
+        "  always @(negedge ck) p <= d; endmodule\n";
+    const auto rows = clock_rows(
+        draw(flops + "module m (input clk, a, output x, y, z, v, w);\n"
+                     "  neg n1 (.ck(clk), .d(a), .q(x));\n  pos p1 (.ck(clk), .d(x), .q(y));\n"
+                     "  two t1 (.ck(clk), .d(a), .q(v), .p(w));\n"
+                     "  pos p2 (.ck(clk), .d(y), .q(z));\nendmodule\n"));
+    const std::vector<std::string> tail(rows.end() - 3, rows.end());
+    CHECK(tail == std::vector<std::string>{"clock, rising edge -> p1, p2",
+                                           "clock, falling edge -> n1", "clock, both edges -> t1"});
+}
+
+TEST_CASE("diagram: an asynchronous load is not called a reset", "[diagram]") {
+    const auto of = [](const std::string& events, const std::string& body) {
+        const auto picture = draw("module m (input clk, r, d, e, output reg q);\n  localparam K = 1;\n"
+                                  "  always @(" + events + ") " + body + "\nendmodule\n");
+        return clock_rows(picture);
+    };
+    using Rows = std::vector<std::string>;
+    const std::string clk = "clock, rising edge -> regs";
+    CHECK(of("posedge clk or posedge r", "if (r) q <= d; else q <= e;") ==
+          Rows{clk, "async reset or load, active high -> regs"});
+    CHECK(of("posedge clk or posedge r", "if (r) q <= K; else q <= e;") ==
+          Rows{clk, "async reset, active high -> regs"});
+    CHECK(of("posedge clk or negedge r", "if (r) q <= 0; else q <= d;") ==
+          Rows{clk, "async reset, edge and test contradict -> regs"});
+    CHECK(of("posedge clk or posedge r", "if (!r) q <= 0; else q <= d;") ==
+          Rows{clk, "async reset, edge and test contradict -> regs"});
+    CHECK(of("posedge clk or negedge r", "if (r == 1'b0) q <= 0; else q <= d;") ==
+          Rows{clk, "async reset, active low -> regs"});
+}
+
+TEST_CASE("diagram: an expression is never driven, whatever the module is", "[diagram]") {
+    CHECK_WIRES("module top (input a, b, output y);\n  nowhere u (.p(a & b), .q(y));\nendmodule\n",
+                ({"u.p i a*", "u.p i b*", "u.q ? y => y"}));
+}
+
+TEST_CASE("diagram: an undeclared name on one pin is no wire", "[diagram]") {
+    const auto one = draw(kGate + "module top (input a, output y);\n"
+                                  "  gate u (.a(a), .b(typo), .y(y));\nendmodule\n");
+    INFO(joined(one));
+    CHECK(has(one, "tied: b=typo?"));
+    CHECK(has(one, "not declared in this file or an indexed package: typo"));
+    CHECK_FALSE(has(one, "(no driver)"));
+}
+
+TEST_CASE("diagram: no line of an overview is wider than the window", "[diagram]") {
+    // Long names on every side, short remarks, clocks and a long title.
+    const std::string leaf = "module a_leaf_of_some_length (input clk_core_i, rst_core_ni, "
+                             "input [7:0] some_long_input_name, output [7:0] some_long_output_name);\n"
+                             "  always @(posedge clk_core_i) ; endmodule\n";
+    for (int blocks = 1; blocks < 9; ++blocks) {
+        std::string body;
+        for (int i = 0; i < blocks; ++i) {
+            const auto n = std::to_string(i);
+            body += "  wire [7:0] quite_a_long_wire_" + n + ", undriven_wire_of_block_" + n + ";\n"
+                    "  a_leaf_of_some_length u_instance_number_" + n + " (.clk_core_i, .rst_core_ni,\n"
+                    "    .some_long_input_name(" + (i % 2 ? "undriven_wire_of_block_" + n
+                                                          : "quite_a_long_wire_" +
+                                                                std::to_string(blocks - 1 - i)) +
+                    "), .some_long_output_name(quite_a_long_wire_" + n + "));\n";
+        }
+        const auto modules =
+            model(leaf + "module top_with_a_name (input clk_core_i, rst_core_ni, input [7:0] "
+                         "first_long_port_name, output [7:0] second_long_port_name);\n" + body +
+                  "  assign second_long_port_name = first_long_port_name & quite_a_long_wire_0;\nendmodule\n");
+        for (int width = 80; width < 132; ++width) {
+            const auto picture = diagram::render(modules, {.width = width});
+            if (widest(picture) > size_t(width)) {
+                INFO(width << "\n" << joined(picture));
+                CHECK(widest(picture) <= size_t(width));
+                break;
+            }
+        }
+    }
+}
+
+TEST_CASE("diagram: many undriven wires in the narrowest window", "[diagram]") {
+    std::string ports, wires, pins;
+    for (int i = 0; i < 120; ++i) {
+        const auto n = std::to_string(i);
+        ports += ", input pin_with_a_name_" + n;
+        wires += "  wire undriven_wire_" + n + ";\n";
+        pins += ", .pin_with_a_name_" + n + "(undriven_wire_" + n + ")";
+    }
+    const auto modules = model(
+        "module leaf (input clk, input first_long_input_name, output [7:0] a, b, c" + ports +
+        "); endmodule\nmodule m (input clk, input first_long_input_name, output [7:0] a_long_output);\n" +
+        wires + "  wire [7:0] n0, n1, n2, n3;\n"
+        "  leaf u (.clk, .first_long_input_name, .a(n0), .b(n1), .c(a_long_output)" + pins + ");\n"
+        "  leaf v (.clk, .first_long_input_name, .a(n2), .b(n3), .c()" + pins + ");\n"
+        "  assign a_long_output = n0 & n1 & n2 & n3;\nendmodule\n");
+    const auto picture = diagram::render(modules, {.width = 80});
+    INFO(joined(picture));
+    CHECK(has(picture, "+119 (undriven)"));
+    CHECK(widest(picture) <= 80);
+}
+
+TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
+    const auto picture = diagram::render(
+        model("module m (output m_eth_hdr_valid, input m_eth_hdr_ready, output m_eth_payload_axis_tvalid,\n"
+              "          input m_eth_payload_axis_tready);\n"
+              "  assign m_eth_hdr_valid = m_eth_payload_axis_tready;\n"
+              "  assign m_eth_payload_axis_tvalid = ~m_eth_hdr_ready;\nendmodule\n"),
+        {.width = 80});
+    INFO(joined(picture));
+    std::multiset<std::string> gutter;
+    for (const auto& line : picture.lines)
+        if (line.starts_with("m_eth"))
+            gutter.insert(line.substr(0, line.find(' ')));
+    REQUIRE(gutter.size() == 2);
+    CHECK(std::set<std::string>(gutter.begin(), gutter.end()).size() == 2);
+}
+
+TEST_CASE("diagram: full of one bus on many blocks grows with its size", "[diagram][scaling]") {
+    const auto cost = [](int cells) {
+        std::string text = "module c (input a, output y); assign y = a; endmodule\n"
+                           "module m (input a);\n  wire [" + std::to_string(cells) + ":0] n;\n";
+        for (int i = 0; i < cells; ++i)
+            text += "  c u" + std::to_string(i) + " (.a(a), .y(n[" + std::to_string(i) + "]));\n";
+        // The blocks past the limit are ends too, only not drawn.
+        const auto modules = model(text + "endmodule\n");
+        double best = 1e9;
+        for (int run = 0; run < 3; ++run) {
+            const auto start = std::chrono::steady_clock::now();
+            diagram::render(modules, {.width = 120, .full = true});
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        }
+        return best;
+    };
+    CHECK(cost(3200) < cost(400) * 8 * 3); // quadratic: 64 times
 }

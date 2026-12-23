@@ -67,6 +67,19 @@ inline std::vector<std::string> split_list(const std::string& text) {
     return out;
 }
 
+/// `g[0].w[1]` -> `g.w`.
+inline std::string without_selects(const std::string& text) {
+    std::string out;
+    int depth = 0;
+    for (const char c : text) {
+        depth += c == '[';
+        if (depth == 0)
+            out += c;
+        depth -= c == ']';
+    }
+    return out;
+}
+
 /// `data[7:0]`, `data.x`, `data*`, `data:type_t` -> `data`.  The name of an
 /// interface or a generate scope has dots of its own, so @p known decides.
 inline std::string net_name(std::string text, const std::set<std::string>& known) {
@@ -77,6 +90,13 @@ inline std::string net_name(std::string text, const std::set<std::string>& known
         if ((at == text.size() || text[at] == '[' || text[at] == '.' || text[at] == ':') &&
             known.contains(text.substr(0, at)))
             best = text.substr(0, at);
+    if (best.empty()) { // `g[1].w[0]` of `g.w`
+        const auto plain = without_selects(text);
+        for (size_t at = 0; at <= plain.size(); ++at)
+            if ((at == plain.size() || plain[at] == '.' || plain[at] == ':') &&
+                known.contains(plain.substr(0, at)))
+                best = plain.substr(0, at);
+    }
     return best.empty() ? text.substr(0, text.find_first_of("[:")) : best;
 }
 
@@ -210,7 +230,7 @@ private:
 
     static void read_head(Block& block, const std::string& text) {
         block.head += "\n" + text;
-        for (const std::string word : {"clock ", "reset ", "clock+reset "}) {
+        for (const std::string word : {"clock ", "reset ", "clock+reset ", "reset/load "}) {
             if (!text.starts_with(word))
                 continue;
             const auto rest = text.substr(word.size());
