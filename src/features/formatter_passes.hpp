@@ -2727,9 +2727,10 @@ public:
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
-        // TrailingDimensionOpen, a delay's DelayHash and Grouping,
-        // InstancePorts, InstanceParams and GateTerminals, a `,`'s
-        // ItemComma or ListComma, and a brace-body member's member_kind.
+        // DeclarationStart, PackedDimensionOpen, TrailingDimensionOpen, a
+        // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
+        // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
+        // and a brace-body member's member_kind.
         if (items == Items::Parse)
             StructureParser(tokens).run();
     }

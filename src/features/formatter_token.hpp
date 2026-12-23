@@ -507,7 +507,7 @@ enum class ItemBody : uint8_t {
 };
 
 // 2. SyntaxFacts: parser-ish truth.  These are not formatting policy; matching
-// delimiters, statement ranges, and syntactic containment are true independent of
+// delimiters, items, and syntactic containment are true independent of
 // where the formatter later chooses to put spaces or newlines.
 struct SyntaxFacts {
     size_t matching_token{npos};

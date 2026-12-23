@@ -23,11 +23,13 @@
 // back: a `[`'s declarator test (element_start(), declares()) walks back to
 // where its list element starts, never past the first token of its item.
 //
-// The nesting is an explicit stack (no recursion), so a deep nest costs no
-// call stack, and the split visits every token a bounded number of times: one
-// linear pass.  (The declarator test's look back is not bounded that way: a
-// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic in
-// N, as it was before items.)
+// The nesting is an explicit stack, not recursion, so a deep nest costs no
+// call stack.  The split is one linear pass, with two exceptions to "every
+// token a bounded number of times": a closer that closes nothing walks the
+// stack past the frames it cannot close (footer()), and the declarator
+// test's look back: a declaration of many declarators, `int a0[2], ...,
+// aN[2];`, is quadratic in N, as it was before items.  The one recursion is
+// a macro's decision (decide()), bounded at about two levels.
 //
 // It never fails.  What it does not recognise is an Unknown item that runs to
 // the next `;`, to a block keyword or to a closer, whichever comes first; a
@@ -417,7 +419,11 @@ private:
     // whether it stands in a case item (decide_here()); loose_cases() decides
     // the ones in the case bodies it walks; macro_ends() the rest, in order.
     // A decision reads the decisions before it, and a predecessor the walk
-    // crossed undecided (a block macro, a timing control's) is decided first.
+    // crossed undecided (a block macro, a timing control's) is decided first:
+    // decide() -> item_can_start() -> decide() recurses.  The walk and
+    // macro_ends() decide in token order, so a predecessor is undecided only
+    // when the walk crossed it, and the recursion is bounded at about two
+    // levels.
 
     // Decide the macro at `m`, directly in a case body (`in_case_body`), and
     // there in a case item's statement (`in_case_item`), whose labels may
