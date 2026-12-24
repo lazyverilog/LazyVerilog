@@ -209,7 +209,12 @@ TEST_CASE("line breaker: penalties of the ported branches", "[formatter][line-br
     CHECK(penalty_at("if (a) b;", "(") == 1000);
     CHECK(penalty_at("class c; endclass", "class") == 5000);
     CHECK(penalty_at("a // c\n+ b", "// c") == 1000);
-    // `<<`: break before the first `<<` after `)` is 1, later ones 2.
+    // The raw previous token, as clang's Left (TokenAnnotator.cpp:4587): a
+    // block comment between two tokens is Left for the break after it
+    // (1000), and the operator before it is Left for the break before it
+    // (Additive 13) -- no lookup skips the comment.
+    CHECK(penalty_at("x = a + /* c */ b;", "/* c */") == 1000);
+    CHECK(penalty_at("x = a + /* c */ b;", "+") == 13);    // `<<`: break before the first `<<` after `)` is 1, later ones 2.
     CHECK(penalty_at("x = f(a) << b << c;", "<<", true, 0) == 1);
     CHECK(penalty_at("x = f(a) << b << c;", "<<", true, 1) == 2);
     CHECK(penalty_at("x = a << b;", "<<", true) == 2);
