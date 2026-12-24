@@ -902,7 +902,8 @@ private:
     // start there (kept_macro_arguments() around it) is no candidate.  Outer
     // lists first, so an inner one sees its parent.  The layouts each list
     // may take (layout_allowed()): kept whole only if no fixed break is at
-    // one of its own lines nor before a later item -- clang-format's
+    // one of its own lines nor before a later item, nor, with a limit,
+    // anywhere inside a list of more than one item -- clang-format's
     // BreakBeforeParameter, which a break inside an item sets on every
     // enclosing level, makes each later item start a line (`f(g(a, // c` /
     // `b), d)` breaks `f` before `d`) and takes no layout from the items
@@ -934,10 +935,14 @@ private:
             std::vector<size_t> starts;
             bool placeable = true;
             size_t last_start = npos; // the last item's line, when broken
+            size_t item_lines = 0;    // its items' lines, when broken (a block list's first among them)
             for (const size_t k : list.line_starts) {
                 const size_t p = s_.position(k);
-                if (p != npos && p > open && p < close && (last_start == npos || p > last_start))
-                    last_start = p;
+                if (p != npos && p > open && p < close) {
+                    ++item_lines;
+                    if (last_start == npos || p > last_start)
+                        last_start = p;
+                }
                 if (p == npos || p <= open || p > close || (must && !s_.fixed_start(p)))
                     continue;
                 starts.push_back(p);
@@ -950,10 +955,15 @@ private:
                                     brackets_allow_break(first, list.open);
             const bool fixed_first = first != npos && s_.fixed_start(first);
             // Kept whole, a fixed break must lie inside the last item, past
-            // where it starts.
+            // where it starts -- and, with a limit, the list must have that
+            // one item: clang counts a forced break as a line past the limit
+            // (TotalLength += ColumnLimit), so a list with one inside never
+            // fits and breaks before each later item (BinPackArguments:
+            // false).  With no limit a forced break adds nothing.
             const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
-            bool whole = !must;
+            const bool later_item = item_lines > (list.block ? 1u : 0u);
+            bool whole = !must && (!has_limit_ || !fixed_inside || !later_item);
             for (size_t p = open + 1; p <= close; ++p) {
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
                 whole = whole && (!s_.fixed_start(p) || (last_item != npos && p > last_item && p < close));
