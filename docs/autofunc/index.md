@@ -42,7 +42,9 @@ An empty call such as `add_number(` gets the arguments `.a(a)`, `.b(b)`, `.resul
 `use_named_arguments = false` the call above gets `x`, `y`, `result`.
 
 The result is laid out by the [formatter](../formatter/options.md#format-function-call) and breaks where
-your function-call `layout` does, so formatting the file again leaves it as it is.
+your function-call `layout` does, so formatting the file again leaves it as it is. The whole statement
+holding the call is formatted in place: under a `column_limit`, `x = add_number(a3);` whose arguments
+do not fit after the `=` breaks after the `=`, as formatting the file would.
 
 ```toml
 [autofunc]

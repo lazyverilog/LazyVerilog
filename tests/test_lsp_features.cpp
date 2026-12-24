@@ -1509,6 +1509,48 @@ endmodule
                        "                         .b(b));\n") != std::string::npos);
 }
 
+// A call on an assignment's right-hand side whose arguments do not fit after
+// the `=`: the formatter breaks after the `=` instead, which a snippet
+// formatted on its own cannot do.
+static std::string autofunc_rhs_file(const std::string& lhs) {
+    return "function int add_number(input int first_operand, input int second_operand);\n"
+           "    return first_operand + second_operand;\n"
+           "endfunction\n\n"
+           "module top;\n"
+           "    initial begin\n"
+           "        if (a) begin\n"
+           "            " + lhs + " = add_number(a3);\n"
+           "        end\n"
+           "    end\n"
+           "endmodule\n";
+}
+
+TEST_CASE("autofunc code action on an assignment under a column limit is formatted in place",
+          "[autofunc]") {
+    for (const char* layout : {"block", "hanging"}) {
+        for (const auto& [limit, lhs] :
+             {std::pair<int, std::string>{80, "destination_register_value_q"},
+              std::pair<int, std::string>{60, "dest_value_q"}}) {
+            INFO(layout << " at " << limit);
+            const Config config = autofunc_config(layout, limit);
+            // The file as the formatter writes it at this limit, cursor in the call name.
+            const std::string before = format_source(autofunc_rhs_file(lhs), config.format);
+            const size_t at = before.find("add_number(a3)");
+            REQUIRE(at != std::string::npos);
+            const size_t bol = before.rfind('\n', at) + 1;
+            const int line = static_cast<int>(std::count(before.begin(),
+                                                         before.begin() + static_cast<std::ptrdiff_t>(bol), '\n'));
+            const std::string after = autofunc_applied("file:///tmp/autofunc_rhs.sv", before, line,
+                                                       static_cast<int>(at - bol + 3), config);
+            CHECK(after.find(".second_operand(second_operand)") != std::string::npos);
+            CHECK(after.find(lhs + " =") != std::string::npos);
+            if (limit == 80)
+                for (const auto& l : split_lines_owned(after))
+                    CHECK(l.size() <= 80);
+        }
+    }
+}
+
 TEST_CASE("autofunc code action rewrites an existing multi-line call", "[autofunc]") {
     // The call as each layout writes it, missing its last argument.
     const auto file = [](const std::string& call) {
