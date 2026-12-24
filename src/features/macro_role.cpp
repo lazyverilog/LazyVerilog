@@ -484,12 +484,14 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     if (in_comment(text, begin))
         return std::nullopt;
 
-    // Listed in a role already, built-in or the user's, or whitespace-sensitive:
-    // that flag says the user decided how the formatter must treat it, so
-    // proposing a role on top would second-guess them.  A define written over
-    // several lines is not refused for that alone: the formatter freezes the
-    // define's own text, not its usages, and its body (continuations and
-    // comments dropped) maps to a role like any other.
+    // Listed in a role already, built-in or the user's, or flagged
+    // whitespace_sensitive: that flag says the user decided how the formatter
+    // must treat it, so proposing a role on top would second-guess them.
+    // A define written over several lines is not refused for that alone.  The
+    // formatter does keep that define's usages in its own file as written
+    // (MacroPass), but freezing and the role are independent -- a frozen usage
+    // is still placed by its role -- so the role still helps, and every other
+    // file's usages are not frozen at all.
     if (macro_role_configured(config.format.macros, name))
         return std::nullopt;
 

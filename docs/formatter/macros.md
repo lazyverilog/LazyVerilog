@@ -198,10 +198,11 @@ endmodule
 
 ## Registering a role from the editor
 
-The formatter never reads a macro's `` `define ``: its output depends on the file and
-`lazyverilog.toml` only, so `lazyverilog-fmt` and CI format the same way as the editor. The language
-server does read the definitions, and on a macro with no role it offers a code action that writes the
-config line for you:
+The formatter never reads definitions from other files or from the index: its output depends on the
+file and `lazyverilog.toml` only, so `lazyverilog-fmt` and CI format the same way as the editor. (It
+does read the file's own multi-line `` `define ``s, whose usages in that file it keeps as written.) The
+language server reads every definition, and on a macro with no role it offers a code action that
+writes the config line for you:
 
 ```systemverilog
 `define FOO 1;
@@ -221,11 +222,14 @@ kept as written). The role comes from the body:
 | Body | Role |
 |------|------|
 | A statement or block: starts with `begin`, `if`, `for`, `foreach`, `while`, `repeat`, `case`, `fork`, ... and ends with `;` or its closing keyword | `statement_like` |
-| Anything else that ends with `;` | `statement_terminator_like` |
+| Anything else that ends with `;`, a declaration such as `logic a;` included | `statement_terminator_like` |
 | A complete expression with no `;` | `object_like_expr`, or `function_like_expr` for a macro with arguments |
 | Another macro's usage (`` `define MY_INFO(m) `uvm_info("T", m, UVM_LOW) ``) | That macro's role (`statement_like` here); none if it has none |
 
+For a macro that declares something, `declaration_like` is usually the better choice; write it
+yourself.
+
 The action is not offered when the macro already has a role or is `whitespace_sensitive`, when no
 definition is found, when its definitions map to different roles, when the body maps to none of the
-rows above (a declaration, for one: choose `declaration_like` yourself), or when no
+rows above (a declaration head without `;`, such as `logic [7:0]`, for one), or when no
 `lazyverilog.toml` governs the file (it never creates one).
