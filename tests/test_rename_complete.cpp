@@ -1098,6 +1098,35 @@ TEST_CASE("rename complete: a struct field named like a method of an enum",
                            "  `INFO($sformatf(\"%s\", path.name))\nendtask\n"}}));
 }
 
+TEST_CASE("rename complete: an argument named like a field a macro is given",
+          "[rename][rename-complete]") {
+    // tvip's tue_object_base.svh: the macros between the two are no calls.
+    check_complete(Project(
+        "status",
+        {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+         {"m.svh", "typedef int unsigned flag_t;\n`define UTILS_BEGIN(T) function void show();\n"
+                   "`define FIELD(F, FLAG) $display(F, FLAG);\n`define UTILS_END endfunction\n"},
+         {"c.svh", "virtual class c #(type STATUS = int);\n  static int n_of;\n  protected STATUS status;\n"
+                   "  virtual function void set_status(int status);\n    this.status = status;\n"
+                   "  endfunction\n  virtual function void set_all(int n, int <status>);\n"
+                   "    set_status(<status>);\n  endfunction\n"
+                   "  `UTILS_BEGIN(c #(STATUS))\n    `FIELD(n_of, 1 | 2)\n    `FIELD(status, 1 | 2)\n"
+                   "  `UTILS_END\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a method named like a field of another class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "next", {{"p.sv", "package p;\n`include \"node.svh\"\n`include \"iter.svh\"\n`include \"use.svh\"\n"
+                          "endpackage\n"},
+                 {"node.svh", "class node;\n  node next;\n  int v;\nendclass\n"},
+                 {"iter.svh", "class iter;\n  node at;\n  function node <next>();\n    at = at.next;\n"
+                              "    return at;\n  endfunction\nendclass\n"},
+                 {"use.svh", "class use_it;\n  iter it;\n  node n;\n  function int f();\n"
+                             "    n = it.<next>();\n    n = n.next;\n"
+                             "    return n.next.v;\n  endfunction\nendclass\n"}}));
+}
+
 TEST_CASE("rename: an argument of a covergroup named like a field",
           "[rename][rename-complete]") {
     for (const std::string which : {"argument", "field"}) {

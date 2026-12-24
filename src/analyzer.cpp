@@ -10778,19 +10778,13 @@ static std::optional<Location> formal_of_subroutine(const slang::syntax::SyntaxT
         Visitor(const slang::SourceManager& sm, const Location& subroutine, std::string_view name)
             : sm(sm), subroutine(subroutine), name(name) {}
         void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
-            look(node.portList, node.name->getLastToken());
-        }
-        void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
-            look(node.portList, node.name);
-        }
-        void look(const slang::syntax::FunctionPortListSyntax* ports,
-                  const slang::parsing::Token& own_name) {
-            if (found || !ports)
+            if (found || !node.portList)
                 return;
-            const auto at = location_from_token_actual_uri(sm, subroutine.uri, own_name);
+            const auto at =
+                location_from_token_actual_uri(sm, subroutine.uri, node.name->getLastToken());
             if (at.uri != subroutine.uri || at.line != subroutine.line || at.col != subroutine.col)
                 return;
-            for (const auto* base : ports->ports)
+            for (const auto* base : node.portList->ports)
                 if (const auto* port =
                         base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr;
                     port && port->declarator->name.valueText() == name)
@@ -10855,13 +10849,8 @@ std::optional<Location> Analyzer::called_subroutine(const DocumentState& state,
     const auto extra = ranked_extra_files(state);
     DefinitionTreeQueries queries(state, uri, true);
     queries.prefetch({{callee.line, callee.col}});
-    auto found = definition_of_state(state, uri, callee.line, callee.col, *extra, &uri, &queries,
-                                     DefinitionUse::Callee);
-    // `f(.a(1))` that no class around it declares.
-    if (!found && queries.target_at(callee.line, callee.col).kind == DefinitionTargetKind::Generic)
-        found = definition_of_state(state, uri, callee.line, callee.col, *extra, &uri, nullptr,
-                                    DefinitionUse::Navigation);
-    return found;
+    return definition_of_state(state, uri, callee.line, callee.col, *extra, &uri, &queries,
+                               DefinitionUse::Callee);
 }
 
 std::optional<Location> Analyzer::named_argument_definition(const DocumentState& state,
