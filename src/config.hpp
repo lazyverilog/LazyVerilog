@@ -22,6 +22,8 @@ struct CompilationConfig {
 
 struct InlayHintConfig {
     bool enable{true};
+    // The formal's name before a positional argument of a call in a class.
+    bool argument_names{true};
 };
 
 struct FoldingConfig {

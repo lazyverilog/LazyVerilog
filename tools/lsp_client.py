@@ -17,6 +17,12 @@ def frame(obj: dict) -> bytes:
     return b"Content-Length: %d\r\n\r\n" % len(body) + body
 
 
+class ServerExited(TimeoutError):
+    """No reply can come any more: the server's stdout ended or stopped being
+    readable.  A TimeoutError, so that callers treating one as "no reply" still do.
+    """
+
+
 class Client:
     """Talks to one server process.
 
@@ -40,7 +46,7 @@ class Client:
         self.responses = {}
         self.notifications = []          # (arrival_time, method, params)
         self.keep_notifications = keep_notifications
-        self.bad_messages = []           # bodies that are not UTF-8 JSON
+        self.bad_messages = []           # unreadable headers, bodies not a JSON object
         self.last_message = time.monotonic()
         self.eof = False
         self.stderr_tail = b""
@@ -61,25 +67,41 @@ class Client:
             self.stderr_thread.start()
 
     def _read_loop(self):
+        try:
+            self._read_messages()
+        finally:  # however reading ended, nobody must wait for more
+            with self.cv:
+                self.eof = True
+                self.cv.notify_all()
+
+    def _read_messages(self):
         out = self.proc.stdout
         while True:
             header = b""
             while not header.endswith(b"\r\n\r\n"):
                 ch = out.read(1)
                 if not ch:
-                    with self.cv:
-                        self.eof = True
-                        self.cv.notify_all()
                     return
                 header += ch
-            fields = dict(line.split(b": ", 1)
-                          for line in header.strip().split(b"\r\n"))
-            body = out.read(int(fields[b"Content-Length"]))
+            try:
+                fields = dict(line.split(b": ", 1)
+                              for line in header.strip().split(b"\r\n"))
+                length = int(fields[b"Content-Length"])
+            except (KeyError, ValueError):
+                # Where the next message starts is unknown: stop reading.
+                with self.cv:
+                    self.bad_messages.append(header)
+                return
+            body = out.read(length)
+            if len(body) < length:  # the server went away inside a message
+                return
             arrived = time.monotonic()
             # perf_counter: monotonic() ticks every ~16 ms on Windows.
             arrived_precise = time.perf_counter()
             try:
                 msg = json.loads(body)
+                if not isinstance(msg, dict):
+                    raise ValueError("not a JSON object")
             except ValueError:
                 with self.cv:
                     self.bad_messages.append(body)
@@ -120,7 +142,7 @@ class Client:
             try:
                 self.proc.stdin.write(data)
                 self.proc.stdin.flush()
-            except OSError as e:
+            except (OSError, ValueError) as e:  # ValueError: stdin was closed
                 self.write_error = e
                 return
 
@@ -136,11 +158,18 @@ class Client:
         start = time.perf_counter()
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
         with self.cv:
-            while rid not in self.responses:
-                if not self.cv.wait(timeout):
-                    raise TimeoutError(method)
-            arrived, msg = self.responses.pop(rid)
-        return (arrived - start) * 1000.0, msg
+            # wait_for: `timeout` bounds the whole wait, not each silence.
+            self.cv.wait_for(lambda: rid in self.responses or self.eof, timeout)
+            if rid in self.responses:  # even if the server has exited since
+                arrived, msg = self.responses.pop(rid)
+                return (arrived - start) * 1000.0, msg
+            if not self.eof:
+                raise TimeoutError(method)
+        try:
+            code = self.proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            code = None  # still running, but its output is unusable
+        raise ServerExited(f"{method}: no reply, server connection closed (exit code {code})")
 
     def wait_quiet(self, quiet: float, cap: float = 600.0) -> float:
         """Wait until the server has said nothing for `quiet` seconds."""
@@ -153,11 +182,14 @@ class Client:
                 self.cv.wait(quiet - idle)
 
     def wait_diagnostics(self, uri: str, after: float, timeout: float = 30.0) -> float:
+        def found():
+            for arrived, method, params in self.notifications:
+                if (arrived > after and method == "textDocument/publishDiagnostics"
+                        and params and params.get("uri") == uri):
+                    return (arrived - after) * 1000.0
+            return None
+
         with self.cv:
-            while True:
-                for arrived, method, params in self.notifications:
-                    if (arrived > after and method == "textDocument/publishDiagnostics"
-                            and params and params.get("uri") == uri):
-                        return (arrived - after) * 1000.0
-                if not self.cv.wait(timeout):
-                    return float("nan")
+            self.cv.wait_for(lambda: found() is not None or self.eof, timeout)
+            ms = found()
+        return float("nan") if ms is None else ms

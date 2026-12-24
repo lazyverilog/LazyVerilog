@@ -36,6 +36,8 @@ def _read_exact(fd, n):
 def read_message(fd):
     """Read one LSP framed message from raw fd.
     Returns (headers_dict, body_bytes) or (None, None) on EOF.
+    Raises ValueError without a usable Content-Length: the stream cannot be
+    resynchronized after that.
     Reads headers byte-by-byte (small) then body in bulk.
     """
     raw_header = b""
@@ -52,7 +54,10 @@ def read_message(fd):
             k, v = line.split(":", 1)
             headers[k.strip()] = v.strip()
 
-    length = int(headers.get("Content-Length", 0))
+    value = headers.get("Content-Length", "")
+    if not value.isdigit():
+        raise ValueError(f"bad Content-Length: {value!r}")
+    length = int(value)
     body = _read_exact(fd, length) if length > 0 else b""
     if length > 0 and len(body) < length:
         return None, None  # EOF mid-body
@@ -62,7 +67,9 @@ def read_message(fd):
 def write_message(fd, body: bytes):
     """Write one LSP framed message to raw fd."""
     frame = f"Content-Length: {len(body)}\r\n\r\n".encode("utf-8") + body
-    os.write(fd, frame)
+    view = memoryview(frame)
+    while view:
+        view = view[os.write(fd, view):]
 
 
 def log_message(log, direction: str, body: bytes):
@@ -93,7 +100,7 @@ def forward_loop(src_fd, dst_fd, direction, log, done_event):
                 return
             log_message(log, direction, body)
             write_message(dst_fd, body)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         log.write(f"\n[PROXY ERROR] {direction}: {e}\n")
         log.flush()
     finally:
@@ -126,11 +133,13 @@ def main():
     done_cs = threading.Event()
     done_sc = threading.Event()
 
-    t_in = threading.Thread(
-        target=forward_loop,
-        args=(STDIN_FD, server_stdin_fd, "C→S", log, done_cs),
-        daemon=True,
-    )
+    def forward_client():
+        try:
+            forward_loop(STDIN_FD, server_stdin_fd, "C→S", log, done_cs)
+        finally:
+            proc.stdin.close()  # pass the client's EOF on to the server
+
+    t_in = threading.Thread(target=forward_client, daemon=True)
     t_out = threading.Thread(
         target=forward_loop,
         args=(server_stdout_fd, STDOUT_FD, "S→C", log, done_sc),
