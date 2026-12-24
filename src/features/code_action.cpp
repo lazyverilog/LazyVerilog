@@ -10,6 +10,7 @@
 #include "autowire.hpp"
 #include "formatter.hpp"
 #include "lint.hpp"
+#include "macro_role.hpp"
 #include <algorithm>
 #include <iostream>
 #include <set>
@@ -342,6 +343,16 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
             actions.push_back(std::move(action));
         }
     } catch (...) {
+    }
+
+    // ── 6b. Register a macro's formatter role in lazyverilog.toml ──────────────
+    try {
+        if (auto action = macro_role_code_action(analyzer, config, *state, uri, line, col))
+            actions.push_back(std::move(*action));
+    } catch (const SafeModeError&) {
+        throw;
+    } catch (const std::exception& e) {
+        std::cerr << "[lazyverilog] codeAction macro role: " << e.what() << "\n";
     }
 
     // ── 7. Quick-fixes the current diagnostics carry ─────────────────────────

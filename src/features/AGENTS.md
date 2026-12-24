@@ -31,6 +31,7 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `inlay_hints.cpp/.hpp` | `textDocument/inlayHint` — port directions and counts of module instances |
 | `argument_hints.cpp/.hpp` | The class half of inlay hints: formal names before positional arguments (`Analyzer::callee_formals()`) |
 | `code_action.cpp/.hpp` | `textDocument/codeAction` — quick fixes and refactoring |
+| `macro_role.cpp/.hpp` | Code action that lists an unknown macro under its `[format.macros]` role in `lazyverilog.toml`, from its indexed `` `define `` body |
 | `rename.cpp/.hpp` | `textDocument/rename` — symbol rename across workspace |
 | `folding_range.cpp/.hpp` | `textDocument/foldingRange` — fold regions; re-requested on every edit |
 

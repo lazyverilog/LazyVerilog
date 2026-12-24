@@ -1,0 +1,312 @@
+#include "analyzer.hpp"
+#include "config.hpp"
+#include "features/code_action.hpp"
+#include "features/macro_role.hpp"
+#include "project_root.hpp"
+#include "string_utils.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <toml++/toml.hpp>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+
+// ── Body -> role ──────────────────────────────────────────────────────────────
+
+TEST_CASE("macro role: a body ending in ; is statement_terminator_like", "[macro-role]") {
+    CHECK(macro_role_for_body(";", false) == "statement_terminator_like");
+    CHECK(macro_role_for_body("1;", false) == "statement_terminator_like");
+    CHECK(macro_role_for_body("$display(\"x\");  // done", false) ==
+          "statement_terminator_like");
+    CHECK(macro_role_for_body("x <= 0; /* reset */", false) == "statement_terminator_like");
+}
+
+TEST_CASE("macro role: a statement or block is statement_like", "[macro-role]") {
+    CHECK(macro_role_for_body("begin a = 1; b = 2; end", false) == "statement_like");
+    CHECK(macro_role_for_body("if (x) y = 1;", true) == "statement_like");
+    CHECK(macro_role_for_body("for (int i = 0; i < 4; i++) a[i] = 0;", false) ==
+          "statement_like");
+    CHECK(macro_role_for_body("case (s) 0: a = 1; default: a = 0; endcase", true) ==
+          "statement_like");
+    CHECK(macro_role_for_body("fork a(); b(); join", false) == "statement_like");
+    // A body that continues over lines as the define writes it.
+    CHECK(macro_role_for_body("begin \\\n  a = 1; \\\nend", false) == "statement_like");
+}
+
+TEST_CASE("macro role: an expression is object_like_expr or function_like_expr",
+          "[macro-role]") {
+    CHECK(macro_role_for_body("8", false) == "object_like_expr");
+    CHECK(macro_role_for_body("(WIDTH - 1)", false) == "object_like_expr");
+    CHECK(macro_role_for_body("((a) < (b) ? (a) : (b))", true) == "function_like_expr");
+    CHECK(macro_role_for_body("$clog2(x)  // bits", true) == "function_like_expr");
+}
+
+TEST_CASE("macro role: a body that maps to no role", "[macro-role]") {
+    CHECK_FALSE(macro_role_for_body("", false));
+    CHECK_FALSE(macro_role_for_body("// only a comment", false));
+    CHECK_FALSE(macro_role_for_body("a = 1; b", false));           // `;` inside, not at the end
+    CHECK_FALSE(macro_role_for_body("logic [7:0]", false));        // a declaration head
+    CHECK_FALSE(macro_role_for_body("a +", false));                // an expression cut short
+    CHECK_FALSE(macro_role_for_body("(a", false));                 // unbalanced
+    CHECK_FALSE(macro_role_for_body("begin a = 1;", false));       // a block left open
+}
+
+TEST_CASE("macro role: a macro listed in any role, or as whitespace_sensitive, is configured",
+          "[macro-role]") {
+    MacroOptions macros;
+    CHECK(macro_role_configured(macros, "uvm_info")); // built-in
+    CHECK_FALSE(macro_role_configured(macros, "FOO"));
+    macros.statement_terminator_like.push_back("`FOO");
+    CHECK(macro_role_configured(macros, "FOO"));
+    macros.whitespace_sensitive.push_back("BAR");
+    CHECK(macro_role_configured(macros, "BAR"));
+}
+
+// ── The lazyverilog.toml edit ─────────────────────────────────────────────────
+
+namespace {
+
+std::string applied(const std::string& toml, const MacroTomlInsertion& ins) {
+    return toml.substr(0, ins.offset) + ins.text + toml.substr(ins.offset);
+}
+
+std::vector<std::string> role_names(const std::string& toml, const std::string& role) {
+    std::vector<std::string> out;
+    auto parsed = toml::parse(toml);
+    if (auto arr = parsed["format"]["macros"][role].as_array())
+        for (const auto& v : *arr)
+            if (auto s = v.value<std::string>())
+                out.push_back(*s);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("macro role toml: a file without [format.macros] gets the section", "[macro-role]") {
+    const std::string toml = "# project\n[design]\nvcode = \"x.f\" # filelist\n";
+    auto ins = macro_role_toml_insertion(toml, "statement_terminator_like", "FOO");
+    REQUIRE(ins);
+    CHECK(applied(toml, *ins) == "# project\n[design]\nvcode = \"x.f\" # filelist\n"
+                               "\n[format.macros]\nstatement_terminator_like = [\"FOO\"]\n");
+
+    // No newline at the end of the file.
+    const std::string bare = "[design]";
+    auto ins2 = macro_role_toml_insertion(bare, "object_like_expr", "W");
+    REQUIRE(ins2);
+    CHECK(applied(bare, *ins2) == "[design]\n\n[format.macros]\nobject_like_expr = [\"W\"]\n");
+}
+
+TEST_CASE("macro role toml: an existing array gets the name appended", "[macro-role]") {
+    const std::string one_line = "[format.macros]\n"
+                                 "statement_like = [\"A\", \"B\"] # mine\n"
+                                 "[lint]\n";
+    auto ins = macro_role_toml_insertion(one_line, "statement_like", "FOO");
+    REQUIRE(ins);
+    CHECK(applied(one_line, *ins) == "[format.macros]\n"
+                                   "statement_like = [\"A\", \"B\", \"FOO\"] # mine\n"
+                                   "[lint]\n");
+
+    const std::string multi = "[format.macros]\n"
+                              "statement_like = [\n"
+                              "  \"A\", # first\n"
+                              "  \"B\",\n"
+                              "]\n";
+    auto ins2 = macro_role_toml_insertion(multi, "statement_like", "FOO");
+    REQUIRE(ins2);
+    CHECK(role_names(applied(multi, *ins2), "statement_like") ==
+          std::vector<std::string>{"A", "B", "FOO"});
+    CHECK(applied(multi, *ins2).starts_with("[format.macros]\nstatement_like = [\n  \"A\", # first\n"));
+
+    const std::string empty = "[format.macros]\nobject_like_expr = []\n";
+    auto ins3 = macro_role_toml_insertion(empty, "object_like_expr", "W");
+    REQUIRE(ins3);
+    CHECK(applied(empty, *ins3) == "[format.macros]\nobject_like_expr = [\"W\"]\n");
+}
+
+TEST_CASE("macro role toml: the section without the role gets the key", "[macro-role]") {
+    const std::string toml = "[format]\nindent_size = 4\n\n[format.macros] # roles\n"
+                             "statement_like = [\"A\"]\n\n[lint]\n";
+    auto ins = macro_role_toml_insertion(toml, "statement_terminator_like", "FOO");
+    REQUIRE(ins);
+    const auto after = applied(toml, *ins);
+    CHECK(after == "[format]\nindent_size = 4\n\n[format.macros] # roles\n"
+                   "statement_terminator_like = [\"FOO\"]\n"
+                   "statement_like = [\"A\"]\n\n[lint]\n");
+}
+
+TEST_CASE("macro role toml: a file it cannot edit cleanly gets no edit", "[macro-role]") {
+    // Not TOML.
+    CHECK_FALSE(macro_role_toml_insertion("[design\n", "statement_like", "FOO"));
+    // The macros table written another way than a [format.macros] header.
+    CHECK_FALSE(macro_role_toml_insertion("[format]\nmacros.statement_like = [\"A\"]\n",
+                                          "statement_like", "FOO"));
+    CHECK_FALSE(macro_role_toml_insertion("[format]\nmacros = { statement_like = [\"A\"] }\n",
+                                          "statement_like", "FOO"));
+}
+
+// ── The code action ───────────────────────────────────────────────────────────
+
+namespace {
+
+/// A scratch tree under the temp directory, removed again on scope exit.
+struct ScratchTree {
+    std::filesystem::path root;
+    explicit ScratchTree(const std::string& name)
+        : root(std::filesystem::temp_directory_path() / name) {
+        std::filesystem::remove_all(root);
+    }
+    ~ScratchTree() {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+    std::string write(const std::string& relative, const std::string& text) const {
+        const auto path = root / relative;
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << text;
+        return std::filesystem::canonical(path).string();
+    }
+};
+
+void index_project(Analyzer& analyzer, const std::vector<std::string>& files) {
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_extra_files(files);
+    analyzer.wait_for_background_index_idle();
+}
+
+std::vector<CodeAction> actions_at(const Analyzer& analyzer, const Config& config,
+                                   const std::string& uri, const std::string& text,
+                                   std::string_view after) {
+    const size_t at = text.find(after);
+    REQUIRE(at != std::string::npos);
+    const size_t offset = at + after.size();
+    const auto head = std::string_view(text).substr(0, offset);
+    const int line = (int)std::count(head.begin(), head.end(), '\n');
+    const size_t line_start = head.rfind('\n') == std::string_view::npos ? 0 : head.rfind('\n') + 1;
+    lsCodeActionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.range.start = lsPosition(line, (int)(offset - line_start));
+    params.range.end = params.range.start;
+    return provide_code_actions(analyzer, config, params);
+}
+
+const CodeAction* find_register(const std::vector<CodeAction>& actions) {
+    for (const auto& a : actions)
+        if (a.title.starts_with("Register "))
+            return &a;
+    return nullptr;
+}
+
+/// The text @p action's edit makes of @p toml_path's @p toml.
+std::string edited(const CodeAction& action, const std::string& toml_path,
+                   const std::string& toml) {
+    REQUIRE(action.edit);
+    REQUIRE(action.edit->changes);
+    REQUIRE(action.edit->changes->size() == 1);
+    const auto& [uri, edits] = *action.edit->changes->begin();
+    CHECK(uri == uri_from_path(toml_path));
+    REQUIRE(edits.size() == 1);
+    const auto& e = edits[0];
+    CHECK(e.range.start.line == e.range.end.line);
+    CHECK(e.range.start.character == e.range.end.character);
+    size_t pos = 0;
+    for (int l = 0; l < e.range.start.line; ++l)
+        pos = toml.find('\n', pos) + 1;
+    pos += e.range.start.character;
+    return toml.substr(0, pos) + e.newText + toml.substr(pos);
+}
+
+} // namespace
+
+TEST_CASE("macro role action: registers a macro whose define ends in ; (new section)",
+          "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-new-section");
+    const std::string toml = "# chip\n[design]\n";
+    const auto toml_path = tree.write("lazyverilog.toml", toml);
+    std::vector<std::string> files{tree.write("inc/defs.svh", "`define FOO 1;\n")};
+    Analyzer analyzer;
+    index_project(analyzer, files);
+
+    const std::string text = "module m;\n  initial begin\n    x = `FOO\n    y = 2;\n  end\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("rtl/m.sv", text));
+    analyzer.open(uri, text);
+
+    const Config config = load_config(tree.root);
+    auto actions = actions_at(analyzer, config, uri, text, "x = `F");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register FOO as statement_terminator_like in lazyverilog.toml");
+    CHECK(edited(*action, toml_path, toml) ==
+          "# chip\n[design]\n\n[format.macros]\nstatement_terminator_like = [\"FOO\"]\n");
+}
+
+TEST_CASE("macro role action: appends to the existing array", "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-append");
+    const std::string toml = "[format.macros]\nstatement_like = [\"CHECK\"] # ours\n";
+    const auto toml_path = tree.write("lazyverilog.toml", toml);
+    const std::string text = "`define CLR(r) begin r <= '0; end\n"
+                             "module m;\n  always_ff @(posedge clk) `CLR(q)\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("m.sv", text));
+    Analyzer analyzer;
+    index_project(analyzer, {});
+    analyzer.open(uri, text);
+
+    const Config config = load_config(tree.root);
+    auto actions = actions_at(analyzer, config, uri, text, ") `C");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register CLR as statement_like in lazyverilog.toml");
+    CHECK(edited(*action, toml_path, toml) ==
+          "[format.macros]\nstatement_like = [\"CHECK\", \"CLR\"] # ours\n");
+}
+
+TEST_CASE("macro role action: not offered when the macro is registered, unknown, "
+          "ambiguous or has no toml",
+          "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-refusals");
+    tree.write("chip/lazyverilog.toml",
+               "[format.macros]\nwhitespace_sensitive = [\"RAW\"]\nobject_like_expr = [\"W\"]\n");
+    std::vector<std::string> files{
+        tree.write("chip/inc/a.svh", "`define TWO 1;\n`define RAW 3\n`define W 8\n`define ONE 1;\n"),
+        tree.write("chip/inc/b.svh", "`define TWO 2\n")};
+    Analyzer analyzer;
+    index_project(analyzer, files);
+
+    const std::string text = "module m;\n  assign a = `W;\n  assign b = `RAW;\n"
+                             "  assign c = `TWO;\n  assign d = `NOPE;\n  assign e = `ONE\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("chip/rtl/m.sv", text));
+    analyzer.open(uri, text);
+    const Config config = load_config(tree.root / "chip");
+
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "a = `"))); // listed
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "b = `"))); // ws-sensitive
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "c = `"))); // disagree
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "d = `"))); // undefined
+    // The same project's one-definition macro is offered.
+    CHECK(find_register(actions_at(analyzer, config, uri, text, "e = `")));
+
+    // No lazyverilog.toml governs the file: never create one.
+    const std::string loose_text = "`define LOOSE 1;\nmodule m;\n  initial x = `LOOSE\nendmodule\n";
+    const auto loose = uri_from_path(tree.write("loose/m.sv", loose_text));
+    analyzer.open(loose, loose_text);
+    CHECK_FALSE(find_register(actions_at(analyzer, Config{}, loose, loose_text, "x = `")));
+}
+
+TEST_CASE("macro role action: a define continued over lines maps by its whole body",
+          "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-multiline");
+    const std::string toml = "[format.macros]\n";
+    const auto toml_path = tree.write("lazyverilog.toml", toml);
+    const std::string text = "`define CLR(r) begin \\\n  r <= '0; // clear \\\nend\n"
+                             "module m;\n  always_ff @(posedge clk) `CLR(q)\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("m.sv", text));
+    Analyzer analyzer;
+    index_project(analyzer, {});
+    analyzer.open(uri, text);
+
+    const Config config = load_config(tree.root);
+    const auto actions = actions_at(analyzer, config, uri, text, ") `CLR");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register CLR as statement_like in lazyverilog.toml");
+    CHECK(edited(*action, toml_path, toml) == "[format.macros]\nstatement_like = [\"CLR\"]\n");
+}

@@ -694,6 +694,7 @@ add_library(lazyverilog-core STATIC
     src/features/autofunc.cpp
     src/features/connect.cpp
     src/features/code_action.cpp
+    src/features/macro_role.cpp
     src/features/folding_range.cpp
 )
 if(MSVC)
@@ -763,6 +764,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp
+    tests/test_macro_role.cpp
     tests/test_signature_help.cpp
     tests/test_argument_hints.cpp
     tests/test_autoinst_positional.cpp

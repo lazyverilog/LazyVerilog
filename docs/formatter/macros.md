@@ -195,3 +195,36 @@ endmodule
 - Changes indentation: `block_begin_like` and `block_end_like`.
 - Formatting its arguments could change the meaning: `whitespace_sensitive`, or wrap the region in
   `// verilog_format: off` / `on`.
+
+## Registering a role from the editor
+
+The formatter never reads a macro's `` `define ``: its output depends on the file and
+`lazyverilog.toml` only, so `lazyverilog-fmt` and CI format the same way as the editor. The language
+server does read the definitions, and on a macro with no role it offers a code action that writes the
+config line for you:
+
+```systemverilog
+`define FOO 1;
+
+module m;
+  initial begin
+    x = `FOO      // cursor here: "Register FOO as statement_terminator_like in lazyverilog.toml"
+    y = 2;
+  end
+endmodule
+```
+
+Accepting it adds `"FOO"` to `statement_terminator_like` under `[format.macros]` of the
+`lazyverilog.toml` that governs the file (the section is created if missing; the rest of the file is
+kept as written). The role comes from the body:
+
+| Body | Role |
+|------|------|
+| A statement or block: starts with `begin`, `if`, `for`, `foreach`, `while`, `repeat`, `case`, `fork`, ... and ends with `;` or its closing keyword | `statement_like` |
+| Anything else that ends with `;` | `statement_terminator_like` |
+| A complete expression with no `;` | `object_like_expr`, or `function_like_expr` for a macro with arguments |
+
+The action is not offered when the macro already has a role or is `whitespace_sensitive`, when no
+definition is found, when its definitions map to different roles, when the body maps to none of the
+rows above (a declaration, for one: choose `declaration_like` yourself), or when no
+`lazyverilog.toml` governs the file (it never creates one).
