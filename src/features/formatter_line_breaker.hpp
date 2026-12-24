@@ -396,7 +396,8 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     // `assign`: the target, not the keyword, is the expression's start.
     if (x.lex.kind == TK::AssignKeyword)
         return kUnknown;
-    if (role_of(x) == TokenRole::PrefixOperator)
+    // The `<<` of a stream concatenation is spelled like a shift and is none.
+    if (role_of(x) == TokenRole::PrefixOperator || role_of(x) == TokenRole::StreamOperator)
         return kOperand;
     const int level = precedence_at(t, i);
     return level == kUnknown ? kOperand : level;
@@ -1091,6 +1092,10 @@ private:
             return false;
         if (!brackets_allow_break(p))
             return false;
+        // `{<<8{x}}`, `{<<byte{x}}`: the header up to the operand's `{` is
+        // one unit, as in clang-format.
+        if (role_of(l) == TokenRole::StreamOperator)
+            return false;
         // `` `X(a) `X(b) `` -- macro calls side by side in an expression
         // supply their own operators: the line may end between two
         // (ExpressionMacroEnd, the parser's), the next at the statement's
@@ -1425,8 +1430,21 @@ private:
             st.stack.pop_back();
     }
 
+    // The penalty of the tokens that must follow on the line, up to the
+    // next place it may break.
+    long long rest_of_line(LineState st) const {
+        long long penalty = 0;
+        while (st.next < s_.size() && !can_break(st) && !must_break(st)) {
+            on_current_line(st);
+            penalty += advance(st, false);
+        }
+        return penalty;
+    }
+
     // Past the state limit: from the cheapest open state, at each token
-    // the cheaper of placing it on the line and breaking before it.
+    // the cheaper of placing it on the line and breaking before it, each
+    // charged up to the next place a break is possible (an operand that
+    // fits may leave no room for the operator that must stay with it).
     template <class Nodes, class Push>
     size_t finish_greedily(Nodes& nodes, size_t id, Push& push) const {
         while (nodes[id].state.next < s_.size()) {
@@ -1438,9 +1456,14 @@ private:
             if (can)
                 push(id, true);
             size_t best = npos;
-            for (size_t k = from; k < nodes.size(); ++k)
-                if (best == npos || nodes[k].penalty < nodes[best].penalty)
+            long long best_penalty = 0;
+            for (size_t k = from; k < nodes.size(); ++k) {
+                const long long penalty = nodes[k].penalty + rest_of_line(nodes[k].state);
+                if (best == npos || penalty < best_penalty) {
                     best = k;
+                    best_penalty = penalty;
+                }
+            }
             if (best == npos)
                 return npos;
             id = best;

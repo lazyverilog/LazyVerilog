@@ -11,6 +11,7 @@
 #include "features/formatter_passes.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -148,12 +149,13 @@ TEST_CASE("line breaker: reference fixtures", "[formatter][line-breaker]") {
 }
 
 TEST_CASE("line breaker: pending fixtures", "[formatter][line-breaker]") {
-    const auto fixtures = load_fixtures();
-    const auto pending = std::count_if(fixtures.begin(), fixtures.end(),
-                                       [](const Fixture& f) { return f.has("pending"); });
-    // Informational only: the count falls to zero as the tasks land.
-    INFO(pending << " of " << fixtures.size() << " line-breaker fixtures are pending");
-    SUCCEED(pending << " of " << fixtures.size() << " line-breaker fixtures are pending");
+    std::vector<std::string> pending;
+    for (const auto& f : load_fixtures())
+        if (f.has("pending"))
+            pending.push_back(f.name);
+    // foreach_subscript: clang breaks before a subscript's `[`, which the
+    // search does not offer.  Nothing else may stay skipped.
+    CHECK(pending == std::vector<std::string>{"foreach_subscript"});
 }
 
 TEST_CASE("line breaker: clang-format precedence penalties", "[formatter][line-breaker]") {
@@ -841,5 +843,63 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
                       "  assign y = foo(first, second, third);\n"
                       "endmodule\n");
         CHECK(format_source(once, never) == once);
+    }
+}
+
+TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
+    // The search is bounded by its state limit, so ten times the operands (or
+    // ten times the nesting) costs about ten times the time, not the square or
+    // the power of it.  A ratio against the same shape a tenth of the size,
+    // min of interleaved runs: linear is 10, quadratic 100.
+    auto chain = [](int operands) {
+        std::string s = "module m;\n  assign x = ";
+        for (int i = 0; i < operands; ++i)
+            s += (i ? " && " : "") + std::string("op_") + std::to_string(i);
+        return s + ";\nendmodule\n";
+    };
+    // Names long enough that both depths run past the limit and are searched.
+    auto nested = [](int depth) {
+        std::string expr = "seed";
+        for (int i = 0; i < depth; ++i)
+            expr = "(" + expr + " + operand_name_" + std::to_string(i) + ")";
+        return "module m;\n  assign x = " + expr + ";\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 80;
+
+    struct Shape {
+        const char* name;
+        std::string small;
+        std::string large;
+    };
+    const Shape shapes[] = {{"&& chain", chain(50), chain(500)}, {"nested parentheses", nested(4), nested(40)}};
+    for (const auto& shape : shapes) {
+        CAPTURE(shape.name);
+        double small_best = 1e9, large_best = 1e9;
+        std::string small_out, large_out;
+        for (int r = 0; r < 5; ++r) {
+            for (int side = 0; side < 2; ++side) {
+                const auto t0 = std::chrono::steady_clock::now();
+                std::string out = format_source(side ? shape.large : shape.small, opts);
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+                (side ? large_out : small_out) = std::move(out);
+            }
+        }
+        const double ratio = large_best / small_best;
+        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+        CHECK(ratio < 30.0);
+
+        for (const std::string* out : {&small_out, &large_out}) {
+            CHECK(format_source(*out, opts) == *out);
+            std::istringstream lines(*out);
+            for (std::string line; std::getline(lines, line);) {
+                CAPTURE(line);
+                // Past the limit only as one token too wide to fit; there is
+                // none here (names and punctuation are all short).
+                CHECK(line.size() <= 80);
+            }
+        }
+        WARN(shape.name << ": small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
     }
 }
