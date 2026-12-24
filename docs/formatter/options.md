@@ -1284,15 +1284,18 @@ Controls formatting of function/task calls.
 
 ### `break_policy`
 
-When to break function call arguments onto separate lines.
+Whether a call's arguments may break onto separate lines.
 
-- `"never"` — always single-line
-- `"always"` — break every call with more than one argument
-- `"auto"` — break when [`column_limit`](#column-limit) calls for it, or when the argument count reaches `arg_count`
+- `"never"` — the call stays on one line; only a `//` comment or a conditional directive inside it still ends a line there
+- `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
+  you broke [stays broken](#without-a-limit)
 
-These rule out layouts, and [`column_limit`](#column-limit) picks among the rest. With `"never"` the
-call stays on one line, but the statement around it can still break at an operator. `"always"` breaks
-every call with more than one argument, a call nested in another call or in a dimension too.
+Neither counts a call's arguments: as in clang-format, the width decides where a call breaks. With
+`"never"` the call stays on one line, but the statement around it can still break at an operator.
+
+The value `"always"` and the `arg_count` option, which broke a call by its number of arguments whatever
+its width, were removed. A config that still sets either gets a warning, and the call is laid out as
+under `"auto"`.
 
 Default: `"auto"`.
 
@@ -1310,36 +1313,10 @@ break_policy = "auto"
 
 ---
 
-### `arg_count`
-
-When `break_policy = "auto"`, a call with at least this many arguments breaks, nested calls too. Set to `-1` to
-disable arg-count breaking.
-
-Default: `-1`.
-
-```toml
-[format.function_call]
-arg_count = 3
-```
-
-```systemverilog
-// arg_count = 3, 2 args → stays single-line
-foo(a, b);
-
-// arg_count = 3, 3 args → breaks
-foo(
-    a,
-    b,
-    c
-);
-```
-
----
-
 ### `layout`
 
 How to indent broken arguments. It sets the shape a broken call takes; whether a call breaks is
-decided by `break_policy`, `arg_count` and [`column_limit`](#column-limit).
+decided by `break_policy` and [`column_limit`](#column-limit).
 
 - `"block"` — one argument per line, one level in from the call, the `)` on its own line
 - `"hanging"` — arguments aligned after the opening parenthesis. When that costs more (the call starts

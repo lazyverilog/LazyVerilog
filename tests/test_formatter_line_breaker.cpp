@@ -1,6 +1,6 @@
 // Reference fixtures for the cost-based line breaker: tests/fixtures/line_breaker.
 // Inputs carry a header `// lb: column_limit=N [layout=..] [parameter_layout=..]
-// [break_policy=..] [arg_count=N] [reference=clang] [pending] [hand-edited]`; the expected file
+// [break_policy=..] [reference=clang] [pending] [hand-edited]`; the expected file
 // `<name>.expected.sv` is clang-format's output (tools/gen_line_breaker_refs.py)
 // or hand-written.  `pending` marks a fixture whose breaking is not implemented
 // yet: the harness skips it until that word is removed from the header.
@@ -124,8 +124,6 @@ FormatOptions options_for(const Fixture& f) {
         opts.module.parameter_layout = f.header.at("parameter_layout");
     if (f.has("break_policy"))
         opts.function_call.break_policy = f.header.at("break_policy");
-    if (f.has("arg_count"))
-        opts.function_call.arg_count = std::stoi(f.header.at("arg_count"));
     return opts;
 }
 

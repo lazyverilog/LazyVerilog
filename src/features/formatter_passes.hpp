@@ -4103,9 +4103,8 @@ private:
     // directive at the list's depth, the user's break inside it with no
     // column limit (read_input_breaks()), a struct or union body, a
     // declaration's parameter list in the block layout or with more than one
-    // parameter, an aligned instance with more than one named override,
-    // `break_policy = "always"` with more than one argument, `arg_count`
-    // reached.  MustNotBreak: a call under `break_policy = "never"`.
+    // parameter, an aligned instance with more than one named override.
+    // MustNotBreak: a call under `break_policy = "never"`.
     ListChoice classify_list(const TokenStream& tokens, const FormatOptions& opts, size_t open) const {
         const Tok& o = tokens[open];
         const size_t close = o.immutable.syntax.matching_token;
@@ -4167,17 +4166,9 @@ private:
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
         }
-        // A call.  `always` and `arg_count` break every call they reach, one
-        // inside a dimension, a select or another list too
-        // (`logic [clog(A, B)-1:0]`, `f(g(a, b))`).
-        const std::string& policy = opts.function_call.break_policy;
-        if (policy == "never")
+        // A call.
+        if (opts.function_call.break_policy == "never")
             return ListChoice::MustNotBreak;
-        if (policy == "always" && items > 1)
-            return ListChoice::MustBreak;
-        if (policy == "auto" && opts.function_call.arg_count >= 0 &&
-            static_cast<int>(items) >= opts.function_call.arg_count)
-            return ListChoice::MustBreak;
         // `foo( // why` / `a, b);` -- a comment right after the `(`;
         // `foo(a, // first` / `b, c);` -- one that ends a line between the
         // arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among

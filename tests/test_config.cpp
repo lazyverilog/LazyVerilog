@@ -131,6 +131,30 @@ line_length = 70
     CHECK(errs.size() == 2);
 }
 
+TEST_CASE("config: the removed arg_count and break_policy = \"always\" warn", "[config]") {
+    // An old config still loads: `arg_count` is a key nobody reads, and
+    // "always" is no longer one of break_policy's values.
+    auto dir = make_temp_toml(R"(
+[format.function_call]
+break_policy = "always"
+arg_count = 3
+layout = "hanging"
+)");
+    std::string warning;
+    ConfigWarning warning_detail;
+    Config cfg = load_config(dir, &warning, &warning_detail);
+    CHECK(cfg.format.function_call.layout == "hanging");
+    const auto& errs = warning_detail.validation_errors;
+    auto has = [&](const std::string& needle) {
+        return std::any_of(errs.begin(), errs.end(), [&](const std::string& e) {
+            return e.find(needle) != std::string::npos;
+        });
+    };
+    CHECK(has("[format.function_call].arg_count: unknown key, ignored (line 4)"));
+    CHECK(has("[format.function_call].break_policy: invalid value \"always\" (must be one of: \"auto\" \"never\")"));
+    CHECK(errs.size() == 2);
+}
+
 TEST_CASE("config: parse all sections correctly", "[config]") {
     auto dir = make_temp_toml(R"(
 [design]
@@ -185,8 +209,7 @@ instance_parameter_name_width = 14
 instance_parameter_between_paren_width = 6
 
 [format.function_call]
-break_policy = "always"
-arg_count = 3
+break_policy = "never"
 layout = "hanging"
 space_before_paren = true
 space_inside_paren = true
@@ -339,8 +362,7 @@ autoarg_on_save = true
     CHECK(cfg.format.instance.instance_parameter_between_paren_width == 6);
 
     CHECK(cfg.format.column_limit == 90);
-    CHECK(cfg.format.function_call.break_policy == "always");
-    CHECK(cfg.format.function_call.arg_count == 3);
+    CHECK(cfg.format.function_call.break_policy == "never");
     CHECK(cfg.format.function_call.layout == "hanging");
     CHECK(cfg.format.function_call.space_before_paren == true);
     CHECK(cfg.format.function_call.space_inside_paren == true);
@@ -494,7 +516,6 @@ lhs_min_width = -1
 [format.function_call]
 break_policy = false
 line_length = 0
-arg_count = -2
 space_before_paren = 1
 
 [format.macros]
@@ -553,7 +574,6 @@ use_named_arguments = 0
     CHECK(has_error("[format].default_indent_level_inside_outmost_block: integer 2 out of range [0, 1]"));
     CHECK(has_error("[format].format_off_comment_pattern: expected string, got boolean"));
     CHECK(has_error("[format.function_call].break_policy: expected string, got boolean"));
-    CHECK(has_error("[format.function_call].arg_count: integer -2 out of range [-1, 10000]"));
     CHECK(has_error("[format].column_limit: integer -1 out of range [0, 10000]"));
     CHECK(has_error("[format.function_call].line_length: removed, use [format].column_limit"));
     CHECK(has_error("[format.macros].statement_like: expected array of strings, got string"));
@@ -571,7 +591,6 @@ use_named_arguments = 0
     CHECK(cfg.compilation.background_compilation == false);
     CHECK(cfg.format.indent_size == 2);
     CHECK(cfg.format.default_indent_level_inside_outmost_block == 1);
-    CHECK(cfg.format.function_call.arg_count == -1);
     CHECK(cfg.format.macros.declaration_like.back() == "OK_DECL");
     CHECK(cfg.lint.enable == true);
     CHECK(cfg.lint.naming.severity == "warning");

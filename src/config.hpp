@@ -73,8 +73,7 @@ struct InstanceOptions {
 };
 
 struct FunctionOptions {
-    std::string break_policy{"auto"};
-    int arg_count{-1};
+    std::string break_policy{"auto"}; // "auto" | "never"
     std::string layout{"block"};
     bool space_before_paren{false};
     bool space_inside_paren{false};

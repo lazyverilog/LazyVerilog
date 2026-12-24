@@ -57,7 +57,7 @@ Write 3 or more `*.toml` files in one config dir (each a full `[format]` section
 2. `repo.toml`: the `[format*]` sections of the repo's `lazyverilog.toml`.
 3. `alt*.toml`: aggressive values: `indent_size = 3`, `tab_align = true`, `begin_newline = true`,
    `wrap_end_else_clauses = false`, every spacing option at a non-default value, `function_call`
-   `layout = "block"` + `break_policy = "always"`, small `column_limit`, `align = true` with
+   `layout = "block"` + `break_policy = "never"`, small `column_limit`, `align = true` with
    `align_adaptive = false`, `default_indent_level_inside_outmost_block = 0`.
 
 ## 5. Run
