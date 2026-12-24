@@ -2317,6 +2317,8 @@ endmodule
 }
 
 TEST_CASE("formatter regression: an inline constraint holding a line comment breaks after its brace", "[formatter][regression]") {
+    // Broken in an `if`'s condition: the `}` at the column after the `(`,
+    // the body one indent in (clang's NestedBlockIndent there).
     const std::string input = R"SV(class c;
 task run();
 if (!randomize() with { a < 5; // c
@@ -2327,9 +2329,9 @@ endclass
     const std::string expected = R"SV(class c;
     task run();
         if (!randomize() with {
-            a < 5; // c
-            b > 2;
-        })
+                a < 5; // c
+                b > 2;
+            })
             $error("x");
     endtask
 endclass
@@ -12177,7 +12179,9 @@ TEST_CASE("align by item: what the aligners take as a declaration", "[formatter]
 TEST_CASE("continuation: a brace-body member still formats the same", "[formatter][regression][continuation]") {
     // A struct body's and a `with {` block's members start afresh after a
     // `;`, a macro that ends one and a nested block's `}` (member_kind).
-    // Expected: the output before members were a parser fact.
+    // Expected: the output before members were a parser fact, but for the
+    // `with {` block's indent in the `if` condition (from the column after
+    // the `(`, clang's NestedBlockIndent).
     const std::string input =
         "module m;\n"
         "typedef struct packed {\n"
@@ -12205,12 +12209,12 @@ TEST_CASE("continuation: a brace-body member still formats the same", "[formatte
         "  } s_t;\n"
         "  function void f();\n"
         "    if (!randomize() with {\n"
-        "      a < b; // first\n"
-        "      if (a) {\n"
-        "        b > 2;\n"
-        "      } // second\n"
-        "      c;\n"
-        "    })\n"
+        "          a < b; // first\n"
+        "          if (a) {\n"
+        "            b > 2;\n"
+        "          } // second\n"
+        "          c;\n"
+        "        })\n"
         "      x = 1;\n"
         "  endfunction\n"
         "endmodule\n";

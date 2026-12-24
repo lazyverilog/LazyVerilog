@@ -678,6 +678,11 @@ struct WrapMetadata {
     // its gap: the cost search's padding that lines a chain of nested
     // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
     int pad_before{0};
+    // In the body of a broken statement block inside parentheses: the
+    // columns its lines stand right of where IndentPass put them, so the
+    // body is one indent in from the block's `}`, at the column of the line
+    // the block opens on (clang's NestedBlockIndent).  IndentPass adds it.
+    int indent_shift{0};
     // On a statement block's `{` inside parentheses (`assert (r.randomize()
     // with { a; b; })`): the block is laid out one statement per line, as
     // one outside parentheses is, not kept on its line.

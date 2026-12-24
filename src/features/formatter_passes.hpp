@@ -1297,7 +1297,7 @@ private:
             tokens_, opts_, k, placement_, [&](size_t i) { return line_start(i); },
             [&](size_t i) { return column(i); }, [&](size_t i) { return line_indent(i); },
             [&](size_t i) { return block_indent(i); });
-        return p.indent >= 0 ? p.indent : tokens_[k].mutable_.indent.base_indent;
+        return p.indent >= 0 ? p.indent : tokens_[k].mutable_.indent.base_indent + tokens_[k].mutable_.wrap.indent_shift;
     }
 
     const TokenStream& tokens_;
@@ -2971,6 +2971,23 @@ inline bool in_broken_block(const TokenStream& tokens, size_t i) {
     return open != npos && tokens[open].mutable_.wrap.breaks_block;
 }
 
+// `k` opens a statement block inside parentheses that WrapPass lays out
+// one statement per line (WrapMetadata::breaks_block).
+inline bool opens_broken_block(const TokenStream& tokens, size_t k) {
+    const Tok& t = tokens[k];
+    const size_t close = t.immutable.syntax.matching_token;
+    return kind_is(t, TK::OpenBrace) && t.mutable_.wrap.breaks_block && close != npos && close > k + 1 &&
+           close < tokens.size();
+}
+
+// `k` opens a statement block inside parentheses kept on its line.
+inline bool opens_kept_block(const TokenStream& tokens, size_t k) {
+    const Tok& t = tokens[k];
+    const size_t close = t.immutable.syntax.matching_token;
+    return kind_is(t, TK::OpenBrace) && opens_statement_block(t) && t.immutable.syntax.paren_depth > 0 &&
+           !t.mutable_.wrap.breaks_block && close != npos && close > k + 1 && close < tokens.size();
+}
+
 // The token is laid out as a statement's outside parentheses are: outside
 // them, or directly in a broken statement block inside them
 // (in_broken_block()) -- a `}` by the block it closes.
@@ -3763,20 +3780,40 @@ private:
             return last;
         };
         const Search search{tokens, geo, measure, lists, list_of};
-        for (size_t first = 0; first < tokens.size();) {
+        // The statements of [begin, end) in source order; the body of a
+        // broken statement block inside parentheses after the statement
+        // that holds it (its lines are the body's own statements).
+        std::function<void(size_t, size_t)> statements = [&](size_t begin, size_t end_of_range) {
+        for (size_t first = begin; first < end_of_range;) {
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<size_t> skipped;
             std::vector<size_t> directive_lines;
             // The closers of the broken lists the statement has opened, the
-            // innermost last.
+            // innermost last -- a broken statement block's too, whose body
+            // the statement's search steps over (`bodies`): its `}` line
+            // continues the statement.
             std::vector<size_t> open_lists;
+            std::vector<std::pair<size_t, size_t>> bodies;
             auto note_lists = [&](size_t a, size_t z) {
-                for (size_t k = a; k <= z; ++k)
+                for (size_t k = a; k <= z; ++k) {
                     if (list_of[k] >= 0 && tokens[k].mutable_.wrap.list_kind != WrapListKind::None)
                         open_lists.push_back(lists[static_cast<size_t>(list_of[k])].close);
+                    if (opens_broken_block(tokens, k)) {
+                        const size_t close = tokens[k].immutable.syntax.matching_token;
+                        open_lists.push_back(close);
+                        bodies.emplace_back(k + 1, close);
+                        for (size_t j = k + 1; j < close; ++j)
+                            skipped.push_back(j);
+                        k = close - 1;
+                    }
+                }
             };
             note_lists(lines.front().first, lines.front().second);
             for (size_t k = lines.back().second + 1; k < tokens.size();) {
+                if (!bodies.empty() && k < bodies.back().second && k >= bodies.back().first) {
+                    k = bodies.back().second; // the body: its statements are searched after
+                    continue;
+                }
                 const size_t end = line_end(k);
                 if (is_conditional_preprocessor_directive(tokens[k])) {
                     for (size_t j = k; j <= end; ++j)
@@ -3815,12 +3852,38 @@ private:
                 note_lists(k, end);
                 k = end + 1;
             }
-            const bool searched = lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list);
-            if (!searched && opts_.has_line_limit())
+            std::vector<size_t> overflow;
+            const bool searched =
+                lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list, overflow);
+            if (!searched && opts_.has_line_limit() && overflow.empty())
                 for (const auto& [a, z] : lines)
-                    break_long_line(tokens, search, a, z, apply_list);
+                    break_long_line(tokens, search, a, z, apply_list, overflow);
+            if (!overflow.empty()) {
+                // A statement block kept on a line still past the limit
+                // breaks; the statement is searched again.
+                for (const size_t open : overflow)
+                    break_block(tokens, open);
+                geo.invalidate(first, lines.back().second);
+                continue;
+            }
+            // Each broken block's body stands one indent in from its `}`,
+            // which the search placed at the column of the line the block
+            // opens on (indent_shift: the columns from where IndentPass put
+            // the body); then its statements are searched.
+            for (const auto& [a, close] : bodies) {
+                const int placed = tokens[close].mutable_.wrap.line_indent;
+                const int scope = tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
+                if (placed >= 0 && placed != scope) {
+                    for (size_t j = a; j < close; ++j)
+                        tokens[j].mutable_.wrap.indent_shift += placed - scope;
+                    geo.invalidate(a - 1, close);
+                }
+                statements(a, close);
+            }
             first = lines.back().second + 1;
         }
+        };
+        statements(0, tokens.size());
         // A user's break the search did not place (its statement holds text
         // the formatter does not lay out, or the line after it does not
         // continue the statement) is joined again: kept, its line would not
@@ -3975,7 +4038,9 @@ private:
     // list the search lays out, a bracket it breaks inside, or a statement
     // block kept on its line, `if (randomize(x) with { x < f(` / `a); })`,
     // whose lines continue the statement around it as clang-format breaks
-    // inside any nested scope), one item at each level.
+    // inside any nested scope, or a broken statement block inside
+    // parentheses, whose body is skipped and searched on its own and whose
+    // `}` line continues the statement), one item at each level.
     bool searchable(const Search& s, size_t first, size_t last, const std::vector<size_t>& skipped,
                     const std::vector<size_t>& line_starts) const {
         const TokenStream& tokens = s.tokens;
@@ -4006,7 +4071,8 @@ private:
                 return false;
             const size_t match = t.immutable.syntax.matching_token;
             if (match == npos || match <= k || match > last || s.list_of[k] >= 0 ||
-                line_breaker_detail::breaks_inside(t) || opens_inline_brace_block(tokens, k))
+                line_breaker_detail::breaks_inside(t) || opens_inline_brace_block(tokens, k) ||
+                opens_broken_block(tokens, k))
                 continue;
             const auto inside = std::upper_bound(line_starts.begin(), line_starts.end(), k);
             if (inside != line_starts.end() && *inside <= match)
@@ -4032,7 +4098,8 @@ private:
     // does not take it (its lines are then searched one by one).
     template <class ApplyList>
     bool break_statement(TokenStream& tokens, const Search& s, const std::vector<std::pair<size_t, size_t>>& lines,
-                         const std::vector<size_t>& skipped, ApplyList& apply_list) const {
+                         const std::vector<size_t>& skipped, ApplyList& apply_list,
+                         std::vector<size_t>& overflow) const {
         const size_t first = lines.front().first;
         const size_t last = lines.back().second;
         std::vector<size_t> starts;
@@ -4047,16 +4114,65 @@ private:
         const BreakPlan plan = solve_segment(tokens, opts_, s.measure, seg, lists_within(s, first, last));
         if (plan.indents.empty())
             return false;
+        overflowing_blocks(tokens, plan, overflow);
+        if (!overflow.empty())
+            return true;
         apply_plan(tokens, s, first, last, plan, apply_list);
         return true;
     }
 
+    // The statement blocks inside parentheses kept on their line
+    // (opens_kept_block()) whose line, as the plan lays it out, runs past
+    // the limit -- the closers after the `}` counted, as everything up to
+    // where the line ends: clang joins a lambda's body only when it fits.
+    void overflowing_blocks(const TokenStream& tokens, const BreakPlan& plan, std::vector<size_t>& out) const {
+        if (!opts_.has_line_limit())
+            return;
+        for (size_t n = 0; n < plan.placed.size(); ++n) {
+            const size_t open = plan.placed[n].index;
+            if (!opens_kept_block(tokens, open))
+                continue;
+            const size_t close = tokens[open].immutable.syntax.matching_token;
+            size_t m = n;
+            while (m < plan.placed.size() && plan.placed[m].index < close)
+                ++m;
+            while (m + 1 < plan.placed.size() && !plan.placed[m + 1].starts_line)
+                ++m;
+            if (m < plan.placed.size() && plan.placed[m].column_after > opts_.line_limit())
+                out.push_back(open);
+        }
+    }
+
+    // Lays the kept statement block `open` out broken, as
+    // mark_broken_blocks() does: one statement per line, the `}` too.
+    static void break_block(TokenStream& tokens, size_t open) {
+        const size_t close = tokens[open].immutable.syntax.matching_token;
+        tokens[open].mutable_.wrap.breaks_block = true;
+        tokens[open].mutable_.wrap.must_break_after = true;
+        tokens[close].mutable_.wrap.must_break_before = true;
+        for (size_t k = open + 1; k < close; ++k)
+            if (tokens[k].immutable.syntax.enclosing_open == open &&
+                tokens[k].immutable.syntax.role == TokenRole::BlockItemSemicolon)
+                tokens[k].mutable_.wrap.must_break_after = true;
+    }
+
     // The line [first, last], if it runs past the limit.
     template <class ApplyList>
-    void break_long_line(TokenStream& tokens, const Search& s, size_t first, size_t last,
-                         ApplyList& apply_list) const {
-        if (!searchable(s, first, last, {}, {first}))
+    void break_long_line(TokenStream& tokens, const Search& s, size_t first, size_t last, ApplyList& apply_list,
+                         std::vector<size_t>& overflow) const {
+        // Past the limit with no layout of the search: a statement block
+        // kept on the line breaks (overflowing_blocks()).
+        auto refused = [&] {
+            if (s.geo.line_indent(first) + s.geo.width(first, last + 1) <= opts_.line_limit())
+                return;
+            for (size_t k = first; k <= last; ++k)
+                if (opens_kept_block(tokens, k))
+                    overflow.push_back(k);
+        };
+        if (!searchable(s, first, last, {}, {first})) {
+            refused();
             return;
+        }
         int width = 0;
         bool code = false;
         bool owns_body = false; // an item on the line owns a body (its own lines)
@@ -4076,7 +4192,12 @@ private:
             return;
         const BreakPlan plan =
             solve_segment(tokens, opts_, s.measure, Segment{first, last, indent}, lists_within(s, first, last));
-        if (plan.break_after.empty() && plan.expanded_lists.empty())
+        if (plan.placed.empty()) {
+            refused();
+            return;
+        }
+        overflowing_blocks(tokens, plan, overflow);
+        if (!overflow.empty() || (plan.break_after.empty() && plan.expanded_lists.empty()))
             return;
         apply_plan(tokens, s, first, last, plan, apply_list);
     }
@@ -4415,7 +4536,8 @@ private:
         // pass set, else its scope's.
         auto block_indent = [&](size_t k) {
             const Tok& t = tokens[k];
-            return t.mutable_.wrap.line_indent >= 0 ? t.mutable_.wrap.line_indent : t.mutable_.indent.base_indent;
+            return t.mutable_.wrap.line_indent >= 0 ? t.mutable_.wrap.line_indent
+                                                    : t.mutable_.indent.base_indent + t.mutable_.wrap.indent_shift;
         };
         auto line_indent = [&](size_t s) {
             return block_indent(s) + (tokens[s].mutable_.wrap.continuation ? opts_.indent_size : 0);
@@ -4541,15 +4663,16 @@ private:
     // broken when a line ends after its `{`, after one of its own
     // statements' `;` or before its `}`, else kept on its line; with a limit
     // broken when it holds more than one statement (clang never joins such a
-    // body) or a statement of several lines (a header: a control's body
-    // starts its own line), or its one statement does not fit -- the item's
-    // line, joined, runs past the limit by the block's `}` (clang joins a
-    // one-statement body only when it fits on the line).  Broken, it is laid
-    // out as one outside parentheses: each statement on a line of its own,
-    // the `}` too.  A block directly inside a broken one is broken as well,
-    // as outside parentheses.
+    // body) or a statement of several lines (a nested block, a control whose
+    // body starts its own line); one of one statement is kept here and
+    // broken by break_long_lines() only if the line the search gives it
+    // runs past the limit (clang joins a one-statement body only when it
+    // fits there).  Broken, it is laid out as one outside parentheses: each
+    // statement on a line of its own, the `}` too, at the column of the line
+    // the block opens on (the search's), the body one indent in
+    // (indent_shift).  A block directly inside a broken one is broken as
+    // well, as outside parentheses.
     void mark_broken_blocks(TokenStream& tokens) const {
-        LineGeometry geo(tokens, opts_);
         auto statement_block = [&](size_t i) {
             const Tok& t = tokens[i];
             const size_t close = t.immutable.syntax.matching_token;
@@ -4605,13 +4728,10 @@ private:
             bool broken = t.mutable_.wrap.breaks_block; // a block inside it broke
             if (!opts_.has_line_limit()) {
                 broken = broken || user_broke;
-            } else if (!broken) {
-                // One statement: kept when the item's line, joined, ends
-                // the block within the limit (clang's child line fits).
-                const size_t item = t.immutable.syntax.item_first;
-                broken = statements > 1 || header ||
-                         (item != npos && item <= i &&
-                          geo.line_indent(item) + geo.width(item, close + 1) > opts_.line_limit());
+            } else {
+                // One statement kept on its line, unless the line the
+                // search gives it runs past the limit (overflowing_blocks()).
+                broken = broken || statements > 1 || header;
             }
             t.mutable_.wrap.breaks_block = broken;
             bool direct = false;
@@ -4882,6 +5002,9 @@ public:
             if (t.mutable_.wrap.line_indent >= 0) {
                 t.mutable_.indent.base_indent = t.mutable_.wrap.line_indent;
                 t.mutable_.indent.anchor_token = t.mutable_.wrap.indent_anchor;
+            } else {
+                // A broken block's body, from its `}` (indent_shift).
+                t.mutable_.indent.base_indent += t.mutable_.wrap.indent_shift;
             }
         }
     }
@@ -6346,7 +6469,8 @@ private:
                 continue;
             }
             if (at_line_start) {
-                const int indent = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent;
+                const int indent = tok.mutable_.indent.base_indent + tok.mutable_.wrap.indent_shift +
+                                   tok.mutable_.indent.continuation_indent;
                 const size_t anchor = tok.mutable_.indent.anchor_token;
                 line_shift = (anchor != npos && anchor < i) ? drift[anchor] : 0;
                 tok.mutable_.align.indent_shift = line_shift;

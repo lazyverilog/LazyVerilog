@@ -1724,6 +1724,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"mark_case_labels", "++p", 1},          // every position once, up to the labels' `:`
             {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
             {"on_new_line", "++k", 1},               // the stack's levels, no position
+            {"past_scope_opener", "for (const ParenState& s : ", 1}, // the stack's levels, no position
             {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
             {"advance", "p + 1", 1},                 // the next position to place
             {"past_fake_lparens", "++level", 1},     // the fake parens' levels, no position
