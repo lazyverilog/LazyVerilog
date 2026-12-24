@@ -12884,6 +12884,9 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         const bool member = use.kind == DefinitionTargetKind::ClassMember;
         const auto dot =
             dot_before(doc.text, lsp_position_to_byte_offset(doc.text, at.first, at.second));
+        // `list.size()` is no argument `size`: nothing leads to one by a dot.
+        if (target_subroutine && dot.receiver)
+            return Meaning::Other;
         // `.a(1)` is an argument of what is called.
         if (target_subroutine && dot.dot && !dot.receiver)
             if (const auto callee =

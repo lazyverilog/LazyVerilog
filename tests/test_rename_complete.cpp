@@ -958,6 +958,19 @@ TEST_CASE("rename complete: an argument of a method whose body is outside its cl
     }
 }
 
+TEST_CASE("rename complete: an argument named like a built-in method",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\n`include \"packer.svh\"\nendpackage\n"},
+                 {"packer.svh", "class packer;\n  extern function int pack(int v[], int <size> = -1);\n"
+                                "  extern function int load(ref bit stream[]);\nendclass\n"
+                                "function int packer::load(ref bit stream[]);\n"
+                                "  return stream.size();\nendfunction\n"
+                                "function int packer::pack(int v[], int <size> = -1);\n"
+                                "  if (<size> < 0) <size> = v.size();\n  return <size>;\n"
+                                "endfunction\n"}}));
+}
+
 TEST_CASE("rename refused: an argument of a method whose body is nowhere",
           "[rename][rename-complete]") {
     Project project("map", {{"p.sv", "package p;\nclass fld;\n  extern function int get(int <map>);\n"
