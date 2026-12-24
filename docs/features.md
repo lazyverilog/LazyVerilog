@@ -29,7 +29,7 @@ features:
     link: /lsp/
   - icon: 💬
     title: Inlay hints
-    details: Port directions shown on every instantiation.
+    details: Port directions on every instantiation, and parameter names on calls in class and UVM code.
     link: /lsp/#inlay-hints
   - icon: ⚙️
     title: RTL automation
