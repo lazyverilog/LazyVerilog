@@ -900,6 +900,36 @@ TEST_CASE("line breaker: no limit keeps the user's line breaks where clang-forma
     }
 }
 
+TEST_CASE("line breaker: a case item's assertion stays on its label line", "[formatter][line-breaker]") {
+    // An assertion's action is no body it owns (ItemBody::Action, at its own
+    // level): the search, given the item's line, does not move the assertion
+    // under its label.  The formatter does not search that line today (two
+    // items at one level), so the rule is asked directly.
+    const std::string src = "module m;\n  initial\n    case (sel)\n      Q: assert (x) $info(\"p\");\n"
+                            "    endcase\nendmodule\n";
+    const svfmt::TokenStream toks = lex_tokens(src);
+    size_t first = 0, last = 0;
+    for (size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i].lex.text == "Q")
+            first = i;
+        if (first != 0 && last == 0 && toks[i].lex.kind == svfmt::TK::Semicolon)
+            last = i;
+    }
+    REQUIRE(last > first);
+    REQUIRE(toks[first].immutable.syntax.item_kind == svfmt::ItemKind::CaseItem);
+    FormatOptions opts;
+    opts.column_limit = 80;
+    const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_width(toks[i]); },
+                               [&](size_t i) { return i == first ? 0 : 1; }};
+    const svfmt::BreakPlan plan = svfmt::solve_segment(toks, opts, m, svfmt::Segment{first, last, 6}, {});
+    CHECK(plan.break_after.empty());
+
+    // The formatter's output, `else` action included (fixture case_item_assert).
+    opts.indent_size = 2;
+    const std::string once = format_source(src, opts);
+    CHECK(once.find("      Q: assert (x) $info(\"p\");\n") != std::string::npos);
+}
+
 TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
     // The search is bounded by its state limit, so ten times the operands (or
     // ten times the nesting) costs about ten times the time, not the square or

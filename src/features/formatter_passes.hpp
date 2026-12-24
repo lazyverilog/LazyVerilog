@@ -3980,12 +3980,20 @@ private:
             return;
         int width = 0;
         bool code = false;
+        bool owns_body = false; // an item on the line owns a body (its own lines)
         for (size_t k = first; k <= last; ++k) {
             code = code || is_code_token(tokens[k]);
             width += (k == first ? 0 : s.geo.gap(k)) + token_width(tokens[k]);
+            owns_body = owns_body || (k > first && tokens[k].immutable.syntax.starts_item &&
+                                      line_breaker_detail::owns_statement_body(tokens[k]));
         }
+        // A case item's line that fits is searched when its statement owns
+        // a body (`A: if (c)` / `x = 1;`): the statement never is one line,
+        // so it goes under its labels (the search's case statement rule).
+        // Nothing else on a line that fits can change.
         const int indent = s.geo.line_indent(first);
-        if (!code || indent + width <= opts_.line_limit())
+        const bool case_item = tokens[first].immutable.syntax.item_kind == ItemKind::CaseItem;
+        if (!code || (indent + width <= opts_.line_limit() && !(case_item && owns_body)))
             return;
         const BreakPlan plan =
             solve_segment(tokens, opts_, s.measure, Segment{first, last, indent}, lists_within(s, first, last));
