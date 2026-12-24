@@ -142,8 +142,8 @@ a call's arguments, a concatenation `{...}`, a pattern `'{...}`, a parameter lis
 A macro's arguments are a call's, as clang-format reads an unknown macro call: they break the same
 way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
 arguments break only at the macro's own `(`, `,` and `)`: those of a
-[`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` directly
-inside, `` `M(a = 1; b = 0;) ``).
+[`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` in them
+outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, a constraint block `{ a == 1; }`).
 
 ```systemverilog
 // column_limit = 40

@@ -136,7 +136,8 @@ A macro's arguments are a call's (`BracketKind::ArgList`, as clang-format
 reads an unknown macro call): the search breaks inside them as inside a
 call's arguments, and with no limit a user break there counts as in a call.
 Only `kept_macro_arguments()` are not: arguments that hold statements
-(SyntaxPass's `holds_statements`, a `;` directly inside) and a
+(SyntaxPass's `holds_statements`: a `;` in them outside a nested
+parenthesis, a statement's or a brace body's item) and a
 whitespace-sensitive macro's (MacroPass's `suppress_wrapping`). Those break
 only at the macro's own list lines.
 

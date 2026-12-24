@@ -511,6 +511,58 @@ TEST_CASE("line breaker: statements inside macro arguments are not searched", "[
     CHECK(format_source(input, opts) == input);
 }
 
+// A brace body's items in macro arguments are statements too
+// (holds_statements).  With no limit the break the formatter puts after the
+// body's `}` is no user break before the macro's `)`: read again it does not
+// break the macro's list, so the output is a fixed point.
+TEST_CASE("line breaker: a body inside macro arguments holds statements", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(0);
+    const std::string input = "class c;\n"
+                              "  covergroup cg;\n"
+                              "    `DV(cp_gpr_hazard  : coverpoint instr.gpr_hazard {\n"
+                              "      bins valid_hazard[] = {NO_HAZARD, WAR_HAZARD};\n"
+                              "    })\n"
+                              "  endgroup\n"
+                              "endclass\n";
+    const std::string expected = "class c;\n"
+                                 "  covergroup cg;\n"
+                                 "    `DV(cp_gpr_hazard : coverpoint instr.gpr_hazard {\n"
+                                 "      bins valid_hazard[] = {NO_HAZARD, WAR_HAZARD};\n"
+                                 "    }\n"
+                                 "    )\n"
+                                 "  endgroup\n"
+                                 "endclass\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+}
+
+// With no limit a user break inside statement macro arguments counts for
+// nothing: the arguments are joined, as before macro arguments broke as a
+// call's.
+TEST_CASE("line breaker: no user break inside statement macro arguments", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(0);
+    const std::string input = "module m;\n"
+                              "  initial begin\n"
+                              "    `M(\n"
+                              "      a = 1;\n"
+                              "      b = 2;\n"
+                              "    )\n"
+                              "    `N(a = 1 +\n"
+                              "       2;)\n"
+                              "  end\n"
+                              "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    `M(a = 1; b = 2;)\n"
+                                 "    `N(a = 1 + 2;)\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once == expected);
+    CHECK(format_source(once, opts) == once);
+}
+
 // An enum item past the limit breaks at its `=`; the aligner then measures
 // the broken item by its lines, not as one: its value and comma leave the
 // value and comma fields, so no aligned comma is padded past the limit

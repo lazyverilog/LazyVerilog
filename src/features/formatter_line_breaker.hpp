@@ -416,9 +416,10 @@ inline bool is_binary_level(const Tok& x, int level) {
 }
 
 // The macro arguments `open` opens, around t[i], are no call's: they hold
-// statements (SyntaxPass's holds_statements, `` `M(case (s) 1: a = 1; ...)
-// ``), which the parser does not split into items, or a whitespace-sensitive
-// macro's, which MacroPass froze (suppress_wrapping on every token inside).
+// statements (SyntaxPass's holds_statements: `` `M(case (s) 1: a = 1; ...)
+// ``, a constraint block), which the parser does not split into items, or
+// are a whitespace-sensitive macro's, which MacroPass froze
+// (suppress_wrapping on every token inside).
 // No break inside them is the search's.  Any other macro's arguments are a
 // call's (BracketKind::ArgList) and break as a call's do.
 inline bool kept_macro_arguments(const TokenStream& t, size_t open, size_t i) {
