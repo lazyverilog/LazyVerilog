@@ -784,6 +784,27 @@ TEST_CASE("rename complete: an inherited field in a body outside its class",
         "p.sv");
 }
 
+TEST_CASE("rename complete: a loop variable and a built-in method named like a field",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "size",
+        {{"a.sv", "package a;\nclass item; int <size>; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass base; int list[$]; int own; endclass\n"
+                  "class drv extends base;\n  item it;\n  task run();\n"
+                  "    foreach (list[size]) own = list[size];\n"
+                  "    own = list.size() + it.<size>;\n  endtask\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a signal named like a built-in method", "[rename][rename-complete]") {
+    check_complete(Project(
+        "name",
+        {{"m.sv", "module m;\n  string <name> = \"m\";\n  initial $display(<name>);\nendmodule\n"},
+         {"p.sv", "package p;\ntypedef enum {A, B} state_e;\nclass phase;\n  state_e state;\n"
+                  "  string name;\n"
+                  "  function void f(); $display(state.name(), name); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a net named like a field elsewhere", "[rename][rename-complete]") {
     // A net has no identity in the index, so its uses are found by name.
     check_complete(Project(

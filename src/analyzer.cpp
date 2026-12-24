@@ -12360,6 +12360,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 if (dot > 0 && doc.text[dot - 1] == '.')
                     return Meaning::Other;
             }
+            // `foreach (list[id])`: the loop's own `id`.
+            if (class_target && !method_target) {
+                const auto locals = object_type_declarations(*doc.tree, doc.uri, target->name);
+                if (std::any_of(locals.begin(), locals.end(),
+                                [&](const ObjectTypeDeclaration& local) {
+                                    return local.in_subroutine && local.scope.first <= at.first + 1 &&
+                                           at.first + 1 <= local.scope.second;
+                                }))
+                    return Meaning::Other;
+            }
             // No formal or local of the body, so a field its class inherits.
             if (class_target && !method_target && !use.body_class.empty())
                 for (const auto& shard : hierarchy_shards)
@@ -12376,6 +12386,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return class_target && !method_target && names_target_class(doc.text)
                        ? Meaning::Unknown
                        : Meaning::Unresolved;
+        }
+        // `mode.name()`, `list.size()`: a call, and a signal or a field is not one.
+        if ((signal_target && !subroutine_target) || (class_target && !method_target)) {
+            auto end = lsp_position_to_byte_offset(doc.text, at.first, at.second) +
+                       target->name.size();
+            while (end < doc.text.size() &&
+                   std::isspace(static_cast<unsigned char>(doc.text[end])))
+                ++end;
+            if (end < doc.text.size() && doc.text[end] == '(')
+                return Meaning::Other;
         }
         const auto& values = get_dynamic_index(doc).values;
         const auto& head = use.object_path.empty() ? use.object_name : use.object_path.front();
@@ -12400,15 +12420,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto signal = definition_of_state(
                 doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri,
                 &queries, DefinitionUse::Navigation);
-            // `mode.name()`: a call, and a signal is not one.
-            auto end = lsp_position_to_byte_offset(doc.text, at.first, at.second) +
-                       target->name.size();
-            while (end < doc.text.size() &&
-                   std::isspace(static_cast<unsigned char>(doc.text[end])))
-                ++end;
-            if (signal_target && !subroutine_target && !signal && end < doc.text.size() &&
-                doc.text[end] == '(')
-                return Meaning::Other;
             // It takes the first interface that has the name.
             if (signal_target && is_interface(signal_owner)) {
                 const auto through = interface_of_receiver(doc, use, at.first);
