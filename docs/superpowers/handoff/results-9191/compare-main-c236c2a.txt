@@ -1,0 +1,73 @@
+61 alone call complete complete
+3 alone call complete refused
+3 alone call nothing complete
+6 alone call nothing refused
+3 alone call partial complete
+5 alone call partial refused
+4 alone call refused refused
+37 alone member complete complete
+3 alone member complete refused
+1 alone member nothing nothing
+3 alone member nothing refused
+29 alone member partial complete
+12 alone member partial refused
+10 alone static complete complete
+4 alone static nothing complete
+1 alone static nothing refused
+39 alone static partial complete
+11 alone static partial refused
+56 alone value complete complete
+2 alone value complete refused
+17 alone value nothing refused
+6 alone value partial complete
+1 alone value partial partial
+3 alone value partial refused
+62 open call complete complete
+5 open call complete refused
+3 open call nothing complete
+6 open call nothing refused
+2 open call partial complete
+3 open call partial refused
+4 open call refused refused
+52 open member complete complete
+5 open member complete refused
+1 open member nothing nothing
+3 open member nothing refused
+14 open member partial complete
+10 open member partial refused
+5 open static complete complete
+1 open static complete refused
+4 open static nothing complete
+1 open static nothing refused
+44 open static partial complete
+10 open static partial refused
+58 open value complete complete
+2 open value complete refused
+16 open value nothing refused
+4 open value partial complete
+1 open value partial partial
+4 open value partial refused
+time max 7.53 mean 0.48
+* uvm alone call use record_field uvm_report_message.svh 166 complete refused refused the macro `uvm_record_int`, used at uvm/src/reg/sequences/uvm_reg_mem_hdl_paths_seq.svh:67, writes `record_field` itself, which a rename cannot
+* uvm alone call use copy uvm_report_message.svh 291 complete refused refused cannot tell whose `copy` is used at uvm/src/comps/uvm_pair.svh:121; not renaming it, because that use may have to change too
+* uvm open call use record_field uvm_report_message.svh 166 complete refused refused the macro `uvm_record_int`, used at uvm/src/reg/sequences/uvm_reg_mem_hdl_paths_seq.svh:67, writes `record_field` itself, which a rename cannot
+* uvm open call use copy uvm_report_message.svh 291 complete refused refused cannot tell whose `copy` is used at uvm/src/comps/uvm_pair.svh:121; not renaming it, because that use may have to change too
+* rvdv alone member decl rd_sign riscv_instr_cov.svh 52 complete refused refused the macro `R_INSTR_CG_BEGIN`, used at rvdv/src/riscv_instr_cover_group.sv:521, writes `rd_sign` itself, which a rename cannot change; not renam
+* rvdv open member decl rd_sign riscv_instr_cov.svh 52 complete refused refused the macro `R_INSTR_CG_BEGIN`, used at rvdv/src/riscv_instr_cover_group.sv:521, writes `rd_sign` itself, which a rename cannot change; not renam
+* tvip open call use build_phase tue_reactive_monitor.svh 28 complete refused refused `tue_component_base` extends `BASE`, which is not indexed, and a `super.build_phase` call shows `build_phase` overrides a method declared there; not renaming it
+* tvip open static use get tue_sequence_item_base.svh 34 complete refused refused cannot tell whose `get` is used at uvm/src/base/uvm_registry.svh:596; not renaming it, because that use may have to change too
+* cvv alone call use get_data_width uvma_axi_transaction.sv 465 complete refused refused cannot tell whose `get_data_width` is used at cvv/lib/cv_dv_utils/uvm/axi_superset_agent/axi_superset_monitor_c.svh:146; not renaming it, becau
+* cvv alone member use cfg uvma_rvvi_base_seq.sv 63 complete refused refused cannot tell whose `cfg` is used at cvv/cv32e40p/env/uvme/vseq/uvme_cv32e40p_base_vseq.sv:62; not renaming it, because that use may have to chan
+* cvv alone member decl cfg uvma_rvvi_sqr.sv 35 complete refused refused cannot tell whose `cfg` is used at cvv/cv32e40p/env/uvme/vseq/uvme_cv32e40p_base_vseq.sv:62; not renaming it, because that use may have to chan
+* cvv alone value use tie_rdrs1_x2 uvma_isacov_cov_model.sv 1363 complete refused refused cannot tell whose `tie_rdrs1_x2` is used at cvv/lib/uvm_agents/uvma_isacov/cov/uvma_isacov_cov_model.sv:2649; not renaming it, because that use
+* cvv alone value decl i uvma_cvxif_assert.sv 101 partial partial ok [('uvma_cvxif_assert.sv', 83), ('uvma_cvxif_assert.sv', 89), ('uvma_cvxif_assert.sv', 89)]
+* cvv alone value use rs1_is_signed uvma_isacov_cov_model.sv 1729 complete refused refused cannot tell whose `rs1_is_signed` is used at cvv/lib/uvm_agents/uvma_isacov/cov/uvma_isacov_cov_model.sv:2384; not renaming it, because that us
+* cvv open call use write uvma_obi_memory_slv_seq.sv 162 complete refused refused cannot tell whose `write` is used at uvm/src/tlm1/uvm_analysis_port.svh:132; not renaming it, because that use may have to change too
+* cvv open call use get_data_width uvma_axi_transaction.sv 465 complete refused refused cannot tell whose `get_data_width` is used at cvv/lib/cv_dv_utils/uvm/axi_superset_agent/axi_superset_monitor_c.svh:146; not renaming it, becau
+* cvv open member use data uvma_obi_memory_seq_item_logger.sv 155 complete refused refused cannot tell whose `data` is used at cvv/lib/uvm_agents/uvma_cvxif/src/comps/uvma_cvxif_drv.sv:363; not renaming it, because that use may have t
+* cvv open member decl data uvma_obi_memory_mon_trn.sv 33 complete refused refused cannot tell whose `data` is used at cvv/lib/uvm_agents/uvma_cvxif/src/comps/uvma_cvxif_drv.sv:363; not renaming it, because that use may have t
+* cvv open member use cfg uvma_rvvi_base_seq.sv 63 complete refused refused cannot tell whose `cfg` is used at cvv/cv32e40p/env/uvme/vseq/uvme_cv32e40p_base_vseq.sv:62; not renaming it, because that use may have to chan
+* cvv open member decl cfg uvma_rvvi_sqr.sv 35 complete refused refused cannot tell whose `cfg` is used at cvv/cv32e40p/env/uvme/vseq/uvme_cv32e40p_base_vseq.sv:62; not renaming it, because that use may have to chan
+* cvv open value use tie_rdrs1_x2 uvma_isacov_cov_model.sv 1363 complete refused refused cannot tell whose `tie_rdrs1_x2` is used at cvv/lib/uvm_agents/uvma_isacov/cov/uvma_isacov_cov_model.sv:2649; not renaming it, because that use
+* cvv open value decl i uvma_cvxif_assert.sv 101 partial partial ok [('uvma_cvxif_assert.sv', 83), ('uvma_cvxif_assert.sv', 89), ('uvma_cvxif_assert.sv', 89)]
+* cvv open value use rs1_is_signed uvma_isacov_cov_model.sv 1729 complete refused refused cannot tell whose `rs1_is_signed` is used at cvv/lib/uvm_agents/uvma_isacov/cov/uvma_isacov_cov_model.sv:2384; not renaming it, because that us

@@ -1,0 +1,146 @@
+== uvm
+DBGEND class_field::uvm_vreg_field::lineno parsed 9 (before 0) ms 335.996
+DBGEND class_method::uvm_coreservice_t::get parsed 83 (before 1) ms 301.574
+DBGEND class_field::uvm_pkg::uvm_vreg_field_cbs::lineno parsed 9 (before 1) ms 255.607
+DBGEND class_method::uvm_config_db::get parsed 78 (before 0) ms 255.601
+DBGEND class_method::uvm_mem::get_full_name parsed 17 (before 1) ms 182.048
+DBGEND class_method::uvm_object::get_full_name parsed 16 (before 1) ms 171.151
+DBGEND class_field::uvm_objection_context_object::count parsed 7 (before 0) ms 151.822
+DBGEND class_method::uvm_object::get_name parsed 6 (before 0) ms 125.626
+DBGEND typedef_field::m_uvm_factory_type_pair_t::m_type_name parsed 1 (before 0) ms 43.8238
+DBGEND class_method::uvm_printer::get_default parsed 4 (before 0) ms 35.3967
+DBGEND class_field::uvm_cmdline_setting_base::arg parsed 1 (before 0) ms 32.3326
+DBGEND class_method::uvm_cmdline_processor::get_inst parsed 7 (before 1) ms 29.2648
+DBGEND class_method::uvm_report_server::get_server parsed 2 (before 0) ms 21.2587
+DBGEND class_method::uvm_tr_stream::get_stream_from_handle parsed 1 (before 0) ms 8.37401
+DBGEND class_field::uvm_tlm_generic_payload::m_byte_enable parsed 1 (before 0) ms 5.75449
+DBGEND class_method::uvm_report_message_element_base::copy parsed 1 (before 0) ms 3.05342
+DBGEND class_method::uvm_config_db_implementation_t::get_imp parsed 1 (before 1) ms 2.54374
+DBGEND class_method::uvm_typed_callbacks::m_initialize parsed 0 (before 0) ms 2.19142
+DBGEND class_method::uvm_reg_item::get_value_size parsed 1 (before 1) ms 0.034278
+DBGEND enum_member::uvm_predict_e::UVM_PREDICT_READ parsed 0 (before 0) ms 0.026036
+DBGEND class_method::uvm_printer::print_object parsed 0 (before 0) ms 0.025287
+DBGEND class_field::uvm_phase::m_predecessors parsed 0 (before 0) ms 0.025038
+DBGEND module_signal::uvm_heartbeat.add::c parsed 0 (before 0) ms 0.024887
+DBGEND class_field::uvm_component::tr_database parsed 0 (before 0) ms 0.023282
+DBGEND class_field::uvm_reg::m_n_bits parsed 0 (before 0) ms 0.022527
+DBGEND  parsed 0 (before 0) ms 0.022278
+DBGEND class_field::uvm_sequence_base::m_sequence_state parsed 0 (before 0) ms 0.021399
+DBGEND class_field::uvm_phase::m_successors parsed 0 (before 0) ms 0.021216
+DBGEND module_signal::uvm_component.print_config::audit parsed 0 (before 0) ms 0.020685
+DBGEND module_signal::uvm_reg_block.blk@1826:24::subvregs parsed 0 (before 0) ms 0.019801
+DBGEND class_method::uvm_printer::pop_element parsed 0 (before 0) ms 0.018313
+DBGEND class_field::uvm_pkg::uvm_tlm_generic_payload::m_byte_enable parsed 1 (before 1) ms 0.016769
+DBGEND class_method::uvm_recorder::record_field parsed 1 (before 1) ms 0.016374
+    414 1 - module_signal: 
+    242 1 - name: 
+    124 0 - name: 
+    114 1 - - 
+    103 0 - scoped_member: 
+     36 1 - class_member: 
+     29 2 - class_member: 
+     24 0 M name: 
+     18 2 - scoped_member: 
+     16 0 M - 
+     12 2 - name: 
+      9 1 - scoped_member: 
+      9 0 - class_member: 
+      7 1 M module_signal: 
+      6 2 M - 
+      5 0 M class_member: 
+== rvdv
+DBGEND package_value::riscv_instr_pkg::XLEN parsed 29 (before 0) ms 1303.66
+DBGEND class_field::riscv_instr_sequence::cfg parsed 26 (before 1) ms 748.123
+DBGEND package_value::riscv_instr_pkg::supported_isa parsed 19 (before 0) ms 513.692
+DBGEND package_value::riscv_instr_pkg::supported_privileged_mode parsed 14 (before 1) ms 219.854
+DBGEND class_method::cmdline_enum_processor::get_array_values parsed 1 (before 0) ms 181.01
+DBGEND enum_member::riscv_instr_pkg::riscv_instr_group_t::RV64M parsed 10 (before 1) ms 163.88
+DBGEND class_field::riscv_instr::rd parsed 5 (before 0) ms 136.789
+DBGEND class_field::riscv_instr::atomic parsed 3 (before 0) ms 74.2763
+DBGEND typedef_field::riscv_instr_pkg::vtype_t::fractional_lmul parsed 2 (before 1) ms 62.7879
+DBGEND class_field::riscv_reg_field::bit_width parsed 1 (before 0) ms 56.3561
+DBGEND class_method::riscv_instr::get_instr parsed 3 (before 0) ms 44.1796
+DBGEND package_value::riscv_instr_pkg::support_pmp parsed 12 (before 0) ms 42.9782
+DBGEND class_method::riscv_instr::get_rand_instr parsed 3 (before 1) ms 33.2821
+DBGEND class_method::riscv_instr::get_operand_special_val parsed 0 (before 0) ms 22.0195
+DBGEND class_field::riscv_instr::comment parsed 2 (before 1) ms 20.1387
+DBGEND package_value::riscv_instr_pkg::support_umode_trap parsed 12 (before 1) ms 18.5869
+DBGEND module_signal::riscv_program.sub@43:2::name parsed 1 (before 0) ms 13.2107
+DBGEND enum_member::riscv_instr_pkg::riscv_instr_name_t::FEQ_D parsed 0 (before 0) ms 0.02965
+DBGEND class_method::riscv_instr::get_gpr_state parsed 1 (before 1) ms 0.025769
+DBGEND enum_member::riscv_instr_pkg::riscv_instr_category_t::ARITHMETIC parsed 0 (before 0) ms 0.023759
+DBGEND package_value::riscv_instr_pkg::get_int_arg_value parsed 0 (before 0) ms 0.023198
+DBGEND class_field::riscv_instr_gen_config::data_page_pattern parsed 1 (before 1) ms 0.022516
+DBGEND class_method::riscv_reg::add_field parsed 1 (before 1) ms 0.021873
+DBGEND class_method::riscv_vector_instr::get_instr_name parsed 0 (before 0) ms 0.021817
+DBGEND package_value::riscv_instr_pkg::format_string parsed 0 (before 0) ms 0.019044
+DBGEND class_method::riscv_instr::get_opcode parsed 0 (before 0) ms 0.01768
+DBGEND class_method::riscv_instr::get_c_gpr parsed 1 (before 1) ms 0.017417
+    334 0 - name: 
+    202 1 - module_signal: 
+     92 1 - name: 
+     88 3 - name: 
+     59 0 M name: 
+     52 0 M package_value: 
+     38 1 M name: 
+     37 0 - scoped_member: 
+     25 0 - package_value: 
+     17 0 - - 
+     16 1 M - 
+     12 1 M class_field: 
+      8 1 - - 
+      6 0 M class_field: 
+      4 3 - class_method: 
+      4 0 M - 
+      3 3 - package_value: 
+      2 3 M name: 
+      2 2 - name: 
+== cvv
+DBGEND  parsed 138 (before 0) ms 8338.62
+DBGEND class_field::uvma_rvvi_sqr_c::cfg parsed 67 (before 1) ms 3155.97
+DBGEND class_field::uvma_obi_memory_mon_trn_c::data parsed 26 (before 1) ms 920.155
+DBGEND class_field::uvma_isacov_cfg_c::reg_crosses_enabled parsed 1 (before 1) ms 546.692
+DBGEND class_method::uvma_fencei_seq_item_c::convert2string parsed 20 (before 1) ms 296.743
+DBGEND module_signal::uvma_cvxif_intf::compressed_ready parsed 2 (before 1) ms 231.456
+DBGEND class_method::uvml_mem_c::write parsed 10 (before 1) ms 179.519
+DBGEND class_field::uvma_obi_memory_cfg_c::id_width parsed 3 (before 0) ms 175.731
+DBGEND class_field::uvma_axi_aw_item_c::aw_lock parsed 7 (before 1) ms 105.574
+DBGEND module_signal::uvma_rvfi_instr_if::rvfi_intr parsed 3 (before 0) ms 87.1438
+DBGEND module_port::uvma_rvfi_instr_if::rvfi_intr parsed 3 (before 1) ms 71.2713
+DBGEND package_value::uvma_rvvi_pkg::DEFAULT_XLEN parsed 6 (before 1) ms 33.4847
+DBGEND package_value::uvma_rvvi_pkg::DEFAULT_ILEN parsed 5 (before 1) ms 32.8045
+DBGEND enum_member::instr_group_t::ASTORE_GROUP parsed 1 (before 1) ms 23.3323
+DBGEND class_method::uvma_isacov_instr_c::decode_rs2_c parsed 1 (before 0) ms 13.2388
+DBGEND enum_member::uvma_pma_rw_enum::UVMA_PMA_RW_WRITE parsed 1 (before 1) ms 12.4955
+DBGEND enum_member::uvma_clknrst_seq_item_action_enum::UVMA_CLKNRST_SEQ_ITEM_ACTION_STOP_CLK parsed 1 (before 1) ms 11.9325
+DBGEND module_signal::uvma_pma_sb_c.check_obi_i_mapped_region::index parsed 0 (before 0) ms 0.064873
+DBGEND module_signal::uvml_logs_rs_text_c.compose_report_message::time_str parsed 0 (before 0) ms 0.034965
+DBGEND enum_member::instr_csr_t::MTVAL2 parsed 1 (before 1) ms 0.031818
+DBGEND class_member::uvma_obi_memory_vp_sig_writer_seq_c::NUM_WORDS parsed 0 (before 0) ms 0.029496
+DBGEND class_method::uvml_logs_mon_trn_logger_c::fwrite parsed 0 (before 0) ms 0.025857
+DBGEND class_method::uvma_reset_agent_c::create_components parsed 0 (before 0) ms 0.025819
+DBGEND enum_member::instr_csr_t::MTINST parsed 1 (before 1) ms 0.025804
+DBGEND class_method::uvma_pma_cov_model_c::sample_mon_trn parsed 0 (before 0) ms 0.024355
+DBGEND class_method::uvma_fencei_agent_c::connect_sequencer_and_driver parsed 0 (before 0) ms 0.024083
+DBGEND class_method::uvma_obi_memory_vp_cycle_counter_seq_c::count_cycles parsed 0 (before 0) ms 0.019906
+DBGEND class_field::uvma_rvfi_instr_seq_item_c::rs3_addr parsed 1 (before 1) ms 0.018182
+   4232 3 - name: 
+    824 1 - name: 
+    286 1 - module_signal: 
+    186 3 M - 
+    110 1 M - 
+     62 0 M - 
+     46 3 M name: 
+     42 0 - name: 
+     37 2 - name: 
+     35 1 - - 
+     22 3 - scoped_member: 
+     12 1 - class_member: 
+     10 0 - enum_member: 
+      9 2 - class_member: 
+      8 2 M - 
+      6 1 - scoped_member: 
+      4 1 M name: 
+      4 0 - class_member: 
+      2 1 M module_signal: 
+      2 0 M class_member: 
