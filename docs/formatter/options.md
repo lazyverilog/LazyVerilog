@@ -182,8 +182,9 @@ that owns a body (`if`, `for`, `while`) never fits on one line, and neither does
 comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
 Labels that do not fit on the line, through the `:` (and a `begin` after it), take one line
 each at the item's column, the `:` after the last; the statement rule then applies on that line.
-With no limit, a break you write between two labels breaks them all, one per line. An attribute
-before the statement (`L: (* full_case *) case (s)`) changes none of this.
+A `//` comment, a comment on its own line or a directive between two labels breaks them all, one per
+line, and so does, with no limit, a break you write there. An attribute before the statement
+(`L: (* full_case *) case (s)`) changes none of this.
 
 ```systemverilog
 // column_limit = 60

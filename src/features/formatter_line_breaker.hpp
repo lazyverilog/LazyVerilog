@@ -1179,10 +1179,10 @@ private:
     // after a comment's line): kept on the item's line, or
     // one label per line at the item's column, the `:` after the last --
     // clang-format puts each `case X:` on a line of its own.  No choice of
-    // the search, as the statement's line is not: they break when a fixed
-    // break lies between two labels (a `//` comment, or with no limit the
-    // user's break, kept_input_break()), or when the labels' line -- through
-    // the `:` and a `begin` that stays after it -- runs past the limit.  A
+    // the search, as the statement's line is not: they break when the labels'
+    // line -- through the `:` and a `begin` that stays after it -- runs past
+    // the limit; ones a line break lies between already are broken before
+    // the search (WrapPass::break_case_labels()).  A
     // label line costs nothing (a line boundary, as after clang's `case X:`).
     void mark_case_labels() {
         const size_t n = s_.size();
@@ -1190,7 +1190,6 @@ private:
         labels_break_ = false;
         int width = 0;
         bool any = false;
-        bool fixed = false;
         for (size_t p = 0; p < n; ++p) {
             width += s_.gap(p) + s_.width(p);
             const size_t prev = s_.code_before(p);
@@ -1198,7 +1197,6 @@ private:
                 in_segment_item(prev)) {
                 label_start_[p] = true;
                 any = true;
-                fixed = fixed || s_.fixed_start(p);
             }
             if (s_.role(p) != TokenRole::CaseItemColon)
                 continue;
@@ -1207,7 +1205,7 @@ private:
                 width += s_.span(p, next) - s_.width(p) + s_.width(next);
             break;
         }
-        labels_break_ = any && (fixed || (has_limit_ && seg_.indent + width > limit_));
+        labels_break_ = any && has_limit_ && seg_.indent + width > limit_;
     }
 
     // The token at p is in the item the segment starts, or whose labels it

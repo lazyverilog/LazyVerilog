@@ -3745,6 +3745,8 @@ public:
                     tokens[i].mutable_.wrap.must_break_before = true;
         }
 
+        break_case_labels(tokens, kept_breaks);
+
         // The user's breaks that clang-format keeps end their lines; only
         // those no other rule ended already are this rule's (kept_breaks).
         for (size_t k = 0; k < tokens.size(); ++k) {
@@ -4183,6 +4185,38 @@ private:
             if (m < plan.placed.size() && plan.placed[m].column_after > opts_.line_limit())
                 out.push_back(open);
         }
+    }
+
+    // A case item's labels are a list like any other: when a line ends
+    // between two of them -- a `//` or an own-line comment, a directive,
+    // with no column limit the user's break -- each label takes a line.
+    static void break_case_labels(TokenStream& tokens, const std::vector<bool>& kept_breaks) {
+        std::vector<size_t> commas; // between the labels of `item`
+        size_t item = npos;
+        bool broken = false;
+        auto finish = [&] {
+            for (const size_t c : commas)
+                if (broken && !list_leading_comma(tokens, item, c))
+                    break_after_trailing_comments(tokens, c);
+            commas.clear();
+            broken = false;
+        };
+        for (size_t c = 0; c < tokens.size(); ++c) {
+            if (!is_code_token(tokens[c]) || !line_breaker_detail::separates_case_labels(tokens, c) ||
+                tokens[c].mutable_.macro.suppress_wrapping)
+                continue;
+            if (tokens[c].immutable.syntax.item_first != item) {
+                finish();
+                item = tokens[c].immutable.syntax.item_first;
+            }
+            commas.push_back(c);
+            const size_t before = layout_prev(tokens, c);
+            const size_t after = layout_next(tokens, c + 1, tokens.size());
+            for (size_t k = before + 1; after != npos && k <= after; ++k)
+                broken = broken || tokens[k].mutable_.wrap.must_break_before ||
+                         tokens[k - 1].mutable_.wrap.must_break_after || kept_breaks[k - 1];
+        }
+        finish();
     }
 
     // The line ends after the code token `i`, past the comments that trail

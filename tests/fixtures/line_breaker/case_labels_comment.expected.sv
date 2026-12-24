@@ -1,7 +1,8 @@
 // lb: column_limit=40 hand-edited
-// A `//` or own-line comment between two labels ends their line; the labels
-// after it are still the item's: one per line when they overflow, the
-// statement on a line of its own when it does not fit after them.
+// A case item's labels are a list like any other: one that a `//`, an
+// own-line comment or a directive ends a line in takes one label per line,
+// before the comment too.  The statement goes on a line of its own when it
+// does not fit after the last label.
 module m;
   always_comb
     case (op)
@@ -13,7 +14,22 @@ module m;
       B_LONG_NAME:
         y_long_name = x_long_name;
       A,
+      B, // c
+      C: y = 1;
+      A,
+      B,
+`ifdef X
+      C,
+      D,
+`endif
+      E: y = 1;
+      A,
+      B // c
+      , C,
+      D: y = 1;
+      A,
       // own
-      B, C: y = 1;
+      B,
+      C: y = 1;
     endcase
 endmodule
