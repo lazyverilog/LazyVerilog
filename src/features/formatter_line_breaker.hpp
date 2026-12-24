@@ -883,16 +883,19 @@ public:
 private:
     // The lists wholly inside the segment, by their opener's position, and
     // the positions that start a line when one is broken (structural_).  A
-    // list with a fixed break inside is broken in every layout (forced_),
-    // as clang-format's BreakBeforeParameter reaches every enclosing level:
-    // `f(g(a, // c` / `b), d)` breaks `f` too.  A Free list one of whose
-    // lines could not start there (a macro's arguments around it) is no
-    // candidate.  Outer lists first, so an inner one sees its parent.  The
-    // layouts each list may take (layout_allowed()): kept whole only with no
-    // fixed break inside; broken after a hanging list's opener only where
-    // its first item may start a line, packed on that line only with no
-    // other fixed break inside; hanging after the opener only if its first
-    // item does not start a line already.
+    // list with a fixed break inside tries each of its layouts whatever its
+    // parent allows (forced_).  A Free list one of whose lines could not
+    // start there (a macro's arguments around it) is no candidate.  Outer
+    // lists first, so an inner one sees its parent.  The layouts each list
+    // may take (layout_allowed()): kept whole only if no fixed break is at
+    // one of its own lines nor before a later item -- clang-format's
+    // BreakBeforeParameter, which a break inside an item sets on every
+    // enclosing level, makes each later item start a line (`f(g(a, // c` /
+    // `b), d)` breaks `f` before `d`) and takes no layout from the items
+    // before (`f({a,` / `b})` keeps `f` whole); broken after a hanging list's
+    // opener only where its first item may start a line, packed on that
+    // line only with no other fixed break inside; hanging after the opener
+    // only if its first item does not start a line already.
     void read_lists() {
         const size_t n = s_.size();
         list_at_.assign(n, -1);
@@ -916,8 +919,11 @@ private:
             // where it starts them.
             std::vector<size_t> starts;
             bool placeable = true;
+            size_t last_start = npos; // the last item's line, when broken
             for (const size_t k : list.line_starts) {
                 const size_t p = s_.position(k);
+                if (p != npos && p > open && p < close && (last_start == npos || p > last_start))
+                    last_start = p;
                 if (p == npos || p <= open || p > close || (must && !s_.fixed_start(p)))
                     continue;
                 starts.push_back(p);
@@ -929,12 +935,18 @@ private:
             const bool open_break = first != npos && first > open && first < close &&
                                     brackets_allow_break(first, list.open);
             const bool fixed_first = first != npos && s_.fixed_start(first);
+            // Kept whole, a fixed break must lie inside the last item, past
+            // where it starts.
+            const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
-            for (size_t p = open + 1; p <= close; ++p)
+            bool whole = !must;
+            for (size_t p = open + 1; p <= close; ++p) {
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
+                whole = whole && (!s_.fixed_start(p) || (last_item != npos && p > last_item && p < close));
+            }
             unsigned allowed = 0;
             auto allow = [&](ListLayout layout) { allowed |= 1u << static_cast<unsigned>(layout); };
-            if (!must && !fixed_inside)
+            if (whole)
                 allow(ListLayout::Whole);
             if (list.block || !fixed_first)
                 allow(ListLayout::Broken);

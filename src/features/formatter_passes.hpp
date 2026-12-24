@@ -3759,7 +3759,11 @@ private:
     // opener, which is kept like an operator's (clang keeps `x = {` /
     // `a, b};`): the search then lays the list out broken after its opener
     // (ListLayout), or in a block layout, whose first line starts there.
-    // Any other is joined, a break before a binary operator too.  So is a
+    // Where clang-format cannot break, the break is joined: before a
+    // hanging list's closer (TokenAnnotator::canBreakBefore: before a `)`
+    // or `}` only in a block layout), after the `{` of a brace list nested
+    // in another bracket (nested_brace_list(): `f({` / `a, b` / `})` is
+    // `f({a, b})`).  Any other is joined, a break before a binary operator too.  So is a
     // break kept like an operator's (after an operator or a list's opener)
     // inside a list after one of its items started on the line of the comma
     // before it: the items then share a line, and a list of one item per
@@ -3771,8 +3775,8 @@ private:
     // line however long; the user's rows say the list is long).
     // Where the user broke is read from the lexer's
     // LexemeFacts::ends_source_line, nothing else of the input's layout.
-    static void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
-                                  std::vector<bool>& kept_breaks) {
+    void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
+                           std::vector<bool>& kept_breaks) const {
         // The lists open at i, and whether one item of each started on the
         // line of the comma before it; `packed`: how many did.
         std::vector<std::pair<size_t, bool>> lists;
@@ -3800,6 +3804,8 @@ private:
             const size_t next = end + 1;
             if (!input_break_counts(tokens, i, next))
                 continue;
+            if (list_candidate(tokens, i) && nested_brace_list(tokens, i))
+                continue;
             if (keeps_input_break(tokens, i, next) || list_candidate(tokens, i)) {
                 if (packed == 0)
                     kept_breaks[end] = true;
@@ -3810,6 +3816,10 @@ private:
             size_t open = npos;
             if (left.matching_token != npos && left.matching_token > i && left.matching_token < tokens.size())
                 open = i; // after the opener
+            else if (right.matching_token != npos && right.matching_token < next &&
+                     list_candidate(tokens, right.matching_token) &&
+                     !list_kind_is_block(broken_list_kind(tokens, right.matching_token)))
+                continue; // before a hanging list's closer
             else if (right.matching_token != npos && right.matching_token < next)
                 open = right.matching_token; // before the closer
             else if (left.role == TokenRole::ListComma)
@@ -4025,6 +4035,19 @@ private:
                         o.immutable.topology.after_subroutine_keyword || bracket == BracketKind::SubroutineFormals ||
                         bracket == BracketKind::ArgList;
         return candidate && close != npos && !top_level_list_items(tokens, open + 1, close).empty();
+    }
+
+    // A concatenation's or pattern's brace right after another bracket's
+    // opener or a comma (`f({`, `f(c, {`, `{a, {`): clang-format keeps it on
+    // its first item's line (ContinuationIndenter::canBreak, "The opening
+    // `{` of a braced list has to be on the same line as the first element
+    // if it is nested in another braced init list or function call").
+    static bool nested_brace_list(const TokenStream& tokens, size_t open) {
+        if (!kind_is(tokens[open], TK::OpenBrace) && !kind_is(tokens[open], TK::ApostropheOpenBrace))
+            return false;
+        const size_t prev = layout_prev(tokens, open);
+        return prev != npos && (kind_is(tokens[prev], TK::Comma) || kind_is(tokens[prev], TK::OpenParenthesis) ||
+                                kind_is(tokens[prev], TK::OpenBrace) || kind_is(tokens[prev], TK::ApostropheOpenBrace));
     }
 
     // Token k sits directly inside the list `open` opens: at its depth.

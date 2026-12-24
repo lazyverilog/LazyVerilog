@@ -209,7 +209,10 @@ keeps are kept.
 | before `?` or `:` | kept |
 | before a binary operator (`&& b`) | joined |
 | right after a list's `(`, `{` or `'{` | kept, the items start on the next line |
+| right after a `{` or `'{` that starts an item of another list (`f({`, `f(c, {`) | joined |
 | inside a list, at one of its commas | the list breaks, one item per line |
+| before a list's closing `)` | the list breaks, one item per line; joined when the list hangs (a concatenation, a pattern, a call with `layout = "hanging"`) |
+| inside an item of a list (`f({a,` / `b})`, `f(a +` / `b)`) | the list stays on its line, unless items follow that item: then it breaks, one item per line |
 | inside a list, within an item that follows another item on its line (`foo(a, b +` / `c)`) | joined |
 
 ```systemverilog

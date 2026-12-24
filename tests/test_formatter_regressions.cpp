@@ -587,13 +587,14 @@ TEST_CASE("formatter regression: a port that spans lines is left out of port ali
 TEST_CASE("formatter regression: the lines of a directive inside a list item take the item's indent",
           "[formatter][regression]") {
     // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]` stay
-    // inside `.a`, as they do when a comment breaks the bracket; the lines
-    // inside `.a(` break it, in its block layout from the `.`.
+    // inside `.a`, as they do when a comment breaks the bracket; `.a(`
+    // stays whole, the lines inside its only item (clang-format breaks a
+    // list for a break inside an item only before a later item).
     const std::string bracket = format_stable("module m;\n"
                                               "  sub u (.a(x[`ifdef A 3 `else 4 `endif]), .b(y));\n"
                                               "endmodule\n");
     INFO("formatted:\n" << bracket);
-    CHECK(bracket.find("    .a(\n      x[\n`ifdef A\n          3\n`else\n          4\n`endif\n          ]\n    ),\n"
+    CHECK(bracket.find("    .a(x[\n`ifdef A\n           3\n`else\n           4\n`endif\n           ]),\n"
                        "    .b(y)\n") != std::string::npos);
     const std::string paren = format_stable("module m;\n"
                                             "  sub u (.a(`ifdef A x `else y `endif), .b(y));\n"
@@ -6755,10 +6756,8 @@ endmodule
     const std::string expected = R"SV(
 module m;
   sub u (
-    .aaaa (
-      {x, // hi
-       y}
-    ),
+    .aaaa ({x, // hi
+            y}),
     .b    (b),
     .cc   (c)
   );
@@ -6776,10 +6775,8 @@ endmodule
     const std::string adaptive = R"SV(
 module m;
   sub u (
-    .aaaa (
-      {x, // hi
-       y}
-    ),
+    .aaaa ({x, // hi
+            y}),
     .b (b),
     .cc (c)
   );
