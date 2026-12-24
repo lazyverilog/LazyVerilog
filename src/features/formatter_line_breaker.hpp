@@ -408,6 +408,15 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     return level == kUnknown ? kOperand : level;
 }
 
+// A `,` between two labels of a case item (`A, B: x = 1;`): in the item's
+// CaseItem part, at the level of the item's first token -- not one inside a
+// label's own brackets.
+inline bool separates_case_labels(const TokenStream& t, size_t i) {
+    const SyntaxFacts& s = t[i].immutable.syntax;
+    return t[i].lex.kind == TK::Comma && s.item_kind == ItemKind::CaseItem && s.item_first != npos &&
+           s.enclosing_open == t[s.item_first].immutable.syntax.enclosing_open;
+}
+
 // On an item's first token: the item owns a block or a brace-less statement
 // body (`if (c)`, a loop, `case (s)`), which starts a line of its own -- not
 // an assertion's action, which stands at the assertion's level.
@@ -1118,12 +1127,18 @@ private:
         candidate_.assign(n, false);
         split_cost_.assign(n, 0);
         case_stmt_ = npos;
-        bool first_line = true; // the segment's first line, through its first fixed break
+        mark_case_labels();
+        bool first_line = true; // the item's line (its last label's), through its first fixed break
         int line_width = 0;
         for (size_t p = 0; p < n; ++p) {
-            first_line = first_line && !s_.fixed_start(p);
-            if (first_line)
-                line_width += s_.gap(p) + s_.width(p);
+            if (label_start_[p] && labels_break_) {
+                first_line = true;
+                line_width = s_.width(p);
+            } else {
+                first_line = first_line && !s_.fixed_start(p);
+                if (first_line)
+                    line_width += s_.gap(p) + s_.width(p);
+            }
             candidate_[p] = can_break_before(p);
             const size_t prev = s_.code_before(p);
             if (candidate_[p] && ends_case_labels(prev, p)) {
@@ -1138,6 +1153,41 @@ private:
         }
         case_overflow_ = case_stmt_ != npos &&
                          (seg_.indent + line_width > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
+    }
+
+    // A case item's labels are a list (label_start_: each label after the
+    // first, the segment starting the item): kept on the item's line, or
+    // one label per line at the item's column, the `:` after the last --
+    // clang-format puts each `case X:` on a line of its own.  No choice of
+    // the search, as the statement's line is not: they break when a fixed
+    // break lies between two labels (a `//` comment, or with no limit the
+    // user's break, kept_input_break()), or when the labels' line -- through
+    // the `:` and a `begin` that stays after it -- runs past the limit.  A
+    // label line costs nothing (a line boundary, as after clang's `case X:`).
+    void mark_case_labels() {
+        const size_t n = s_.size();
+        label_start_.assign(n, false);
+        labels_break_ = false;
+        int width = 0;
+        bool any = false;
+        bool fixed = false;
+        for (size_t p = 0; p < n; ++p) {
+            width += s_.gap(p) + s_.width(p);
+            const size_t prev = s_.code_before(p);
+            if (p > 0 && !s_.comment(p) && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
+                s_.tok(prev).immutable.syntax.item_first == seg_.first) {
+                label_start_[p] = true;
+                any = true;
+                fixed = fixed || s_.fixed_start(p);
+            }
+            if (s_.role(p) != TokenRole::CaseItemColon)
+                continue;
+            const size_t next = s_.code_after(p);
+            if (next != npos && s_.kind(next) == TK::BeginKeyword)
+                width += s_.span(p, next) - s_.width(p) + s_.width(next);
+            break;
+        }
+        labels_break_ = any && (fixed || (has_limit_ && seg_.indent + width > limit_));
     }
 
     // The last token of a case item's labels, before its statement at p:
@@ -1282,6 +1332,8 @@ private:
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true;
+        if (label_start_[p])
+            return labels_break_;
         if (p == case_stmt_)
             return case_overflow_;
         if (structural_[p] >= 0)
@@ -1301,6 +1353,8 @@ private:
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true; // a fixed break: every layout takes it
+        if (label_start_[p])
+            return labels_break_; // a case item's labels, one per line (mark_case_labels())
         if (p == case_stmt_)
             return case_overflow_; // a case item's statement (mark_candidates())
         if (structural_[p] >= 0)
@@ -1343,9 +1397,12 @@ private:
         const ParenState& top = st.stack.back();
         const size_t p = st.next;
         const int step = BreakCost::kContinuationIndent;
-        // A case item's statement: under its labels, one indent in.
+        // A case item's statement: under its labels, one indent in; a
+        // label at the first one's column.
         if (p == case_stmt_)
             return {seg_.indent + indent_size_, s_.index(0)};
+        if (label_start_[p])
+            return {seg_.indent, s_.index(0)};
         // A broken list's own lines: its items at its item column (after
         // the bracket when hanging), a block list's `)` at its close column
         // (list_indent_rule()).
@@ -1684,6 +1741,8 @@ private:
     int indent_size_;
     bool starts_item_;
     size_t case_stmt_{npos};      // position of a case item's statement (mark_candidates())
+    std::vector<bool> label_start_; // position: a case item's label after its first (mark_case_labels())
+    bool labels_break_{false};      // ... which start a line each
     bool case_overflow_{false};   // ... which starts a line of its own
     std::vector<bool> candidate_;
     std::vector<long long> split_cost_;
@@ -1721,15 +1780,17 @@ inline bool input_break_counts(const TokenStream& t, size_t left, size_t right) 
 // clang-format keeps (ColumnLimit: 0 keeps an input break wherever it can
 // break): after a binary operator, an assignment's `=`/`<=` included, and
 // before a ternary's `?` or `:` (is_binary_level(): `|->` and the other
-// operators forced to prec::Comma too).  A break before a binary operator is
-// not (clang breaks after one), nor one that does not count
-// (input_break_counts()).  WrapPass ends the line there and the search
-// places the line after it.
+// operators forced to prec::Comma too), and between two case labels (a list
+// the user broke: the search then puts each label on a line of its own,
+// mark_case_labels()).  A break before a binary operator is not (clang
+// breaks after one), nor one that does not count (input_break_counts()).
+// WrapPass ends the line there and the search places the line after it.
 inline bool keeps_input_break(const TokenStream& t, size_t left, size_t right) {
     using namespace line_breaker_detail;
     if (!input_break_counts(t, left, right))
         return false;
-    return is_binary_level(t[left], operator_level_at(t, left)) || is_conditional(t[right]);
+    return is_binary_level(t[left], operator_level_at(t, left)) || is_conditional(t[right]) ||
+           separates_case_labels(t, left);
 }
 
 // The cheapest layout of `seg` (clang-format's analyzeSolutionSpace):
