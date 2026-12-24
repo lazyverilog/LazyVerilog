@@ -2092,6 +2092,7 @@ TEST_CASE("formatter regression: gate and bind instances are laid out as instanc
     const std::string input = R"SV(module m;
 and #1 g1 (o1, i1, i2), g2 (o2, i3, i4);
 bind fifo chk u_chk (.clk(clk), .a(a));
+initial f(a, b);
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
@@ -2100,10 +2101,15 @@ endmodule
         .clk(clk),
         .a(a)
     );
+    initial
+        f( a, b );
 endmodule
 )SV";
     FormatOptions opts = indent4();
-    // A call would hang its arguments.
+    // Options only a call follows: the call `f` takes the inside-paren
+    // space, the gate terminals do not; the bind instance's ports keep the
+    // instance's block layout where a call would hang.
+    opts.function_call.space_inside_paren = true;
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
