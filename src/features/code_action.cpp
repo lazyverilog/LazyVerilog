@@ -260,7 +260,8 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 3. AutoFunc ──────────────────────────────────────────────────────────
     try {
-        auto we = autofunc(analyzer, uri, line, col, config.autofunc);
+        auto we = autofunc(analyzer, uri, line, col, config.autofunc,
+                           config.format.function_call);
         if (we) {
             if (we->changes) {
                 for (auto& [_, edits] : *we->changes) {

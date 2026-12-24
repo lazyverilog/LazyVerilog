@@ -4,6 +4,7 @@
 #include "dynamic_file_index.hpp"
 #include "features/autoinst.hpp"
 #include "features/code_action.hpp"
+#include "features/formatter.hpp"
 #include "features/hover.hpp"
 #include "features/lint.hpp"
 #include "features/signature_help.hpp"
@@ -1362,33 +1363,32 @@ endmodule
     }
 }
 
-TEST_CASE("autofunc code action formats replacement at insertion column", "[autofunc]") {
-    Analyzer analyzer;
-    const std::string uri = "file:///tmp/autofunc_code_action_indent.sv";
-    analyzer.open(uri, R"(
-task add_number(input int a, input int b, output int result);
+// The AutoFunc code action on `add_number(a3);` in an already formatted file:
+// the file with its edit applied, after checking the file before is a fixed
+// point of the formatter (so a fixed point after says the edit is one too).
+static std::string autofunc_applied(const std::string& uri, const std::string& layout) {
+    const std::string before = R"(task add_number(input int a, input int b, output int result);
     result = a + b;
 endtask
 
 module top;
     initial begin
-        add_number(.a(a3),
-                   .b(b),
-                   .result(result));
+        add_number(a3);
     end
 endmodule
-)");
-
+)";
     Config config;
     config.format.indent_size = 4;
-    config.format.function_call.layout = "hanging";
+    config.format.function_call.layout = layout;
     config.autofunc.indent_size = 4;
     config.autofunc.use_named_arguments = true;
+    REQUIRE(format_source(before, config.format) == before);
 
+    Analyzer analyzer;
+    analyzer.open(uri, before);
     lsCodeActionParams params;
     params.textDocument.uri.raw_uri_ = uri;
-    params.range.start = lsPosition(7, 9);
-
+    params.range.start = lsPosition(6, 9);
     auto actions = provide_code_actions(analyzer, config, params);
     auto it = std::find_if(actions.begin(), actions.end(), [](const CodeAction& action) {
         return action.title == "AutoFunc: expand function call";
@@ -1399,15 +1399,39 @@ endmodule
     auto change = it->edit->changes->find(uri);
     REQUIRE(change != it->edit->changes->end());
     REQUIRE(change->second.size() == 1);
-    // AutoFunc writes `add_number(` / one argument per line; with no limit
-    // the formatter keeps that break after the `(` (clang-format, ColumnLimit
-    // 0, keeps `f(` / `a, b);`) and lays the arguments out one per line at
-    // the ContinuationIndent, the `)` after the last.
-    CHECK(change->second[0].newText ==
-          "add_number(\n"
-          "            .a(a3),\n"
-          "            .b(b),\n"
-          "            .result(result));");
+    const lsTextEdit& edit = change->second[0];
+    REQUIRE(edit.range.start.line == 6);
+    REQUIRE(edit.range.end.line == 6);
+
+    size_t line_start = 0;
+    for (int l = 0; l < 6; ++l)
+        line_start = before.find('\n', line_start) + 1;
+    std::string after = before.substr(0, line_start + edit.range.start.character) +
+                        edit.newText + before.substr(line_start + edit.range.end.character);
+    CHECK(format_source(after, config.format) == after);
+    return after;
+}
+
+TEST_CASE("autofunc code action under block layout breaks after the paren", "[autofunc]") {
+    const std::string after =
+        autofunc_applied("file:///tmp/autofunc_code_action_block.sv", "block");
+    CHECK(after.find("        add_number(\n"
+                     "            .a(a3),\n"
+                     "            .b(b),\n"
+                     "            .result(result)\n"
+                     "        );\n") != std::string::npos);
+}
+
+TEST_CASE("autofunc code action under hanging layout keeps the first argument on the paren line",
+          "[autofunc]") {
+    // Since the cost line breaker keeps a written break after `(`, AutoFunc
+    // must not write one under "hanging": the layout puts the first argument
+    // on the `(` line and aligns the rest after the `(`.
+    const std::string after =
+        autofunc_applied("file:///tmp/autofunc_code_action_hanging.sv", "hanging");
+    CHECK(after.find("        add_number(.a(a3),\n"
+                     "                   .b(b),\n"
+                     "                   .result(result));\n") != std::string::npos);
 }
 
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {
