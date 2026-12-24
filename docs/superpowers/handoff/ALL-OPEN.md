@@ -27,7 +27,7 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 
 1. ~~#303 macro-role code action~~ done: merged as 96ed77f, all platforms green (2026-12-24).
 2. ~~#304 line-breaker backlog~~ done: merged as b957237, all platforms green, independent re-review READY (2026-12-24).
-3. (in progress, local branch part-b; task 1 of 5 reviewed) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
+3. (in progress, local branch part-b; tasks 1-2 of 5 done) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
    past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
    "break before an inline `/* */` like clang" if it fits.
 4. Part C, block indent from items (C1, C2).
@@ -194,6 +194,9 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
   (tests/test_definition.cpp ~899, absolute `mean_us < 160.0`): make it a ratio guard (CLAUDE.md).
 - Guard `alignment gives way in a bounded number of rounds` flaked under load (ratio 12.9, limit 12;
   5 of 5 alone): more headroom without losing the check.
+- Abort at teardown, seen once in 60 runs of the argument-hints tests: `~Analyzer` seems to set `parse_stop_` only if a parse
+  worker already exists (`src/analyzer.cpp` ~1039), so an indexer still finishing can start a worker nobody joins.
+  Read, not proven: make a test that hits it first, then set the flag unconditionally. Own PR.
 - `implicit-project-smoke` flaked once (wall-clock deadlines); `lsp-fuzz-unit`/`lsp-fuzz-smoke` fail
   under parallel ctest load; `nvim-client-smoke` fails 3 of 12 also on main: find causes.
 - Tools Python tests (#291/#297) are not in CTest or CI; run them on Linux; `release.sh` only
