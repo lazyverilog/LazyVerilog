@@ -3948,24 +3948,32 @@ private:
     // LexemeFacts::ends_source_line, nothing else of the input's layout.
     void read_input_breaks(const TokenStream& tokens, std::vector<bool>& user_broke_list,
                            std::vector<bool>& kept_breaks) const {
-        // The lists open at i, and whether one item of each started on the
-        // line of the comma before it; `packed`: how many did.
-        std::vector<std::pair<size_t, bool>> lists;
-        size_t packed = 0;
+        // The lists and broken statement blocks open at i, each with the
+        // `packed` around it.  `packed`: an item of a list open here started
+        // on the line of the comma before it.  The statements of a broken
+        // block are lines of their own, whatever the list around it does
+        // (clang formats a lambda's body as lines apart from the call's).
+        struct Open { size_t index; bool packed; bool list; };
+        std::vector<Open> open;
+        bool packed = false;
         for (size_t i = 0; i < tokens.size(); ++i) {
             const SyntaxFacts& facts = tokens[i].immutable.syntax;
-            if (!lists.empty() && facts.matching_token == lists.back().first) {
-                packed -= lists.back().second ? 1 : 0;
-                lists.pop_back();
+            if (!open.empty() && facts.matching_token == open.back().index) {
+                packed = open.back().packed;
+                open.pop_back();
             }
-            if (is_code_token(tokens[i]) && facts.matching_token != npos && facts.matching_token > i &&
-                list_candidate(tokens, i))
-                lists.emplace_back(i, false);
-            if (facts.role == TokenRole::ListComma && !lists.empty() && facts.enclosing_open == lists.back().first &&
-                !lists.back().second && item_follows_on_line(tokens, i)) {
-                lists.back().second = true;
-                ++packed;
+            if (is_code_token(tokens[i]) && facts.matching_token != npos && facts.matching_token > i) {
+                const bool block = opens_broken_block(tokens, i);
+                if (block || list_candidate(tokens, i))
+                    open.push_back({i, packed, !block});
+                packed = packed && !block;
             }
+            // An item after a comma that leads it (list_leading_comma())
+            // starts its line with the comma, wherever the user broke.
+            if (facts.role == TokenRole::ListComma && !open.empty() && facts.enclosing_open == open.back().index &&
+                open.back().list && !list_leading_comma(tokens, facts.enclosing_open, i) &&
+                item_follows_on_line(tokens, i))
+                packed = true;
             if (!is_code_token(tokens[i]) || !tokens[i].lex.ends_source_line ||
                 tokens[i].mutable_.macro.suppress_wrapping)
                 continue;
@@ -3978,7 +3986,7 @@ private:
             if (list_candidate(tokens, i) && nested_brace_list(tokens, i))
                 continue;
             if (keeps_input_break(tokens, i, next) || list_candidate(tokens, i)) {
-                if (packed == 0)
+                if (!packed)
                     kept_breaks[end] = true;
                 continue;
             }
