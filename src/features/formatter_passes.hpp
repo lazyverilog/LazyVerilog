@@ -3785,7 +3785,7 @@ private:
     // leave.
     template <class ApplyList>
     void break_long_lines(TokenStream& tokens, const std::vector<ListCandidate>& lists, ApplyList& apply_list,
-                          const std::vector<bool>& kept_breaks) const {
+                          std::vector<bool>& kept_breaks) const {
         if (tokens.empty())
             return;
         std::vector<int> list_of(tokens.size(), -1);
@@ -3876,6 +3876,26 @@ private:
             std::vector<size_t> overflow;
             const bool searched =
                 lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list, overflow);
+            // A statement the search refuses with the user's breaks in it (a
+            // break where no layout of the search has one): they are joined
+            // and it is searched as the next pass will read it.  Once: a
+            // joined break is kept no more.  The body of a broken block
+            // keeps its own.
+            if (!searched && !opts_.has_line_limit()) {
+                bool joined = false;
+                for (size_t n = 1; n < lines.size(); ++n) {
+                    const size_t end = lines[n].first - 1;
+                    if (!kept_breaks[end])
+                        continue;
+                    tokens[end].mutable_.wrap.must_break_after = false;
+                    kept_breaks[end] = false;
+                    joined = true;
+                }
+                if (joined) {
+                    geo.invalidate(first, lines.back().second);
+                    continue;
+                }
+            }
             if (!searched && opts_.has_line_limit() && overflow.empty())
                 for (const auto& [a, z] : lines)
                     break_long_line(tokens, search, a, z, apply_list, overflow);
@@ -3907,15 +3927,6 @@ private:
         }
         };
         statements(0, tokens.size());
-        // A user's break the search did not place (its statement holds text
-        // the formatter does not lay out, or the line after it does not
-        // continue the statement) is joined again: kept, its line would not
-        // take clang-format's column.
-        if (!opts_.has_line_limit())
-            for (size_t k = 1; k < tokens.size(); ++k)
-                if (kept_breaks[k - 1] && tokens[k].mutable_.wrap.line_indent < 0 &&
-                    kept_input_break_before(tokens, k))
-                    tokens[k - 1].mutable_.wrap.must_break_after = false;
     }
 
     // With no column limit (clang-format's ColumnLimit: 0, which keeps the

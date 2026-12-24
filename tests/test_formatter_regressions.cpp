@@ -8407,6 +8407,37 @@ TEST_CASE("formatter: calls in a concatenation after many arguments format in li
     CHECK(ratio < 12.0);
 }
 
+TEST_CASE("formatter: a statement searched again without its joined breaks formats in linear time",
+          "[formatter][scaling]") {
+    // With no limit, a statement the search refuses with the user's breaks in
+    // it is searched again with all of them joined (break_long_lines()): once,
+    // not once per break.  Ratio against a statement four times longer:
+    // linear is 4, a search per break 16.
+    auto statement = [](int n) {
+        std::string s = "module m;\n  initial foo(";
+        for (int i = 0; i < n; ++i)
+            s += (i ? ", " : "") + std::string("r.randomize() with { a") + std::to_string(i) + " == b +\nc && d; }";
+        return s + ");\nendmodule\n";
+    };
+    constexpr int kBlocks = 1500;
+    constexpr int kRuns = 3;
+    const std::string small = statement(kBlocks);
+    const std::string large = statement(kBlocks * 4);
+    double small_best = 1e9, large_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? large : small, FormatOptions{});
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+        }
+    }
+    const double ratio = large_best / small_best;
+    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+    CHECK(ratio < 12.0);
+}
+
 TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
     // Each round renders the file and takes the widest overflowing line out
     // of each run of them.  A run of lines all past the limit took one round
