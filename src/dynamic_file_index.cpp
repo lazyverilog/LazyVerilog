@@ -960,7 +960,8 @@ SyntaxIndex build_structural_index(const DocumentState& state, std::string_view 
 
     add_skipped_modules(port_orders, index, resolver, sm);
     collect_combined_occurrences(*state.tree, root, index, sm, restrict_to_uri,
-                                 mentions_ready ? &mentioned_names : nullptr);
+                                 mentions_ready ? &mentioned_names : nullptr,
+                                 state.declarations_only);
     index.include_dependencies = collect_include_dependency_uris(sm, state.uri);
     return index;
 }

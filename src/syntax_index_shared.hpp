@@ -364,7 +364,10 @@ std::unordered_set<std::string_view> collect_mentioned_names(
 ///        (see collect_mentioned_names).  Declarations whose name is absent are
 ///        left out of the lookup tables, which no in-scope token could have
 ///        matched anyway.
+/// @param declarations_only  leave out what a walk of the tree finds: the uses,
+///        and the generate block a declaration is in.
 void collect_combined_occurrences(
     const slang::syntax::SyntaxTree& tree, const slang::syntax::SyntaxNode& root,
     SyntaxIndex& index, const slang::SourceManager& sm, std::string_view restrict_to_uri = {},
-    const std::unordered_set<std::string_view>* mentioned_names = nullptr);
+    const std::unordered_set<std::string_view>* mentioned_names = nullptr,
+    bool declarations_only = false);

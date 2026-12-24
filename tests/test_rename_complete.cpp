@@ -13,6 +13,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <thread>
 
 #include <slang/ast/Compilation.h>
 #include <slang/diagnostics/DiagnosticEngine.h>
@@ -494,11 +495,19 @@ TEST_CASE("rename complete: refused when a macro pastes the name together",
                   "IMP");
 }
 
-TEST_CASE("rename complete: refused when a method's result is the receiver",
-          "[rename][rename-complete]") {
+TEST_CASE("rename complete: a method's result is the receiver", "[rename][rename-complete]") {
+    check_complete(Project("drive",
+                           {{"a.sv", "package a;\nclass drv;\n  function void <drive>(int n); endfunction\nendclass\n"
+                                     "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\nendpackage\n"},
+                            {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
+                                     "  function void f(); g.get().<drive>(1); endfunction\nendclass\nendpackage\n"}}),
+                   "a.sv");
+    // Functions of one name that return different classes.
     check_refused(Project("drive",
                           {{"a.sv", "package a;\nclass drv;\n  function void <drive>(int n); endfunction\nendclass\n"
-                                    "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\nendpackage\n"},
+                                    "class other;\n  function void drive(int n); endfunction\nendclass\n"
+                                    "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\n"
+                                    "class agent2;\n  other d;\n  function other get(); return d; endfunction\nendclass\nendpackage\n"},
                            {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
                                     "  function void f(); g.get().drive(1); endfunction\nendclass\nendpackage\n"}}),
                   "cannot tell");
@@ -612,13 +621,139 @@ TEST_CASE("rename complete: refused while files are still to be read", "[rename]
     project.load(analyzer, "m.sv", false);
     const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
     CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
-    analyzer.set_project_index_publish_debounce_ms(60000);
+    analyzer.set_read_wait_limit(std::chrono::milliseconds(200));
+    analyzer.set_project_index_build_hook_for_testing(
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); });
     std::ofstream(project.dir / "n.sv") << "module n; endmodule\n";
     analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
     CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)),
                       Catch::Matchers::ContainsSubstring("still being read"));
     CHECK_THROWS_WITH(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)),
                       Catch::Matchers::ContainsSubstring("still being read"));
+}
+
+TEST_CASE("rename complete: a signal read through an instance", "[rename][rename-complete]") {
+    check_complete(Project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"},
+                                     {"n.sv", "module n;\n  m u();\n  wire w = u.<a_sig>;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a module's signal through a hierarchy", "[rename][rename-complete]") {
+    // `v.sig` is of another module, `it.sig` of a class.
+    check_complete(Project(
+        "sig",
+        {{"m.sv", "module m;\n  logic <sig>;\n  if (1) begin : g\n    logic x;\n    assign x = m.<sig>;\n  end\nendmodule\n"
+                  "module k;\n  logic sig;\nendmodule\n"},
+         {"mid.sv", "module mid;\n  m u[2]();\n  k v();\nendmodule\n"},
+         {"top.sv", "class item;\n  int sig;\nendclass\nmodule top;\n  mid t();\n  item it;\n"
+                    "  initial begin\n    top.t.u[1].<sig> = 1;\n    force t.u[0].<sig> = 0;\n    t.v.sig = 1;\n"
+                    "    it = new;\n    it.sig = 1;\n  end\nendmodule\n"}}));
+    check_complete(Project("W", {{"m.sv", "module m #(parameter int <W> = 1);\n  logic [<W>-1:0] a;\nendmodule\n"},
+                                 {"n.sv", "module n;\n  m u();\n  defparam u.<W> = 4;\n"
+                                          "  localparam int X = 3;\n  initial $display(u.<W>);\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: two modules of a file with an instance of one name",
+          "[rename][rename-complete]") {
+    check_complete_or_refused(Project(
+        "sig", {{"m.sv", "module m;\n  logic <sig>;\nendmodule\nmodule k;\n  logic sig;\nendmodule\n"},
+                {"n.sv", "module a;\n  k u();\n  initial u.sig = 1;\nendmodule\n"
+                         "module b;\n  m u();\n  initial u.<sig> = 1;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: asked for while the project is read, it waits",
+          "[rename][rename-complete]") {
+    Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"},
+                              {"n.sv", "module n;\n  m u();\n  wire w = u.<a_sig>;\nendmodule\n"}});
+    Analyzer analyzer;
+    analyzer.open(project.uri("m.sv"), project.files[0].text);
+    analyzer.set_project_index_build_hook_for_testing( // a project that takes a while
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); });
+    analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 2);
+}
+
+TEST_CASE("rename complete: it does not wait for more edits", "[rename][rename-complete]") {
+    Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"}});
+    Analyzer analyzer;
+    analyzer.open(project.uri("m.sv"), project.files[0].text);
+    analyzer.set_read_wait_limit(std::chrono::seconds(20));
+    analyzer.set_project_index_publish_debounce_ms(60000);
+    analyzer.set_extra_files({(project.dir / "m.sv").string()});
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
+}
+
+TEST_CASE("rename complete: a member of what a function returns", "[rename][rename-complete]") {
+    // axi_superset_monitor_c.svh: `m_agent_config.get_txn_config().get_data_width()`
+    check_complete(Project(
+        "get_width",
+        {{"a.sv", "package a;\nclass txn;\n  function int <get_width>(); return 8; endfunction\nendclass\n"
+                  "class txn_config;\n  function int get_width(); return 4; endfunction\nendclass\n"
+                  "class agent_config;\n  txn_config c;\n"
+                  "  function txn_config get_txn_config(); return c; endfunction\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass mon;\n  agent_config m;\n  txn t;\n"
+                  "  function int f(); return m.get_txn_config().get_width() + t.<get_width>(); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a type parameter that is never given the target's class",
+          "[rename][rename-complete]") {
+    // uvm_analysis_imp's `m_imp.write(t)`, uvm_pair's `first.copy()`.
+    const auto project = [](const std::string& given, const std::string& through) {
+        return Project(
+            "write",
+            {{"imp.sv", "package lib;\nclass imp #(type T = int, type IMP = int);\n  IMP m_imp;\n"
+                        "  function void put(T t); m_imp." + through + "(t); endfunction\nendclass\nendpackage\n"},
+             {"mem.sv", "package mem_pkg;\nclass mem;\n  virtual function void <write>(int t); endfunction\n"
+                        "endclass\nclass sb;\n  virtual function void write(int t); endfunction\nendclass\n"
+                        "endpackage\n"},
+             {"env.sv", "package env_pkg;\nimport lib::*;\nimport mem_pkg::*;\nclass env;\n  imp #(int, " +
+                            given + ") i;\n  mem m;\n  function void f(); m.<write>(1); endfunction\n"
+                            "endclass\nendpackage\n"}});
+    };
+    check_complete(project("sb", "write"), "mem.sv");
+    check_complete(project("sb", "write"), "env.sv");
+    // It is the target's there: main would leave the call behind.
+    Project bound = project("mem", "write");
+    Analyzer analyzer;
+    bound.load(analyzer, "mem.sv", false);
+    const auto at = Project::position(bound.files[1].text, bound.files[1].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(bound.uri("mem.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("imp.sv"));
+}
+
+TEST_CASE("rename complete: a class that extends a type parameter", "[rename][rename-complete]") {
+    // tue_component_base.svh: every class given to BASE extends one of them.
+    check_complete(Project(
+        "build",
+        {{"p.sv", "package p;\n`include \"base.svh\"\n`include \"mixin.svh\"\n`include \"leaf.svh\"\n"
+                  "endpackage\n"},
+         {"base.svh", "class comp;\n  virtual function int <build>(); return 1; endfunction\nendclass\n"
+                      "class drv extends comp;\nendclass\n"
+                      "class mon extends comp;\n"
+                      "  virtual function int <build>(); return super.<build>(); endfunction\nendclass\n"},
+         {"mixin.svh", "virtual class mixin #(type BASE = comp, type CFG = int) extends BASE;\n  CFG cfg;\n"
+                       "  virtual function int <build>(); return super.<build>() + 1; endfunction\n"
+                       "endclass\n"},
+         {"leaf.svh", "class my_drv #(type C = int) extends mixin #(drv, C);\n"
+                      "  virtual function int <build>(); return super.<build>() + 2; endfunction\n"
+                      "endclass\n"
+                      "class my_mon extends mixin #(.BASE(mon));\n"
+                      "  virtual function int <build>(); return super.<build>() + 3; endfunction\n"
+                      "endclass\n"
+                      "class other;\n  function int build(); return 4; endfunction\nendclass\n"}}));
+    // Given a class that has the method and one that does not know it.
+    check_complete_or_refused(Project(
+        "build",
+        {{"p.sv", "package p;\nclass a; virtual function int <build>(); return 1; endfunction endclass\n"
+                  "class b; endclass\n"
+                  "virtual class mixin #(type BASE = b) extends BASE; endclass\n"
+                  "class x extends mixin #(a);\n"
+                  "  virtual function int <build>(); return super.<build>(); endfunction\nendclass\n"
+                  "class y extends mixin #(b);\n"
+                  "  virtual function int build(); return 2; endfunction\nendclass\n"
+                  "endpackage\n"}}));
 }
 
 TEST_CASE("rename complete: a class that extends a typedef of the method's class",

@@ -10,7 +10,7 @@
 
 /// A rename before every file is read would miss the uses in the others.
 static void require_everything_read(const Analyzer& analyzer, const std::string& uri) {
-    if (!analyzer.wait_until_read(uri, std::chrono::seconds(2)))
+    if (!analyzer.wait_until_read(uri))
         throw RenameRefused("the project is still being read; try the rename again in a moment");
 }
 

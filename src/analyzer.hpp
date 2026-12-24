@@ -766,10 +766,12 @@ class Analyzer {
     /// the background worker to become idle.
     void wait_for_background_index_idle() const;
 
-    /// Wait at most @p limit for the tree of @p uri and for the queued index
-    /// work; false if either is still to come.  For a rename, which must see
-    /// every use.
-    bool wait_until_read(const std::string& uri, std::chrono::milliseconds limit) const;
+    /// Wait for the tree of @p uri and for the queued index work; false if
+    /// either is still to come after the limit below.  For a rename, which must
+    /// see every use: one asked for while a project loads is answered when it has.
+    bool wait_until_read(const std::string& uri) const;
+    /// Half a minute unless a test sets it.
+    void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
 
     /// Whether files are still to be indexed or published.  Never waits.
     bool background_index_busy() const;
@@ -1254,6 +1256,9 @@ class Analyzer {
     // finds the one it replaced alive.
     mutable int background_publish_building_{0};
     mutable int background_publish_debounce_ms_{0};
+    /// Requests in wait_until_read(): while there are any, nothing is debounced.
+    mutable int read_waiters_{0};
+    std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
     mutable std::chrono::steady_clock::time_point background_publish_due_time_{};
     mutable uint64_t background_generation_{0};
     // Cold-burst warmup gate.

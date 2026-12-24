@@ -962,7 +962,8 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                                   const slang::syntax::SyntaxNode& root, SyntaxIndex& index,
                                   const slang::SourceManager& sm,
                                   std::string_view restrict_to_uri,
-                                  const std::unordered_set<std::string_view>* mentioned_names) {
+                                  const std::unordered_set<std::string_view>* mentioned_names,
+                                  bool declarations_only) {
     // === Single shared SourceFileIdResolver ===
     SourceFileIdResolver file_ids;
     if (!restrict_to_uri.empty())
@@ -1223,6 +1224,9 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                                 member.line, member.col);
         }
     }
+
+    if (declarations_only)
+        return;
 
     // === Macro preamble ===
     auto add_macro_ref = [&](std::string name, SourceFileID file_id, int line, int col) {
