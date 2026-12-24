@@ -1293,7 +1293,13 @@ private:
     // bracket but those macro arguments: nothing breaks for length
     // there, and a break the user wrote (keeps_input_break()) is kept inside
     // a call's argument (a macro's too) or a select as clang-format keeps
-    // it, its line after the bracket.
+    // it, its line after the bracket.  Kept as a limit on purpose: a
+    // segment starts inside a control header only when its statement is
+    // not searched whole (searchable()), and then the line that refuses
+    // the search (a block comment of several lines, text the formatter does
+    // not lay out) refuses it inside a grouping too -- allowing the header
+    // changed no output (`if (a && // c` / `b && ... /* x` / `y */ c)`,
+    // `if (f(a, // c` / `b) && ...)`), so the rule stays the smaller one.
     bool brackets_allow_break(size_t p, size_t own = npos) const {
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (o == own)

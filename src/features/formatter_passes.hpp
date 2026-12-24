@@ -3940,7 +3940,12 @@ private:
         const TokenStream& tokens = s.tokens;
         // One item at each level, as clang-format searches one statement at
         // a time: `PC_X: next = a + b;` (a case item and its statement) is
-        // searched, `begin a = 1; b = 2; end` kept on one line is not.
+        // searched, `begin a = 1; b = 2; end` kept on one line is not.  Not
+        // lifted: clang never has two statements of one level on a line to
+        // search, and the lines that still hold them -- a macro's arguments
+        // holding statements, which the search does not break in -- would
+        // not change; a statement block in parentheses holding several is
+        // broken before the search (mark_broken_blocks()).
         std::vector<uint16_t> levels{tokens[first].immutable.syntax.item_level};
         for (size_t k = first; k <= last; ++k) {
             if (std::find(skipped.begin(), skipped.end(), k) != skipped.end())
