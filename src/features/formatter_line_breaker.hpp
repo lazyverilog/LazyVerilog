@@ -1179,7 +1179,11 @@ private:
             return false; // only a comment before it: `/* c */ x`
         const Tok& r = s_.tok(p);
         const Tok& l = s_.tok(prev);
-        if (r.lex.in_attribute_instance || l.lex.in_attribute_instance || r.lex.continues_vector_literal)
+        // An attribute is kept whole (freeze_attribute_instances()), and on
+        // the line of what it leads: no break inside it, between stacked
+        // ones or after one.  Before it the line may break as before the
+        // statement it leads (`L:` / `(* full_case *) case (s)`).
+        if (l.lex.in_attribute_instance || r.lex.continues_vector_literal)
             return false;
         // An argument of a whitespace-sensitive macro is substituted as
         // written (MacroPass froze it): only its list's own lines break it.
