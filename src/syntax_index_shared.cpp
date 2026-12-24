@@ -1378,6 +1378,8 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
         // attributed to the class that declares the method rather than left as
         // an unresolved name.
         std::string current_class_base;
+        // class_declares_member() of the classes asked about, by current_class.
+        mutable std::unordered_map<std::string, std::unordered_set<std::string>> members_of_class;
         // Names declared inside the subroutine currently being walked.  A bare
         // identifier in a class body can only be an inherited member if it is
         // not one of these.
@@ -1668,6 +1670,31 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             visible_type_imports.resize(import_stack_size);
         }
 
+        /// Whether the class around the walk, or a base this shard declares, has a
+        /// member @p name: it hides a package's class, value or function of that
+        /// name from a use in the class.
+        bool class_declares_member(std::string_view name) const {
+            if (current_class_bare.empty())
+                return false;
+            const auto [it, added] = members_of_class.try_emplace(current_class);
+            auto& members = it->second;
+            if (added) {
+                std::unordered_set<std::string> visited;
+                for (auto cls = current_class_bare; !cls.empty() && visited.insert(cls).second;) {
+                    const auto found = index.class_by_name.find(cls);
+                    if (found == index.class_by_name.end() || found->second >= index.classes.size())
+                        break;
+                    const auto& entry = index.classes[found->second];
+                    for (const auto& field : entry.fields)
+                        members.insert(field.name);
+                    for (const auto& method : entry.methods)
+                        members.insert(method.name);
+                    cls = base_class_lookup_name(entry.base_class);
+                }
+            }
+            return members.contains(std::string(name));
+        }
+
         std::optional<std::string> subroutine_id_for_unqualified_name(std::string_view name) const {
             if (!current_class.empty()) {
                 // Methods are keyed on the bare class name (see the declaration
@@ -1678,6 +1705,9 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                 const auto key = subroutine_scope_key(SubroutineOwnerKind::Class, owner, name);
                 if (declared_subroutines.contains(key))
                     return subroutine_symbol_id(SubroutineOwnerKind::Class, owner, name);
+                // An inherited one: visitToken() records it as `class_member::`.
+                if (class_declares_member(name))
+                    return std::nullopt;
             }
             if (!current_module.empty()) {
                 const auto key = subroutine_scope_key(current_module_kind, current_module, name);
@@ -2471,6 +2501,16 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             return location;
         }
 
+        /// Whether a `.` is written right before @p token.
+        bool follows_dot(const slang::parsing::Token& token) const {
+            const auto written = written_location(token);
+            const auto source = sm.getSourceText(written.buffer());
+            size_t i = std::min<size_t>(written.offset(), source.size());
+            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
+                --i;
+            return i > 0 && source[i - 1] == '.';
+        }
+
         std::string object_before_member_dot(const slang::parsing::Token& token) const {
             if (!token || !token.location().valid())
                 return {};
@@ -3026,6 +3066,13 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                 add_ref(token, scope_key, form);
                 return;
             }
+            // `f(.cfg(c))` in a class: the argument's name, not the class's field
+            // or the package's class.
+            const bool after_dot = follows_dot(token);
+            if (after_dot && !current_class.empty()) {
+                add_ref(token, "name:" + name);
+                return;
+            }
             if (!current_class.empty() && type_name_token_ != token_key(token) &&
                 !subroutine_locals.contains(name)) {
                 scope_key = current_class;
@@ -3054,32 +3101,36 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                     return;
                 }
             }
-            if (!current_package.empty()) {
-                scope_key = current_package;
-                scope_key += '\n';
-                scope_key += name;
-                if (package_values.contains(scope_key)) {
-                    add_ref(token, symbol_canonical("package_value", current_package, name));
+            const bool of_class = type_name_token_ != token_key(token) &&
+                                  !subroutine_locals.contains(name) && class_declares_member(name);
+            if (!after_dot && !of_class) {
+                if (!current_package.empty()) {
+                    scope_key = current_package;
+                    scope_key += '\n';
+                    scope_key += name;
+                    if (package_values.contains(scope_key)) {
+                        add_ref(token, symbol_canonical("package_value", current_package, name));
+                        return;
+                    }
+                    if (const auto type_it = package_type_ids.find(scope_key);
+                        type_it != package_type_ids.end()) {
+                        add_ref(token, type_it->second);
+                        return;
+                    }
+                }
+                if (auto imported_id = imported_type_id_for_unqualified_name(name)) {
+                    add_ref(token, *imported_id);
                     return;
                 }
-                if (const auto type_it = package_type_ids.find(scope_key);
-                    type_it != package_type_ids.end()) {
+                if (const auto type_it = unique_type_ids.find(name); type_it != unique_type_ids.end()) {
                     add_ref(token, type_it->second);
                     return;
                 }
-            }
-            if (auto imported_id = imported_type_id_for_unqualified_name(name)) {
-                add_ref(token, *imported_id);
-                return;
-            }
-            if (const auto type_it = unique_type_ids.find(name); type_it != unique_type_ids.end()) {
-                add_ref(token, type_it->second);
-                return;
-            }
-            if (const auto enum_it = unique_enum_member_ids.find(name);
-                enum_it != unique_enum_member_ids.end()) {
-                add_ref(token, enum_it->second);
-                return;
+                if (const auto enum_it = unique_enum_member_ids.find(name);
+                    enum_it != unique_enum_member_ids.end()) {
+                    add_ref(token, enum_it->second);
+                    return;
+                }
             }
             // Nothing this shard knows explains the name, and it sits in a class
             // body that extends something.  The base class is normally declared

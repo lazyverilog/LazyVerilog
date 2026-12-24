@@ -821,6 +821,65 @@ TEST_CASE("rename complete: a signal of an interface named like a formal of a cl
                   "endclass\nendpackage\n"}}));
 }
 
+// The class files are listed and `include`d in their package: read twice, and
+// on their own they do not know the package.
+static Project listed_fragments(const std::string& name, const std::string& first,
+                                const std::string& second) {
+    return Project(name,
+                   {{"a.svh", first},
+                    {"b.svh", second},
+                    {"p.sv", "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n"}});
+}
+
+TEST_CASE("rename complete: a class, not the argument or member of its name",
+          "[rename][rename-complete]") {
+    check_complete(listed_fragments(
+        "cfg", "class <cfg>; int v; endclass\n",
+        "class other;\n  int cfg;\n  function void set(int cfg); this.cfg = cfg; endfunction\n"
+        "endclass\n"
+        "class env;\n  <cfg> c;\n  other o;\n  function void f();\n    c = <cfg>::new;\n"
+        "    o.set(.cfg(c.v));\n    o.cfg = 1;\n  endfunction\nendclass\n"));
+}
+
+TEST_CASE("rename complete: a package function, not the method of its name",
+          "[rename][rename-complete]") {
+    check_complete(listed_fragments(
+        "size", "function int <size>(); return 1; endfunction\n",
+        "class base; function int size(); return 2; endfunction endclass\n"
+        "class kid extends base;\n  function int f(); return size(); endfunction\nendclass\n"
+        "class user;\n  function int f(); return <size>(); endfunction\nendclass\n"),
+                   "a.svh");
+}
+
+TEST_CASE("rename complete: an inherited member hides the package's class or function",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\nclass <cfg>; int v; endclass\n"
+                         "class base; int cfg; endclass\n"
+                         "class kid extends base;\n  function int f(); return cfg; endfunction\n"
+                         "  function void set(int cfg); this.cfg = cfg; endfunction\n"
+                         "  function void g(); set(.cfg(cfg)); endfunction\nendclass\n"
+                         "class user; <cfg> c; endclass\nendpackage\n"}}));
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\nfunction int <size>(); return 1; endfunction\n"
+                          "class base; function int size(); return 2; endfunction endclass\n"
+                          "class kid extends base;\n"
+                          "  function int f(); return size(); endfunction\nendclass\n"
+                          "class user;\n  function int f(); return <size>(); endfunction\n"
+                          "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field, not the argument of its name", "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\nclass other;\n  int v;\n"
+                         "  function void set(int cfg); v = cfg; endfunction\nendclass\n"
+                         "class env;\n  int <cfg>;\n  other o;\n"
+                         "  function void f(); o.set(.cfg(<cfg>)); endfunction\nendclass\n"
+                         "class kid extends env;\n"
+                         "  function void g(); o.set(.cfg(<cfg>)); endfunction\nendclass\n"
+                         "endpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a net named like a field elsewhere", "[rename][rename-complete]") {
     // A net has no identity in the index, so its uses are found by name.
     check_complete(Project(

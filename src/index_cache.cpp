@@ -43,8 +43,12 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 25: modules carry what their body proves about clocks, resets and FIFOs.
 // 26: the reset branch of a flop may be the `else`.
 // 27: a reset compared with `1'h1` or `1'd0` has a level.
-// 28: classes carry the interface classes they implement.
-constexpr uint32_t kFormatVersion = 28;
+// 28: a file's shard as an `include`d header is a file apart from its own shard,
+//     keyed on the includer's config.  A 27 cache can hold one role's shard
+//     under the other's name.
+// 29: was on main with nothing of its own.
+// 30: classes carry the interface classes they implement.
+constexpr uint32_t kFormatVersion = 30;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -1098,7 +1102,15 @@ std::vector<const IndexCache*> IndexCacheStorage::opened() const {
     return result;
 }
 
-fs::path IndexCache::shard_path(std::string_view uri) const {
+/// How many configs' Header shards of one live file a sweep keeps.  A header
+/// is read with one config per project that includes it; more than this is a
+/// define being changed back and forth, whose old shards are worth one parse.
+constexpr size_t kHeaderConfigsKept = 8;
+
+/// @p uri's basename and a hash of @p hashed, joined by @p separator: the part
+/// of a shard's name both roles share the shape of.
+static std::string shard_stem(std::string_view uri, std::string_view hashed,
+                              std::string_view separator) {
     // Basename for a human reading the directory, path hash for uniqueness:
     // two files with the same name in different directories are the normal
     // case in an RTL tree, not an edge case.
@@ -1111,17 +1123,31 @@ fs::path IndexCache::shard_path(std::string_view uri) const {
     // a basename and a truncated hash map to one shard: each launch overwrites
     // the other's, so both miss forever, and nothing anywhere says why.  The
     // extra 16 characters of filename buy that away.
-    const auto hash = digest_bytes(uri);
+    const auto hash = IndexCache::digest_bytes(hashed);
     std::array<char, 33> hex{};
     std::snprintf(hex.data(), hex.size(), "%016llx%016llx",
                   static_cast<unsigned long long>(hash.lo),
                   static_cast<unsigned long long>(hash.hi));
-    return openable_path(directory_ / (name + "." + std::string(hex.data()) + ".idx"),
-                         kTempSuffixLength);
+    return name + std::string(separator) + std::string(hex.data());
 }
 
-std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri) const {
-    const auto bytes = read_file_text_or_empty(shard_path(uri));
+std::string IndexCache::header_shard_prefix(std::string_view uri) const {
+    // A header shard hashes the URI with a role suffix no URI contains, and
+    // its name says `.h` for the reader: the two roles of one file are two
+    // shards, see ShardRole.  The config follows, so each includer config has
+    // a file of its own.
+    return shard_stem(uri, std::string(uri) + "\n#header", ".h.") + ".";
+}
+
+fs::path IndexCache::shard_path(std::string_view uri, ShardRole role, const Digest& config) const {
+    const auto name = role == ShardRole::Own ? shard_stem(uri, uri, ".")
+                                             : header_shard_prefix(uri) + config.hex();
+    return openable_path(directory_ / (name + ".idx"), kTempSuffixLength);
+}
+
+std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri, ShardRole role,
+                                                   const Digest& config) const {
+    const auto bytes = read_file_text_or_empty(shard_path(uri, role, config));
     if (bytes.empty())
         return std::nullopt;
     return deserialize_index_shard(bytes);
@@ -1130,9 +1156,26 @@ std::optional<IndexCache::Loaded> IndexCache::load(std::string_view uri) const {
 size_t IndexCache::prune_missing_sources(const std::unordered_set<std::string>& live_uris) const {
     // By shard name, so the check below is a lookup rather than a read.
     std::unordered_set<std::string> live_names;
+    std::unordered_set<std::string> live_header_prefixes;
     live_names.reserve(live_uris.size());
-    for (const auto& uri : live_uris)
-        live_names.insert(shard_path(uri).filename().string());
+    live_header_prefixes.reserve(live_uris.size());
+    for (const auto& uri : live_uris) {
+        live_names.insert(shard_path(uri, ShardRole::Own, Digest{}).filename().string());
+        live_header_prefixes.insert(header_shard_prefix(uri));
+    }
+    // A live file's Header shards, one per config, newest first after the
+    // sweep: all but the newest kHeaderConfigsKept go.
+    std::unordered_map<std::string, std::vector<std::pair<fs::file_time_type, fs::path>>>
+        live_headers;
+    // The prefix a Header shard's name has, if it is one: everything up to the
+    // config's 32 hex digits and ".idx".
+    const auto live_header_prefix = [&](const std::string& name) -> const std::string* {
+        constexpr size_t kConfigAndExtension = 32 + 4;
+        if (name.size() <= kConfigAndExtension)
+            return nullptr;
+        const auto it = live_header_prefixes.find(name.substr(0, name.size() - kConfigAndExtension));
+        return it == live_header_prefixes.end() ? nullptr : &*it;
+    };
 
     // Header only: magic, version, byte order, then the length-prefixed URI.
     // Enough for any path a filesystem will hand back, and a short read simply
@@ -1163,8 +1206,16 @@ size_t IndexCache::prune_missing_sources(const std::unordered_set<std::string>& 
         const auto& entry = *it;
         if (entry.path().extension() != ".idx")
             continue;
-        if (live_names.contains(entry.path().filename().string()))
+        const auto filename = entry.path().filename().string();
+        if (live_names.contains(filename))
             continue;
+        if (const auto* prefix = live_header_prefix(filename)) {
+            std::error_code time_ec;
+            const auto written = fs::last_write_time(entry.path(), time_ec);
+            if (!time_ec)
+                live_headers[*prefix].emplace_back(written, entry.path());
+            continue;
+        }
         // Anything but an ordinary file is not a shard, and reading one would
         // throw out of basic_filebuf rather than fail the stream -- the same
         // trap read_file_text_optional() exists for.
@@ -1219,12 +1270,22 @@ size_t IndexCache::prune_missing_sources(const std::unordered_set<std::string>& 
         if (fs::remove(entry.path(), remove_ec))
             ++removed;
     }
+    for (auto& [prefix, shards] : live_headers) {
+        if (shards.size() <= kHeaderConfigsKept)
+            continue;
+        std::ranges::sort(shards, [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t i = kHeaderConfigsKept; i < shards.size(); ++i) {
+            std::error_code remove_ec;
+            if (fs::remove(shards[i].second, remove_ec))
+                ++removed;
+        }
+    }
     return removed;
 }
 
 void IndexCache::store(std::string_view uri, const Key& key, const SyntaxIndex& index,
-                       bool stands_alone) const {
-    const auto final_path = shard_path(uri);
+                       bool stands_alone, ShardRole role) const {
+    const auto final_path = shard_path(uri, role, key.config);
 
     // Recorded from the argument rather than trusted from the caller's key:
     // the shard's name is derived from this same string, so the two cannot
