@@ -1141,11 +1141,15 @@ private:
                 s_.tok(p).immutable.syntax.item_kind != ItemKind::CaseItem);
     }
 
-    // Whether the case item's statement owns a body (a header: `if (c)`,
-    // `for (...)`, an assertion and its action), which starts a line of its
-    // own: the statement is never one line.
+    // Whether the case item's statement owns a body -- a block or a
+    // brace-less statement body (`if (c)`, a loop, `case (s)`) -- which
+    // starts a line of its own: the statement is never one line.  Not an
+    // assertion's action (ItemBody::Action): it stands at the assertion's
+    // own level, `Q: assert (x) $info("p");` is one line that may fit, and
+    // clang-format has no analog to follow.
     bool statement_owns_body() const {
-        return s_.tok(case_stmt_).immutable.syntax.item_body != ItemBody::None;
+        const ItemBody body = s_.tok(case_stmt_).immutable.syntax.item_body;
+        return body == ItemBody::Block || body == ItemBody::BraceLess;
     }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
