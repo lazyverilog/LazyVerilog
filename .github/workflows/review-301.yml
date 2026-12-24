@@ -1,0 +1,39 @@
+name: review-301 (temporary)
+on:
+  push:
+    branches: [kjoonha/review-301]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy: {fail-fast: false, matrix: {kind: [main, pr, asan, tsan]}}
+    steps:
+      - id: bins
+        uses: actions/cache/restore@v5
+        with: {path: 'bins-${{ matrix.kind }}', key: 'review-301-${{ matrix.kind }}-v1', lookup-only: true}
+      - uses: actions/checkout@v6
+        if: steps.bins.outputs.cache-hit != 'true'
+        with: {fetch-depth: 0}
+      - name: Build
+        if: steps.bins.outputs.cache-hit != 'true'
+        run: |
+          K=${{ matrix.kind }}; O=$PWD/bins-$K; mkdir -p $O; P=c236c2ac4d590a6b7e3017290025b39b25da5c7c; F="-DCMAKE_BUILD_TYPE=Release"; git fetch -q origin $P
+          case $K in
+          main) git checkout -q d63b32381e7af1d3b14a232adeb94b879e7dbf38;;
+          pr) git checkout -q $P;;
+          asan) git checkout -q $P; F="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=address,undefined"; export CXXFLAGS="-g1";;
+          tsan) git checkout -q $P; F="-DCMAKE_BUILD_TYPE=RelWithDebInfo -DLAZYVERILOG_SANITIZE=thread";;
+          esac
+          [ $K = main ] && git checkout -q $P -- tests/test_rename_complete.cpp CMakeLists.txt
+          cmake -B build $F -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1" >/dev/null; cmake --build build --parallel 4 --target lazyverilog-tests lazyverilog-lsp > /tmp/b 2>&1 || { grep -m20 -A5 "error" /tmp/b; tail -5 /tmp/b; exit 1; }
+          cp build/lazyverilog-tests $O/tests-$K; cp build/lazyverilog-lsp $O/lsp-$K; strip $O/lsp-main $O/lsp-pr 2>/dev/null || true
+      - uses: actions/cache/save@v5
+        if: steps.bins.outputs.cache-hit != 'true'
+        with: {path: 'bins-${{ matrix.kind }}', key: 'review-301-${{ matrix.kind }}-v1'}
+      - uses: actions/cache/restore@v5
+        with: {path: 'bins-${{ matrix.kind }}', key: 'review-301-${{ matrix.kind }}-v1'}
+      - uses: actions/upload-artifact@v4
+        if: matrix.kind == 'main' || matrix.kind == 'pr'
+        with: {name: 'bins-${{ matrix.kind }}', path: 'bins-${{ matrix.kind }}'}
