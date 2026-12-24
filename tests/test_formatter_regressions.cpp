@@ -4727,6 +4727,35 @@ endmodule
     CHECK(format_stable(input, opts) == expected.substr(1));
 }
 
+// The break between two modport items goes after the comments that trail the
+// `),` on its line; a comment with code after it leads the next item.
+TEST_CASE("formatter regression: a comment after a modport item's comma stays on its line",
+          "[formatter][regression]") {
+    struct Case {
+        const char* between;  // after the first item's `)`
+        const char* expected; // ... as formatted, up to the second item's name
+    };
+    const Case cases[] = {
+        {", // c\n", ", // c\n  "},
+        {", /* c */\n", ", /* c */\n  "},
+        {", /* c */ // d\n", ", /* c */ // d\n  "},
+        {", /* c */ ", ",\n  /* c */ "},
+        {", // c\n/* d */ ", ", // c\n  /* d */ "},
+        {",\n// own\n", ",\n  // own\n  "},
+        {" /* c */, ", " /* c */,\n  "},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.between);
+        const std::string src =
+            std::string("interface i;\nmodport m1 (input a)") + c.between + "m2 (input b);\nendinterface\n";
+        const std::string want = std::string("interface i;\n  modport m1 (\n    input a\n  )") + c.expected +
+                                 "m2 (\n    input b\n  );\nendinterface\n";
+        const std::string out = format_source(src, FormatOptions{});
+        CHECK(out == want);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.

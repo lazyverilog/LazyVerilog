@@ -19,7 +19,6 @@ namespace svfmt {
 using TK = slang::parsing::TokenKind;
 
 inline bool kind_is(const Tok& t, TK k) { return t.lex.kind == k; }
-inline bool is_passthrough(const Tok& t) { return t.lex.is_whitespace_sensitive; }
 inline size_t last_newline_offset(std::string_view text) {
     for (size_t n = text.size(); n > 0; --n)
         if (text[n - 1] == '\n')
@@ -139,10 +138,6 @@ inline bool can_begin_unary_expression(TK k) {
 }
 inline bool is_type_keyword(TK k) { return has_trait(k, TypeKeyword); }
 
-
-inline bool is_code_token(const Tok& t) {
-    return t.lex.comment_kind == CommentLexemeKind::None && !t.lex.is_directive && !is_passthrough(t);
-}
 
 // `if`/`else`/`case`/`endcase` used as property operators
 // (`assert property (@(posedge c) if (a) b else c);`).  They take none of the
@@ -3145,14 +3140,11 @@ public:
         };
 
         mark_broken_blocks(tokens);
+        write_comment_breaks(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
             if (i == 0)
                 t.mutable_.wrap.must_break_before = true;
-            if (is_own_line_comment(t))
-                t.mutable_.wrap.must_break_before = true;
-            if (comment_must_break_after(t))
-                t.mutable_.wrap.must_break_after = true;
             // PP directives (ifdef/endif/else/define/…) are always on their own
             // line, inside a dimension too.
             if (t.lex.is_directive) {
@@ -3186,8 +3178,6 @@ public:
             // continues its expression: the break stays (MacroLineBreak).
             if (t.immutable.syntax.role == TokenRole::MacroLineBreak)
                 t.mutable_.wrap.must_break_after = true;
-            if (comment_must_break_before(tokens, i))
-                t.mutable_.wrap.must_break_before = true;
             // A struct member's `;` ends its line inside parentheses too:
             // `parameter type t = struct packed { logic a; logic b; }`, as
             // does a statement's in a block laid out broken there.
@@ -3201,20 +3191,6 @@ public:
                 // be exempt.  The module-header `import p::*; #(...)` that
                 // exemption was for breaks as a header import anyway.
                 t.mutable_.wrap.must_break_after = true;
-                // If a trailing comment immediately follows on the same line,
-                // defer the line break to after the comment so it renders inline.
-                for (size_t j = i + 1; j < tokens.size(); ++j) {
-                    if (is_passthrough(tokens[j])) continue;
-                    if (tokens[j].lex.comment_kind != CommentLexemeKind::None &&
-                        tokens[j].immutable.comment.role == CommentRole::Trailing) {
-                        t.mutable_.wrap.must_break_after = false;
-                        if (j > i + 1 && tokens[j - 1].lex.comment_kind != CommentLexemeKind::None)
-                            tokens[j - 1].mutable_.wrap.must_break_after = false;
-                        tokens[j].mutable_.wrap.must_break_after = true;
-                        continue;
-                    }
-                    break;
-                }
             }
             if (kind_is(t, TK::Semicolon)) {
                 size_t p = layout_prev(tokens, i);
@@ -3393,17 +3369,11 @@ public:
                     t.mutable_.wrap.must_break_before = true;
             }
 
-            // Any statement/block terminator that is followed by a same-line
-            // trailing comment should keep that comment attached and move the
-            // physical line break after the comment.  The semicolon path above
-            // handles ordinary statements, but EOF comments after final
-            // `endmodule` / `endclass` labels need the same treatment.
-            //
-            // The break goes after the whole run of trailing comments, not
-            // the first: `end /* p_next */ // combinational` is one line.
-            if (t.mutable_.wrap.must_break_after && t.lex.comment_kind == CommentLexemeKind::None) {
-                break_after_trailing_comments(tokens, i);
-            }
+            // Whichever rule above ended the line after this token -- a
+            // statement's `;`, a block's keyword, a final `endmodule` -- the
+            // comments that trail it stay on that line.
+            if (t.mutable_.wrap.must_break_after && t.lex.comment_kind == CommentLexemeKind::None)
+                request_break_after(tokens, i);
         }
 
         // Lays the list `open` opens out broken, one item per line, in
@@ -3567,16 +3537,8 @@ public:
                     }
                 }
                 for (size_t n = 0; n + 1 < items.size(); ++n) {
-                    if (items[n].comma != npos && keep_with_prev[n + 1]) {
-                            tokens[items[n].comma].mutable_.wrap.must_break_after = false;
-                            for (size_t c = items[n].comma + 1; c < tokens.size(); ++c) {
-                                if (tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                                    tokens[c].immutable.comment.role == CommentRole::Trailing)
-                                    tokens[c].mutable_.wrap.must_break_after = false;
-                                if (is_code_token(tokens[c]))
-                                    break;
-                            }
-                    }
+                    if (items[n].comma != npos && keep_with_prev[n + 1])
+                        clear_break_after(tokens, items[n].comma);
                 }
             }
 
@@ -3623,7 +3585,7 @@ public:
                     if (n > 0 && bare && continues && items[n - 1].comma != npos &&
                         !comma_carries_line_comment(items[n - 1].comma)) {
                         tokens[items[n].first].mutable_.wrap.must_break_before = false;
-                        tokens[items[n - 1].comma].mutable_.wrap.must_break_after = false;
+                        clear_break_after(tokens, items[n - 1].comma);
                     } else {
                         // A non-ANSI expression (`.a(x)`) declares nothing a
                         // name could continue.
@@ -3696,7 +3658,8 @@ public:
                 apply_list(open, WrapListKind::ModportBody, true, true, true);
                 size_t comma = layout_next(tokens, close + 1, tokens.size());
                 if (comma != npos && kind_is(tokens[comma], TK::Comma))
-                    tokens[comma].mutable_.wrap.must_break_after = true;
+                    tokens[list_comma_break(tokens, WrapListKind::ModportBody, comma)].mutable_.wrap.must_break_after =
+                        true;
             } else if (bracket == BracketKind::InstancePorts) {
                 apply_list(open, WrapListKind::InstancePorts, true, true, true);
             }
@@ -3707,16 +3670,6 @@ public:
         // Last, so no list packing above can break inside these.
         freeze_attribute_instances(tokens);
         freeze_vector_literals(tokens);
-
-        // The comment breaks once more: the list packing above may have
-        // cleared a break at a comment to keep a short port list on one line.
-        // Every later pass takes these breaks as they are.
-        for (auto& t : tokens) {
-            if (is_own_line_comment(t))
-                t.mutable_.wrap.must_break_before = true;
-            if (comment_must_break_after(t))
-                t.mutable_.wrap.must_break_after = true;
-        }
 
         // A blank line BlankLinePass keeps also ends the line before it, even
         // in the middle of a statement (`y = a +` / blank / `f(b);`).  Record
@@ -4182,7 +4135,7 @@ private:
         auto finish = [&] {
             for (const size_t c : commas)
                 if (broken && !list_leading_comma(tokens, item, c))
-                    break_after_trailing_comments(tokens, c);
+                    request_break_after(tokens, c);
             commas.clear();
             broken = false;
         };
@@ -4204,32 +4157,17 @@ private:
         finish();
     }
 
-    // The line ends after the code token `i`, past the comments that trail
-    // it there: `end /* p_next */ // combinational` is one line.
-    static void break_after_trailing_comments(TokenStream& tokens, size_t i) {
-        size_t last = i;
-        for (size_t j = i + 1; j < tokens.size(); ++j) {
-            if (is_passthrough(tokens[j]))
-                continue;
-            if (!is_trailing_comment(tokens[j]))
-                break;
-            tokens[last].mutable_.wrap.must_break_after = false;
-            last = j;
-        }
-        tokens[last].mutable_.wrap.must_break_after = true;
-    }
-
     // Lays the kept statement block `open` out broken, as
     // mark_broken_blocks() does: one statement per line, the `}` too.
     static void break_block(TokenStream& tokens, size_t open) {
         const size_t close = tokens[open].immutable.syntax.matching_token;
         tokens[open].mutable_.wrap.breaks_block = true;
-        break_after_trailing_comments(tokens, open);
+        request_break_after(tokens, open);
         tokens[close].mutable_.wrap.must_break_before = true;
         for (size_t k = open + 1; k < close; ++k)
             if (tokens[k].immutable.syntax.enclosing_open == open &&
                 tokens[k].immutable.syntax.role == TokenRole::BlockItemSemicolon)
-                break_after_trailing_comments(tokens, k);
+                request_break_after(tokens, k);
     }
 
     // The line [first, last], if it runs past the limit.
@@ -4720,8 +4658,8 @@ private:
         for (size_t i = 1; i < tokens.size(); ++i) {
             if (!tokens[i].lex.continues_vector_literal)
                 continue;
-            tokens[i].mutable_.wrap.must_break_before = false;
-            tokens[i - 1].mutable_.wrap.must_break_after = false;
+            drop_break_before(tokens[i]);
+            drop_break_after(tokens[i - 1]);
         }
     }
 
@@ -4862,9 +4800,9 @@ private:
             // the inside of the span is frozen.
             for (size_t k = i; k <= end; ++k) {
                 if (k != end)
-                    tokens[k].mutable_.wrap.must_break_after = false;
+                    drop_break_after(tokens[k]);
                 if (k != i)
-                    tokens[k].mutable_.wrap.must_break_before = false;
+                    drop_break_before(tokens[k]);
             }
             // An attribute on a design unit has a line of its own, as do the
             // others stacked with it: `(* keep_hierarchy *)` above `module`.

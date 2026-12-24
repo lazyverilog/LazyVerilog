@@ -36,4 +36,55 @@ inline bool comment_must_break_after(const Tok& t) {
     return is_own_line_comment(t) || ends_line_comment(t);
 }
 
+// The breaks above, written for every comment: once, before any other break,
+// since the list rules read them.  After this no rule takes back a comment's
+// own break (drop_break_after(), drop_break_before()).
+inline void write_comment_breaks(TokenStream& tokens) {
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        // In a macro argument kept as written, only the `//` breaks its line.
+        if (is_own_line_comment(tokens[i]) ||
+            (!tokens[i].mutable_.macro.suppress_wrapping && comment_must_break_before(tokens, i)))
+            tokens[i].mutable_.wrap.must_break_before = true;
+        if (comment_must_break_after(tokens[i]))
+            tokens[i].mutable_.wrap.must_break_after = true;
+    }
+}
+
+// Takes back a break after / before one token, but not a comment's own.
+inline void drop_break_after(Tok& t) { t.mutable_.wrap.must_break_after = comment_must_break_after(t); }
+inline void drop_break_before(Tok& t) { t.mutable_.wrap.must_break_before = is_own_line_comment(t); }
+
+// Where the line of the code token `a` ends when it ends after `a`: the last
+// of the comments that trail it.  `end /* p_next */ // combinational` is one
+// line.
+inline size_t line_break_slot(const TokenStream& tokens, size_t a) {
+    size_t slot = a;
+    for (size_t j = a + 1; j < tokens.size(); ++j) {
+        if (is_passthrough(tokens[j]))
+            continue;
+        if (!is_trailing_comment(tokens[j]))
+            break;
+        slot = j;
+    }
+    return slot;
+}
+
+// Ends the line of the code token `a` after it, at its line_break_slot().
+inline void request_break_after(TokenStream& tokens, size_t a) {
+    const size_t slot = line_break_slot(tokens, a);
+    for (size_t k = a; k < slot; ++k)
+        if (k == a || is_trailing_comment(tokens[k]))
+            drop_break_after(tokens[k]);
+    tokens[slot].mutable_.wrap.must_break_after = true;
+}
+
+// Takes back a break requested after the code token `a`, whichever of the
+// comments up to the next code token it went after.
+inline void clear_break_after(TokenStream& tokens, size_t a) {
+    drop_break_after(tokens[a]);
+    for (size_t k = a + 1; k < tokens.size() && !is_code_token(tokens[k]); ++k)
+        if (is_trailing_comment(tokens[k]))
+            drop_break_after(tokens[k]);
+}
+
 } // namespace svfmt

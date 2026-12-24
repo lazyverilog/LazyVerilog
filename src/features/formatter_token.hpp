@@ -765,6 +765,13 @@ inline bool opens_brace_body(const Tok& t) {
 
 using TokenStream = std::vector<Tok>;
 
+// Text the formatter emits as written.
+inline bool is_passthrough(const Tok& t) { return t.lex.is_whitespace_sensitive; }
+// Not a comment, a directive or text emitted as written.
+inline bool is_code_token(const Tok& t) {
+    return t.lex.comment_kind == CommentLexemeKind::None && !t.lex.is_directive && !is_passthrough(t);
+}
+
 using TK = slang::parsing::TokenKind;
 
 // One bit per keyword set the formatter passes used to spell out for
