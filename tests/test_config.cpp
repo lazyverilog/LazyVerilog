@@ -39,6 +39,7 @@ TEST_CASE("config: missing file returns defaults", "[config]") {
     CHECK(cfg.design.define.empty());
     CHECK(cfg.compilation.background_compilation == false);
     CHECK(cfg.inlay_hint.enable == true);
+    CHECK(cfg.inlay_hint.argument_names == true);
     CHECK(cfg.folding.enable == true);
     CHECK(cfg.format.indent_size == 2);
     CHECK(cfg.lint.statement.case_missing_default == false);
@@ -141,6 +142,7 @@ background_compilation = true
 
 [inlay_hint]
 enable = false
+argument_names = false
 
 [folding]
 enable = false
@@ -301,6 +303,7 @@ autoarg_on_save = true
     CHECK(cfg.compilation.background_compilation == true);
 
     CHECK(cfg.inlay_hint.enable == false);
+    CHECK(cfg.inlay_hint.argument_names == false);
 
     CHECK(cfg.folding.enable == false);
 

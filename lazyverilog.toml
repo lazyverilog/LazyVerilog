@@ -169,6 +169,7 @@ instance_parameter_between_paren_width = 30
 
 [inlay_hint]
 enable = true  # set false to disable all inlay hints
+argument_names = true  # `size: 8` before the positional arguments of calls in classes
 
 [folding]
 enable = true  # set false to stop the editor requesting folds on every edit

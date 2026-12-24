@@ -357,6 +357,23 @@ if(MINGW)
     endforeach()
 endif()
 
+# Patch: LspCpp's vendored network/uri/uri.hpp calls std::strtoul without including
+# <cstdlib>.  Other standard libraries pull it in through the headers it does include;
+# the libc++ of llvm-mingw does not, so the build stops there.  Idempotent.
+set(_uri_h "${lspcpp_SOURCE_DIR}/third_party/uri/include/network/uri/uri.hpp")
+file(READ "${_uri_h}" _uri_content)
+string(FIND "${_uri_content}" "#include <cstdlib>" _uri_done)
+if(_uri_done EQUAL -1)
+    string(REPLACE "#include <iterator>" "#include <cstdlib>\n#include <iterator>" _uri_content "${_uri_content}")
+    string(FIND "${_uri_content}" "#include <cstdlib>" _uri_ok)
+    if(_uri_ok EQUAL -1)
+        message(FATAL_ERROR
+            "Could not add <cstdlib> to LspCpp's network/uri/uri.hpp. The pinned LspCpp revision has "
+            "probably moved. Re-derive the anchor above before bumping GIT_TAG.")
+    endif()
+    file(WRITE "${_uri_h}" "${_uri_content}")
+endif()
+
 # Patch: LspCpp's lsServerCapabilities MAKE_REFLECT_STRUCT omits inlayHintProvider,
 # so the field is never serialized in the initialize response and clients never see
 # the capability. Apply an idempotent string replacement after every cmake run.
@@ -641,6 +658,7 @@ add_library(lazyverilog-core STATIC
     src/syntax_index.cpp
     src/syntax_index_shared.cpp
     src/port_order.cpp
+    src/formal_arguments.cpp
     src/module_facts.cpp
     src/index_cache.cpp
     src/project_root.cpp
@@ -659,6 +677,7 @@ add_library(lazyverilog-core STATIC
     src/features/completion.cpp
     src/features/signature_help.cpp
     src/features/inlay_hints.cpp
+    src/features/argument_hints.cpp
     src/features/workspace_symbols.cpp
     src/features/document_symbols.cpp
     src/features/formatter.cpp
@@ -677,6 +696,10 @@ add_library(lazyverilog-core STATIC
     src/features/code_action.cpp
     src/features/folding_range.cpp
 )
+if(MSVC)
+    # analyzer.cpp has more sections than the default object format can number.
+    target_compile_options(lazyverilog-core PRIVATE /bigobj)
+endif()
 target_include_directories(lazyverilog-core PUBLIC
     src
     ${lspcpp_SOURCE_DIR}/include
@@ -740,6 +763,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp
     tests/test_signature_help.cpp
+    tests/test_argument_hints.cpp
     tests/test_autoinst_positional.cpp
     tests/test_diagram.cpp
     tests/test_module_facts.cpp
@@ -960,6 +984,12 @@ if(Python3_Interpreter_FOUND)
                 --filelist ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/signature_help/lib_pkg.sv
     )
     set_tests_properties(signature-help-smoke PROPERTIES TIMEOUT 180)
+    add_test(
+        NAME argument-hints-smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/argument_hints_smoke.py
+                --binary $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(argument-hints-smoke PROPERTIES TIMEOUT 300)
     add_test(
         NAME autoinst-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoinst_smoke.py

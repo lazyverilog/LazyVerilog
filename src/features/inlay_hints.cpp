@@ -1,5 +1,7 @@
 #include "inlay_hints.hpp"
 
+#include "argument_hints.hpp"
+
 #include "dynamic_file_index.hpp"
 #include "syntax_index.hpp"
 #include "../string_utils.hpp"
@@ -173,12 +175,18 @@ static std::string display_port_direction(const std::string& direction) {
     return {};
 }
 
+/// Port directions and connection counts of the instances in @p state.
+static std::vector<lsInlayHint> port_hints(const Analyzer& analyzer, const std::string& uri,
+                                           const std::shared_ptr<const DocumentState>& state,
+                                           int range_start_line, int range_end_line);
+
 } // namespace
 
 std::vector<lsInlayHint> provide_inlay_hints(const Analyzer& analyzer, const std::string& uri,
                                              int range_start_line, int range_end_line,
                                              bool* answered_stale,
-                                             std::chrono::milliseconds parse_wait) {
+                                             std::chrono::milliseconds parse_wait,
+                                             bool argument_names) {
     // Not get_state(): Neovim issues this request from the didChange
     // notification itself, so it lands while the parse that notification
     // started is still running and the current snapshot is text-only.  Giving
@@ -198,11 +206,22 @@ std::vector<lsInlayHint> provide_inlay_hints(const Analyzer& analyzer, const std
     if (!state || !state->tree)
         return {};
 
+    auto hints = port_hints(analyzer, uri, state, range_start_line, range_end_line);
+    if (argument_names)
+        append_argument_hints(analyzer, *state, range_start_line, range_end_line, hints);
+    return hints;
+}
+
+namespace {
+
+static std::vector<lsInlayHint> port_hints(const Analyzer& analyzer, const std::string& uri,
+                                           const std::shared_ptr<const DocumentState>& state,
+                                           int range_start_line, int range_end_line) {
     // By reference: get_structural_index() hands back the index cached on the
     // snapshot, and binding it to a value copied every declaration, instance
     // and reference occurrence in the file on every request.
     const auto& current_index = get_structural_index(*state);
-    // Every hint this request can emit hangs off an instance, so a file with
+    // Every hint made here hangs off an instance, so a file with
     // none has nothing to answer and nothing to look anything up for.  Leaf RTL
     // is mostly this shape, and it is asked on every keystroke like the rest.
     if (current_index.instances.empty())
@@ -340,3 +359,5 @@ std::vector<lsInlayHint> provide_inlay_hints(const Analyzer& analyzer, const std
 
     return hints;
 }
+
+} // namespace
