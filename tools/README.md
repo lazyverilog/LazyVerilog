@@ -305,6 +305,15 @@ python3 tools/test_lsp_client.py
 python3 tools/test_lsp_proxy.py
 ```
 
+### All Python tests
+
+```bash
+python3 -I -m unittest discover -s tools
+```
+
+Runs every `tools/test_*.py`; no server build is needed. Use `python` on Windows.
+The end-to-end smoke tests below are not part of it.
+
 ### `lsp_proxy.py`
 
 Sits between an editor and a server and logs every JSON-RPC message.
