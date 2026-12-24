@@ -1385,6 +1385,12 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     if (k == 0 || k >= tokens.size())
         return {};
     const Tok& t = tokens[k];
+    // A line of a broken statement block's body (WrapMetadata::breaks_block)
+    // is no line of a list around the block: it stands one indent in from
+    // the block's `}` (indent_shift).
+    if (const size_t block = t.immutable.syntax.enclosing_open;
+        block != npos && tokens[block].mutable_.wrap.breaks_block)
+        return {};
     auto break_before = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_before; };
     auto break_after = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_after; };
     const bool own_line_comment =
