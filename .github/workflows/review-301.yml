@@ -37,3 +37,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.kind == 'main' || matrix.kind == 'pr'
         with: {name: 'bins-${{ matrix.kind }}', path: 'bins-${{ matrix.kind }}'}
+  run:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    strategy:
+      fail-fast: false
+      matrix: {part: [hostile, real-uvm-11, real-rvdv-11, real-axiavip-11, real-cvv-11, real-otrtl-11, real-otdv-11, speed-uvm, speed-cvv, speed-ot, same-uvm, same-axiavip, same-otrtl, unit, unitsan-asan, unitsan-tsan, stress-asan-axiavip-1, stress-tsan-axiavip-1, cache-axiavip, fuzz-1]}
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 1}
+      - {uses: actions/cache/restore@v5, with: {path: bins-main, key: review-301-main-v1}}
+      - {uses: actions/cache/restore@v5, with: {path: bins-pr, key: review-301-pr-v1}}
+      - {uses: actions/cache/restore@v5, with: {path: bins-asan, key: review-301-asan-v1}}
+      - {uses: actions/cache/restore@v5, with: {path: bins-tsan, key: review-301-tsan-v1}}
+      - run: |
+          mkdir -p bins out; mv bins-*/* bins/; sudo sysctl -q vm.mmap_rnd_bits=28
+          bash .review/ci.sh ${{ matrix.part }} 2>&1 | tee out/${{ matrix.part }}.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'out-${{ matrix.part }}', path: out}
