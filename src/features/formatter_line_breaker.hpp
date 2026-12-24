@@ -1629,8 +1629,14 @@ private:
         // stands at the column of the line it opens on -- clang's
         // NestedBlockIndent, which inside an `if`'s or a `for`'s condition
         // is at least the column after its `(` (the condition is laid out
-        // as a call's second argument).
-        if (s_.tok(p).mutable_.wrap.breaks_block) {
+        // as a call's second argument).  A block of a broken block's body --
+        // a control's or an `->`'s, no operand of an expression -- stands at
+        // its statement's, as clang's child blocks do.
+        const size_t around = s_.tok(p).immutable.syntax.enclosing_open;
+        if (s_.tok(p).mutable_.wrap.breaks_block && around != npos && t_[around].mutable_.wrap.breaks_block) {
+            next.close_column = seg_.indent;
+            next.anchor = seg_.first;
+        } else if (s_.tok(p).mutable_.wrap.breaks_block) {
             next.close_column = st.line_column;
             next.anchor = s_.index(st.line_first);
             const ParenState* condition = nullptr; // the innermost
