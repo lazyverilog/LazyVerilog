@@ -4229,8 +4229,7 @@ private:
     // A comment right after the opener: nothing to hang the items from.
     static bool comment_after_open(const TokenStream& tokens, size_t open) {
         const size_t close = tokens[open].immutable.syntax.matching_token;
-        return open + 1 < close && is_comment(tokens[open + 1]) &&
-               !is_passthrough(tokens[open + 1]);
+        return open + 1 < close && is_comment(tokens[open + 1]);
     }
 
     // Whether the list `open` opens (list_candidate()) must break, may, or
@@ -4258,15 +4257,12 @@ private:
                     return true;
             return false;
         };
-        // A format-off region does not break the list around it, where
-        // clang-format breaks it at every item as after any other comment.
-        auto comment_inside = [&](bool any_depth) { return forces_break_inside(tokens, open, any_depth, false); };
         const size_t items = top_level_list_items(tokens, open + 1, close).size();
         // `'{8, // byte` / `16, // half` -- a comment that ends a line inside
         // a pattern or a concatenation breaks it there anyway, and a list
         // that breaks breaks at every element.
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
-            return comment_inside(false) || directive_at_depth() || user ? ListChoice::MustBreak : ListChoice::Free;
+            return forces_break_inside(tokens, open, false) || directive_at_depth() || user ? ListChoice::MustBreak : ListChoice::Free;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {
             // A `#(` that is no parameter port list -- a specialization, an
             // instance's overrides, a parameterized type, a delay -- is a
@@ -4277,7 +4273,7 @@ private:
                 find_header_keyword_before(tokens, open) != npos || bracket == BracketKind::ClassParameterPorts;
             const bool instance = bracket == BracketKind::InstanceParams;
             const bool directive = parameter_list_contains_directive(tokens, open, close);
-            const bool breaks_inside = directive || user || comment_inside(true);
+            const bool breaks_inside = directive || user || forces_break_inside(tokens, open, true);
             if (declaration ? list_kind_is_block(broken_list_kind(tokens, open)) || items > 1 || directive ||
                                   user || holds_body()
                             : breaks_inside)
@@ -4299,7 +4295,7 @@ private:
             bool directive = false;
             for (size_t k = open + 1; k < close && !directive; ++k)
                 directive = tokens[k].lex.is_directive;
-            return comment_after_open(tokens, open) || comment_inside(false) || directive ||
+            return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || directive ||
                            user || holds_body()
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
@@ -4311,7 +4307,7 @@ private:
         // `foo(a, // first` / `b, c);` -- one that ends a line between the
         // arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among
         // them, laid out in a branch run of its own.
-        return comment_after_open(tokens, open) || comment_inside(false) || user || directive_at_depth()
+        return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || user || directive_at_depth()
                    ? ListChoice::MustBreak
                    : ListChoice::Free;
     }
@@ -4331,7 +4327,7 @@ private:
         // `int b // last` / `)` -- nor can the closer end a hanging list on
         // a line a comment has ended (clang-format puts `'{` / `8, // byte`
         // / ... / `32 // word` / `}` as a block).
-        const bool before_close = !is_passthrough(tokens[close - 1]) && comment_must_break_after(tokens[close - 1]);
+        const bool before_close = comment_must_break_after(tokens[close - 1]);
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
             return after_open || edge || before_close ? WrapListKind::BraceBlock : WrapListKind::ConcatenationHanging;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {

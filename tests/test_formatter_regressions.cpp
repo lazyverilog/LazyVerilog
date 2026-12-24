@@ -4779,6 +4779,52 @@ TEST_CASE("formatter regression: a format-off region breaks the constraint block
     CHECK(format_source(out, FormatOptions{}) == out);
 }
 
+// A format-off region inside a list ends its lines as a comment does, so the
+// list breaks at every item, in every kind of list.
+TEST_CASE("formatter regression: a list holding a format-off region takes one item per line",
+          "[formatter][regression]") {
+    const std::string region = "// verilog_format: off\n   c  ,\n// verilog_format: on\n";
+    struct Case {
+        const char* open;
+        const char* close;
+    };
+    const Case cases[] = {{"assign x = foo(", ");"}, {"assign x = {", "};"}, {"assign x = '{", "};"},
+                          {"sub #(", ") u(.p(q));"}};
+    for (const Case& c : cases) {
+        for (const char* layout : {"block", "hanging"}) {
+            CAPTURE(c.open, layout);
+            FormatOptions opts;
+            opts.function_call.layout = layout;
+            opts.instance.parameter_layout = layout;
+            const std::string src =
+                std::string("module m;\n") + c.open + "a, b,\n" + region + "d, e" + c.close + "\nendmodule\n";
+            const std::string out = format_source(src, opts);
+            INFO(out);
+            CHECK(out.find("a, b") == std::string::npos);
+            CHECK(out.find("d, e") == std::string::npos);
+            CHECK(out.find("\n" + region) != std::string::npos);
+            CHECK(format_source(out, opts) == out);
+            // Laid out as with a comment in the region's place.
+            const std::string plain = format_source(
+                std::string("module m;\n") + c.open + "a, b,\n// c\nd, e" + c.close + "\nendmodule\n", opts);
+            const size_t at = plain.find("// c");
+            const size_t line = plain.rfind('\n', at) + 1;
+            CHECK(out == plain.substr(0, line) + region + plain.substr(at + 5));
+        }
+    }
+    // Right after the opener and right before the closer too.
+    const std::string edge = "module m;\nassign x = foo(\n// verilog_format: off\n   a  ,\n// verilog_format: on\n"
+                             "b, c,\n// verilog_format: off\n   d\n// verilog_format: on\n);\nendmodule\n";
+    for (const char* layout : {"block", "hanging"}) {
+        FormatOptions opts;
+        opts.function_call.layout = layout;
+        const std::string out = format_source(edge, opts);
+        INFO(out);
+        CHECK(out.find("b, c") == std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.
@@ -10485,7 +10531,8 @@ TEST_CASE("body extents: extend_over_conditional_branches case still formats the
 
 TEST_CASE("body extents: apply_single_statement_control_wrap case still formats the same", "[formatter][regression][body-extents]") {
     // A format-off region inside a body; a format-off region that opens the body's block.
-    // Expected: the output before brace-less body extents came from items.
+    // Expected: the output before brace-less body extents came from items, but
+    // for `e};`: the region breaks the list, whose items hang after its `{`.
     {
         const std::string input = "module m;\n"
                                   "always_comb\n"
@@ -10511,7 +10558,7 @@ TEST_CASE("body extents: apply_single_statement_control_wrap case still formats 
                                      "// verilog_format: off\n"
                                      "c,   d,\n"
                                      "// verilog_format: on\n"
-                                     "      e};\n"
+                                     "           e};\n"
                                      "    else\n"
                                      "      y = 2;\n"
                                      "  always_comb\n"
