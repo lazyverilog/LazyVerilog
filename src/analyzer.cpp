@@ -10659,6 +10659,59 @@ struct NamedToken {
     Location at;
 };
 
+/// Which argument of the macro call whose backtick is at @p tick holds @p offset;
+/// nullopt when more than white space is written before it there.
+static std::optional<size_t> starts_macro_argument(std::string_view text, size_t tick,
+                                                   size_t offset) {
+    auto at = text.find('(', tick);
+    if (at == std::string_view::npos || at >= offset)
+        return std::nullopt;
+    size_t index = 0, depth = 0;
+    bool first = true;
+    for (++at; at < offset; ++at) {
+        const char c = text[at];
+        if (c == '"') {
+            for (++at; at < offset && text[at] != '"'; ++at)
+                at += text[at] == '\\';
+            first = false;
+        } else if (c == ',' && depth == 0) {
+            ++index;
+            first = true;
+        } else if (!std::isspace(static_cast<unsigned char>(c))) {
+            depth += c == '(' || c == '[' || c == '{';
+            depth -= depth > 0 && (c == ')' || c == ']' || c == '}');
+            first = false;
+        }
+    }
+    return first ? std::optional(index) : std::nullopt;
+}
+
+/// Whether the macro @p name writes its argument @p index after a dot, as
+/// `cb.METHOD`, itself or through a macro it uses.
+static bool macro_calls_argument(const std::vector<const MacroEntry*>& macros,
+                                 std::string_view name, size_t index, int depth = 0) {
+    for (const auto* macro : macros) {
+        if (macro->name != name || index >= macro->params.size() || depth > 8)
+            continue;
+        const std::string_view body = macro->body;
+        for (const auto& use : written_names(body, macro->params[index])) {
+            const auto offset = lsp_position_to_byte_offset(body, use.at.first, use.at.second);
+            if (dot_before(body, offset).dot)
+                return true;
+            for (const auto tick : use.macro_calls) {
+                auto end = tick + 1;
+                while (end < body.size() && syntax_fragment_edge_is_wordlike(body[end]))
+                    ++end;
+                if (const auto inner = starts_macro_argument(body, tick, offset);
+                    inner && macro_calls_argument(macros, body.substr(tick + 1, end - tick - 1),
+                                                  *inner, depth + 1))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
 /// The subroutine whose argument is declared at @p formal.
 static std::optional<NamedToken> subroutine_with_formal(const slang::syntax::SyntaxTree& tree,
                                                         const Location& formal) {
@@ -10667,21 +10720,29 @@ static std::optional<NamedToken> subroutine_with_formal(const slang::syntax::Syn
         const Location& formal;
         std::optional<NamedToken> found;
         Visitor(const slang::SourceManager& sm, const Location& formal) : sm(sm), formal(formal) {}
-        void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
-            if (found || !node.portList)
+        void look(const slang::syntax::FunctionPortListSyntax* ports,
+                  const slang::parsing::Token& name, std::string_view called) {
+            if (found || !ports)
                 return;
-            for (const auto* base : node.portList->ports)
+            for (const auto* base : ports->ports)
                 if (const auto* port =
                         base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr) {
                     const auto at =
                         location_from_token_actual_uri(sm, formal.uri, port->declarator->name);
                     if (at.uri != formal.uri || at.line != formal.line || at.col != formal.col)
                         continue;
-                    const auto name = node.name->getLastToken();
-                    found = NamedToken{std::string(name.valueText()),
+                    found = NamedToken{std::string(called),
                                        location_from_token_actual_uri(sm, formal.uri, name)};
                     return;
                 }
+        }
+        void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
+            const auto name = node.name->getLastToken();
+            look(node.portList, name, name.valueText());
+        }
+        // Its arguments are given to `new`.
+        void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
+            look(node.portList, node.name, "new");
         }
     };
     Visitor visitor(tree.sourceManager(), formal);
@@ -10701,13 +10762,19 @@ static std::optional<Location> formal_of_subroutine(const slang::syntax::SyntaxT
         Visitor(const slang::SourceManager& sm, const Location& subroutine, std::string_view name)
             : sm(sm), subroutine(subroutine), name(name) {}
         void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
-            if (found || !node.portList)
+            look(node.portList, node.name->getLastToken());
+        }
+        void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
+            look(node.portList, node.name);
+        }
+        void look(const slang::syntax::FunctionPortListSyntax* ports,
+                  const slang::parsing::Token& own_name) {
+            if (found || !ports)
                 return;
-            const auto at =
-                location_from_token_actual_uri(sm, subroutine.uri, node.name->getLastToken());
+            const auto at = location_from_token_actual_uri(sm, subroutine.uri, own_name);
             if (at.uri != subroutine.uri || at.line != subroutine.line || at.col != subroutine.col)
                 return;
-            for (const auto* base : node.portList->ports)
+            for (const auto* base : ports->ports)
                 if (const auto* port =
                         base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr;
                     port && port->declarator->name.valueText() == name)
@@ -11605,6 +11672,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                               std::string_view("class_method::"),
                               std::string_view("typedef_field::"),
                               std::string_view("module_signal::"),
+                              std::string_view("module_port::"),
                               std::string_view("interface_subroutine::")}) {
         if (!target_symbol_debug.starts_with(prefix))
             continue;
@@ -11616,7 +11684,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         // A module signal or subroutine only takes the handle-shaped alias when
         // its owner really is an interface; a plain module signal is reached by
         // a hierarchical path, which is a different question.
-        if ((prefix == "module_signal::" || prefix == "interface_subroutine::") &&
+        if ((prefix == "module_signal::" || prefix == "module_port::" ||
+             prefix == "interface_subroutine::") &&
             !owner_is_interface(owner))
             break;
         const auto member = rest.substr(member_sep + 2);
@@ -12258,10 +12327,26 @@ std::vector<Location> Analyzer::find_references_of_declaration(
     // Whether a member use's receiver is of a type parameter of the class
     // around it: which class that is depends on who specializes it.
     std::optional<Location> through_type_parameter;
-    const auto receiver_declarations = [](const DocumentState& doc, const DefinitionTarget& use,
-                                          const std::string& name, int line) {
+    // Each question walks the file for them, and a file is asked many.
+    struct {
+        std::shared_ptr<slang::syntax::SyntaxTree> tree;
+        std::unordered_map<std::string, std::vector<ObjectTypeDeclaration>> by_name;
+    } declared_objects;
+    const auto objects_named = [&](const DocumentState& doc, const std::string& name)
+        -> const std::vector<ObjectTypeDeclaration>& {
+        if (declared_objects.tree != doc.tree) {
+            declared_objects.by_name.clear();
+            declared_objects.tree = doc.tree;
+        }
+        const auto [it, added] = declared_objects.by_name.try_emplace(name);
+        if (added)
+            it->second = object_type_declarations(*doc.tree, doc.uri, name);
+        return it->second;
+    };
+    const auto receiver_declarations = [&](const DocumentState& doc, const DefinitionTarget& use,
+                                           const std::string& name, int line) {
         // Those @p line sees, and of these the innermost.
-        auto found = object_type_declarations(*doc.tree, doc.uri, name);
+        auto found = objects_named(doc, name);
         std::erase_if(found, [&](const ObjectTypeDeclaration& declaration) {
             return declaration.owner !=
                        (use.scope_class.empty() ? use.scope_module : use.scope_class) ||
@@ -12342,6 +12427,25 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                                   });
                            });
     };
+    // What the project declares under a name, for one scan per name.
+    struct MemberKinds {
+        bool clocking = false, interface_field = false, other_field = false;
+    };
+    std::unordered_map<std::string, MemberKinds> kinds_of_member;
+    const auto member_kinds = [&](const std::string& name) -> const MemberKinds& {
+        const auto [it, added] = kinds_of_member.try_emplace(name);
+        if (added)
+            for (const auto& shard : hierarchy_shards) {
+                for (const auto& value : shard.index->values)
+                    it->second.clocking |= value.kind == "clocking" && value.name == name;
+                for (const auto& cls : shard.index->classes)
+                    for (const auto& field : cls.fields)
+                        if (field.name == name)
+                            (field.type.starts_with("virtual ") ? it->second.interface_field
+                                                                : it->second.other_field) = true;
+            }
+        return it->second;
+    };
     // Whether the receiver @p use names is of a type no class of the project is:
     // a built-in class, an enum, or a type parameter that defaults to an enum.
     const auto foreign_receiver = [&](const DocumentState& doc, const DefinitionTarget& use,
@@ -12353,29 +12457,15 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             path.erase(path.begin());
         // `vif.cb.data`: a clocking block inside an interface.
         for (size_t i = 1;
-             target_symbol_debug.starts_with("class_") && i < path.size(); ++i) {
-            bool clocking = false, field = false;
-            for (const auto& shard : hierarchy_shards) {
-                for (const auto& value : shard.index->values)
-                    clocking |= value.kind == "clocking" && value.name == path[i];
-                for (const auto& cls : shard.index->classes)
-                    field |= std::any_of(cls.fields.begin(), cls.fields.end(),
-                                         [&](const FieldEntry& f) { return f.name == path[i]; });
-            }
-            if (clocking && !field)
+             target_symbol_debug.starts_with("class_") && i < path.size(); ++i)
+            if (const auto& found = member_kinds(path[i]);
+                found.clocking && !found.interface_field && !found.other_field)
                 return true;
-        }
         // `cntxt.vif.data`: no class has a `vif` that is not an interface.
-        if (path.size() > 1 && target_symbol_debug.starts_with("class_")) {
-            bool interface_field = false, other = false;
-            for (const auto& shard : hierarchy_shards)
-                for (const auto& cls : shard.index->classes)
-                    for (const auto& field : cls.fields)
-                        if (field.name == path.back())
-                            (field.type.starts_with("virtual ") ? interface_field : other) = true;
-            if (interface_field && !other)
+        if (path.size() > 1 && target_symbol_debug.starts_with("class_"))
+            if (const auto& found = member_kinds(path.back());
+                found.interface_field && !found.other_field)
                 return true;
-        }
         if (path.size() != 1)
             return false;
         const auto declarations = receiver_declarations(doc, use, path.front(), line);
@@ -12984,7 +13074,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 return Meaning::Unknown;
             // `foreach (list[id])`: the loop's own `id`.
             if (class_target && !method_target) {
-                const auto locals = object_type_declarations(*doc.tree, doc.uri, target->name);
+                const auto& locals = objects_named(doc, target->name);
                 if (std::any_of(locals.begin(), locals.end(),
                                 [&](const ObjectTypeDeclaration& local) {
                                     return local.in_subroutine && local.scope.first <= at.first + 1 &&
@@ -13041,7 +13131,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     return Meaning::Unknown;
             }
             if (!signal || (signal->uri == target_def->uri && !is_target(*signal)))
-                return Meaning::Unknown;
+                return foreign_receiver(doc, use, at.first) ? Meaning::Other : Meaning::Unknown;
             return is_target(*signal) ? Meaning::Target : Meaning::Other;
         }
         if (foreign_receiver(doc, use, at.first))
@@ -13051,7 +13141,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         // Any class can override a method; a field is the target's only if the
         // file names a class that has it.
         if (!method_target) {
-            const auto declarations = object_type_declarations(*doc.tree, doc.uri, head);
+            const auto& declarations = objects_named(doc, head);
             if (std::none_of(declarations.begin(), declarations.end(),
                              [&](const ObjectTypeDeclaration& declaration) {
                                  return may_be_declared(doc, use, declaration.type);
@@ -13235,6 +13325,21 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 file_can_mean_target(extra.path) ? collect(extra.uri, extra.index_ref())
                                                  : collect_elsewhere(extra.uri, extra.index_ref());
 
+        std::optional<std::vector<const MacroEntry*>> macros_by_need;
+        const auto all_macros = [&]() -> const std::vector<const MacroEntry*>& {
+            if (!macros_by_need) {
+                macros_by_need.emplace();
+                for (const auto& [file, open] : open_states)
+                    if (open && open->tree)
+                        for (const auto& macro : get_dynamic_index(*open).macros)
+                            macros_by_need->push_back(&macro);
+                for (const auto& extra : *extra_idx)
+                    if (!open_uris.contains(extra.uri))
+                        for (const auto& macro : extra.index_ref().macros)
+                            macros_by_need->push_back(&macro);
+            }
+            return *macros_by_need;
+        };
         // The index does not list a name in the arguments of a macro it could
         // not expand.  The text shows it.
         std::map<std::string, std::set<size_t>> unread_macro_calls;
@@ -13271,6 +13376,23 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 if (target_subroutine && file != target_def->uri)
                     open_questions.erase(file);
                 for (const auto& [at, macro_calls, in_with] : written_names(*text, target->name)) {
+                    // `DO_CB(cbs, post(1))` that calls `cb.post(1)`: of an object
+                    // only the macro names.
+                    if (rename && method_target && !unknown_use)
+                        for (const auto tick : macro_calls) {
+                            auto end = tick + 1;
+                            while (end < text->size() &&
+                                   syntax_fragment_edge_is_wordlike((*text)[end]))
+                                ++end;
+                            const auto index = starts_macro_argument(
+                                *text, tick,
+                                lsp_position_to_byte_offset(*text, at.first, at.second));
+                            if (index &&
+                                macro_calls_argument(
+                                    all_macros(), std::string_view(*text).substr(tick + 1, end - tick - 1),
+                                    *index))
+                                unknown_use = Location{file, at.first, at.second, at.first, at.second};
+                        }
                     if (target_subroutine) {
                         const auto dot = dot_before(
                             *text, lsp_position_to_byte_offset(*text, at.first, at.second));

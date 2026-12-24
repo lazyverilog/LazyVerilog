@@ -996,6 +996,65 @@ TEST_CASE("rename refused: a macro of an included file writes the package's name
                   "the macro `IF_ISA`");
 }
 
+TEST_CASE("rename refused: a method a macro calls through an object of its own",
+          "[rename][rename-complete]") {
+    // `DO_CB(cbs, post(1))` calls `cb.post(1)`, not the `post` of the class around.
+    const auto project = [](const std::string& cbs, const std::string& own) {
+        return Project("post",
+                       {{"p.sv", "package p;\n`include \"macros.svh\"\n`include \"cbs.svh\"\n"
+                                 "`include \"door.svh\"\nendpackage\n"},
+                        {"macros.svh", "`define DO_OBJ(CB, OBJ, METHOD) \\\n  begin CB cb = new; "
+                                       "if (OBJ != null) cb.METHOD; end\n"
+                                       "`define DO_CB(CB, METHOD) `DO_OBJ(CB, this, METHOD)\n"},
+                        {"cbs.svh", "class cbs;\n  virtual task " + cbs + "(int n); endtask\nendclass\n"},
+                        {"door.svh", "class door;\n  task run();\n    `DO_CB(cbs, post(1))\n"
+                                     "    " + own + "(2);\n  endtask\n"
+                                     "  virtual task " + own + "(int n); endtask\nendclass\n"}});
+    };
+    SECTION("of the callback class") { check_refused(project("<post>", "post"), "post"); }
+    SECTION("of the class around") { check_refused(project("post", "<post>"), "post"); }
+}
+
+TEST_CASE("rename: an argument of a covergroup", "[rename][rename-complete]") {
+    const Project project(
+        "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},
+                 {"cov.svh", "covergroup cg_a(string name, bit <wide>) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || <wide>); }\nendgroup\n"},
+                 {"model.svh", "class model;\n  cg_a a;\n  bit wide[2];\n  function new();\n"
+                               "    a = new(\"a\", .<wide>(wide[1]));\n  endfunction\nendclass\n"}});
+    REQUIRE(project.errors(project.expected("renamed_one")) == "");
+    // Changed everywhere or refused; never the one without the other.
+    for (const bool all_open : {false, true})
+        for (const auto& file : project.files)
+            for (const auto offset : file.marks) {
+                Analyzer analyzer;
+                project.load(analyzer, file.name, all_open);
+                const auto at = Project::position(file.text, offset);
+                CAPTURE(all_open, file.name, at.line);
+                try {
+                    const auto edit =
+                        provide_rename(analyzer, rename_params(project.uri(file.name), at));
+                    for (const auto& [name, text] : project.apply(edit))
+                        CHECK(text == project.expected("renamed_one").at(name));
+                } catch (const RenameRefused& refused) {
+                    CHECK(std::string(refused.what()).find("wide") != std::string::npos);
+                }
+            }
+}
+
+TEST_CASE("rename complete: a port of an interface through its clocking block",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "rst_n", {{"bus.sv", "interface bus(input var clk, input var <rst_n>);\n  logic data;\n"
+                             "  clocking cb @(posedge clk, negedge <rst_n>);\n    input data;\n  endclocking\n"
+                             "  clocking mon @(posedge clk);\n    input <rst_n>;\n    input data;\n"
+                             "  endclocking\nendinterface\n"},
+                  {"p.sv", "package p;\n`include \"mon.svh\"\nendpackage\n"},
+                  {"mon.svh", "class monitor;\n  virtual bus vif;\n  task run();\n"
+                              "    @(negedge vif.<rst_n>);\n    @(posedge vif.mon.<rst_n>);\n"
+                              "  endtask\nendclass\n"}}));
+}
+
 TEST_CASE("rename complete: names in the arguments of a macro nothing expands",
           "[rename][rename-complete]") {
     // A loop's variable is no other file's, and `cfg` there is no field of `mon`.
