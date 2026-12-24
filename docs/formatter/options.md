@@ -197,10 +197,15 @@ Port lists, instance port connections, modport lists, `enum` bodies and constrai
 out by their own options, at any line width.
 
 A constraint block inside parentheses (`assert (r.randomize() with { a < 1; b > 2; })`) is laid
-out as clang-format lays out a lambda in a call: with a limit, a block of more than one constraint
-breaks one constraint per line with the `}` on its own line, and a block of one breaks only when it
-does not fit; with no limit, it stays as you wrote it -- broken if you broke a line inside it, else
-on one line.
+out as clang-format lays out a lambda in a call. With a limit, a block of more than one constraint,
+or of one that takes several lines (an `if`, a `foreach`, a nested block), breaks one constraint per
+line with the `}` on its own line; a block of one constraint stays on its line unless that line,
+`)` and `;` after the `}` included, still runs past the limit once the rest of the statement is
+broken. With no limit, it breaks only if you ended a line right after its `{`, after one of its own
+constraints' `;` or before its `}`; a line you broke elsewhere inside it (in the middle of a
+constraint) keeps it on one line. Either way a block that holds a broken block breaks too. A broken
+block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
+`(`), its constraints one indent in, laid out as outside parentheses.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
 [`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and
