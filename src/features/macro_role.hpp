@@ -21,8 +21,18 @@
 /// - otherwise ends with `;`: `statement_terminator_like`;
 /// - a complete expression with no `;`: `object_like_expr`, or
 ///   `function_like_expr` for a macro with formal arguments.
+/// - a body that is, or starts with, another macro's usage: that macro's role
+///   in @p macros (built-ins included), or none when it has none -- an
+///   expression role on a wrapper of `` `uvm_info `` would join the next
+///   statement onto it.
 /// Comments and line continuations in @p body are ignored.
-std::optional<std::string_view> macro_role_for_body(std::string_view body, bool function_like);
+std::optional<std::string_view> macro_role_for_body(std::string_view body, bool function_like,
+                                                    const MacroOptions& macros = {});
+
+/// The role @p macros lists @p name (with or without its backtick) under, or
+/// nullopt; `whitespace_sensitive` is a flag, not a role.
+std::optional<std::string_view> macro_configured_role(const MacroOptions& macros,
+                                                      std::string_view name);
 
 /// Whether @p name (with or without its backtick) is listed in any
 /// `[format.macros]` role of @p macros, built-ins included, or flagged

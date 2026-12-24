@@ -147,10 +147,19 @@ std::string_view strip_backtick(std::string_view name) {
 
 } // namespace
 
-std::optional<std::string_view> macro_role_for_body(std::string_view body, bool function_like) {
+std::optional<std::string_view> macro_role_for_body(std::string_view body, bool function_like,
+                                                    const MacroOptions& macros) {
     const std::string code = code_of_body(body);
     if (code.empty())
         return std::nullopt;
+
+    // A wrapper: what it expands to is what the inner macro expands to.
+    if (code.front() == '`') {
+        size_t end = 1;
+        while (end < code.size() && is_ident_char(code[end]))
+            ++end;
+        return macro_configured_role(macros, std::string_view(code).substr(1, end - 1));
+    }
     const Scan scan = scan_code(code);
     if (!scan.balanced || !blocks_balance(scan.words))
         return std::nullopt;
@@ -185,6 +194,27 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
     if (std::string_view("+-*/%&|^=<>!~?:,.@#").find(code.back()) != std::string_view::npos)
         return std::nullopt;
     return function_like ? "function_like_expr" : "object_like_expr";
+}
+
+std::optional<std::string_view> macro_configured_role(const MacroOptions& macros,
+                                                      std::string_view name) {
+    name = strip_backtick(name);
+    if (name.empty())
+        return std::nullopt;
+    const std::pair<std::string_view, const std::vector<std::string>*> roles[] = {
+        {"object_like_expr", &macros.object_like_expr},
+        {"function_like_expr", &macros.function_like_expr},
+        {"statement_like", &macros.statement_like},
+        {"declaration_like", &macros.declaration_like},
+        {"control_flow_like", &macros.control_flow_like},
+        {"statement_terminator_like", &macros.statement_terminator_like},
+        {"block_begin_like", &macros.block_begin_like},
+        {"block_end_like", &macros.block_end_like}};
+    for (const auto& [role, list] : roles)
+        for (const auto& listed : *list)
+            if (strip_backtick(listed) == name)
+                return role;
+    return std::nullopt;
 }
 
 bool macro_role_configured(const MacroOptions& macros, std::string_view name) {
@@ -430,7 +460,7 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     bool found = false;
     bool agree = true;
     const auto take = [&](std::string_view body, bool function_like) {
-        const auto r = macro_role_for_body(body, function_like);
+        const auto r = macro_role_for_body(body, function_like, config.format.macros);
         if (!r || (found && r != role))
             agree = false;
         role = r;

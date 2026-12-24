@@ -223,6 +223,7 @@ kept as written). The role comes from the body:
 | A statement or block: starts with `begin`, `if`, `for`, `foreach`, `while`, `repeat`, `case`, `fork`, ... and ends with `;` or its closing keyword | `statement_like` |
 | Anything else that ends with `;` | `statement_terminator_like` |
 | A complete expression with no `;` | `object_like_expr`, or `function_like_expr` for a macro with arguments |
+| Another macro's usage (`` `define MY_INFO(m) `uvm_info("T", m, UVM_LOW) ``) | That macro's role (`statement_like` here); none if it has none |
 
 The action is not offered when the macro already has a role or is `whitespace_sensitive`, when no
 definition is found, when its definitions map to different roles, when the body maps to none of the

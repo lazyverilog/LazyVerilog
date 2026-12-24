@@ -50,6 +50,22 @@ TEST_CASE("macro role: a body that maps to no role", "[macro-role]") {
     CHECK_FALSE(macro_role_for_body("begin a = 1;", false));       // a block left open
 }
 
+TEST_CASE("macro role: a body that is another macro's call takes that macro's role",
+          "[macro-role]") {
+    MacroOptions macros; // the built-ins: uvm_info is statement_like
+    CHECK(macro_role_for_body("`uvm_info(\"TAG\", m, UVM_LOW)", true, macros) == "statement_like");
+    CHECK(macro_role_for_body("`uvm_error(\"TAG\", m) // wrapped", true, macros) ==
+          "statement_like");
+    // An inner macro with no role: the wrapper cannot be told apart from it.
+    CHECK_FALSE(macro_role_for_body("`B", false, macros));
+    CHECK_FALSE(macro_role_for_body("`B(x) + 1", true, macros));
+    macros.object_like_expr.push_back("B");
+    CHECK(macro_role_for_body("`B", false, macros) == "object_like_expr");
+    // Only flagged whitespace_sensitive: still no role to take.
+    macros.whitespace_sensitive.push_back("RAW");
+    CHECK_FALSE(macro_role_for_body("`RAW(a  b)", true, macros));
+}
+
 TEST_CASE("macro role: a macro listed in any role, or as whitespace_sensitive, is configured",
           "[macro-role]") {
     MacroOptions macros;
@@ -309,4 +325,27 @@ TEST_CASE("macro role action: a define continued over lines maps by its whole bo
     REQUIRE(action);
     CHECK(action->title == "Register CLR as statement_like in lazyverilog.toml");
     CHECK(edited(*action, toml_path, toml) == "[format.macros]\nstatement_like = [\"CLR\"]\n");
+}
+
+TEST_CASE("macro role action: a wrapper of a built-in macro is offered its role", "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-wrapper");
+    const std::string toml = "[design]\n";
+    const auto toml_path = tree.write("lazyverilog.toml", toml);
+    const std::string text = "`define MY_INFO(m) `uvm_info(\"TAG\", m, UVM_LOW)\n"
+                             "`define MY_ALIAS `NOBODY\n"
+                             "class c;\n  task run();\n    `MY_INFO(\"hi\")\n    `MY_ALIAS\n"
+                             "  endtask\nendclass\n";
+    const auto uri = uri_from_path(tree.write("c.sv", text));
+    Analyzer analyzer;
+    index_project(analyzer, {});
+    analyzer.open(uri, text);
+
+    const Config config = load_config(tree.root);
+    const auto actions = actions_at(analyzer, config, uri, text, "    `MY_I");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register MY_INFO as statement_like in lazyverilog.toml");
+    CHECK(edited(*action, toml_path, toml) ==
+          "[design]\n\n[format.macros]\nstatement_like = [\"MY_INFO\"]\n");
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "    `MY_A")));
 }
