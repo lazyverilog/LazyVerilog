@@ -80,7 +80,7 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 - Keyword lists: endtable/endpackage/endprimitive/endconfig not in ItemBoundary; checker/config/primitive
   not in DeclarationScope (check invalid-input behaviour).
 - Struct body holding only macros is not indented; 12 sites read `opens_indent_scope` instead of the
-  bracket kind. **OWNER**: should a macro-only struct body indent? (recommend: yes, like any body).
+  bracket kind. Owner: indent a macro-only struct body (section 4).
 - Test names citing deleted functions; dated docs still describe the removed M3 machine as kept;
   `tools/mutate_formatter.py` docstring; 17-file blank-line drift shape missing from the plan's list.
 - Two dated design docs still mention `arg_count` / `always` (leave as history, or add a note).
@@ -155,16 +155,28 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
   triaged; report: https://claude.ai/artifact/Me8BMbKDnVCRxvML2LUYEF (owner can open it; if you cannot,
   run the formatter-bug-hunt skill on var_declaration alignment instead).
 
-## 4. Formatter: owner questions (OWNER; ask once, recommend)
+## 4. Formatter: owner decisions (answered 2026-12-25)
 
-- #304 controller rulings (reversible): a block of 2+ constraints in parentheses breaks even when it
-  fits (clang lambda rule); M1 the block breaks. Recommend: keep (clang).
-- Statement label splits a statement alignment group; the A draft keeps it. Recommend: under A, a
-  label is not a group boundary unless clang's rule says so; ask.
-- Packed-dimension column: after the widest type vs ibex style (#242 "owner decision").
-- Alignment groups break at directive lines (ragged columns around `` `ifdef ``): keep or align across?
-- Struct body holding only macros: indent? (section 2).
-- Release timing and notes are excluded ("릴리즈제외"), but keep the list in section 9.
+- #304 constraint blocks: **keep** (a block of 2+ constraints in parentheses breaks even when it fits,
+  clang lambda rule; M1 the block breaks). Owner: "추천대로".
+- **A statement label does not break an alignment group** (owner: "label이 정렬 그룹 끊지않게").
+  `a = 1;` / `bbbb = 2;` / `s1: cc = 3;` / `dddddd = 4;` form one statement `=` group; the labeled
+  line's `=` aligns with the rest. This overrides the item-parser spec's "a statement label with
+  LabelColon still splits it" and the A draft's LabelColon group break. Do it in part A (or before,
+  if it is small): tests for a label in the middle, first and last line of a group, with and without
+  `align_adaptive`, and for a `case` item label (not a statement label: say what you chose).
+- Packed-dimension column: **keep the fixed sections** (dimension column after the widest type, as
+  the docs say); do not switch to ibex style. Update the alignment invariant so `align-loose` does not
+  flag this shape, and say so in `.claude/skills/formatter-alignment-rules`.
+- Alignment groups at conditional directive lines: **keep** breaking there (clang does the same with
+  `#ifdef`).
+- Struct body holding only macros: **indent it** like any body (one level, same as a body with fields).
+- #303 macro role: **approved** as built (it proposes a role for multi-line defines too; it skips only
+  macros listed in `whitespace_sensitive`). Update the #303 spec text to match.
+- Codecov: **no coverage target**; keep the status checks informational. The owner's local session
+  installs the Codecov GitHub App itself.
+- Issue #18: the local session comments that `column_limit` (#233) covers it and closes it.
+- Release stays excluded.
 
 ## 5. Formatter-side LSP and tools
 
@@ -176,8 +188,7 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
   layout still breaks (check: `break_policy = "always"` was removed by #299).
 - AutoFunc mixes byte and UTF-16 columns (`lsPosition(extent.start_col)`, incoming `col`): corrupts
   lines with non-ASCII text. Test with a CJK comment before the call.
-- #303 macro role: **OWNER** sign-off on M1 (refuses only macros in `whitespace_sensitive`, not
-  multi-line defines as the spec said); VS Code handler never run (run it in a VS Code test host if
+- #303 macro role (M1 approved, see section 4): VS Code handler never run (run it in a VS Code test host if
   the cloud has one, else list as local); Neovim 0.11 handling of a toml ending in a newline; per
   request linear scan over macro entries (cache a per-name "bodies agree" fact); implicit-project check
   differs from `config_for` (cached resolver timing); auto-save edge cases rest on unrun TS.
@@ -194,8 +205,7 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
   parse alone; drift corpus is three RISC-V cores only; 249 external syntax shapes not in fixtures.
 - CI: macOS runners cancel jobs before start (darwin-x64 / darwin-arm64); main CI after #287/#295/
   #299/#300/#302 shows failures from cancelled macOS jobs: rerun and confirm macOS green on main.
-- Codecov: **OWNER** install the Codecov GitHub App on the org (owner action) and decide a coverage
-  target; check the nightly upload works.
+- Codecov: after the App is installed (section 4), check the nightly upload works.
 
 ## 6. Rename / references (#301) (already in owner-decisions + STATUS; listed so nothing drops)
 
@@ -253,8 +263,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - #232 implicit project: if the client's answer to "Index anyway?" cannot be parsed, the promise is
   never set and the folder waits all session (`ask_to_index_past_limit`, src/server.cpp): add a
   timeout/fallback and a test.
-- GitHub issue #18 `max_length_per_line`: covered by `column_limit` (#233)? If so, comment and close
-  (**OWNER** OK before commenting).
+- GitHub issue #18: handled by the local session (section 4).
 
 ## 8. Housekeeping for the cloud sessions
 
