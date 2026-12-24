@@ -112,8 +112,7 @@ section3_min_width = 20
 section4_min_width = 16
 
 [format.function_call]
-break_policy = "auto"      # never | always | auto
-arg_count = 3 # when auto: break if arg count >= this value; -1 disables arg-count breaking
+break_policy = "auto"      # never | auto
 layout = "hanging"           # hanging | block
 space_before_paren = false
 space_inside_paren = false

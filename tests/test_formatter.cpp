@@ -58,11 +58,11 @@ void pin_legacy_port_columns(FormatOptions& opts) {
 
 TEST_CASE("formatter: function calls support block layout", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
     opts.indent_size = 4;
 
-    CHECK(format_source("result = my_func(arg1, arg2, arg3);\n", opts) == "result = my_func(\n"
+    // The break after `arg1,` breaks the call, one argument per line.
+    CHECK(format_source("result = my_func(arg1,\narg2, arg3);\n", opts) == "result = my_func(\n"
                                                                           "             arg1,\n"
                                                                           "             arg2,\n"
                                                                           "             arg3\n"
@@ -72,11 +72,9 @@ TEST_CASE("formatter: function calls support block layout", "[formatter]") {
 
 TEST_CASE("formatter: member function calls support hanging layout", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
 
-    CHECK(format_source("op.configure(.parent(this), .size(2), .lsb_pos(0));\n", opts) ==
+    CHECK(format_source("op.configure(.parent(this),\n.size(2), .lsb_pos(0));\n", opts) ==
           "op.configure(.parent(this),\n"
           "             .size(2),\n"
           "             .lsb_pos(0));\n");
@@ -84,9 +82,8 @@ TEST_CASE("formatter: member function calls support hanging layout", "[formatter
 
 TEST_CASE("formatter: hanging function calls use rendered spacing for prefix width", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
-    opts.column_limit = 100;
+    // No limit: the call keeps the breaks it was written with.
+    opts.column_limit = 0;
     opts.function_call.layout = "hanging";
     opts.function_call.space_before_paren = false;
     opts.function_call.space_inside_paren = false;
@@ -239,8 +236,6 @@ TEST_CASE("formatter: conditional preprocessor directives are own-line column ze
 
 TEST_CASE("formatter: function call leading line comments keep following argument separate", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
 
     const std::string src =
@@ -291,8 +286,6 @@ TEST_CASE("formatter: predefined uvm block macros affect indentation", "[formatt
 
 TEST_CASE("formatter: pp conditional function call formats all argument segments", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
 
     const std::string src =
@@ -1118,16 +1111,15 @@ TEST_CASE("formatter: final ANSI port with line comment does not gain comma", "[
 
 TEST_CASE("formatter: function calls inside if conditions use configured layout", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
 
     CHECK(format_source("module top;\n"
-                        "if(add_number(.a(a), .b(b), .result(result))) begin\n"
+                        "if(add_number(.a(a),\n.b(b), .result(result))) begin\n"
                         "a = 3;\n"
                         "end\n"
-                        "if(add_number(.a(a), .b(b), .result(result)))\n"
+                        "if(add_number(.a(a),\n.b(b), .result(result)))\n"
                         "a = 3;\n"
                         "endmodule\n",
                         opts) == "module top;\n"
@@ -1150,14 +1142,13 @@ TEST_CASE("formatter: function calls inside if conditions use configured layout"
 TEST_CASE("formatter: block function call in indented if condition keeps nested indent",
           "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
 
     CHECK(format_source("module top;\n"
                         "always_comb begin\n"
-                        "if(add_number(.a(a), .b(b), .result(result))) begin\n"
+                        "if(add_number(.a(a),\n.b(b), .result(result))) begin\n"
                         "a = 3;\n"
                         "end\n"
                         "end\n"
@@ -1177,10 +1168,9 @@ TEST_CASE("formatter: block function call in indented if condition keeps nested 
 
 TEST_CASE("formatter: function calls support hanging layout", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "hanging";
 
-    CHECK(format_source("result = my_func(arg1, arg2, arg3);\n", opts) ==
+    CHECK(format_source("result = my_func(arg1,\narg2, arg3);\n", opts) ==
           "result = my_func(arg1,\n"
           "                 arg2,\n"
           "                 arg3);\n");
@@ -1188,7 +1178,6 @@ TEST_CASE("formatter: function calls support hanging layout", "[formatter]") {
 
 TEST_CASE("formatter: multiline function calls use hanging indentation", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "hanging";
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
@@ -1298,7 +1287,9 @@ TEST_CASE("formatter: define continuation block is preserved through basic forma
 
 TEST_CASE("formatter: define macro body not reformatted", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
+    // A call outside a define would take these spaces.
+    opts.function_call.space_before_paren = true;
+    opts.function_call.space_inside_paren = true;
     const std::string src = "`define print_bytes(ARR, STARTBYTE, NUMBYTES) \\\n"
                             "    for (int ii=STARTBYTE; ii<STARTBYTE+NUMBYTES; ii++) begin \\\n"
                             "        $display(\"0x%x \", ARR[ii]); \\\n"
@@ -1469,17 +1460,17 @@ TEST_CASE("formatter: function-like macro call without semicolon is formatted", 
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
     opts.indent_size = 4;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "hanging";
 
     std::string formatted;
     REQUIRE_NOTHROW(formatted = format_source("module top;\n"
                                               "initial begin\n"
-                                              "`print_bytes(1, 2, 3)\n"
+                                              "`print_bytes(1, // one\n2, 3)\n"
                                               "end\n"
                                               "endmodule\n",
                                               opts));
-    CHECK(formatted.find("`print_bytes(1,\n                 2,\n                 3)") !=
+    // The comment breaks the call; it hangs, one argument per line.
+    CHECK(formatted.find("`print_bytes(1, // one\n                 2,\n                 3)") !=
           std::string::npos);
 }
 
@@ -1487,8 +1478,6 @@ TEST_CASE("formatter: object-like macro argument is a function call argument", "
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
     opts.indent_size = 4;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
 
     std::string formatted;
@@ -1637,14 +1626,14 @@ TEST_CASE("formatter: statement-like macro with a source semicolon keeps it on t
 
 TEST_CASE("formatter: macro arg call after blank line is idempotent", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
 
     const std::string src =
         "class c;\n"
         "    task t;\n"
         "\n"
         "        if (lockable_field_cov!=null)\n"
-        "            lockable_field_cov.post_write(field_val, `gmv(regwen_fld));\n"
+        "            lockable_field_cov.post_write(field_val,\n"
+        "                `gmv(regwen_fld));\n"
         "    endtask\n"
         "endclass\n";
 
@@ -1881,19 +1870,24 @@ TEST_CASE("formatter: macro call indent follows surrounding block", "[formatter]
 
 TEST_CASE("formatter: comments with parentheses are not treated as calls", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
+    // A call would take these spaces.
+    opts.function_call.space_before_paren = true;
+    opts.function_call.space_inside_paren = true;
 
     const std::string src = "module top;\n"
                             "// If the memory supports write (WO or RW) then keep this comment.\n"
                             "endmodule\n";
 
-    REQUIRE_NOTHROW(format_source(src, opts));
+    std::string formatted;
+    REQUIRE_NOTHROW(formatted = format_source(src, opts));
+    CHECK(formatted == "module top;\n"
+                       "  // If the memory supports write (WO or RW) then keep this comment.\n"
+                       "endmodule\n");
 }
 
 TEST_CASE("formatter: verilog_format on marker does not gain blank line", "[formatter]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
-    opts.function_call.break_policy = "always";
 
     const std::string src = "module top;\n"
                             "// verilog_format: off\n"
@@ -1942,13 +1936,23 @@ TEST_CASE("formatter: custom format control comment regex", "[formatter]") {
 
 TEST_CASE("formatter: calls with empty positional arguments are preserved", "[formatter]") {
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
 
+    // The break after `req.data,` breaks the call, one argument per line.
     const std::string src = "module top;\n"
-                            "  issue_data(req.data, rsp.data, , num_bits);\n"
+                            "  issue_data(req.data,\n"
+                            "  rsp.data, , num_bits);\n"
                             "endmodule\n";
 
-    REQUIRE_NOTHROW(format_source(src, opts));
+    std::string formatted;
+    REQUIRE_NOTHROW(formatted = format_source(src, opts));
+    CHECK(formatted == "module top;\n"
+                       "  issue_data(\n"
+                       "    req.data,\n"
+                       "    rsp.data,\n"
+                       "    ,\n"
+                       "    num_bits\n"
+                       "  );\n"
+                       "endmodule\n");
 }
 
 TEST_CASE("formatter: port header comments do not gain semicolons", "[formatter]") {
@@ -2009,11 +2013,10 @@ TEST_CASE("formatter: leading interstitial call comment moves with argument",
     FormatOptions opts;
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
 
     const std::string once = format_source("module top;\n"
-                                           "initial foo(a, /*test*/ b, c);\n"
+                                           "initial foo(a,\n/*test*/ b, c);\n"
                                            "endmodule\n",
                                            opts);
     CHECK(once == "module top;\n"
@@ -2032,7 +2035,6 @@ TEST_CASE("formatter: mixed trailing and own-line interstitial call comments sta
     FormatOptions opts;
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
 
     const std::string once = format_source("module top;\n"
@@ -2066,12 +2068,11 @@ TEST_CASE("formatter: block function call after inline block comment indents fro
     FormatOptions opts;
     opts.indent_size = 4;
     opts.default_indent_level_inside_outmost_block = 0;
-    opts.function_call.break_policy = "always";
     opts.function_call.layout = "block";
 
     CHECK(format_source("module top;\n"
                         "always_comb begin\n"
-                        "/**/ add_number(.a(a3), .b(b), .result(result));\n"
+                        "/**/ add_number(.a(a3),\n.b(b), .result(result));\n"
                         "end\n"
                         "endmodule\n",
                         opts) == "module top;\n"
@@ -4468,13 +4469,12 @@ TEST_CASE("formatter: constructor calls follow function_call.space_before_paren"
                                          "endclass\n");
 }
 
-TEST_CASE("formatter: function call auto policy breaks by line length and arg count", "[formatter][options]") {
+TEST_CASE("formatter: function call auto policy breaks by line length only", "[formatter][options]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
     opts.indent_size = 4;
     opts.function_call.break_policy = "auto";
     opts.function_call.layout = "block";
-    opts.function_call.arg_count = -1;
     opts.column_limit = 24;
 
     // Past the limit even after `(`: the search breaks at `=` too, which
@@ -4482,10 +4482,10 @@ TEST_CASE("formatter: function call auto policy breaks by line length and arg co
     CHECK(format_source("module top;\ninitial result = very_long_function_name(alpha, beta);\nendmodule\n", opts) ==
           "module top;\ninitial\n    result =\n        very_long_function_name(\n            alpha,\n            beta\n        );\nendmodule\n");
 
+    // A call that fits stays whole, however many arguments it has.
     opts.column_limit = 200;
-    opts.function_call.arg_count = 3;
     CHECK(format_source("module top;\ninitial result = short_name(a, b, c);\nendmodule\n", opts) ==
-          "module top;\ninitial\n    result = short_name(\n                 a,\n                 b,\n                 c\n             );\nendmodule\n");
+          "module top;\ninitial\n    result = short_name(a, b, c);\nendmodule\n");
 }
 
 TEST_CASE("formatter: function declaration block and hanging layouts", "[formatter][options]") {
@@ -4700,8 +4700,6 @@ TEST_CASE("formatter: memory_top regression statement assignment columns", "[for
 TEST_CASE("formatter: memory_top regression function-call wrapping boundaries", "[formatter][memory_top]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "block";
 
     const std::string macro_src =
@@ -4714,10 +4712,10 @@ TEST_CASE("formatter: memory_top regression function-call wrapping boundaries", 
     std::string macro_fmt = format_source(macro_src, opts);
     CHECK(macro_fmt.find("add_number(1, 2, 3)") != std::string::npos);
 
-    // arg_count reaches a call nested in another call too.
+    // With no limit a call nested in another call stays whole.
     std::string nested_fmt = format_source(
         "module top;\ninitial begin\nadd_number(a, add_number(a, b, c), c);\nend\nendmodule\n", opts);
-    CHECK(nested_fmt.find("add_number(a, b, c),") == std::string::npos);
+    CHECK(nested_fmt.find("add_number(a, add_number(a, b, c), c);") != std::string::npos);
     CHECK(format_source(nested_fmt, opts) == nested_fmt);
 
     std::string pp_fmt = format_source(
@@ -5561,8 +5559,6 @@ TEST_CASE("formatter: call wrapping counts the statement alignment padding", "[f
     FormatOptions opts;
     opts.statement.align = true;
     opts.statement.lhs_min_width = 20;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = -1;
     const std::string input = "module m;\n"
                               "  initial begin\n"
                               "    x = foo(aaaaaaaa, bbbbbbbbb);\n"
@@ -5753,8 +5749,6 @@ TEST_CASE("formatter: call wrapping counts the declaration alignment padding", "
     opts.var_declaration.section1_min_width = 12;
     opts.var_declaration.section2_min_width = 0;
     opts.var_declaration.section3_min_width = 8;
-    opts.function_call.break_policy = "auto";
-    opts.function_call.arg_count = -1;
     const std::string input = "module m;\nlogic x = foo(aaaaaaaa, bbbbbbbbb);\nendmodule\n";
     // The aligned line is 49 columns wide, its `;` included.
     const std::string one_line = "  logic       x       = foo(aaaaaaaa, bbbbbbbbb);\n";

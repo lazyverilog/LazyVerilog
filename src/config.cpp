@@ -199,7 +199,7 @@ static std::vector<std::string> validate_config(const Config& cfg) {
     check_enum(cfg.lint.function.function_call_style, "[lint.function].function_call_style",
                {"positional", "named", "both"});
     check_enum(cfg.format.function_call.break_policy, "[format.function_call].break_policy",
-               {"auto", "always", "never"});
+               {"auto", "never"});
     check_enum(cfg.format.function_call.layout, "[format.function_call].layout", {"block", "hanging"});
     check_enum(cfg.format.function_declaration.layout, "[format.function_declaration].layout",
                {"block", "hanging"});
@@ -534,8 +534,6 @@ Config load_config(const std::filesystem::path& root, std::string* warning,
                             cfg.format.function_call.break_policy, value_errors);
                 report_removed(fn, "line_length", "[format.function_call].line_length",
                                "[format].column_limit", value_errors);
-                read_int(fn, "arg_count", "[format.function_call].arg_count", -1, 10000,
-                         cfg.format.function_call.arg_count, value_errors);
                 read_string(fn, "layout", "[format.function_call].layout",
                             cfg.format.function_call.layout, value_errors);
                 read_bool(fn, "space_before_paren", "[format.function_call].space_before_paren",

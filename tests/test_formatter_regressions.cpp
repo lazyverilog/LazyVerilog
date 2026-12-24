@@ -1810,7 +1810,8 @@ TEST_CASE("formatter regression: an unknown macro the user ended a line after en
 TEST_CASE("formatter regression: wrapped call arguments follow statement-alignment padding (hanging)", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 initial begin
-y = f(arg_one, arg_two, arg_three);
+y = f(arg_one,
+arg_two, arg_three);
 long_name_zz = 1;
 end
 endmodule
@@ -1827,8 +1828,6 @@ endmodule
     FormatOptions opts = indent4();
     opts.statement.align = true;
     opts.statement.lhs_min_width = 10;
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
@@ -1837,7 +1836,8 @@ endmodule
 TEST_CASE("formatter regression: wrapped call arguments follow statement-alignment padding (block)", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 initial begin
-y = f(arg_one, arg_two, arg_three);
+y = f(arg_one,
+arg_two, arg_three);
 end
 endmodule
 )SV";
@@ -1854,8 +1854,6 @@ endmodule
     FormatOptions opts = indent4();
     opts.statement.align = true;
     opts.statement.lhs_min_width = 10;
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "block";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
@@ -2105,8 +2103,8 @@ endmodule
 endmodule
 )SV";
     FormatOptions opts = indent4();
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 2;
+    // A call would hang its arguments.
+    opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
 }
@@ -2410,7 +2408,8 @@ TEST_CASE("formatter regression: hanging arguments after an inline block comment
     const std::string input = R"SV(module m;
 initial begin
 x = 1;
-zz = /* c */ f(aaaa, bbbb, cccc);
+zz = /* c */ f(aaaa,
+bbbb, cccc);
 end
 endmodule
 )SV";
@@ -2426,8 +2425,6 @@ endmodule
     FormatOptions opts = indent4();
     opts.statement.align = true;
     opts.statement.lhs_min_width = 10;
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
@@ -2438,7 +2435,8 @@ TEST_CASE("formatter regression: a blank line inside a statement starts a contin
 initial begin
 y = a +
 
-f(aaaa, bbbb, cccc);
+f(aaaa,
+bbbb, cccc);
 end
 endmodule
 )SV";
@@ -2453,8 +2451,6 @@ endmodule
 endmodule
 )SV";
     FormatOptions opts = indent4();
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
@@ -2465,7 +2461,8 @@ TEST_CASE("formatter regression: hanging arguments after a multi-line block comm
 initial begin
 x = 1;
 y = /* a
-b */ func(aaaa, bbbb, cccc);
+b */ func(aaaa,
+bbbb, cccc);
 end
 endmodule
 )SV";
@@ -2482,8 +2479,6 @@ endmodule
     FormatOptions opts = indent4();
     opts.statement.align = true;
     opts.statement.lhs_min_width = 10;
-    opts.function_call.break_policy = "always";
-    opts.function_call.arg_count = 3;
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
@@ -3062,10 +3057,11 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
-// `break_policy = "always"` breaks every call with more than one argument,
-// one inside a dimension or a select too (the brief's Global constraint;
-// it used to keep those whole).
-TEST_CASE("formatter regression: break_policy always breaks calls inside brackets too", "[formatter][regression]") {
+// A call inside a dimension or a select breaks for width only, like any
+// other: no rule breaks it by its number of arguments (the removed
+// `break_policy = "always"` and `arg_count` split `[clog(A, B, C)-1:0]`
+// over five lines).
+TEST_CASE("formatter regression: a call inside brackets stays whole when it fits", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 logic [clog(A,B,C)-1:0] w;
 logic [7:0] q;
@@ -3073,23 +3069,13 @@ always_comb y = mem[hash(a,b,c)];
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  logic [clog(
-           A,
-           B,
-           C
-         )-
-             1:0] w;
+  logic [clog(A, B, C)-1:0] w;
   logic [7:0] q;
   always_comb
-    y = mem[hash(
-              a,
-              b,
-              c
-            )];
+    y = mem[hash(a, b, c)];
 endmodule
 )SV";
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     CHECK(format_stable(input, opts) == expected);
 }
 
@@ -3355,34 +3341,45 @@ endmodule
 }
 
 TEST_CASE("formatter regression: sequence property and let formals are declarations and not calls", "[formatter][regression]") {
-    // N-6: `name(` after `sequence`/`property`/`let` was broken per argument
-    // under `function_call.break_policy = "always"`.  They follow
-    // `function_declaration.*` now, like a function's formals.
+    // N-6: `name(` after `sequence`/`property`/`let` was laid out as a
+    // call.  They follow `function_declaration.*` now, like a function's
+    // formals: broken, they take the block layout while the call hangs.
     const std::string input = R"SV(module m;
-sequence s_req(sig, n);
+sequence s_req(sig,
+n);
 sig ##n !sig;
 endsequence
-property p_x(a, b);
-@(posedge clk) a |-> s_req(a, 2);
+property p_x(a,
+b);
+@(posedge clk) a |-> s_req(a,
+2);
 endproperty
-let max(a, b) = (a > b) ? a : b;
+let max(a,
+b) = (a > b) ? a : b;
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  sequence s_req(sig, n);
+  sequence s_req(
+    sig,
+    n
+  );
     sig ##n !sig;
   endsequence
-  property p_x(a, b);
-    @(posedge clk) a |-> s_req(
-                           a,
-                           2
-                         );
+  property p_x(
+    a,
+    b
+  );
+    @(posedge clk) a |-> s_req(a,
+                               2);
   endproperty
-  let max(a, b) = (a > b) ? a : b;
+  let max(
+    a,
+    b
+  ) = (a > b) ? a : b;
 endmodule
 )SV";
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
+    opts.function_call.layout = "hanging";
     CHECK(format_stable(input, opts) == expected);
 }
 
@@ -3894,19 +3891,18 @@ property p; @(posedge clk) (req, v = d) |-> gnt; endproperty
 initial foo(a, b);
 endmodule
 )SV";
+        // The call takes the call's inside-paren space; the sequence's
+        // parenthesised expression does not.
         const std::string expected = R"SV(module m;
   property p;
     @(posedge clk) (req, v = d) |-> gnt;
   endproperty
   initial
-    foo(
-      a,
-      b
-    );
+    foo( a, b );
 endmodule
 )SV";
         FormatOptions opts;
-        opts.function_call.break_policy = "always";
+        opts.function_call.space_inside_paren = true;
         CHECK(format_stable(input, opts) == expected);
     }
 }
@@ -4519,35 +4515,39 @@ endmodule
 }
 
 TEST_CASE("formatter regression: covergroup and checker formals are a declaration's", "[formatter][regression]") {
-    // Q-8: under break_policy "always" the formals were broken per argument
-    // like a call's, while a function's beside them were left alone.
+    // Q-8: covergroup and checker formals were laid out like a call's
+    // arguments.  Broken, they take the declaration's block layout while
+    // the calls beside them hang.
     const std::string input = R"SV(module m;
-covergroup cg(int lo, int hi) @(posedge clk); coverpoint x; endgroup
+covergroup cg(int lo,
+int hi) @(posedge clk); coverpoint x; endgroup
 function int f(int lo, int hi); return lo; endfunction
-initial begin cg_inst = new(1, 2); foo(a, b); end
+initial begin cg_inst = new(1,
+2); foo(a,
+b); end
 chk u_chk(clk, a, b);
 endmodule
-checker chk(logic clk, logic a, b); endchecker
+checker chk(logic clk,
+logic a, b); endchecker
 )SV";
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
+    opts.function_call.layout = "hanging";
     const std::string expected = R"SV(
 module m;
-  covergroup cg(int lo, int hi) @(posedge clk);
+  covergroup cg(
+    int lo,
+    int hi
+  ) @(posedge clk);
     coverpoint x;
   endgroup
   function int f(int lo, int hi);
     return lo;
   endfunction
   initial begin
-    cg_inst = new(
-                1,
-                2
-              );
-    foo(
-      a,
-      b
-    );
+    cg_inst = new(1,
+                  2);
+    foo(a,
+        b);
   end
   chk u_chk(
     clk,
@@ -4555,7 +4555,11 @@ module m;
     b
   );
 endmodule
-checker chk(logic clk, logic a, b);
+checker chk(
+  logic clk,
+  logic a,
+  b
+);
 endchecker
 )SV";
     CHECK(format_stable(input, opts) == expected.substr(1));
@@ -4762,7 +4766,6 @@ initial foo(a, b, /* second */
 endmodule
 )SV";
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     const std::string expected = R"SV(
 module m(
   input logic clk,
@@ -5303,15 +5306,21 @@ TEST_CASE("formatter regression: a broken qualified call indents from where the 
     // R-7: block layout measured from the last name segment, so a longer
     // `obj.sub.` / `pkg::cls::` prefix pushed the arguments further right.
     FormatOptions opts;
-    opts.function_call.break_policy = "always";
     const std::string input = R"SV(module m;
 initial begin
-foo(a, b);
-uvm_config_db#(virtual my_if)::set(a, b);
-obj.sub.meth(a, b);
-x = pkg::cls::fn(a, b);
-arr[i].q.push_back(a, b);
-y = a.b(c, d).e(f, g);
+foo(a,
+b);
+uvm_config_db#(virtual my_if)::set(a,
+b);
+obj.sub.meth(a,
+b);
+x = pkg::cls::fn(a,
+b);
+arr[i].q.push_back(a,
+b);
+y = a.b(c,
+d).e(f,
+g);
 end
 endmodule
 )SV";
@@ -7580,7 +7589,6 @@ TEST_CASE("formatter regression: a declaration that fits only unaligned stays wh
     // it stays whole, and its line, too long aligned, leaves the group.
     FormatOptions o;
     o.column_limit = 40;
-    o.function_call.arg_count = -1;
     o.var_declaration.align = true;
     o.var_declaration.section1_min_width = 12;
     o.var_declaration.section2_min_width = 8;
@@ -7810,7 +7818,6 @@ TEST_CASE("formatter regression: a call's line length counts its semicolon", "[f
     // stayed whole.
     FormatOptions o;
     o.column_limit = 27;
-    o.function_call.arg_count = -1;
     CHECK(format_stable("module m;\n  assign r = fn(aaaa, bbb);\n  assign r = fn(aaaa, bbbb);\nendmodule\n", o) ==
           "module m;\n"
           "  assign r = fn(aaaa, bbb);\n"
@@ -8135,7 +8142,6 @@ TEST_CASE("formatter regression: a declaration's `=` column clears a wider name 
 
 TEST_CASE("formatter regression: a call breaks only where its lines then fit", "[formatter][regression]") {
     FormatOptions o;
-    o.function_call.arg_count = -1;
     // What follows the `)` moves down with it: `$past(` / `x) |-> long;` only
     // moves the overflow to the `)` line.  The search breaks after the
     // implication instead (clang-format breaks after `|->`), the call whole.
@@ -8183,7 +8189,6 @@ TEST_CASE("formatter regression: a call breaks only where its lines then fit", "
     // width and a space past the indent, and the `=` section2 + 3 past it.
     FormatOptions a;
     a.var_declaration.align = true;
-    a.function_call.arg_count = -1;
     a.column_limit = 1000;
     const std::string decl = "module m;\n  int q = bar(aaaa, bbbb, cccc, dddd, eeee);\nendmodule\n";
     const std::string aligned = format_stable(decl, a);
