@@ -178,6 +178,10 @@ the statement goes on a line of its own, one indent in from the labels (clang-fo
 `AllowShortCaseLabelsOnASingleLine: true`), and breaks there if it still does not fit. A statement
 that owns a body (`if`, `for`, `while`) never fits on one line, and neither does one with a `//`
 comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
+Labels that do not fit on the line, through the `:` (and a `begin` after it), take one line
+each at the item's column, the `:` after the last; the statement rule then applies on that line.
+With no limit, a break you write between two labels breaks them all, one per line. An attribute
+before the statement (`L: (* full_case *) case (s)`) changes none of this.
 
 ```systemverilog
 // column_limit = 60
@@ -191,6 +195,12 @@ comment inside; `default` with no `:` is a label like `default:`. A `begin` stay
 
 Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid
 out by their own options, at any line width.
+
+A constraint block inside parentheses (`assert (r.randomize() with { a < 1; b > 2; })`) is laid
+out as clang-format lays out a lambda in a call: with a limit, a block of more than one constraint
+breaks one constraint per line with the `}` on its own line, and a block of one breaks only when it
+does not fit; with no limit, it stays as you wrote it -- broken if you broke a line inside it, else
+on one line.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
 [`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and
