@@ -12874,7 +12874,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
     }();
     // For an argument: the subroutine that has it.
     const auto target_subroutine = [&]() -> std::optional<NamedToken> {
-        const auto declaring = tree_of(target_def->uri);
+        const auto declaring = this_file_only ? nullptr : tree_of(target_def->uri);
         return declaring && declaring->tree ? subroutine_with_formal(*declaring->tree, *target_def)
                                             : std::nullopt;
     }();
