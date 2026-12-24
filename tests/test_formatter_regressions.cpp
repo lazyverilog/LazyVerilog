@@ -9269,7 +9269,8 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
     CHECK_FALSE(keeps_call(concatenation, 39));
 
     // An `else branch comes after what precedes the `ifdef, here the list
-    // that broke, not after the branch above it.
+    // that broke, not after the branch above it: at the column the `ifdef
+    // branch's declarator has (6, and 25 of text).
     const std::string branches = "module t;\n"
                                  "logic a = ff(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc),\n"
                                  "`ifdef A\n"
@@ -9279,8 +9280,13 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
                                  "`endif\n"
                                  "c = 1;\n"
                                  "endmodule\n";
-    CHECK(keeps_call(branches, 27));
-    CHECK_FALSE(keeps_call(branches, 26));
+    CHECK(keeps_call(branches, 31));
+    CHECK_FALSE(keeps_call(branches, 30));
+    opts.column_limit = 31;
+    const std::string columns = format_stable(branches, opts);
+    INFO("formatted:\n" << columns);
+    CHECK(columns.find("\n      b = gg(1, 2),\n") != std::string::npos);
+    CHECK(columns.find("\n      b = zz(aaaaaaa, bbbbbbb),\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a call in a struct body in a broken list is measured where it prints",

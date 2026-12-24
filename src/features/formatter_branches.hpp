@@ -243,6 +243,12 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
     };
     std::vector<RunFacts> facts(tokens.size());
+    // Every run lays its tokens out from the input's own metadata, not from
+    // what an earlier run wrote to the tokens the two share.
+    std::vector<MutableData> input;
+    input.reserve(tokens.size());
+    for (const Tok& t : tokens)
+        input.push_back(t.mutable_);
     for (size_t r = 0; r < runs.size(); ++r) {
         const std::vector<bool>& present = runs[r];
         TokenStream run;
@@ -251,6 +257,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             if (!present[i])
                 continue;
             run.push_back(tokens[i]);
+            run.back().mutable_ = input[i];
             full.push_back(i);
             if (is_conditional_preprocessor_directive(run.back()))
                 run.back().lex.branch_resolved = true;
