@@ -680,7 +680,11 @@ TEST_CASE("rename complete: a method named like a covergroup's", "[rename][renam
          {"b.sv", "package b;\nimport a::*;\nclass cov;\n  int v; c h;\n"
                   "  covergroup cg; coverpoint v; endgroup\n  function new(); cg = new; endfunction\n"
                   "  function void f(); cg.sample(); h.<sample>(); endfunction\n"
-                  "endclass\nendpackage\n"}}));
+                  "endclass\nendpackage\n"},
+         {"i.sv", "interface bus_if(input logic clk);\n  logic v;\n"
+                  "  covergroup bus_cg @(posedge clk); coverpoint v; endgroup\n"
+                  "  bus_cg inst = new;\n  function void f(); inst.sample(); endfunction\n"
+                  "endinterface\n"}}));
 }
 
 TEST_CASE("rename complete: constraints in the arguments of a macro nothing expands",
@@ -802,6 +806,18 @@ TEST_CASE("rename complete: a signal named like a built-in method", "[rename][re
          {"p.sv", "package p;\ntypedef enum {A, B} state_e;\nclass phase;\n  state_e state;\n"
                   "  string name;\n"
                   "  function void f(); $display(state.name(), name); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a signal of an interface named like a formal of a class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name",
+        {{"bfm.sv", "interface bfm(input logic clk);\n  string <name> = \"bfm\";\n"
+                    "  initial $display(<name>);\nendinterface\n"},
+         {"p.sv", "package p;\nclass object; function new(string name); endfunction endclass\n"
+                  "class visitor #(type NODE = int) extends object;\n"
+                  "  function new(string name = \"\");\n    super.new(name);\n  endfunction\n"
                   "endclass\nendpackage\n"}}));
 }
 

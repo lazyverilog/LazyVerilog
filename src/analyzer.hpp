@@ -634,6 +634,10 @@ class Analyzer {
     /// buffer or the index changes.
     std::vector<Location> rename_locations(const std::string& uri, int line, int col,
                                            std::string& refusal) const;
+    /// One attempt of rename_locations(); @p changed when a file was read again
+    /// meanwhile, and the answer is not to be used.
+    std::vector<Location> rename_locations_now(const std::string& uri, int line, int col,
+                                               std::string& refusal, bool& changed) const;
 
     /// Call f(uri, state) for every open document snapshot.
     ///

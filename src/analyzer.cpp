@@ -10155,6 +10155,20 @@ static std::string without_unknown_macros(const DocumentState& state,
     return text;
 }
 
+/// Whether @p text has a `covergroup` of that @p name.
+static bool declares_covergroup(std::string_view text, std::string_view name) {
+    constexpr std::string_view kKeyword = "covergroup";
+    for (auto at = text.find(kKeyword); at != std::string_view::npos; at = text.find(kKeyword, at)) {
+        at += kKeyword.size();
+        auto rest = text.substr(at);
+        rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
+        if (!name.empty() && rest.starts_with(name) &&
+            (rest.size() == name.size() || !syntax_fragment_edge_is_wordlike(rest[name.size()])))
+            return true;
+    }
+    return false;
+}
+
 /// Past the parenthesis that closes the one at @p open, or npos.  @p comma gets
 /// the first comma directly between them.
 static size_t past_closing_parenthesis(std::string_view text, size_t open, size_t& comma) {
@@ -11704,7 +11718,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         // Those @p line sees, and of these the innermost.
         auto found = object_type_declarations(*doc.tree, doc.uri, name);
         std::erase_if(found, [&](const ObjectTypeDeclaration& declaration) {
-            return declaration.owner != use.scope_class ||
+            return declaration.owner !=
+                       (use.scope_class.empty() ? use.scope_module : use.scope_class) ||
                    (declaration.scope.first != 0 &&
                     (line + 1 < declaration.scope.first || line + 1 > declaration.scope.second));
         });
@@ -11819,21 +11834,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (path.size() != 1)
             return false;
         const auto declarations = receiver_declarations(doc, use, path.front(), line);
-        // `cg.sample()` of a covergroup, which declares its own name.
-        if (method_target && declarations.empty()) {
-            const std::string_view text(doc.text);
-            constexpr std::string_view kKeyword = "covergroup";
-            for (auto at = text.find(kKeyword); at != std::string_view::npos;
-                 at = text.find(kKeyword, at)) {
-                at += kKeyword.size();
-                auto rest = text.substr(at);
-                rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
-                if (rest.starts_with(path.front()) &&
-                    (rest.size() == path.front().size() ||
-                     !syntax_fragment_edge_is_wordlike(rest[path.front().size()])))
-                    return true;
-            }
-        }
+        // `cg.sample()` of a covergroup, by its own name or by a variable's.
+        if (method_target && (declarations.empty()
+                                  ? declares_covergroup(doc.text, path.front())
+                                  : std::all_of(declarations.begin(), declarations.end(),
+                                                [&](const ObjectTypeDeclaration& declaration) {
+                                                    return declares_covergroup(
+                                                        doc.text,
+                                                        base_type_identifier(declaration.type));
+                                                })))
+            return true;
         bool foreign = false;
         for (const auto& declaration : declarations) {
             std::string type(base_type_identifier(declaration.type));
@@ -12332,6 +12342,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                            after_dot(doc, at)
                        ? Meaning::Unknown
                        : Meaning::Other;
+        // `mode.name()`, `list.size()`: a call, and a signal or a field is not one.
+        if (((signal_target && !subroutine_target) || (class_target && !method_target)) &&
+            (member || after_dot(doc, at))) {
+            auto end = lsp_position_to_byte_offset(doc.text, at.first, at.second) +
+                       target->name.size();
+            while (end < doc.text.size() &&
+                   std::isspace(static_cast<unsigned char>(doc.text[end])))
+                ++end;
+            if (end < doc.text.size() && doc.text[end] == '(')
+                return Meaning::Other;
+        }
         // `node.next`, a field, where a method of that name is asked for.
         if (member && method_target)
             if (const auto field = definition_of_state(
@@ -12386,16 +12407,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return class_target && !method_target && names_target_class(doc.text)
                        ? Meaning::Unknown
                        : Meaning::Unresolved;
-        }
-        // `mode.name()`, `list.size()`: a call, and a signal or a field is not one.
-        if ((signal_target && !subroutine_target) || (class_target && !method_target)) {
-            auto end = lsp_position_to_byte_offset(doc.text, at.first, at.second) +
-                       target->name.size();
-            while (end < doc.text.size() &&
-                   std::isspace(static_cast<unsigned char>(doc.text[end])))
-                ++end;
-            if (end < doc.text.size() && doc.text[end] == '(')
-                return Meaning::Other;
         }
         const auto& values = get_dynamic_index(doc).values;
         const auto& head = use.object_path.empty() ? use.object_name : use.object_path.front();
@@ -12551,7 +12562,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (in_class_fragment && id.starts_with("unit_subroutine::"))
                 return Known::No;
             // `list[i].item` is taken for a local `item` of the subroutine.
-            if (class_target && id.starts_with("module_signal::") &&
+            if (class_target && !signal_target && id.starts_with("module_signal::") &&
                 id.find('.') != std::string_view::npos)
                 return Known::No;
             // The same without the package, as a header read alone spells it.
@@ -13027,7 +13038,25 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
 std::vector<Location> Analyzer::rename_locations(const std::string& uri, int line, int col,
                                                  std::string& refusal) const {
+    // An answer from before a file was parsed again, by the indexing of what
+    // `include`s it, is asked for again.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        bool changed = false;
+        auto locations = rename_locations_now(uri, line, col, refusal, changed);
+        if (!changed)
+            return locations;
+        refusal.clear();
+        if (!wait_until_read(uri, std::chrono::seconds(5)))
+            break;
+    }
+    refusal = "the project is still being read; try the rename again in a moment";
+    return {};
+}
+
+std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int line, int col,
+                                                     std::string& refusal, bool& changed) const {
     const auto state = get_state(uri);
+    changed = state && !state->tree && !parse_failed(uri);
     const auto name = state ? identifier_in_state(*state, uri, line, col) : std::nullopt;
     if (!name)
         return {};
@@ -13058,6 +13087,10 @@ std::vector<Location> Analyzer::rename_locations(const std::string& uri, int lin
         }
     }
     auto locations = find_references(uri, line, col, true, false, &refusal);
+    if (open_now() != open || extra_index_snapshot_ptr() != extra) {
+        changed = true;
+        return {};
+    }
     LastRename last{.uri = uri,
                     .line = name->line,
                     .col = name->col,
