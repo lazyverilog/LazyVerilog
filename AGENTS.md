@@ -85,8 +85,9 @@ ctest --test-dir build                          # all tests
 
 ### Formatter Pass Ownership and Idempotency
 - Formatter flow is: lexer lexes source into Tokenflow, then `SyntaxPass`,
-  `MacroPass`, `WrapPass`, `CommentPass`, `SpacingPass`, `IndentPass`,
-  `AlignPass`, `BlankLinePass`, then rendering (`run_format_passes()`).
+  `MacroPass`, `IndentPass` (blocks), `WrapPass`, `SpacingPass`, `IndentPass`
+  (lines), `AlignPass`, `BlankLinePass`, then rendering
+  (`run_format_passes()`).
 - Token data is split into immutable facts and mutable formatting metadata.
 - Each pass has exclusive write ownership of its metadata family:
   - `SyntaxPass` writes `ImmutableData`
@@ -94,7 +95,6 @@ ctest --test-dir build                          # all tests
   - `WrapPass` writes `WrapMetadata`
   - `IndentPass` writes `IndentMetadata`
   - `AlignPass` writes `AlignMetadata`
-  - `CommentPass` writes `CommentMetadata`
   - `SpacingPass` writes `SpaceMetadata`
   - `BlankLinePass` writes `BlankLineMetadata`
 - Prevent non-idempotency:

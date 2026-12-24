@@ -1406,16 +1406,23 @@ std::string source_line(const std::string& s, size_t pos) {
 TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
     using namespace consumer_guard;
     // The passes, then the comment break API they call: its functions are
-    // free functions a consumer reaches, checked like the others (a reported
-    // line past the end of the first file counts on into the second).
-    std::stringstream buf;
+    // free functions a consumer reaches, checked like the others.
+    std::string original;
+    std::vector<std::pair<std::string, size_t>> files; // name, where its text begins
     for (const char* file : {"formatter_passes.hpp", "formatter_breaks.hpp"}) {
         std::ifstream in(std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/" + file, std::ios::binary);
         REQUIRE(in.good());
+        std::stringstream buf;
         buf << in.rdbuf();
+        files.emplace_back(file, original.size());
+        original += buf.str();
     }
-    const std::string original = buf.str();
     const std::string text = strip_comments_and_literals(original);
+    // `pos` as `file:line`, for the messages.
+    auto place = [&](size_t pos) {
+        const auto file = std::find_if(files.rbegin(), files.rend(), [&](const auto& f) { return f.second <= pos; });
+        return file->first + ":" + std::to_string(line_of(text, pos) - line_of(text, file->second) + 1);
+    };
 
     // The passes after SyntaxPass.
     const std::vector<std::string> consumer_classes = {
@@ -1627,8 +1634,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                 continue;
             const std::string fn = where(r, pos);
             ++offenders_by_function[fn];
-            offenders.push_back(fn + ": " + (*it)[1].str() + "( -- line " + std::to_string(line_of(text, pos)) +
-                                ": " + source_line(original, pos));
+            offenders.push_back(fn + ": " + (*it)[1].str() + "( -- " + place(pos) + ": " + source_line(original, pos));
         }
         for (std::sregex_iterator it(first, last, neighbour_kind), end; it != end; ++it) {
             const size_t pos = r.begin + static_cast<size_t>(it->position(0));
@@ -1636,8 +1642,8 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
                 continue;
             const std::string fn = where(r, pos);
             ++offenders_by_function[fn];
-            offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- line " +
-                                std::to_string(line_of(text, pos)) + ": " + source_line(original, pos));
+            offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- " + place(pos) + ": " +
+                                source_line(original, pos));
         }
     }
 
