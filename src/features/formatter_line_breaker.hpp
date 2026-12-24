@@ -1163,7 +1163,7 @@ private:
             if (candidate_[p] && ends_case_labels(prev, p)) {
                 // No choice of the search: taken below or never.
                 candidate_[p] = false;
-                if (case_stmt_ == npos && first_line && s_.tok(prev).immutable.syntax.item_first == seg_.first &&
+                if (case_stmt_ == npos && first_line && in_segment_item(prev) &&
                     s_.kind(p) != TK::BeginKeyword)
                     case_stmt_ = p;
             }
@@ -1175,7 +1175,8 @@ private:
     }
 
     // A case item's labels are a list (label_start_: each label after the
-    // first, the segment starting the item): kept on the item's line, or
+    // first, the segment starting the item, or the rest of its labels
+    // after a comment's line): kept on the item's line, or
     // one label per line at the item's column, the `:` after the last --
     // clang-format puts each `case X:` on a line of its own.  No choice of
     // the search, as the statement's line is not: they break when a fixed
@@ -1194,7 +1195,7 @@ private:
             width += s_.gap(p) + s_.width(p);
             const size_t prev = s_.code_before(p);
             if (p > 0 && !s_.comment(p) && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
-                s_.tok(prev).immutable.syntax.item_first == seg_.first) {
+                in_segment_item(prev)) {
                 label_start_[p] = true;
                 any = true;
                 fixed = fixed || s_.fixed_start(p);
@@ -1207,6 +1208,15 @@ private:
             break;
         }
         labels_break_ = any && (fixed || (has_limit_ && seg_.indent + width > limit_));
+    }
+
+    // The token at p is in the item the segment starts, or whose labels it
+    // starts inside (`A, // c` / `B, C: x = 1;`: the line after a label's
+    // comment is a segment of its own).
+    bool in_segment_item(size_t p) const {
+        const SyntaxFacts& first = t_[seg_.first].immutable.syntax;
+        const size_t item = first.item_kind == ItemKind::CaseItem ? first.item_first : seg_.first;
+        return s_.tok(p).immutable.syntax.item_first == item;
     }
 
     // The last token of a case item's labels, before its statement at p:
