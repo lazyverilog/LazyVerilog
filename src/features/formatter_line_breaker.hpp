@@ -1309,9 +1309,10 @@ private:
     // segment starts inside a control header only when its statement is
     // not searched whole (searchable()), and then the line that refuses
     // the search (a block comment of several lines, text the formatter does
-    // not lay out) refuses it inside a grouping too -- allowing the header
-    // changed no output (`if (a && // c` / `b && ... /* x` / `y */ c)`,
-    // `if (f(a, // c` / `b) && ...)`), so the rule stays the smaller one.
+    // not lay out) refuses it inside a grouping too.  In every probe of
+    // that (`if (a && // c` / `b && ... /* x` / `y */ c)`, `if (f(a, // c` /
+    // `b) && ...)`) this limit was not what refused a break; no build with
+    // the header allowed was compared, so the rule stays the smaller one.
     bool brackets_allow_break(size_t p, size_t own = npos) const {
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (o == own)
