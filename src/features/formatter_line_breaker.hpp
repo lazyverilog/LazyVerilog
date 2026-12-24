@@ -992,15 +992,22 @@ private:
             // one item: clang counts a forced break as a line past the limit
             // (TotalLength += ColumnLimit), so a list with one inside never
             // fits and breaks before each later item (BinPackArguments:
-            // false).  With no limit a forced break adds nothing.
+            // false).  With no limit a forced break adds nothing.  Nor does
+            // the `}` of a broken statement block in the last item: a
+            // lambda's lines are no line of the list (clang keeps
+            // `foo(a, b, r([&] {` / ... / `}));`).
             const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
+            bool fixed_plain = false; // a fixed break inside but a broken block's `}` in the last item
             const bool later_item = item_lines > (list.block ? 1u : 0u);
-            bool whole = !must && (!has_limit_ || !fixed_inside || !later_item);
+            bool whole = !must;
             for (size_t p = open + 1; p <= close; ++p) {
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
-                whole = whole && (!s_.fixed_start(p) || (last_item != npos && p > last_item && p < close));
+                const bool in_last = last_item != npos && p > last_item && p < close;
+                whole = whole && (!s_.fixed_start(p) || in_last);
+                fixed_plain = fixed_plain || (p < close && s_.fixed_start(p) && !(in_last && closes_broken_block(p)));
             }
+            whole = whole && (!has_limit_ || !fixed_plain || !later_item);
             unsigned allowed = 0;
             auto allow = [&](ListLayout layout) { allowed |= 1u << static_cast<unsigned>(layout); };
             if (whole)
@@ -1317,6 +1324,11 @@ private:
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (o == own)
                 continue;
+            // The body of a broken statement block the segment is a line
+            // of: its lines are laid out on their own, whatever holds the
+            // block (clang formats a lambda's lines on their own).
+            if (o < seg_.first && t_[o].mutable_.wrap.breaks_block)
+                return true;
             if (kept_macro_arguments(t_, o, s_.index(p)))
                 return false;
             if (!has_limit_)
@@ -1633,6 +1645,13 @@ private:
         st.stack.push_back(next);
         if (next.list >= 0)
             lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
+    }
+
+    // Position p is the `}` of a broken statement block.
+    bool closes_broken_block(size_t p) const {
+        const Tok& t = s_.tok(p);
+        const size_t open = t.immutable.syntax.matching_token;
+        return t.lex.kind == TK::CloseBrace && open != npos && t_[open].mutable_.wrap.breaks_block;
     }
 
     // The bracket closed at position `close` is an `if`'s or a `for`'s
