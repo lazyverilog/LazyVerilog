@@ -707,7 +707,6 @@ struct IndentMetadata { int base_indent{0}; int continuation_indent{0}; size_t a
 // moves it by the padding that lands before its IndentMetadata::anchor_token.
 struct AlignMetadata { bool enabled{false}; int target_column{-1}; int indent_shift{0}; };
 struct SpaceMetadata { int spaces_before{1}; };
-struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
 // Where a macro ends its item is a role (TokenRole::MacroItemEnd, the item
 // parser's), and a macro's configured role a lexeme fact
@@ -719,7 +718,6 @@ struct MutableData {
     IndentMetadata indent;
     AlignMetadata align;
     SpaceMetadata space;
-    CommentMetadata comment;
     BlankLineMetadata blank;
     MacroMetadata macro;
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "formatter_breaks.hpp"
 #include "formatter_items.hpp"
 #include "formatter_line_breaker.hpp"
 #include "formatter_token.hpp"
@@ -621,7 +622,7 @@ inline int rendered_width(const TokenStream& tokens, size_t first, size_t end) {
     for (size_t i = first; i < end; ++i) {
         const Tok& t = tokens[i];
         const bool inline_comment = t.lex.comment_kind == CommentLexemeKind::Block && !is_passthrough(t) &&
-                                    !t.mutable_.comment.force_own_line && !t.mutable_.wrap.must_break_before &&
+                                    !t.mutable_.wrap.must_break_before &&
                                     last_newline_offset(t.lex.text) == std::string_view::npos;
         if (!is_code_token(t) && !inline_comment) continue;
         if (!first_code)
@@ -1393,8 +1394,7 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         return {};
     auto break_before = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_before; };
     auto break_after = [&](size_t i) { return tokens[i].mutable_.wrap.must_break_after; };
-    const bool own_line_comment =
-        t.lex.comment_kind != CommentLexemeKind::None && t.immutable.comment.role == CommentRole::OwnLine;
+    const bool own_line_comment = is_own_line_comment(t);
 
     if (kind_is(t, TK::CloseParenthesis) || kind_is(t, TK::CloseBracket) || kind_is(t, TK::CloseBrace)) {
         const size_t open = t.immutable.syntax.matching_token;
@@ -3149,17 +3149,10 @@ public:
             auto& t = tokens[i];
             if (i == 0)
                 t.mutable_.wrap.must_break_before = true;
-            if (t.lex.comment_kind != CommentLexemeKind::None && t.immutable.comment.role == CommentRole::OwnLine) {
+            if (is_own_line_comment(t))
                 t.mutable_.wrap.must_break_before = true;
+            if (comment_must_break_after(t))
                 t.mutable_.wrap.must_break_after = true;
-            } else if (t.immutable.comment.role == CommentRole::Trailing &&
-                       t.lex.comment_kind == CommentLexemeKind::Line) {
-                // A trailing line comment consumes the rest of the physical
-                // line.  Treat it as a hard line boundary in the wrap layer so
-                // later packing/alignment decisions cannot place the following
-                // token into the comment text on the next formatting pass.
-                t.mutable_.wrap.must_break_after = true;
-            }
             // PP directives (ifdef/endif/else/define/…) are always on their own
             // line, inside a dimension too.
             if (t.lex.is_directive) {
@@ -3193,9 +3186,7 @@ public:
             // continues its expression: the break stays (MacroLineBreak).
             if (t.immutable.syntax.role == TokenRole::MacroLineBreak)
                 t.mutable_.wrap.must_break_after = true;
-            if (i > 0 &&
-                tokens[i - 1].immutable.comment.role == CommentRole::Trailing &&
-                tokens[i - 1].lex.comment_kind == CommentLexemeKind::Line)
+            if (comment_must_break_before(tokens, i))
                 t.mutable_.wrap.must_break_before = true;
             // A struct member's `;` ends its line inside parentheses too:
             // `parameter type t = struct packed { logic a; logic b; }`, as
@@ -3717,22 +3708,14 @@ public:
         freeze_attribute_instances(tokens);
         freeze_vector_literals(tokens);
 
-        // Final comment line-boundary normalization belongs in WrapPass, not
-        // CommentPass: it writes only WrapMetadata and runs after all list
-        // packing helpers that may have cleared comma/comment breaks to keep
-        // short port lists on one physical line.  A `//` comment is a lexical
-        // line terminator in SystemVerilog; allowing any later token to render
-        // after it changes that token into comment text on the next pass.
+        // The comment breaks once more: the list packing above may have
+        // cleared a break at a comment to keep a short port list on one line.
+        // Every later pass takes these breaks as they are.
         for (auto& t : tokens) {
-            if (t.lex.comment_kind == CommentLexemeKind::None)
-                continue;
-            if (t.immutable.comment.role == CommentRole::OwnLine) {
+            if (is_own_line_comment(t))
                 t.mutable_.wrap.must_break_before = true;
+            if (comment_must_break_after(t))
                 t.mutable_.wrap.must_break_after = true;
-            } else if (t.immutable.comment.role == CommentRole::Trailing &&
-                       t.lex.comment_kind == CommentLexemeKind::Line) {
-                t.mutable_.wrap.must_break_after = true;
-            }
         }
 
         // A blank line BlankLinePass keeps also ends the line before it, even
@@ -4228,8 +4211,7 @@ private:
         for (size_t j = i + 1; j < tokens.size(); ++j) {
             if (is_passthrough(tokens[j]))
                 continue;
-            if (tokens[j].lex.comment_kind == CommentLexemeKind::None ||
-                tokens[j].immutable.comment.role != CommentRole::Trailing)
+            if (!is_trailing_comment(tokens[j]))
                 break;
             tokens[last].mutable_.wrap.must_break_after = false;
             last = j;
@@ -5142,9 +5124,8 @@ public:
         std::vector<size_t> start(tokens.size(), 0);
         for (size_t i = 1; i < tokens.size(); ++i) {
             const Tok& p = tokens[i - 1];
-            start[i] = tokens[i].mutable_.wrap.must_break_before || tokens[i].mutable_.comment.force_own_line ||
-                               p.mutable_.wrap.must_break_after || ends_verbatim_line(p) ||
-                               p.lex.is_disabled_region_body
+            start[i] = tokens[i].mutable_.wrap.must_break_before || p.mutable_.wrap.must_break_after ||
+                               ends_verbatim_line(p)
                            ? i : start[i - 1];
         }
         return start;
@@ -6564,7 +6545,7 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& tok = tokens[i];
             // BlankLinePass runs later; a blank line it will emit breaks the line too.
-            if (i > 0 && (tok.mutable_.wrap.must_break_before || tok.mutable_.comment.force_own_line ||
+            if (i > 0 && (tok.mutable_.wrap.must_break_before ||
                           (blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i))))
                 at_line_start = true;
             if (is_passthrough(tok)) {
@@ -6621,19 +6602,6 @@ private:
     }
     const FormatOptions& opts_;
     std::vector<bool> yielded_; // by a line's first token: the line gives way (yield_line())
-};
-
-// CommentPass owns CommentMetadata and reads stable syntax comment roles.
-class CommentPass final {
-public:
-    void run(TokenStream& tokens) {
-        for (auto& t : tokens) {
-            if (t.lex.comment_kind == CommentLexemeKind::None)
-                continue;
-            if (t.immutable.comment.role == CommentRole::OwnLine)
-                t.mutable_.comment.force_own_line = true;
-        }
-    }
 };
 
 // The spaces SpacingPass puts before token `i` on a line it shares with
@@ -7217,20 +7185,20 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     return std::max(0, spaces);
 }
 
-// SpacingPass owns SpaceMetadata.  It reads upstream wrap/comment metadata to
-// avoid assigning in-line spaces before tokens that will start a line.
+// SpacingPass owns SpaceMetadata.  It reads WrapPass's breaks to avoid
+// assigning in-line spaces before tokens that will start a line.
 class SpacingPass final {
 public:
     explicit SpacingPass(const FormatOptions& opts) : opts_(opts) {}
     void run(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
-            if (i == 0 || t.mutable_.wrap.must_break_before || t.mutable_.comment.force_own_line || is_passthrough(t)) {
+            if (i == 0 || t.mutable_.wrap.must_break_before || is_passthrough(t)) {
                 // A line break terminates an escaped identifier just as a space
                 // does, so only the same-line case needs the separator kept.
                 const bool after_escaped_on_same_line =
                     i > 0 && tokens[i - 1].lex.is_escaped_identifier &&
-                    !t.mutable_.wrap.must_break_before && !t.mutable_.comment.force_own_line;
+                    !t.mutable_.wrap.must_break_before;
                 t.mutable_.space.spaces_before = after_escaped_on_same_line ? 1 : 0;
                 continue;
             }

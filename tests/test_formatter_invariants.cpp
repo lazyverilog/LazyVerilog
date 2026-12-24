@@ -1405,17 +1405,21 @@ std::string source_line(const std::string& s, size_t pos) {
 
 TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
     using namespace consumer_guard;
-    const std::string path = std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_passes.hpp";
-    std::ifstream in(path, std::ios::binary);
-    REQUIRE(in.good());
+    // The passes, then the comment break API they call: its functions are
+    // free functions a consumer reaches, checked like the others (a reported
+    // line past the end of the first file counts on into the second).
     std::stringstream buf;
-    buf << in.rdbuf();
+    for (const char* file : {"formatter_passes.hpp", "formatter_breaks.hpp"}) {
+        std::ifstream in(std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/" + file, std::ios::binary);
+        REQUIRE(in.good());
+        buf << in.rdbuf();
+    }
     const std::string original = buf.str();
     const std::string text = strip_comments_and_literals(original);
 
     // The passes after SyntaxPass.
     const std::vector<std::string> consumer_classes = {
-        "MacroPass", "IndentPass", "WrapPass", "CommentPass", "SpacingPass", "AlignPass", "BlankLinePass",
+        "MacroPass", "IndentPass", "WrapPass", "SpacingPass", "AlignPass", "BlankLinePass",
         "LineGeometry",
     };
     // The free functions checked are not listed by hand: every one a

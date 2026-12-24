@@ -19,7 +19,7 @@ struct RenderDecision {
 // whitespace intent.  Individual passes never append spaces or newlines.
 inline RenderDecision compose(const Tok& tok) {
     RenderDecision out;
-    out.newline_before = tok.mutable_.wrap.must_break_before || tok.mutable_.comment.force_own_line;
+    out.newline_before = tok.mutable_.wrap.must_break_before;
     out.indent = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent +
                  tok.mutable_.align.indent_shift;
     out.spaces_before = tok.mutable_.space.spaces_before;
@@ -319,7 +319,6 @@ inline void run_layout_passes(TokenStream& tokens, const FormatOptions& opts) {
     MacroPass macro(opts); macro.run(tokens);
     IndentPass indent(opts); indent.run_blocks(tokens);
     WrapPass wrap(opts); wrap.run(tokens);
-    CommentPass comment; comment.run(tokens);
     SpacingPass spacing(opts); spacing.run(tokens);
     indent.run_lines(tokens);
 }
