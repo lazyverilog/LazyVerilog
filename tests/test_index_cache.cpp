@@ -2480,6 +2480,91 @@ TEST_CASE("index cache: a header two projects include with other defines stays w
     }
 }
 
+namespace {
+
+/// Where find_references() finds @p needle's symbol, as `file:line` sorted.
+std::vector<std::string> reference_places(const Analyzer& analyzer, const std::string& uri,
+                                          const std::string& text, const std::string& needle) {
+    const auto at = text.find(needle);
+    REQUIRE(at != std::string::npos);
+    const int line = static_cast<int>(std::count(text.begin(), text.begin() + at, '\n'));
+    const int col = static_cast<int>(at - (text.rfind('\n', at) == std::string::npos
+                                               ? 0
+                                               : text.rfind('\n', at) + 1));
+    std::vector<std::string> places;
+    for (const auto& ref : analyzer.find_references(uri, line, col, true))
+        places.push_back(std::filesystem::path(path_from_file_uri(ref.uri)).filename().string() +
+                         ":" + std::to_string(ref.line + 1));
+    std::ranges::sort(places);
+    places.erase(std::unique(places.begin(), places.end()), places.end());
+    return places;
+}
+
+} // namespace
+
+TEST_CASE("index cache: references find a class held at file scope and in its package",
+          "[index-cache][cold-warm][references]") {
+    // OpenTitan's key_sideload agent: every class file is listed and is also
+    // `include`d in the package.  Its own shard has the class at file scope,
+    // the one built for the package has it in the package: two identities.
+    // Uses in the package's other files are recorded under the package one,
+    // and a search for only the file-scope one missed them -- on a cold start
+    // always, and once each role had its own cache file, on a warm one too.
+    CacheProject project("refs-two-identities");
+    project.write("cfg.sv", "class agent_cfg;\n  int depth;\nendclass\n");
+    project.write("drv.sv", "class agent_drv;\n  agent_cfg cfg;\nendclass\n");
+    const std::string cov = "class agent_cov;\n  agent_cfg cfg_h;\nendclass\n";
+    project.write("cov.sv", cov);
+    project.write("pkg.sv", "package agent_pkg;\n  typedef class agent_cfg;\n"
+                            "  `include \"cfg.sv\"\n  `include \"drv.sv\"\n"
+                            "  `include \"cov.sv\"\nendpackage\n");
+    const std::vector<std::string> files{"pkg.sv", "cfg.sv", "drv.sv", "cov.sv"};
+    const auto cov_uri = uri_from_path((project.root() / "cov.sv").string());
+    const auto cfg_uri = uri_from_path((project.root() / "cfg.sv").string());
+    const std::string cfg_text = "class agent_cfg;\n  int depth;\nendclass\n";
+    const std::vector<std::string> expected{"cfg.sv:1", "cov.sv:2", "drv.sv:2", "pkg.sv:2"};
+    for (int launch = 0; launch < 3; ++launch) {
+        CAPTURE(launch);
+        Analyzer analyzer;
+        project.index(analyzer, files);
+        // From a use and from the declaration; references are asked in open
+        // files.
+        analyzer.open(cov_uri, cov);
+        analyzer.open(cfg_uri, cfg_text);
+        CHECK(reference_places(analyzer, cov_uri, cov, "agent_cfg") == expected);
+        CHECK(reference_places(analyzer, cfg_uri, cfg_text, "agent_cfg") == expected);
+    }
+}
+TEST_CASE("index cache: definition finds a member only the package's reading of its class has",
+          "[index-cache][cold-warm][definition]") {
+    // OpenTitan's chip_jtag_csr_rw_vseq: `p_sequencer.jtag_sequencer_h`.  The
+    // sequencer's file is listed and `include`d in the package; its field is
+    // declared through a macro the package defines first.  The file's own
+    // shard, parsed alone, knows no macro and so no field: only the shard
+    // built for the package has it, and a member lookup that saw only the
+    // own one found nothing.
+    CacheProject project("def-two-identities");
+    project.write("mac.svh", "`define SEQR_H(t, n) t n;\n");
+    project.write("vseqr.sv", "class vseqr;\n  `SEQR_H(int, jtag_h)\nendclass\n");
+    const std::string vseq = "class vseq;\n  vseqr p_sequencer;\n"
+                             "  function void f();\n    p_sequencer.jtag_h = 1;\n"
+                             "  endfunction\nendclass\n";
+    project.write("vseq.sv", vseq);
+    project.write("pkg.sv", "`include \"mac.svh\"\npackage chip_pkg;\n"
+                            "  `include \"vseqr.sv\"\n  `include \"vseq.sv\"\nendpackage\n");
+    const auto vseq_uri = uri_from_path((project.root() / "vseq.sv").string());
+    for (int launch = 0; launch < 3; ++launch) {
+        CAPTURE(launch);
+        Analyzer analyzer;
+        project.index(analyzer, {"pkg.sv", "vseqr.sv", "vseq.sv"});
+        analyzer.open(vseq_uri, vseq);
+        const auto def = analyzer.definition_of(vseq_uri, 3, 16);
+        REQUIRE(def.has_value());
+        CHECK(std::filesystem::path(path_from_file_uri(def->uri)).filename() == "vseqr.sv");
+        CHECK(def->line == 1);
+    }
+}
+
 TEST_CASE("index cache: a fragment's shard goes stale when its package's macro header changes",
           "[index-cache][cold-warm]") {
     // Two packages include one fragment, each defining what it uses in a

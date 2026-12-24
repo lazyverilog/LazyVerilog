@@ -10125,6 +10125,37 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             }
         }
     }
+    // A class file that is listed and also `include`d in its package is read
+    // twice: on its own, with the class at file scope (`class::cfg`), and by
+    // the package (`class::pkg::cfg`).  Both are the declaration's identities,
+    // so both are searched.  The package's other files -- listed too, so read
+    // on their own -- record a use of it as a bare `name:cfg`, which, written
+    // inside the package, means the package's class: those are bridged below
+    // (package_fragment_uris).  OpenTitan's key_sideload agent found 1 use of
+    // 8, on a cold start always and after #293 on a warm one too.
+    std::unordered_set<std::string> package_fragment_uris;
+    if (target && target_def && !target_symbol_debug.empty()) {
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            if (extra.uri != target_def->uri && !index.source_file_ids.contains(target_def->uri))
+                continue;
+            const auto id = symbol_id_for_index_location(index, *target_def);
+            if (!id || *id == target_symbol_debug || id->starts_with("scoped_member::") ||
+                id->starts_with("class_member::"))
+                continue;
+            alias_symbol_ids.push_back(SymbolID::from_canonical(*id));
+            for (const auto& [package_name, symbols] : index.package_symbols) {
+                if (std::find(symbols.begin(), symbols.end(), target->name) == symbols.end())
+                    continue;
+                if (target_package.empty())
+                    target_package = package_name;
+                if (package_name == target_package)
+                    package_fragment_uris.insert(index.source_files.begin(),
+                                                 index.source_files.end());
+                break;
+            }
+        }
+    }
     const SymbolID import_bridge_name_id =
         target_package.empty() ? SymbolID{} : SymbolID::from_canonical("name:" + target->name);
 
@@ -10441,7 +10472,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         return node && override_chain_keys.contains(OverrideClassView::key(*node));
     };
 
-    auto reference_matches_target = [&](const SyntaxIndex& index, const ReferenceEntry& ref,
+    auto reference_matches_target = [&](const std::string& index_uri, const SyntaxIndex& index,
+                                        const ReferenceEntry& ref,
                                         const std::vector<ImportEntry>& imports) {
         if (target_symbol_id && ref.symbol_id == target_symbol_id)
             return true;
@@ -10455,7 +10487,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             index_includes_target_source(index))
             return true;
         if (import_bridge_name_id && ref.symbol_id == import_bridge_name_id &&
-            imports_target_package(imports))
+            (imports_target_package(imports) || package_fragment_uris.contains(index_uri)))
             return true;
         if (scoped_member_alias_id && ref.symbol_id == scoped_member_alias_id)
             return true;
@@ -10863,7 +10895,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 const auto chain = override_active ? override_chain_match(state_uri, open_index,
                                                                           ref, open_imports)
                                                    : std::nullopt;
-                if (chain ? *chain : reference_matches_target(open_index, ref, open_imports))
+                if (chain ? *chain : reference_matches_target(state_uri, open_index, ref, open_imports))
                     add_indexed_reference(state_uri, open_index, ref);
             }
         }
@@ -10914,12 +10946,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 const auto chain = ref.name == override_member
                                        ? override_chain_match(extra.uri, shard, ref, shard.imports)
                                        : std::nullopt;
-                if (chain ? *chain : reference_matches_target(shard, ref, shard.imports))
+                if (chain ? *chain : reference_matches_target(extra.uri, shard, ref, shard.imports))
                     add_indexed_reference(extra.uri, shard, ref);
             }
         } else {
             for (const auto& ref : shard.references)
-                if (reference_matches_target(shard, ref, shard.imports))
+                if (reference_matches_target(extra.uri, shard, ref, shard.imports))
                     add_indexed_reference(extra.uri, shard, ref);
         }
     }
