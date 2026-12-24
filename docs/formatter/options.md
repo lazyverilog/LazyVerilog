@@ -173,15 +173,20 @@ last item.
              bit_x(1)};
 ```
 
-A case item whose `labels: statement` line would pass the limit puts the statement on a line of its
-own, one indent in from the labels (clang-format's `AllowShortCaseLabelsOnASingleLine: true`), and
-breaks it there if it still does not fit. A `begin` stays after the labels.
+A case item stays `labels: statement` on one line only when the whole statement fits there; else
+the statement goes on a line of its own, one indent in from the labels (clang-format's
+`AllowShortCaseLabelsOnASingleLine: true`), and breaks there if it still does not fit. A statement
+that owns a body (`if`, `for`, `while`) never fits on one line, and neither does one with a `//`
+comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
 
 ```systemverilog
 // column_limit = 60
       CSR_MCYCLE, CSR_MINSTRET, CSR_MHPMCOUNTER3:
         csr_rdata_int = mhpmcounter_q[csr_addr_i[4:0]];
       CSR_A: x = y;
+      CSR_B:
+        if (valid_q)
+          x = z;
 ```
 
 Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid

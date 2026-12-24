@@ -397,6 +397,10 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     // `assign`: the target, not the keyword, is the expression's start.
     if (x.lex.kind == TK::AssignKeyword)
         return kUnknown;
+    // Nor is a case item's `default`, which ends its labels when no colon
+    // follows (`default x = 0;`): the statement starts after it.
+    if (x.lex.kind == TK::DefaultKeyword && x.immutable.syntax.item_kind == ItemKind::CaseItem)
+        return kUnknown;
     // The `<<` of a stream concatenation is spelled like a shift and is none.
     if (role_of(x) == TokenRole::PrefixOperator || role_of(x) == TokenRole::StreamOperator)
         return kOperand;
@@ -1088,16 +1092,19 @@ private:
 
     // Each position's break: whether the search may take it, and its cost.
     // And the statement of a case item the segment starts with (case_stmt_):
-    // the code after the item's CaseItemColon, unless it is a block's
-    // `begin`, which stays after its labels.  clang-format (LLVM with
-    // AllowShortCaseLabelsOnASingleLine: true) keeps `label: statement` on
-    // one line only when that line fits (tryMergeShortCaseLabels decides it
-    // before the line breaker runs); else the statement starts a line of its
-    // own.  So that break is no choice of the search: every layout takes it
-    // when the item's first line -- through the segment's first fixed break
-    // -- runs past the limit, and none does when it fits; it costs nothing
-    // (a line boundary, like clang's 0 after a `;`).  With no limit the line
-    // always fits.
+    // the code after the item's labels (ends_case_labels()), unless it is a
+    // block's `begin`, which stays after its labels.  clang-format (LLVM
+    // with AllowShortCaseLabelsOnASingleLine: true) keeps `label: statement`
+    // on one line only when the whole statement is one line that fits
+    // (tryMergeShortCaseLabels decides it before the line breaker runs);
+    // else the statement starts a line of its own.  So that break is no
+    // choice of the search: every layout takes it when the item's first line
+    // -- through the segment's first fixed break -- runs past the limit, or
+    // the statement goes on past that line (a fixed break inside it, which
+    // clang counts as past the limit, or a body it owns: `if (c)` /
+    // `x = 1;`), and none does when it fits; it costs nothing (a line
+    // boundary, like clang's 0 after a `;`).  With no limit the line always
+    // fits.
     void mark_candidates() {
         const size_t n = s_.size();
         candidate_.assign(n, false);
@@ -1111,7 +1118,7 @@ private:
                 line_width += s_.gap(p) + s_.width(p);
             candidate_[p] = can_break_before(p);
             const size_t prev = s_.code_before(p);
-            if (candidate_[p] && s_.role(prev) == TokenRole::CaseItemColon) {
+            if (candidate_[p] && ends_case_labels(prev, p)) {
                 // No choice of the search: taken below or never.
                 candidate_[p] = false;
                 if (case_stmt_ == npos && first_line && s_.tok(prev).immutable.syntax.item_first == seg_.first &&
@@ -1121,7 +1128,24 @@ private:
             if (candidate_[p] || structural_[p] >= 0)
                 split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
-        case_overflow_ = case_stmt_ != npos && seg_.indent + line_width > limit_;
+        case_overflow_ = case_stmt_ != npos &&
+                         (seg_.indent + line_width > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
+    }
+
+    // The last token of a case item's labels, before its statement at p:
+    // the CaseItemColon, or `default` with none (`default x = 0;`), whose
+    // statement is the first token past the item's CaseItem part.
+    bool ends_case_labels(size_t prev, size_t p) const {
+        return s_.role(prev) == TokenRole::CaseItemColon ||
+               (s_.tok(prev).immutable.syntax.item_kind == ItemKind::CaseItem &&
+                s_.tok(p).immutable.syntax.item_kind != ItemKind::CaseItem);
+    }
+
+    // Whether the case item's statement owns a body (a header: `if (c)`,
+    // `for (...)`, an assertion and its action), which starts a line of its
+    // own: the statement is never one line.
+    bool statement_owns_body() const {
+        return s_.tok(case_stmt_).immutable.syntax.item_body != ItemBody::None;
     }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
@@ -1172,10 +1196,10 @@ private:
         if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
             role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
             return false;
-        // After a case item's `:`, where its statement may start a line
+        // After a case item's labels, where its statement may start a line
         // (mark_candidates() decides whether it does).
         return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev) ||
-               s_.role(prev) == TokenRole::CaseItemColon;
+               ends_case_labels(prev, p);
     }
 
     // A control header's `(`: clang may break after it (`while (` / the

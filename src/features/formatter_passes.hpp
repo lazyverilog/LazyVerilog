@@ -3984,8 +3984,12 @@ private:
             code = code || is_code_token(tokens[k]);
             width += (k == first ? 0 : s.geo.gap(k)) + token_width(tokens[k]);
         }
+        // A case item's line is searched even when it fits: its statement
+        // may go on past the line (`A: if (c)` / `x = 1;`), and then goes
+        // under its labels (the search's case statement rule).
         const int indent = s.geo.line_indent(first);
-        if (!code || indent + width <= opts_.line_limit())
+        const bool case_item = tokens[first].immutable.syntax.item_kind == ItemKind::CaseItem;
+        if (!code || (indent + width <= opts_.line_limit() && !case_item))
             return;
         const BreakPlan plan =
             solve_segment(tokens, opts_, s.measure, Segment{first, last, indent}, lists_within(s, first, last));
