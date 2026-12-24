@@ -447,8 +447,22 @@ TEST_CASE("macro role action: an open buffer's define is read over its file on d
     const auto header = tree.write("inc/live.svh", "`define LIVE 1\n");
     Analyzer analyzer;
     index_project(analyzer, {header});
-    // Edited, not saved: the define now ends in `;`.
+    // Edited, not saved: the define now ends in `;`.  The publish that would
+    // put the buffer into the snapshot is held back, as it is between
+    // keystrokes.
+    analyzer.set_project_index_publish_debounce_ms(60'000);
     analyzer.open(uri_from_path(header), "`define LIVE 1;\n");
+    // What the skip of files read live is for: the published snapshot still
+    // holds the header as on disk, whose `1` maps to object_like_expr.  Read
+    // too, it would make the definitions disagree and refuse the action.
+    bool stale_published = false;
+    if (const auto snapshot = analyzer.project_index_snapshot())
+        for (const auto& shard : snapshot->shards)
+            if (shard.index)
+                for (const auto& mac : shard.index->macros)
+                    if (mac.name == "LIVE" && mac.body.find(';') == std::string::npos)
+                        stale_published = true;
+    REQUIRE(stale_published);
 
     const std::string text = "module m;\n  initial x = `LIVE\nendmodule\n";
     const auto uri = uri_from_path(tree.write("rtl/m.sv", text));
@@ -477,6 +491,19 @@ TEST_CASE("macro role action: an implicit project is not offered one, as config_
     tree.write("lazyverilog.toml", "[design]\n");
     CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
 
+    // The control: the same setup with the toml there before the resolver
+    // looks is an explicit project, and is offered the action.
+    ScratchTree explicit_tree("lazyverilog-macro-role-implicit-control");
+    explicit_tree.write("lazyverilog.toml", "[design]\n");
+    const auto explicit_uri = uri_from_path(explicit_tree.write("m.sv", text));
+    auto explicit_resolver = std::make_shared<ProjectRootResolver>();
+    explicit_resolver->set_implicit_roots({std::filesystem::canonical(explicit_tree.root)});
+    Analyzer explicit_analyzer;
+    explicit_analyzer.set_project_index_publish_debounce_ms(0);
+    explicit_analyzer.set_project_root_resolver(explicit_resolver);
+    explicit_analyzer.open(explicit_uri, text);
+    CHECK(find_register(actions_at(explicit_analyzer, load_config(explicit_tree.root), explicit_uri,
+                                   text, "x = `")));
 }
 
 TEST_CASE("macro role action: a macro name inside a comment is not a usage", "[macro-role]") {

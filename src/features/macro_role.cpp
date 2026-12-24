@@ -584,6 +584,11 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
         const auto it = std::lower_bound(
             by_name.begin(), by_name.end(), name,
             [&](uint32_t i, const std::string& n) { return macros->in_order[i]->name < n; });
+        // The scan is linear in the project's macro entries (an includer's
+        // shard repeats its headers' macros), but runs only for a name the
+        // project defines and no role lists: built-in names returned above.
+        // If it shows up in profiles, keep a per-name "bodies agree" bit in
+        // the cached ProjectMacros instead.
         if (it != by_name.end() && macros->in_order[*it]->name == name) {
             for (const auto& index : macros->shards) {
                 for (const auto& mac : index->macros) {
