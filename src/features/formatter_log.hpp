@@ -125,6 +125,8 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::MacroArguments: return "MacroArguments";
     case TokenRole::ArrayNewInit: return "ArrayNewInit";
     case TokenRole::LoopHeaderOpen: return "LoopHeaderOpen";
+    case TokenRole::ForHeaderOpen: return "ForHeaderOpen";
+    case TokenRole::IfHeaderOpen: return "IfHeaderOpen";
     case TokenRole::CaseHeaderOpen: return "CaseHeaderOpen";
     case TokenRole::RandJoin: return "RandJoin";
     case TokenRole::TaggedMember: return "TaggedMember";

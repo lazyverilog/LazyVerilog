@@ -335,11 +335,11 @@ TEST_CASE("branch runs: a comment after `else stays on its line", "[formatter][b
 TEST_CASE("branch runs: a continuation line moves with the line it continues", "[formatter][branch-runs]") {
     // Run 1 pairs `else of B with the empty branch of A, so there `y = a +`
     // is not under `if (x)` and stands two columns left of where run 0, which
-    // owns it, puts it.  `c +` continues it and moves with it.
+    // owns it, puts it.  `c +` continues it (under `a`) and moves with it.
     const std::string out = format_twice("module m;\n  always_comb begin\n`ifdef A\n    if (x)\n`endif\n"
                                          "    y = a +\n`ifdef B\n     b +\n`else\n     c +\n`endif\n     d;\n"
                                          "  end\nendmodule\n");
-    CHECK(out.find("      y = a +\n`ifdef B\n        b +\n`else\n        c +\n`endif\n        d;\n") !=
+    CHECK(out.find("      y = a +\n`ifdef B\n          b +\n`else\n          c +\n`endif\n          d;\n") !=
           std::string::npos);
 }
 

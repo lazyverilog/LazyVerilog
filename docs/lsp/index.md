@@ -88,6 +88,8 @@ Known limits:
   `type_id::create` calls whose `type_id` a macro writes into a header that is not open, and a file
   that is included into the middle of a class body and opened on its own.
 
+Inlay hints are on by default:
+
 ```toml
 [inlay_hint]
 enable = true           # false: no hints at all
@@ -95,6 +97,8 @@ argument_names = true   # false: only the hints of module instances
 ```
 
 ## Folding ranges
+
+They are on by default:
 
 ```toml
 [folding]

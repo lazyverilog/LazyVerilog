@@ -269,10 +269,11 @@ struct LexemeFacts {
     bool continues_vector_literal{false};
 
     // No code follows the token on its source line, only comments at most.
-    // Read for one thing: an unknown macro that ends its line where an item
+    // Read for two things: an unknown macro that ends its line where an item
     // can start is an item of its own (StructureParser::decide(),
     // formatter_items.hpp), as a comment is own-line or trailing by where it
-    // was written.
+    // was written; and with no column limit, a line break the user wrote
+    // where clang-format keeps one stays (WrapPass::read_input_breaks()).
     bool ends_source_line{false};
 
     // The role `[format.macros]` gives a macro invocation (a code
@@ -376,8 +377,8 @@ constexpr bool is_paren_list(BracketKind k) {
 // have no role; each has at most one.
 //
 // A role and a BracketKind can describe the same `(`: MacroArguments,
-// ArrayNewInit, LoopHeaderOpen and CaseHeaderOpen are roles on a `(` that also
-// has a bracket kind.  Both stay.  The role says what the token does in its
+// ArrayNewInit, LoopHeaderOpen, ForHeaderOpen, IfHeaderOpen and
+// CaseHeaderOpen are roles on a `(` that also has a bracket kind.  Both stay.  The role says what the token does in its
 // item (what it follows, so how it spaces and aligns); the kind says what the
 // list is (what its contents are).  A consumer reads the one it asks about.
 enum class TokenRole : uint8_t {
@@ -428,7 +429,10 @@ enum class TokenRole : uint8_t {
                          // (OuterClose), nor a PropertyOperator `endcase`.
     MacroArguments,      // the `(` right after a macro, opening its arguments: `` `M(a) ``
     ArrayNewInit,        // the `(` right after `new[n]`: an array's initializer, `new[10](a)`
-    LoopHeaderOpen,      // the `(` right after `for`/`foreach`/`while`/`repeat` (LoopWithHeader)
+    LoopHeaderOpen,      // the `(` right after `foreach`/`while`/`repeat` (LoopWithHeader)
+    ForHeaderOpen,       // the `(` right after `for`: a loop header too (opens_loop_header()),
+                         // the one whose clauses clang-format's line breaker treats apart
+    IfHeaderOpen,        // the `(` right after `if`, a property's and a constraint's too
     CaseHeaderOpen,      // the `(` right after `case`/`casex`/`casez`/`randsequence`
                          // (CaseHeaderBreak), whose header the items follow -- not a
                          // PropertyOperator `case`, nor one inside parentheses
@@ -470,6 +474,9 @@ enum class TokenRole : uint8_t {
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a
 // ForkBlock, which keeps its own role.  Read through opens_scope(const Tok&).
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
+
+// The `(` of a loop's header: `for`'s (ForHeaderOpen) or another's (LoopHeaderOpen).
+constexpr bool opens_loop_header(TokenRole r) { return r == TokenRole::LoopHeaderOpen || r == TokenRole::ForHeaderOpen; }
 
 // A `,` of either kind: ItemComma or ListComma.
 constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }
@@ -633,6 +640,9 @@ enum class WrapListKind {
     EnumBody,
     BraceBlock,
     ModportBody,
+    // A concatenation `{` or pattern `'{` broken one element per line,
+    // each lined up after the brace (clang-format AlignAfterOpenBracket).
+    ConcatenationHanging,
 };
 
 struct WrapMetadata {
@@ -649,6 +659,10 @@ struct WrapMetadata {
     // IndentPass takes as the line's.  -1: the line follows its scope.
     int line_indent{-1};
     size_t indent_anchor{npos};
+    // Extra spaces before the token on its line, which SpacingPass adds to
+    // its gap: the cost search's padding that lines a chain of nested
+    // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
+    int pad_before{0};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).

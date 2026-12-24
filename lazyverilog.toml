@@ -132,6 +132,7 @@ declaration_like = [
     "DV_ALERT_IF_CONNECT", # module/class item helper; often used without a trailing semicolon
 ]
 control_flow_like = []     # control-like macro, for example: `ASSERT_IF(en)
+statement_terminator_like = [] # expands to a statement's `;`, for example: `SEMI
 block_begin_like = []      # opens logical indent scope, for example: `MY_BLOCK_BEGIN()
 block_end_like = []        # closes logical indent scope, for example: `MY_BLOCK_END
 whitespace_sensitive = []  # preserve invocation argument spelling/line breaks
