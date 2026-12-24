@@ -8237,6 +8237,39 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     }
 }
 
+TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
+    // WrapPass collected each searched statement's lists by scanning every
+    // list of the file (lists_within()): O(statements x lists), 10.5 s for
+    // a 160k-line file of broken calls.  Each statement here is searched
+    // (the user's break after `+` is kept, no limit) and holds two lists.
+    // A ratio against the same statements a tenth as many, min of
+    // interleaved runs: linear is 10, quadratic 100.
+    auto file = [](int statements) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < statements; ++i)
+            s += "  assign x = {a} +\n    {b};\n";
+        return s + "endmodule\n";
+    };
+    constexpr int kStatements = 2500;
+    constexpr int kRuns = 5;
+    const std::string small = file(kStatements), large = file(kStatements * 10);
+    double small_best = 1e9, large_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? large : small, FormatOptions{});
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+        }
+    }
+    const double ratio = large_best / small_best;
+    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+    // Linear measures 13-14 alone (the larger input feels the cache more);
+    // the scan over every list measured 45 to 53.  Room for a busy machine.
+    CHECK(ratio < 30.0);
+}
+
 TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
     // Chains side by side share their branch runs (branch_runs()): 200
     // `ifdef/`else chains take two layout runs, not 2^200.  Against the same

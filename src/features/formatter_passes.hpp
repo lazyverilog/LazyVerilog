@@ -3925,12 +3925,16 @@ private:
         return true;
     }
 
-    // The lists wholly inside [first, last].
+    // The lists wholly inside [first, last]: `lists` is in opener order
+    // (decide_list() runs over the stream), so only those opened in the
+    // range are read.
     static std::vector<ListCandidate> lists_within(const Search& s, size_t first, size_t last) {
         std::vector<ListCandidate> out;
-        for (const ListCandidate& list : s.lists)
-            if (list.open >= first && list.close <= last)
-                out.push_back(list);
+        auto list = std::lower_bound(s.lists.begin(), s.lists.end(), first,
+                                     [](const ListCandidate& l, size_t k) { return l.open < k; });
+        for (; list != s.lists.end() && list->open <= last; ++list)
+            if (list->close <= last)
+                out.push_back(*list);
         return out;
     }
 
