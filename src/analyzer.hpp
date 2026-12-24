@@ -632,6 +632,10 @@ class Analyzer {
     /// @p uri as it is open, or read and parsed for this request.
     std::shared_ptr<const DocumentState> open_or_parsed(const std::string& uri) const;
 
+    /// The subroutine that is called with its name at @p callee.
+    std::optional<Location> called_subroutine(const DocumentState& state, const std::string& uri,
+                                              const Location& callee) const;
+
     /// Where the argument @p name written `.name(...)` at a position is declared.
     std::optional<Location> named_argument_definition(const DocumentState& state,
                                                       const std::string& uri, int line, int col,

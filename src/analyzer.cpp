@@ -10400,15 +10400,10 @@ struct DotBefore {
     bool receiver{false};
 };
 static DotBefore dot_before(std::string_view text, size_t at) {
-    const auto skip_blanks = [&] {
-        while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1])))
-            --at;
-    };
-    skip_blanks();
+    at = skip_blanks_and_comments_back(text, at);
     if (at == 0 || text[at - 1] != '.')
         return {};
-    --at;
-    skip_blanks();
+    at = skip_blanks_and_comments_back(text, at - 1);
     const char before = at > 0 ? text[at - 1] : '\0';
     return {true, syntax_fragment_edge_is_wordlike(before) || before == ')' || before == ']'};
 }
@@ -10659,6 +10654,27 @@ struct NamedToken {
     Location at;
 };
 
+/// The zero-based lines of the subroutine with a body that @p def is written in.
+static std::optional<std::pair<int, int>> subroutine_lines(const slang::syntax::SyntaxTree& tree,
+                                                           const Location& def) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const Location& def;
+        std::optional<std::pair<int, int>> found;
+        Visitor(const slang::SourceManager& sm, const Location& def) : sm(sm), def(def) {}
+        void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
+            const auto first = location_from_token_actual_uri(sm, def.uri, node.getFirstToken());
+            const auto last = location_from_token_actual_uri(sm, def.uri, node.end);
+            if (first.uri == def.uri && last.uri == def.uri && first.line <= def.line &&
+                def.line <= last.line)
+                found = {first.line, last.line};
+        }
+    };
+    Visitor visitor(tree.sourceManager(), def);
+    tree.root().visit(visitor);
+    return visitor.found;
+}
+
 /// Which argument of the macro call whose backtick is at @p tick holds @p offset;
 /// nullopt when more than white space is written before it there.
 static std::optional<size_t> starts_macro_argument(std::string_view text, size_t tick,
@@ -10833,6 +10849,21 @@ std::shared_ptr<const DocumentState> Analyzer::open_or_parsed(const std::string&
     return text ? make_state(uri, *text) : nullptr;
 }
 
+std::optional<Location> Analyzer::called_subroutine(const DocumentState& state,
+                                                    const std::string& uri,
+                                                    const Location& callee) const {
+    const auto extra = ranked_extra_files(state);
+    DefinitionTreeQueries queries(state, uri, true);
+    queries.prefetch({{callee.line, callee.col}});
+    auto found = definition_of_state(state, uri, callee.line, callee.col, *extra, &uri, &queries,
+                                     DefinitionUse::Callee);
+    // `f(.a(1))` that no class around it declares.
+    if (!found && queries.target_at(callee.line, callee.col).kind == DefinitionTargetKind::Generic)
+        found = definition_of_state(state, uri, callee.line, callee.col, *extra, &uri, nullptr,
+                                    DefinitionUse::Navigation);
+    return found;
+}
+
 std::optional<Location> Analyzer::named_argument_definition(const DocumentState& state,
                                                             const std::string& uri, int line,
                                                             int col, std::string_view name) const {
@@ -10840,9 +10871,7 @@ std::optional<Location> Analyzer::named_argument_definition(const DocumentState&
         state.tree ? callee_of_named_argument(*state.tree, uri, line, col) : std::nullopt;
     if (!callee || callee->name.empty())
         return std::nullopt;
-    const auto subroutine =
-        definition_of_state(state, uri, callee->at.line, callee->at.col,
-                            *ranked_extra_files(state), &uri, nullptr, DefinitionUse::Callee);
+    const auto subroutine = called_subroutine(state, uri, callee->at);
     const auto declaring = subroutine ? open_or_parsed(subroutine->uri) : nullptr;
     return declaring && declaring->tree ? formal_of_subroutine(*declaring->tree, *subroutine, name)
                                         : std::nullopt;
@@ -12347,9 +12376,11 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                            const std::string& name, int line) {
         // Those @p line sees, and of these the innermost.
         auto found = objects_named(doc, name);
+        // Those of `task C::run()` outside C have no owner, only its lines.
         std::erase_if(found, [&](const ObjectTypeDeclaration& declaration) {
-            return declaration.owner !=
-                       (use.scope_class.empty() ? use.scope_module : use.scope_class) ||
+            return (!declaration.in_subroutine &&
+                    declaration.owner !=
+                        (use.scope_class.empty() ? use.scope_module : use.scope_class)) ||
                    (declaration.scope.first != 0 &&
                     (line + 1 < declaration.scope.first || line + 1 > declaration.scope.second));
         });
@@ -12983,12 +13014,9 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     callee_of_named_argument(*doc.tree, queries.uri, at.first, at.second)) {
                 if (!callee->name.empty() && callee->name != target_subroutine->name)
                     return Meaning::Other;
-                const auto called =
-                    callee->name.empty()
-                        ? std::nullopt
-                        : definition_of_state(doc, queries.uri, callee->at.line, callee->at.col,
-                                              *ranked_extra_files(doc), &queries.uri, nullptr,
-                                              DefinitionUse::Callee);
+                const auto called = callee->name.empty()
+                                        ? std::nullopt
+                                        : called_subroutine(doc, queries.uri, callee->at);
                 if (!called)
                     return Meaning::Unknown;
                 const auto& own = target_subroutine->at;
@@ -13435,13 +13463,30 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             return has_member(around->name) ? Meaning::Other : Meaning::Unknown;
         };
 
-        // A loop's `i` is no other file's.
-        if (target_symbol_debug.empty() || target_symbol_debug.starts_with("module_signal::"))
-            if (const auto declaring = tree_of(target_def->uri);
-                declaring && declaring->tree && is_local_variable(*declaring->tree, *target_def))
-                std::erase_if(open_questions, [&](const auto& questions) {
-                    return questions.first != target_def->uri;
-                });
+        // A loop's `i` is no other file's, and like an argument no other
+        // subroutine's.
+        if (target_subroutine || target_symbol_debug.empty() ||
+            target_symbol_debug.starts_with("module_signal::"))
+            if (const auto declaring = tree_of(target_def->uri); declaring && declaring->tree) {
+                const bool local = is_local_variable(*declaring->tree, *target_def);
+                if (local)
+                    std::erase_if(open_questions, [&](const auto& questions) {
+                        return questions.first != target_def->uri;
+                    });
+                const auto lines = local || target_subroutine
+                                       ? subroutine_lines(*declaring->tree, *target_def)
+                                       : std::nullopt;
+                if (const auto own = open_questions.find(target_def->uri);
+                    lines && own != open_questions.end())
+                    std::erase_if(own->second, [&](const auto& question) {
+                        const auto [line, col] = question.first;
+                        if (lines->first <= line && line <= lines->second)
+                            return false;
+                        const auto dot = dot_before(
+                            declaring->text, lsp_position_to_byte_offset(declaring->text, line, col));
+                        return local || !dot.dot || dot.receiver;
+                    });
+            }
         std::vector<std::string> to_read;
         for (const auto& [file, positions] : open_questions)
             if (std::any_of(positions.begin(), positions.end(),

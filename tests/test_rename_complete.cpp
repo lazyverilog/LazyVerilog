@@ -1015,6 +1015,57 @@ TEST_CASE("rename refused: a method a macro calls through an object of its own",
     SECTION("of the class around") { check_refused(project("post", "<post>"), "post"); }
 }
 
+TEST_CASE("rename complete: a use after a comment that ends in a period",
+          "[rename][rename-complete]") {
+    SECTION("of a local") {
+        check_complete(Project(
+            "val", {{"p.sv", "package p;\nclass c;\n  int cfg;\n  function int f();\n    int <val>;\n"
+                             "    if (cfg > 1) begin\n      // As in cfg.\n      <val> = 1;\n    end\n"
+                             "    /* or cfg. */ <val> += 2;\n    return <val>;\n  endfunction\n"
+                             "endclass\nendpackage\n"}}));
+    }
+    SECTION("of a field and a method") {
+        for (const std::string name : {"cnt", "run"}) {
+            const auto mark = [&](const std::string& n) { return n == name ? "<" + n + ">" : n; };
+            check_complete(Project(
+                name, {{"p.sv", "package p;\n`include \"o.svh\"\n`include \"b.svh\"\n`include \"c.svh\"\n"
+                                "endpackage\n"},
+                       {"o.svh", "class other;\n  int cnt;\n  function void run(); endfunction\nendclass\n"},
+                       {"b.svh", "class base;\n  int " + mark("cnt") + ";\n  function void " +
+                                     mark("run") + "(); endfunction\nendclass\n"},
+                       {"c.svh", "class c extends base;\n  other o;\n  function void f();\n"
+                                 "    // Not that of o.\n    " + mark("cnt") + " = 1;\n"
+                                 "    // Nor o.\n    " + mark("run") + "();\n  endfunction\nendclass\n"}}));
+        }
+    }
+}
+
+TEST_CASE("rename complete: an argument named in a call within its class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "status", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\n`include \"d.svh\"\n"
+                            "endpackage\n"},
+                   {"m.svh", "`define FIELD(F) function int get_``F(); return F; endfunction\n"},
+                   {"c.svh", "class c;\n  int status;\n  virtual function void set(int n, int <status> = 0);\n"
+                             "    this.status = <status> + n;\n  endfunction\n"
+                             "  function void f(); set(.n(1), .<status>(status)); endfunction\n"
+                             "  `FIELD(status)\nendclass\n"},
+                   {"d.svh", "class d extends c;\n  function void g(); set(.<status>(2), .n(1)); endfunction\n"
+                             "endclass\n"}}));
+}
+
+TEST_CASE("rename complete: a struct field named like a method of an enum",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"t.svh\"\n`include \"c.svh\"\n"
+                          "endpackage\n"},
+                 {"m.svh", "`define INFO(M) $display(M);\n"},
+                 {"t.svh", "typedef enum {FRONT, BACK} door_e;\ntypedef struct {string <name>; int n;} set_t;\n"},
+                 {"c.svh", "class c;\n  set_t s;\n  extern task f(door_e path = FRONT);\nendclass\n"
+                           "task c::f(door_e path = FRONT);\n  s.<name> = \"a\";\n"
+                           "  `INFO($sformatf(\"%s\", path.name))\nendtask\n"}}));
+}
+
 TEST_CASE("rename: an argument of a covergroup", "[rename][rename-complete]") {
     const Project project(
         "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},

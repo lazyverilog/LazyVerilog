@@ -2505,9 +2505,7 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
         bool follows_dot(const slang::parsing::Token& token) const {
             const auto written = written_location(token);
             const auto source = sm.getSourceText(written.buffer());
-            size_t i = std::min<size_t>(written.offset(), source.size());
-            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                --i;
+            const size_t i = skip_blanks_and_comments_back(source, written.offset());
             return i > 0 && source[i - 1] == '.';
         }
 
@@ -2519,13 +2517,11 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             size_t i = written.offset();
             if (i > source.size())
                 return {};
-            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                --i;
+            i = skip_blanks_and_comments_back(source, i);
             if (i == 0 || source[i - 1] != '.')
                 return {};
             --i;
-            while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                --i;
+            i = skip_blanks_and_comments_back(source, i);
             // `g_lane[0].acc`, `bus_arr[i].req` — the receiver carries a select.
             // Every copy of a generate loop shares one declaration and every
             // element of an interface array one interface, so the index inside
@@ -2560,13 +2556,11 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                 return chain;
             // Bounded so a pathological chain cannot walk far.
             while (chain.size() < 8) {
-                while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                    --i;
+                i = skip_blanks_and_comments_back(source, i);
                 if (i == 0 || source[i - 1] != '.')
                     break;
                 --i;
-                while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-                    --i;
+                i = skip_blanks_and_comments_back(source, i);
                 // A select names no separate object: every element of an array
                 // shares one declaration.  Same rule as object_before_member_dot().
                 if (!skip_select_backward(source, i))
