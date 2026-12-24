@@ -569,6 +569,13 @@ struct SyntaxFacts {
     uint16_t item_level{0};
     // On an item's first token: what the item owns as a header (ItemBody).
     ItemBody item_body{ItemBody::None};
+    // On a control directly in a statement block inside parentheses
+    // (`with { if (a) x < 1; else y < 2; }`), which the item walk crosses
+    // whole, so no item there owns a body: the first code token of the
+    // brace-less body it owns -- after an `if`'s, a `for`'s or a loop's
+    // header, after an `else` (not an `else if`'s `if`, nor a block's `{`);
+    // npos on every other token.
+    size_t nested_body{npos};
     // A brace body the item walk crosses whole -- a struct or union body, a
     // statement block inside parentheses (`if (x.randomize() with {...})`)
     // -- holds members that are no items.  On a member's first token: its

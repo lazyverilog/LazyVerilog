@@ -2737,6 +2737,7 @@ public:
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
         mark_class_parameter_ports(tokens);
+        mark_nested_bodies(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
@@ -2750,6 +2751,37 @@ public:
     }
 
 private:
+    // SyntaxFacts::nested_body.  Needs the roles and bracket kinds above.
+    static void mark_nested_bodies(TokenStream& tokens) {
+        for (size_t h = 0; h < tokens.size(); ++h) {
+            Tok& t = tokens[h];
+            t.immutable.syntax.nested_body = npos;
+            const size_t block = t.immutable.syntax.enclosing_open;
+            if (!is_code_token(t) || block == npos || !kind_is(tokens[block], TK::OpenBrace) ||
+                !opens_statement_block(tokens[block]) || tokens[block].immutable.syntax.paren_depth == 0)
+                continue;
+            size_t body = npos;
+            if (kind_is(t, TK::ElseKeyword)) {
+                body = next_code(tokens, h + 1, tokens.size());
+                if (body != npos && kind_is(tokens[body], TK::IfKeyword))
+                    continue;
+            } else if (is_single_stmt_control(t)) {
+                const size_t open = next_code(tokens, h + 1, tokens.size());
+                if (open == npos)
+                    continue;
+                const TokenRole r = tokens[open].immutable.syntax.role;
+                const size_t close = tokens[open].immutable.syntax.matching_token;
+                if ((r != TokenRole::IfHeaderOpen && r != TokenRole::ForHeaderOpen &&
+                     r != TokenRole::LoopHeaderOpen) ||
+                    close == npos || close <= open)
+                    continue;
+                body = next_code(tokens, close + 1, tokens.size());
+            }
+            if (body != npos && !(kind_is(tokens[body], TK::OpenBrace) && opens_statement_block(tokens[body])))
+                t.immutable.syntax.nested_body = body;
+        }
+    }
+
     // SyntaxFacts::in_property_expr.  Needs matching_token, so it runs after
     // the delimiter walk.
     static void mark_property_expressions(TokenStream& tokens) {
@@ -2937,6 +2969,15 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
 inline bool in_broken_block(const TokenStream& tokens, size_t i) {
     const size_t open = innermost_open(tokens, i);
     return open != npos && tokens[open].mutable_.wrap.breaks_block;
+}
+
+// The token is laid out as a statement's outside parentheses are: outside
+// them, or directly in a broken statement block inside them
+// (in_broken_block()) -- a `}` by the block it closes.
+inline bool at_statement_level(const TokenStream& tokens, size_t i) {
+    const size_t match = tokens[i].immutable.syntax.matching_token;
+    const size_t k = kind_is(tokens[i], TK::CloseBrace) && match != npos && match < i ? match : i;
+    return tokens[k].immutable.syntax.paren_depth == 0 || in_broken_block(tokens, k);
 }
 
 // Whether `brace` opens a statement block kept on its line
@@ -3175,7 +3216,7 @@ public:
             // alone expanded half the argument and left the macro's `)` on a
             // line of its own.  A `}` has its own rules below.
             const bool block_keyword_in_argument =
-                t.immutable.syntax.paren_depth > 0 && !property_keyword &&
+                !at_statement_level(tokens, i) && !property_keyword &&
                 (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || fork_block ||
                  (is_close_block(t.lex.kind) && !kind_is(t, TK::CloseBrace)));
             const bool closes_broken_block = kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token != npos &&
@@ -3184,7 +3225,7 @@ public:
             if (is_outer_close(t.lex.kind) || closes_broken_block ||
                 (is_close_block(t.lex.kind) && !property_keyword && !block_keyword_in_argument &&
                  !(kind_is(t, TK::CloseBrace) &&
-                   (t.immutable.syntax.paren_depth > 0 ||
+                   (!at_statement_level(tokens, i) ||
                     is_empty_brace_pair(tokens, t.immutable.syntax.matching_token) ||
                     (t.immutable.syntax.matching_token != npos &&
                      t.immutable.syntax.role != TokenRole::ScopeClose)))))
@@ -3234,7 +3275,7 @@ public:
                  !close_brace_before_semicolon &&
                  !close_before_inline_else &&
                  !(kind_is(t, TK::CloseBrace) &&
-                   (t.immutable.syntax.paren_depth > 0 ||
+                   (!at_statement_level(tokens, i) ||
                     (t.immutable.syntax.matching_token != npos &&
                      t.immutable.syntax.role != TokenRole::ScopeClose))))) {
                 t.mutable_.wrap.must_break_after = true;
@@ -4459,13 +4500,18 @@ private:
             const Tok& t = tokens[i];
             // A control inside parentheses is text in a macro argument
             // (`` `FOO(if (a) x = 1; else x = 2;) ``); its body stays on the
-            // argument's line with everything else there.
-            if (!is_code_token(t) || t.immutable.syntax.paren_depth > 0 ||
+            // argument's line with everything else there -- unless it sits
+            // in a broken statement block (at_statement_level()).
+            if (!is_code_token(t) || !at_statement_level(tokens, i) ||
                 t.immutable.syntax.role == TokenRole::PropertyOperator)
                 continue;
             if (!is_single_stmt_control(t) && !kind_is(t, TK::ElseKeyword) && !kind_is(t, TK::DoKeyword))
                 continue;
-            if (const size_t body = body_of(tokens, bodies, i); body != npos)
+            // In a broken block the item facts are the enclosing statement's
+            // (the item parser crosses parentheses whole).
+            const size_t body =
+                in_broken_block(tokens, i) ? t.immutable.syntax.nested_body : body_of(tokens, bodies, i);
+            if (body != npos)
                 tokens[body].mutable_.wrap.must_break_before = true;
         }
     }
@@ -4489,42 +4535,66 @@ private:
     // keeps the decision in one place instead of adding a guard to each.
     // A statement block inside parentheses (`assert (r.randomize() with {
     // a; b; })`) is laid out as clang-format lays out a lambda's body in a
-    // call (WrapMetadata::breaks_block): with no limit as the user wrote it
-    // -- broken when a line ends after its `{`, after one of its own
+    // call (WrapMetadata::breaks_block), decided innermost first: a block
+    // holding a broken one (at any depth) breaks too, as clang does not join
+    // a body whose lines do not join.  With no limit as the user wrote it --
+    // broken when a line ends after its `{`, after one of its own
     // statements' `;` or before its `}`, else kept on its line; with a limit
     // broken when it holds more than one statement (clang never joins such a
-    // body) or its one statement does not fit -- the item's line, joined,
-    // runs past the limit by the block's `}` (clang joins a one-statement
-    // body only when it fits on the line).  Broken, it is laid out as one outside parentheses: each
-    // statement on a line of its own, the `}` too.  A block directly inside
-    // a broken one is broken as well, as outside parentheses.
+    // body) or a statement of several lines (a header: a control's body
+    // starts its own line), or its one statement does not fit -- the item's
+    // line, joined, runs past the limit by the block's `}` (clang joins a
+    // one-statement body only when it fits on the line).  Broken, it is laid
+    // out as one outside parentheses: each statement on a line of its own,
+    // the `}` too.  A block directly inside a broken one is broken as well,
+    // as outside parentheses.
     void mark_broken_blocks(TokenStream& tokens) const {
         LineGeometry geo(tokens, opts_);
-        for (size_t i = 0; i < tokens.size(); ++i) {
+        auto statement_block = [&](size_t i) {
+            const Tok& t = tokens[i];
+            const size_t close = t.immutable.syntax.matching_token;
+            return kind_is(t, TK::OpenBrace) && opens_statement_block(t) && t.immutable.syntax.paren_depth > 0 &&
+                   close != npos && close > i + 1 && close < tokens.size();
+        };
+        // The statement block `i` sits in, nearest first, and whether a
+        // bracket lies between.
+        auto parent_block = [&](size_t i, bool& direct) {
+            direct = true;
+            for (size_t o = tokens[i].immutable.syntax.enclosing_open; o != npos;
+                 o = tokens[o].immutable.syntax.enclosing_open) {
+                if (kind_is(tokens[o], TK::OpenBrace) && opens_statement_block(tokens[o]))
+                    return o;
+                direct = false;
+            }
+            return npos;
+        };
+        // Innermost first: in the order the blocks close.
+        std::vector<size_t> blocks;
+        for (size_t i = 0; i < tokens.size(); ++i)
+            if (statement_block(i))
+                blocks.push_back(i);
+        std::sort(blocks.begin(), blocks.end(), [&](size_t a, size_t b) {
+            return tokens[a].immutable.syntax.matching_token < tokens[b].immutable.syntax.matching_token;
+        });
+        for (const size_t i : blocks) {
             Tok& t = tokens[i];
             const size_t close = t.immutable.syntax.matching_token;
-            if (!kind_is(t, TK::OpenBrace) || !opens_statement_block(t) || t.immutable.syntax.paren_depth == 0 ||
-                close == npos || close <= i + 1 || close >= tokens.size())
-                continue;
-            bool broken = false;
-            for (size_t o = t.immutable.syntax.enclosing_open; o != npos; o = tokens[o].immutable.syntax.enclosing_open) {
-                if (kind_is(tokens[o], TK::OpenParenthesis))
-                    break;
-                if (kind_is(tokens[o], TK::OpenBrace) && opens_statement_block(tokens[o])) {
-                    broken = tokens[o].mutable_.wrap.breaks_block;
-                    break;
-                }
-            }
             size_t statements = 0;
+            bool header = false;
             bool user_broke = t.lex.ends_source_line;
             size_t last_code = i;
             for (size_t k = i + 1; k < close; ++k) {
                 if (!is_code_token(tokens[k]))
                     continue;
                 last_code = k;
-                if (tokens[k].immutable.syntax.enclosing_open != i)
+                const SyntaxFacts& f = tokens[k].immutable.syntax;
+                if (f.enclosing_open != i)
                     continue;
-                const bool ends_statement = tokens[k].immutable.syntax.role == TokenRole::BlockItemSemicolon ||
+                // A statement of several lines: a nested block, a control
+                // whose brace-less body starts a line (nested_body).
+                header = header || f.nested_body != npos ||
+                         (kind_is(tokens[k], TK::OpenBrace) && opens_statement_block(tokens[k]));
+                const bool ends_statement = f.role == TokenRole::BlockItemSemicolon ||
                                             (kind_is(tokens[k], TK::OpenBrace) && opens_statement_block(tokens[k]));
                 if (ends_statement) {
                     ++statements;
@@ -4532,17 +4602,30 @@ private:
                 }
             }
             user_broke = user_broke || tokens[last_code].lex.ends_source_line;
-            if (!broken && !opts_.has_line_limit())
-                broken = user_broke;
-            else if (!broken) {
+            bool broken = t.mutable_.wrap.breaks_block; // a block inside it broke
+            if (!opts_.has_line_limit()) {
+                broken = broken || user_broke;
+            } else if (!broken) {
                 // One statement: kept when the item's line, joined, ends
                 // the block within the limit (clang's child line fits).
                 const size_t item = t.immutable.syntax.item_first;
-                broken = statements > 1 ||
+                broken = statements > 1 || header ||
                          (item != npos && item <= i &&
                           geo.line_indent(item) + geo.width(item, close + 1) > opts_.line_limit());
             }
             t.mutable_.wrap.breaks_block = broken;
+            bool direct = false;
+            if (const size_t parent = parent_block(i, direct); broken && parent != npos && statement_block(parent))
+                tokens[parent].mutable_.wrap.breaks_block = true;
+        }
+        // Outermost first: a block directly inside a broken one breaks.
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!statement_block(i))
+                continue;
+            bool direct = false;
+            const size_t parent = parent_block(i, direct);
+            if (parent != npos && direct && tokens[parent].mutable_.wrap.breaks_block)
+                tokens[i].mutable_.wrap.breaks_block = true;
         }
     }
 
