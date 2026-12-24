@@ -414,6 +414,42 @@ export function registerCommands(
         }),
     ),
 
+    // --- Macro role registered in lazyverilog.toml ---
+    // Runs after the code action's edit.  Save the toml when it now holds
+    // exactly the text the server computed the edit for (it had no unsaved
+    // changes), so the config reloads; otherwise leave it and ask the user.
+    vscode.commands.registerCommand(
+      "lazyverilog.macroRoleRegistered",
+      async (uri: string, expected: string) => {
+        const warn = () =>
+          void vscode.window.showWarningMessage(
+            "LazyVerilog: check and save lazyverilog.toml to apply the new macro role.",
+          );
+        // Paths ignore case on Windows, as VS Code's own documents do.
+        const target = vscode.Uri.parse(uri);
+        const key = (u: vscode.Uri) =>
+          process.platform === "win32" ? u.fsPath.toLowerCase() : u.toString();
+        const doc = vscode.workspace.textDocuments.find(
+          (d) => key(d.uri) === key(target),
+        );
+        if (!doc) {
+          warn();
+          return;
+        }
+        if (!doc.isDirty) {
+          return;
+        }
+        // An empty or newline-less document takes files.eol (CRLF on
+        // Windows), and how it ends depends on where the edit landed.
+        const norm = (t: string) => t.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+        if (norm(doc.getText()) === norm(expected)) {
+          await doc.save();
+        } else {
+          warn();
+        }
+      },
+    ),
+
     // --- AutoWire code-action command handler ---
     // Neovim ignores cmd args and reads cursor position directly.
     // We do the same: get active editor position, preview, confirm, apply.
