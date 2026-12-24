@@ -122,46 +122,158 @@ With the default port widths (`12`, already a multiple of 4) the two settings gi
 
 ### `column_limit`
 
-The widest a line may be, indentation included: a call, a function or task declaration's port list,
-and a parameter list break when keeping them on one line would pass it (calls only with
-`function_call.break_policy = "auto"`). The limit is a column, so a call nested four levels deep breaks
-at the same column as one at the top level.
+The widest a line may be, indentation included. A line that would pass it is broken the way
+[clang-format](https://clang.llvm.org/docs/ClangFormatStyleOptions.html#columnlimit) breaks C++: the
+formatter tries the places where the statement can break and takes the layout with the lowest cost.
+Each column past the limit costs far more than any line break, a break inside a tighter-binding
+expression costs more than one at a looser place, and more lines cost more than fewer. The limit is a
+column, so a statement nested four levels deep breaks at the same column as one at the top level.
 
 The default, `0`, is no limit: nothing breaks for length and alignment never gives way, as with
 clang-format's `ColumnLimit: 0`. Set a width to turn it on.
 
 ```toml
 [format]
-column_limit = 100   # default 0: no limit
+column_limit = 40   # default 0: no limit
+```
+
+A statement can break after a binary operator or `=`, before `?` and `:`, and inside a bracketed list:
+a call's arguments, a concatenation `{...}`, a pattern `'{...}`, a parameter list, a function's formals.
+
+```systemverilog
+// column_limit = 40
+  assign ready = valid_a && valid_b &&
+                 !stall_pipeline;
+  assign result = select
+                      ? first_operand
+                      : second_operand;
+  localparam int unsigned DEPTH =
+      ALPHA_VALUE + BETA_VALUE;
+```
+
+A list that breaks keeps its items one per line, or starts them on the line after its opener. A call
+follows [`[format.function_call].layout`](#layout). A concatenation or pattern puts its first item
+after the brace; when that costs more, it breaks right after the brace instead and closes after the
+last item.
+
+```systemverilog
+// column_limit = 40
+  assign d = {first_word,
+              second_word,
+              third_word};
+  assign cfg = {
+             unsigned_x(CVA6ConfigXlen),
+             unsigned_x(64),
+             bit_x(0),
+             bit_x(1)};
+```
+
+A case item whose `labels: statement` line would pass the limit puts the statement on a line of its
+own, one indent in from the labels (clang-format's `AllowShortCaseLabelsOnASingleLine: true`), and
+breaks it there if it still does not fit. A `begin` stays after the labels.
+
+```systemverilog
+// column_limit = 60
+      CSR_MCYCLE, CSR_MINSTRET, CSR_MHPMCOUNTER3:
+        csr_rdata_int = mhpmcounter_q[csr_addr_i[4:0]];
+      CSR_A: x = y;
+```
+
+Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid
+out by their own options, at any line width.
+
+A line can stay past the limit: a name or string that is itself too long has no place to break, and
+[`break_policy = "never"`](#break-policy) and
+[`whitespace_sensitive`](macros.md) macro arguments rule some breaks out. When no layout fits, the
+formatter may still break a line, to leave fewer columns past the limit.
+
+#### What counts toward the width
+
+Everything printed on the line counts, the closing `;` and a trailing `//` comment included. The
+formatter never changes or re-wraps comment text, so a long comment breaks the code in front of it
+(as clang-format does with `ReflowComments: false`).
+
+```systemverilog
+// column_limit = 31: the line ends at column 31
+    sum(.i_a(i_a2), .i_b(i_b));
+
+// column_limit = 30: the `;` does not fit
+    sum(
+      .i_a(i_a2),
+      .i_b(i_b)
+    );
+
+// column_limit = 30: the code fits, the comment does not
+  assign a = bbbbbbbb +
+             cc; // why this matters
 ```
 
 Widths are counted in columns as a monospace editor shows them, not in bytes: a Hangul, CJK or
 fullwidth character takes two columns and a combining mark none. Aligned columns are counted the same
 way, so a column after a string of Hangul lines up on screen.
 
-A list is measured up to its closing `)`; a `;` or `,` after it is not counted. The single-line call
-below ends at column 30.
+#### Without a limit
+
+With `column_limit = 0` nothing breaks for length, and the line breaks you wrote that clang-format
+keeps are kept.
+
+| Your line break | Result |
+|-----------------|--------|
+| after a binary operator (`a &&`, `req \|->`) | kept |
+| after `=` or `<=` | kept |
+| before `?` or `:` | kept |
+| before a binary operator (`&& b`) | joined |
+| right after a list's `(`, `{` or `'{` | kept, the items start on the next line |
+| right after a `{` or `'{` that starts an item of another list (`f({`, `f(c, {`) | joined |
+| inside a list, at one of its commas | the list breaks, one item per line |
+| before a list's closing `)` | the list breaks, one item per line; joined when the list hangs (a concatenation, a pattern, a call with `layout = "hanging"`) |
+| inside an item of a list (`f({a,` / `b})`, `f(a +` / `b)`) | the list stays on its line, unless items follow that item: then it breaks, one item per line |
+| inside a list, within an item that follows another item on its line (`foo(a, b +` / `c)`) | joined |
 
 ```systemverilog
-// column_limit = 40
-    sum(.i_a(i_a2), .i_b(i_b));
+// input
+assign ready = valid_a &&
+valid_b;
+assign r = select
+? aaa
+: bbb;
+assign s = valid_a
+&& valid_b;
+initial begin
+foo(aaa,
+bbb, ccc);
+z = {
+a, b};
+end
 
-// column_limit = 20
-    sum(
-      .i_a(i_a2),
-      .i_b(i_b)
+// output
+  assign ready = valid_a &&
+                 valid_b;
+  assign r = select
+                 ? aaa
+                 : bbb;
+  assign s = valid_a && valid_b;
+  initial begin
+    foo(
+      aaa,
+      bbb,
+      ccc
     );
+    z = {
+        a, b};
+  end
 ```
 
-A call is not broken when that would not help: when the arguments would still start past the limit
-after the break (after the `(` for `layout = "hanging"`, one indent past the call's name for
-`"block"`).
+A line break after a `//` comment or around a preprocessor directive always stays, with or without a
+limit.
+
+#### Alignment
 
 Alignment never breaks a line. Lines are broken first, as if nothing were aligned; then a line that
 alignment would push past `column_limit` leaves its group and is printed unaligned, and the lines before
 and after it align as two groups. The widest such line leaves first, so the others may still fit. A line
 that is past the limit even unaligned leaves too. A trailing `//` comment does not count toward the
-width here.
+width here, unlike when lines are broken.
 
 ```systemverilog
 // column_limit = 100; [format.var_declaration] align = true, section1..4_min_width = 0
@@ -1170,8 +1282,12 @@ Controls formatting of function/task calls.
 When to break function call arguments onto separate lines.
 
 - `"never"` — always single-line
-- `"always"` — always break (if args exist)
-- `"auto"` — break when the line passes [`column_limit`](#column-limit) or argument count exceeds `arg_count`
+- `"always"` — break every call with more than one argument
+- `"auto"` — break when [`column_limit`](#column-limit) calls for it, or when the argument count reaches `arg_count`
+
+These rule out layouts, and [`column_limit`](#column-limit) picks among the rest. With `"never"` the
+call stays on one line, but the statement around it can still break at an operator. `"always"` breaks
+every call with more than one argument, a call nested in another call or in a dimension too.
 
 Default: `"auto"`.
 
@@ -1180,11 +1296,19 @@ Default: `"auto"`.
 break_policy = "auto"
 ```
 
+```systemverilog
+// break_policy = "never", column_limit = 30
+    foo(alpha_argument, beta_argument, gamma);
+    x = alpha_argument +
+        beta_argument + gamma;
+```
+
 ---
 
 ### `arg_count`
 
-When `break_policy = "auto"`, break if the number of arguments is >= this value. Set to `-1` to disable arg-count breaking.
+When `break_policy = "auto"`, a call with at least this many arguments breaks, nested calls too. Set to `-1` to
+disable arg-count breaking.
 
 Default: `-1`.
 
@@ -1209,10 +1333,13 @@ foo(
 
 ### `layout`
 
-How to indent broken arguments.
+How to indent broken arguments. It sets the shape a broken call takes; whether a call breaks is
+decided by `break_policy`, `arg_count` and [`column_limit`](#column-limit).
 
-- `"block"` — arguments indented one level from the call
-- `"hanging"` — arguments aligned to the opening parenthesis
+- `"block"` — one argument per line, one level in from the call, the `)` on its own line
+- `"hanging"` — arguments aligned after the opening parenthesis. When that costs more (the call starts
+  far to the right), the arguments start on the next line at a continuation indent instead, and the `)`
+  stays after the last one
 
 Default: `"block"`.
 
@@ -1233,6 +1360,12 @@ foo(
 foo(a,
     b,
     c);
+
+// layout = "hanging", column_limit = 40
+  assign value_of_interest =
+             compute_value(
+                 alpha_argument,
+                 beta_argument);
 ```
 
 ---
