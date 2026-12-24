@@ -1198,7 +1198,7 @@ Controls formatting of function/task calls.
 When to break function call arguments onto separate lines.
 
 - `"never"` — always single-line
-- `"always"` — always break (if args exist)
+- `"always"` — break every call with more than one argument
 - `"auto"` — break when [`column_limit`](#column-limit) calls for it, or when the argument count reaches `arg_count`
 
 These rule out layouts, and [`column_limit`](#column-limit) picks among the rest. With `"never"` the

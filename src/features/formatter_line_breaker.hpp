@@ -1104,8 +1104,10 @@ private:
             return false;
         if (!brackets_allow_break(p))
             return false;
-        // `{<<8{x}}`, `{<<byte{x}}`: the header up to the operand's `{` is
-        // one unit, as in clang-format.
+        // Never right after a stream operator's `<<`/`>>`: `{<<8{x}}`,
+        // `{<<byte{x}}` keep the slice size on the operator's line.  Only
+        // that break: inside a parenthesized slice size (`{<<(W+1){x}}`) the
+        // search may still break at an operator, after the `+`.
         if (role_of(l) == TokenRole::StreamOperator)
             return false;
         // `` `X(a) `X(b) `` -- macro calls side by side in an expression
