@@ -401,6 +401,8 @@ enum class TokenRole : uint8_t {
     NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
                          // key's `:` or `tagged Name`: `(.a(x)`, `input .a(addr)`, `tagged V .n`
     StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`
+    StreamOperand,       // the `{` of a stream's operand, after the operator and any slice
+                         // size: the inner `{` of `{<<8{x}}`, `{<<(W + 1){x}}`
     BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
     ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses
                          // (and a macro argument's or a property's `;`)

@@ -2649,6 +2649,23 @@ public:
             tokens[i].immutable.syntax.role = TokenRole::StreamOperator;
             if (tokens[open].immutable.syntax.bracket == BracketKind::None)
                 tokens[open].immutable.syntax.bracket = BracketKind::Stream;
+            // The operand's `{`: the first brace after the operator at its
+            // level, past a slice size of any shape (`8`, `byte`, `p::N`,
+            // `(W + 1)`, `W[1]`), whose brackets are crossed whole.
+            for (size_t k = next_code(tokens, i + 1, tokens.size()); k != npos;
+                 k = next_code(tokens, k + 1, tokens.size())) {
+                const TK kind = tokens[k].lex.kind;
+                if (kind == TK::OpenBrace || kind == TK::ApostropheOpenBrace) {
+                    tokens[k].immutable.syntax.role = TokenRole::StreamOperand;
+                    break;
+                }
+                if ((kind == TK::OpenParenthesis || kind == TK::OpenBracket) &&
+                    tokens[k].immutable.syntax.matching_token != npos && tokens[k].immutable.syntax.matching_token > k)
+                    k = tokens[k].immutable.syntax.matching_token;
+                else if (kind == TK::CloseBrace || kind == TK::CloseParenthesis || kind == TK::CloseBracket ||
+                         kind == TK::Semicolon || kind == TK::Comma)
+                    break;
+            }
         }
 
         // `{4{a}}`, `{(N){a}}`, `{2'd2{a}}`, `{W - 1{a}}`, `{{N}{a}}` --
@@ -6778,17 +6795,16 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
         spaces = 0;
 
     // Stream concatenation header: `{`, the stream operator, an optional
-    // slice size, then the braces holding the operand all bind tightly.
-    // This runs last because the operator-spacing rules above would
-    // otherwise re-separate `<<` as the binary shift it is spelled like.
+    // slice size, then the braces holding the operand (StreamOperand,
+    // whatever the slice size's shape: `{<<8{x}}`, `{<<(W + 1){x}}`) all
+    // bind tightly.  This runs last because the operator-spacing rules above
+    // would otherwise re-separate `<<` as the binary shift it is spelled like.
     {
         auto stream_operator = [&](size_t k) {
             return k != npos && tokens[k].immutable.syntax.role == TokenRole::StreamOperator;
         };
         const size_t pc = layout_prev(tokens, i);
-        const size_t ppc = pc == npos ? npos : layout_prev(tokens, pc);
-        if (stream_operator(i) || stream_operator(pc) ||
-            ((kind_is(t, TK::OpenBrace) || kind_is(t, TK::ApostropheOpenBrace)) && stream_operator(ppc)))
+        if (stream_operator(i) || stream_operator(pc) || t.immutable.syntax.role == TokenRole::StreamOperand)
             spaces = 0;
     }
 
