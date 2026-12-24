@@ -4133,6 +4133,15 @@ object_type_declarations(const slang::syntax::SyntaxTree& tree, const std::strin
             in_subroutine = previous;
         }
 
+        // Its arguments and those of `with function sample(item it)`.
+        void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
+            const bool previous = std::exchange(in_subroutine, true);
+            scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
+            visitDefault(node);
+            scope_stack.pop_back();
+            in_subroutine = previous;
+        }
+
         void handle(const slang::syntax::ForLoopStatementSyntax& node) {
             scope_stack.push_back(source_range_lines_one_based(sm, node.sourceRange()));
             visitDefault(node);
@@ -5881,6 +5890,10 @@ public:
         const auto last = node.getLastToken();
         if (!first || !last)
             return false; // no tokens, nothing to find
+        // What `coverpoint item.data` starts with: the type it omits, placed
+        // after the expression.
+        if (first.kind == slang::parsing::TokenKind::Placeholder)
+            return true;
         const auto start = first.location();
         const auto end = last.range().end();
         if (!start.valid() || !end.valid() || sm.isMacroLoc(start) || sm.isMacroLoc(end) ||
@@ -6002,6 +6015,9 @@ struct DefinitionTarget {
     // Innermost class body the cursor sits in, empty outside class scope.
     // Unqualified names there may be inherited members.
     std::string scope_class;
+    // `C` for a bare name in `task C::run()` written outside C, where
+    // scope_class is empty: it may be a formal or a local.
+    std::string body_class;
     // Constructor only: the constructed type as written, when the syntax around
     // `new` spells it.  Empty when it is the type of the object `object_path`
     // leads to, the left-hand side of an assignment.
@@ -6731,7 +6747,7 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
             // it had a class, and only `this.`/`super.`/handle access uses it.
             // A callee is no variable: `C::m` calls C's methods by bare name.
             if (in_out_of_block && !constructors)
-                target->scope_class.clear();
+                target->body_class = std::exchange(target->scope_class, {});
             target->kind = DefinitionTargetKind::Generic;
             return;
         }
@@ -9885,6 +9901,20 @@ static ExpandedMacros expand_macros_writing(const DocumentState& state, const st
     return result;
 }
 
+/// Whether @p name can be @p parts put together, an empty one standing for any
+/// text.
+static bool fits_paste(std::span<const std::string_view> parts, std::string_view name) {
+    if (parts.empty())
+        return name.empty();
+    if (!parts.front().empty())
+        return name.starts_with(parts.front()) &&
+               fits_paste(parts.subspan(1), name.substr(parts.front().size()));
+    for (size_t skip = 0; skip <= name.size(); ++skip)
+        if (fits_paste(parts.subspan(1), name.substr(skip)))
+            return true;
+    return false;
+}
+
 /// Whether @p macro's text spells @p name, or pastes something together that
 /// may (`` write``SFX `` for `write_x`).
 /// @p qualifier_may_mean_target answers for the `C` of a `C::name` it spells.
@@ -9919,9 +9949,28 @@ static bool macro_may_write(const MacroEntry& macro, std::string_view name,
                 qualifier_may_mean_target(qualifier))
                 return true;
         }
-        if (!formal && ((body.substr(end).starts_with("``") && name.starts_with(word)) ||
-                        (body.substr(0, at).ends_with("``") && name.ends_with(word))))
-            return true;
+        // `` riscv_``KIND``_instr `` as a whole: what is written of it has to
+        // fit, with anything for the formals.
+        if (body.substr(end).starts_with("``")) {
+            std::vector<std::string_view> parts; // empty for a formal
+            for (size_t start = at;;) {
+                size_t stop = start;
+                while (stop < body.size() && is_identifier_char(body[stop]))
+                    ++stop;
+                const auto part = body.substr(start, stop - start);
+                parts.push_back(std::find(macro.params.begin(), macro.params.end(), part) !=
+                                        macro.params.end()
+                                    ? std::string_view{}
+                                    : part);
+                end = stop;
+                if (!body.substr(stop).starts_with("``") || stop + 2 >= body.size() ||
+                    !is_identifier_char(body[stop + 2]))
+                    break;
+                start = stop + 2;
+            }
+            if (fits_paste(parts, name))
+                return true;
+        }
         at = end;
     }
     return false;
@@ -9931,7 +9980,8 @@ struct WrittenName {
     std::pair<int, int> at; ///< zero-based line and UTF-16 column
     /// Offsets of the backticks of the macro calls it is an argument of.
     std::vector<size_t> macro_calls;
-    /// In the braces of a `with`, or an argument of a macro named after one.
+    /// In the braces or parentheses of a `with`, or an argument of a macro named
+    /// after one.
     bool in_with = false;
 };
 
@@ -9948,6 +9998,7 @@ static std::vector<WrittenName> written_names(std::string_view text, std::string
     size_t macro_tick = 0;
     std::vector<bool> braces; // opened by a `with`
     bool with_seen = false;
+    std::vector<size_t> with_open; // depths of the parentheses after one
     const auto in_with_macro = [&] {
         return std::any_of(open.begin(), open.end(), [&](size_t tick) {
             if (tick == std::string_view::npos)
@@ -10008,7 +10059,8 @@ static std::vector<WrittenName> written_names(std::string_view text, std::string
                 for (const auto tick : open)
                     if (tick != std::string_view::npos)
                         found.macro_calls.push_back(tick);
-                found.in_with = (!braces.empty() && braces.back()) || in_with_macro();
+                found.in_with =
+                    (!braces.empty() && braces.back()) || !with_open.empty() || in_with_macro();
                 result.push_back(std::move(found));
             } else if (text.substr(start, at - start) == "with") {
                 with_seen = true;
@@ -10021,6 +10073,15 @@ static std::vector<WrittenName> written_names(std::string_view text, std::string
                 braces.pop_back();
             } else if (text[at] == ';') {
                 with_seen = false;
+            }
+            if (text[at] == '(' && with_seen) {
+                with_open.push_back(open.size());
+                with_seen = false;
+            }
+            if (text[at] == ')' && !with_open.empty() && with_open.back() + 1 == open.size()) {
+                with_open.pop_back();
+                // `with (id) { ... }`
+                with_seen = true;
             }
             if (text[at] == '(')
                 open.push_back(macro_name_end != 0 && macro_name_end == at ? macro_tick
@@ -10035,57 +10096,255 @@ static std::vector<WrittenName> written_names(std::string_view text, std::string
     return result;
 }
 
-/// The object each bare @p name in the constraints of an `obj.randomize() with
-/// {...}` is looked up in first: "this" for a plain `randomize()`.
-static std::map<std::pair<int, int>, std::string>
-randomized_objects(const DocumentState& state, const std::string& uri, std::string_view name) {
+static size_t past_closing_parenthesis(std::string_view text, size_t open, size_t& comma);
+
+/// Whether the @p size characters at @p offset name a bin or a coverpoint.
+static bool labels_coverage(std::string_view text, size_t offset, size_t size) {
+    const auto space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+    auto end = offset;
+    while (end > 0 && space(text[end - 1]))
+        --end;
+    auto start = end;
+    while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
+        --start;
+    const auto before = text.substr(start, end - start);
+    if (before == "bins" || before == "illegal_bins" || before == "ignore_bins")
+        return true;
+    auto after = text.substr(std::min(offset + size, text.size()));
+    const auto skip_space = [&] {
+        while (!after.empty() && space(after.front()))
+            after.remove_prefix(1);
+    };
+    skip_space();
+    if (!after.starts_with(':'))
+        return false;
+    after.remove_prefix(1);
+    skip_space();
+    return after.starts_with("coverpoint") || after.starts_with("cross");
+}
+
+/// @p state's text with the calls of macros it does not know blanked, but for
+/// those at @p kept: `uvm_object_utils(item) would end the class it is in.
+static std::string without_unknown_macros(const DocumentState& state,
+                                          const std::set<size_t>& kept) {
+    std::set<std::string_view> known{"define",       "undef",       "undefineall", "include",
+                                     "ifdef",        "ifndef",      "elsif",       "else",
+                                     "endif",        "timescale",   "line",        "pragma",
+                                     "resetall",     "celldefine",  "endcelldefine",
+                                     "begin_keywords", "end_keywords", "default_nettype",
+                                     "unconnected_drive", "nounconnected_drive"};
+    for (const auto* def : state.tree->getDefinedMacros())
+        known.insert(def->name.valueText());
+    auto text = state.text;
+    for (size_t at = text.find('`'); at != std::string::npos; at = text.find('`', at + 1)) {
+        auto end = at + 1;
+        while (end < text.size() && syntax_fragment_edge_is_wordlike(text[end]))
+            ++end;
+        if (kept.contains(at) || end == at + 1 || end >= text.size() || text[end] != '(' ||
+            known.contains(std::string_view(state.text).substr(at + 1, end - at - 1)))
+            continue;
+        size_t comma = 0;
+        const auto close = past_closing_parenthesis(text, end, comma);
+        // One with a name to look up inside stays.
+        if (close == std::string::npos || kept.lower_bound(at) != kept.lower_bound(close))
+            continue;
+        for (auto i = at; i < close; ++i)
+            if (text[i] != '\n' && text[i] != '\r')
+                text[i] = ' ';
+    }
+    return text;
+}
+
+/// Past the parenthesis that closes the one at @p open, or npos.  @p comma gets
+/// the first comma directly between them.
+static size_t past_closing_parenthesis(std::string_view text, size_t open, size_t& comma) {
+    comma = std::string_view::npos;
+    int depth = 0;
+    for (size_t at = open; at < text.size(); ++at) {
+        const auto rest = text.substr(at);
+        if (rest.starts_with("//")) {
+            at = text.find('\n', at);
+        } else if (rest.starts_with("/*")) {
+            at = text.find("*/", at + 2);
+            at += at == std::string_view::npos ? 0 : 1;
+        } else if (text[at] == '"') {
+            for (++at; at < text.size() && text[at] != '"'; ++at)
+                if (text[at] == '\\')
+                    ++at;
+        } else if (text[at] == '(' || text[at] == '[' || text[at] == '{') {
+            ++depth;
+        } else if (text[at] == ')' || text[at] == ']' || text[at] == '}') {
+            if (--depth == 0)
+                return at + 1;
+        } else if (text[at] == ',' && depth == 1 && comma == std::string_view::npos) {
+            comma = at;
+        }
+        if (at == std::string_view::npos)
+            break;
+    }
+    return std::string_view::npos;
+}
+
+/// @p text with each `do_with(item, {name == 1;}) of a macro nothing expands
+/// written as `void'(item.name);`, for each @p name in it.  @p places gets where
+/// each name went; lines stay.
+static std::string
+macro_constraints_as_members(const std::string& text, std::string_view name,
+                             std::map<std::pair<int, int>, std::pair<int, int>>& places) {
+    std::string result;
+    size_t copied = 0;
+    size_t call_end = 0;
+    std::string object;
+    const auto column = [&] {
+        const auto start = result.rfind('\n');
+        return lsp_column_width(
+            std::string_view(result).substr(start == std::string::npos ? 0 : start + 1));
+    };
+    // Of the call: only its line breaks.
+    const auto skip_to = [&](size_t end) {
+        for (; copied < end; ++copied)
+            if (text[copied] == '\n')
+                result += '\n';
+    };
+    for (const auto& [at, macro_calls, in_with] : written_names(text, name)) {
+        const auto offset = lsp_position_to_byte_offset(text, at.first, at.second);
+        if (!in_with || macro_calls.empty())
+            continue;
+        if (offset >= call_end) {
+            const auto open = text.find('(', macro_calls.front());
+            size_t comma = 0;
+            const auto end = past_closing_parenthesis(text, open, comma);
+            if (end == std::string::npos || comma == std::string::npos || comma > offset ||
+                text.find('{', comma) > offset)
+                continue;
+            skip_to(call_end);
+            result.append(text, copied, macro_calls.front() - copied);
+            copied = macro_calls.front();
+            call_end = end;
+            object = text.substr(open + 1, comma - open - 1);
+            std::erase_if(object, [](char c) { return std::isspace(static_cast<unsigned char>(c)); });
+        }
+        // `local::name`, `item.name`, `cfg.name`: not the object's own.
+        auto before = offset;
+        while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1])))
+            --before;
+        if (before == 0 || text[before - 1] == '.' || text[before - 1] == ':')
+            continue;
+        skip_to(offset);
+        result += "void'(" + object + ".";
+        places[at] = {at.first, column()};
+        result += std::string(name) + ");";
+    }
+    skip_to(call_end);
+    result.append(text, copied);
+    return result;
+}
+
+/// What to write in place of @p length columns before a name, so that the name
+/// says which object it is looked up in.
+struct NamedObject {
+    int length{0};
+    std::string text;
+};
+
+/// The object of each bare @p name in the constraints of an `obj.randomize()
+/// with {...}` (`obj.`; `this.` for a plain `randomize()`), and of each
+/// `item.name` in a `queue.find() with (...)` (`queue[0].` for `item.`).
+static std::map<std::pair<int, int>, NamedObject>
+named_objects(const DocumentState& state, const std::string& uri, std::string_view name) {
     struct Names : public slang::syntax::SyntaxVisitor<Names> {
         const slang::SourceManager& sm;
         const std::string& uri;
         std::string_view name;
         const std::string& object;
-        std::map<std::pair<int, int>, std::string>& result;
-        slang::parsing::TokenKind previous{slang::parsing::TokenKind::Unknown};
+        std::string_view iterator; ///< empty in constraints
+        std::map<std::pair<int, int>, NamedObject>& result;
+        slang::parsing::Token previous;
+        slang::parsing::Token head; ///< of the path the token is in
         Names(const slang::SourceManager& sm, const std::string& uri, std::string_view name,
-              const std::string& object, std::map<std::pair<int, int>, std::string>& result)
-            : sm(sm), uri(uri), name(name), object(object), result(result) {}
+              const std::string& object, std::string_view iterator,
+              std::map<std::pair<int, int>, NamedObject>& result)
+            : sm(sm), uri(uri), name(name), object(object), iterator(iterator), result(result) {}
         void visitToken(slang::parsing::Token token) {
+            using slang::parsing::TokenKind;
             const auto before = previous;
-            previous = token.kind;
-            if (token.kind != slang::parsing::TokenKind::Identifier || token.valueText() != name ||
-                before == slang::parsing::TokenKind::Dot ||
-                before == slang::parsing::TokenKind::DoubleColon ||
+            previous = token;
+            if (token.kind != TokenKind::Identifier)
+                return;
+            const bool member = before && before.kind == TokenKind::Dot;
+            if (!member)
+                head = token;
+            if (token.valueText() != name || (before && before.kind == TokenKind::DoubleColon) ||
+                member == iterator.empty() ||
+                (member && (!head || head.valueText() != iterator)) ||
                 (sm.isMacroLoc(token.location()) && !sm.isMacroArgLoc(token.location())))
                 return;
             const auto start = visible_range_for_token(sm, token).start();
-            if (uri_from_path(sm.getFullPath(start.buffer())) == uri)
-                result[{to_lsp_line(int(sm.getFileLineNumber(start))), lsp_column(sm, start)}] =
-                    object;
+            if (uri_from_path(sm.getFullPath(start.buffer())) != uri)
+                return;
+            const std::pair at{to_lsp_line(int(sm.getFileLineNumber(start))), lsp_column(sm, start)};
+            if (!member) {
+                result[at] = {0, object + "."};
+                return;
+            }
+            // The path up to the name, with the iterator replaced.
+            const auto first = visible_range_for_token(sm, head).start();
+            if (first.buffer() != start.buffer() || first.offset() > start.offset() ||
+                sm.getFileLineNumber(first) != sm.getFileLineNumber(start))
+                return;
+            const auto path =
+                sm.getSourceText(first.buffer()).substr(first.offset(), start.offset() - first.offset());
+            result[at] = {lsp_column_width(path),
+                          object + "[0]" + std::string(path.substr(iterator.size()))};
         }
     };
     struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
         const slang::SourceManager& sm;
         const std::string& uri;
         std::string_view name;
-        std::map<std::pair<int, int>, std::string> result;
+        std::map<std::pair<int, int>, NamedObject> result;
         Visitor(const slang::SourceManager& sm, const std::string& uri, std::string_view name)
             : sm(sm), uri(uri), name(name) {}
         void handle(const slang::syntax::ArrayOrRandomizeMethodExpressionSyntax& node) {
-            if (node.constraints && node.method) {
+            if (node.method) {
                 std::string object;
                 for (auto it = node.method->tokens_begin(); it != node.method->tokens_end(); ++it)
                     object += std::string((*it).rawText());
-                const auto call = object.rfind("randomize");
-                object.resize(call == std::string::npos ? 0 : call);
-                if (object.empty())
-                    object = "this.";
-                if (object.ends_with('.')) { // not `std::`
-                    object.pop_back();
-                    Names names(sm, uri, name, object, result);
-                    node.constraints->visit(names);
-                }
+                if (node.constraints)
+                    constraints(*node.constraints, std::move(object));
+                else if (node.args)
+                    elements(*node.args, std::move(object));
             }
             visitDefault(node);
+        }
+        void constraints(const slang::syntax::SyntaxNode& body, std::string object) {
+            const auto call = object.rfind("randomize");
+            object.resize(call == std::string::npos ? 0 : call);
+            if (object.empty())
+                object = "this.";
+            if (!object.ends_with('.')) // `std::`
+                return;
+            object.pop_back();
+            Names names(sm, uri, name, object, {}, result);
+            body.visit(names);
+        }
+        void elements(const slang::syntax::SyntaxNode& body, std::string object) {
+            // `queue.find(x) with (x.name == 1)`
+            std::string iterator = "item";
+            if (object.ends_with(')')) {
+                const auto open = object.rfind('(');
+                if (open == std::string::npos)
+                    return;
+                if (open + 2 < object.size())
+                    iterator = object.substr(open + 1, object.size() - open - 2);
+                object.resize(open);
+            }
+            const auto dot = object.rfind('.');
+            if (dot == std::string::npos || object.find('(') != std::string::npos)
+                return;
+            object.resize(dot);
+            Names names(sm, uri, name, object, iterator, result);
+            body.visit(names);
         }
     };
     Visitor visitor(state.tree->sourceManager(), uri, name);
@@ -10160,17 +10419,21 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     if (!target)
         return {};
     bool in_constraint_of_object = false;
+    bool retargeted = false; // to another declaration than go-to-definition's
     auto target_info = state->tree ? definition_target_at(*state->tree, uri, line, col)
                                    : DefinitionTarget{};
     auto target_def = definition_of_state(*state, uri, line, col, {});
     if (state->tree && !this_file_only) {
         // `addr` in `obj.randomize() with { addr == 1; }` is `obj.addr` first.
-        const auto objects = randomized_objects(*state, uri, target->name);
+        const auto objects = named_objects(*state, uri, target->name);
         if (const auto it = objects.find({target->line, target->col}); it != objects.end()) {
             auto text = state->text;
-            text.insert(lsp_position_to_byte_offset(text, target->line, target->col),
-                        it->second + ".");
-            const auto member_col = target->col + lsp_column_width(it->second) + 1;
+            const auto first = target->col - it->second.length;
+            const auto offset = lsp_position_to_byte_offset(text, target->line, first);
+            text.replace(offset,
+                         lsp_position_to_byte_offset(text, target->line, target->col) - offset,
+                         it->second.text);
+            const auto member_col = first + lsp_column_width(it->second.text);
             const auto member = make_state(uri, text);
             if (member && member->tree)
                 if (const auto def = definition_of_state(*member, uri, target->line, member_col,
@@ -10262,9 +10525,87 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     if (!target_def)
         return {};
+    // Whether @p def is of no package and in a file nothing `include`s, as the
+    // settings of another target are: a package's member is found before it.
+    const auto outside_any_package = [&](const Location& def) {
+        return std::none_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
+            const auto& index = extra.index_ref();
+            return (extra.uri == def.uri &&
+                    std::any_of(index.package_symbols.begin(), index.package_symbols.end(),
+                                [&](const auto& package) {
+                                    return std::find(package.second.begin(), package.second.end(),
+                                                     target->name) != package.second.end();
+                                })) ||
+                   std::find(index.include_dependencies.begin(), index.include_dependencies.end(),
+                             def.uri) != index.include_dependencies.end();
+        });
+    };
+    // Used in a file a package `include`s, which does not say so itself: the
+    // members of that package and of those it imports come first.
+    if (!this_file_only && target_def && target_def->uri != uri &&
+        target_info.kind == DefinitionTargetKind::Generic && outside_any_package(*target_def)) {
+        std::set<std::string> packages;
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            if (std::find(index.include_dependencies.begin(), index.include_dependencies.end(),
+                          uri) == index.include_dependencies.end())
+                continue;
+            for (const auto& [package, members] : index.package_symbols)
+                packages.insert(package);
+            for (const auto& import : index.imports)
+                if (import.wildcard || import.symbol_name == target->name)
+                    packages.insert(import.package_name);
+        }
+        const auto member = [&]() -> std::optional<Location> {
+            if (!packages.empty())
+                for (const auto& extra : by_path_proximity(std::span<const ExtraIndexInfo>(*extra_idx),
+                                                           std::string_view(state->normalized_path)))
+                    for (const auto& package : packages)
+                        if (auto def = find_package_member(extra->index_ref(), extra->uri, package,
+                                                           target->name))
+                            return def;
+            return std::nullopt;
+        }();
+        if (member) {
+            target_def = member;
+            retargeted = true;
+        }
+    }
+    // `cb.data` leads to `input data;` of a clocking block, which is another
+    // name for the interface's own `data`.
+    if (!this_file_only) {
+        const auto is_clocking_item = [&](const SyntaxIndex& index) {
+            return std::any_of(index.values.begin(), index.values.end(), [&](const ValueEntry& value) {
+                const auto file = index.source_uri(value.file_id);
+                return value.kind == "clockvar" && value.name == target->name &&
+                       to_lsp_line(value.line) == target_def->line &&
+                       value.col == target_def->col && (file.empty() || file == target_def->uri);
+            });
+        };
+        auto declaring = get_state(target_def->uri);
+        if (declaring && declaring->tree) {
+            if (!is_clocking_item(get_dynamic_index(*declaring)))
+                declaring = nullptr;
+        } else {
+            declaring = nullptr;
+            for (const auto& extra : *extra_idx)
+                if (extra.uri == target_def->uri && is_clocking_item(extra.index_ref()))
+                    if (const auto text = read_file_text_optional(extra.path)) {
+                        declaring = make_state(extra.uri, *text);
+                        break;
+                    }
+        }
+        if (declaring && declaring->tree)
+            if (const auto signal = definition_of_state(*declaring, target_def->uri,
+                                                        target_def->line, target_def->col, {});
+                signal && signal->uri == target_def->uri && signal->line != target_def->line) {
+                target_def = signal;
+                retargeted = true;
+            }
+    }
     // `configuration.vif` in a class with a `vif` of its own: go-to-definition
     // offers that one, but it is only a guess.
-    if (rename_refusal && !in_constraint_of_object &&
+    if (rename_refusal && !in_constraint_of_object && !retargeted &&
         target_info.kind == DefinitionTargetKind::ClassMember && target_def->uri == uri) {
         const auto extra_full = ranked_extra_files(*state);
         const auto strictly = [&](DefinitionUse use) {
@@ -10369,9 +10710,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         // Recovering that ID first prevents same-name typedef fields from being
         // merged by references/rename.  It is also what identifies an override
         // as itself rather than as the base method it resolves to.
-        if (auto id = in_constraint_of_object ? std::nullopt
-                                              : symbol_id_for_index_location(
-                                                    current_structural_index, clicked_loc)) {
+        if (auto id = in_constraint_of_object || retargeted
+                          ? std::nullopt
+                          : symbol_id_for_index_location(current_structural_index, clicked_loc)) {
             // Two spellings name a *use*, not a declaration, and must not be
             // adopted here:
             //
@@ -10518,7 +10859,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         break;
     }
 
-    const SymbolID fallback_symbol_id = SymbolID::from_canonical(fallback_symbol_debug);
+    SymbolID fallback_symbol_id = SymbolID::from_canonical(fallback_symbol_debug);
     const bool allow_include_name_bridge =
         target && target_info.scope_package.empty() &&
         !target_symbol_debug.starts_with("class_method::");
@@ -10603,6 +10944,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     alias_symbol_ids.push_back(SymbolID::from_canonical(id));
                     if (target_symbol_debug.empty())
                         target_symbol_debug = std::move(id);
+                    // Any bare use of the name was for want of an identity.
+                    fallback_symbol_id = {};
                 }
                 break;
             }
@@ -10974,8 +11317,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (std::find(alias_symbol_ids.begin(), alias_symbol_ids.end(), ref.symbol_id) !=
             alias_symbol_ids.end())
             return true;
-        if (fallback_symbol_id && ref.symbol_id == fallback_symbol_id)
-            return true;
+        if (fallback_symbol_id && ref.symbol_id == fallback_symbol_id) {
+            if (this_file_only)
+                return true;
+            // Any `rdata` of the project: the tree tells, as below.
+            const auto actual = index.source_uri(ref.file_id);
+            if (actual.empty())
+                return true;
+            override_by_name[{actual, to_lsp_line(ref.line), ref.col}] = true;
+            return false;
+        }
         if (include_bridge_name_id && ref.symbol_id == include_bridge_name_id &&
             !(bridge_skips_interface_items && ref.form == RefForm::ViaInterface) &&
             index_includes_target_source(index)) {
@@ -11348,8 +11699,25 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     // Whether a member use's receiver is of a type parameter of the class
     // around it: which class that is depends on who specializes it.
     std::optional<Location> through_type_parameter;
-    const auto type_parameter_receiver = [&](const DocumentState& doc,
-                                             const DefinitionTarget& use) {
+    const auto receiver_declarations = [](const DocumentState& doc, const DefinitionTarget& use,
+                                          const std::string& name, int line) {
+        // Those @p line sees, and of these the innermost.
+        auto found = object_type_declarations(*doc.tree, doc.uri, name);
+        std::erase_if(found, [&](const ObjectTypeDeclaration& declaration) {
+            return declaration.owner != use.scope_class ||
+                   (declaration.scope.first != 0 &&
+                    (line + 1 < declaration.scope.first || line + 1 > declaration.scope.second));
+        });
+        size_t depth = 0;
+        for (const auto& declaration : found)
+            depth = std::max(depth, declaration.depth);
+        std::erase_if(found, [&](const ObjectTypeDeclaration& declaration) {
+            return declaration.depth < depth;
+        });
+        return found;
+    };
+    const auto type_parameter_receiver = [&](const DocumentState& doc, const DefinitionTarget& use,
+                                             int line) {
         if (use.scope_class.empty())
             return false;
         std::unordered_set<std::string_view> parameters;
@@ -11366,9 +11734,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         const auto& object = use.object_path.front() == "this" && use.object_path.size() > 1
                                  ? use.object_path[1]
                                  : use.object_path.front();
-        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, object))
-            if (declaration.owner == use.scope_class &&
-                parameters.contains(base_type_identifier(declaration.type)))
+        for (const auto& declaration : receiver_declarations(doc, use, object, line))
+            if (parameters.contains(base_type_identifier(declaration.type)))
                 return true;
         return false;
     };
@@ -11417,7 +11784,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     };
     // Whether the receiver @p use names is of a type no class of the project is:
     // a built-in class, an enum, or a type parameter that defaults to an enum.
-    const auto foreign_receiver = [&](const DocumentState& doc, const DefinitionTarget& use) {
+    const auto foreign_receiver = [&](const DocumentState& doc, const DefinitionTarget& use,
+                                      int line) {
         auto path = use.object_path;
         if (path.empty())
             path.push_back(use.object_name);
@@ -11437,12 +11805,37 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (clocking && !field)
                 return true;
         }
+        // `cntxt.vif.data`: no class has a `vif` that is not an interface.
+        if (path.size() > 1 && target_symbol_debug.starts_with("class_")) {
+            bool interface_field = false, other = false;
+            for (const auto& shard : hierarchy_shards)
+                for (const auto& cls : shard.index->classes)
+                    for (const auto& field : cls.fields)
+                        if (field.name == path.back())
+                            (field.type.starts_with("virtual ") ? interface_field : other) = true;
+            if (interface_field && !other)
+                return true;
+        }
         if (path.size() != 1)
             return false;
+        const auto declarations = receiver_declarations(doc, use, path.front(), line);
+        // `cg.sample()` of a covergroup, which declares its own name.
+        if (method_target && declarations.empty()) {
+            const std::string_view text(doc.text);
+            constexpr std::string_view kKeyword = "covergroup";
+            for (auto at = text.find(kKeyword); at != std::string_view::npos;
+                 at = text.find(kKeyword, at)) {
+                at += kKeyword.size();
+                auto rest = text.substr(at);
+                rest.remove_prefix(std::min(rest.find_first_not_of(" \t\r\n"), rest.size()));
+                if (rest.starts_with(path.front()) &&
+                    (rest.size() == path.front().size() ||
+                     !syntax_fragment_edge_is_wordlike(rest[path.front().size()])))
+                    return true;
+            }
+        }
         bool foreign = false;
-        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, path.front())) {
-            if (declaration.owner != use.scope_class)
-                continue;
+        for (const auto& declaration : declarations) {
             std::string type(base_type_identifier(declaration.type));
             bool parameter_type = false;
             for (const auto& cls : get_dynamic_index(doc).classes)
@@ -11479,7 +11872,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                        &candidate_uri, queries->second.get(),
                                        DefinitionUse::Member);
         if (rename_refusal && def && same_location(*def, *target_def) &&
-            type_parameter_receiver(doc, queries->second->target_at(ref_line, ref_col)))
+            type_parameter_receiver(doc, queries->second->target_at(ref_line, ref_col), ref_line))
             through_type_parameter = Location{candidate_uri, ref_line, ref_col, ref_line, ref_col};
         return def;
     };
@@ -11497,7 +11890,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (queries != tree_queries.end())
                 if (const auto use = queries->second->target_at(ref_line, ref_col);
                     use.kind == DefinitionTargetKind::ClassMember &&
-                    foreign_receiver(*it->second, use))
+                    foreign_receiver(*it->second, use, ref_line))
                     return std::nullopt;
             return definition_of_state(*it->second, candidate_uri, ref_line, ref_col, {}, nullptr,
                                        queries == tree_queries.end() ? nullptr
@@ -11671,6 +12064,49 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             it->second = make_state(file, *text);
         return it->second;
     };
+    const size_t workers = std::clamp(available_cpu_count(), 1u, 8u);
+    const auto in_parallel = [](size_t count, const auto& work) {
+        std::atomic<size_t> next{0};
+        const auto drain = [&] {
+            for (size_t i = next.fetch_add(1); i < count; i = next.fetch_add(1))
+                try {
+                    work(i);
+                } catch (const std::exception& e) {
+                    std::cerr << "[lazyverilog] references parse: " << e.what() << "\n";
+                }
+        };
+        std::vector<std::thread> threads;
+        for (size_t i = 1; i < count; ++i)
+            try {
+                threads.emplace_back(drain);
+            } catch (const std::system_error&) {
+                break; // this thread does the rest
+            }
+        drain();
+        for (auto& thread : threads)
+            thread.join();
+    };
+    // Parses the first of @p files that are not yet, as many as there are
+    // processors to do it.
+    const auto parse_ahead = [&](std::span<const std::string> files) {
+        std::vector<std::string> wanted;
+        for (const auto& file : files) {
+            if (wanted.size() == workers ||
+                parsed_states.size() + wanted.size() >= kMaxReferenceParses)
+                break;
+            if (!open_state_by_uri.contains(file) && !parsed_states.contains(file))
+                wanted.push_back(file);
+        }
+        if (wanted.size() < 2)
+            return;
+        std::vector<std::shared_ptr<const DocumentState>> parsed(wanted.size());
+        in_parallel(wanted.size(), [&](size_t i) {
+            if (const auto text = read_file_text_optional(path_from_file_uri(wanted[i])))
+                parsed[i] = make_state(wanted[i], *text);
+        });
+        for (size_t i = 0; i < wanted.size(); ++i)
+            parsed_states.emplace(wanted[i], std::move(parsed[i]));
+    };
     std::optional<Location> unknown_use = through_type_parameter;
     // Every declaration and use found so far: what an occurrence has to lead to.
     auto proven = seen;
@@ -11783,20 +12219,41 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                });
         });
     };
+    const bool subroutine_target = signal_target && any_index([&](const SyntaxIndex& index) {
+        return std::any_of(index.values.begin(), index.values.end(), [&](const ValueEntry& value) {
+            return value.name == target->name && value.parent_scope == signal_owner &&
+                   (value.kind == "function" || value.kind == "task");
+        });
+    });
     // The interface `vif.cb.data` goes through, as its handle is declared;
     // empty when that is not known.
     const auto interface_of_receiver = [&](const DocumentState& doc,
-                                           const DefinitionTarget& use) -> std::string {
+                                           const DefinitionTarget& use, int line) -> std::string {
         auto path = use.object_path;
         if (path.empty())
             path.push_back(use.object_name);
         if (path.size() > 1 && path.front() == "this")
             path.erase(path.begin());
+        std::vector<std::string> types;
+        for (const auto& declaration : receiver_declarations(doc, use, path.front(), line))
+            types.push_back(declaration.type);
+        if (types.empty() && !use.scope_class.empty()) // a field it inherits
+            for (const auto& shard : hierarchy_shards)
+                for (const auto& cls : shard.index->classes)
+                    for (const auto& field : cls.fields)
+                        if (field.name == path.front() &&
+                            class_derives_from(hierarchy_shards, use.scope_class, cls.name))
+                            types.push_back(field.type);
         std::string found;
-        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, path.front())) {
-            if (declaration.owner != use.scope_class)
-                continue;
-            std::string_view type(declaration.type);
+        for (auto& declared : types) {
+            // `typedef virtual bus_if bus_vif;`
+            const std::string alias(base_type_identifier(declared));
+            for (const auto& shard : hierarchy_shards)
+                if (shard.index->typedef_by_name.contains(alias))
+                    for (const auto& td : shard.index->typedefs)
+                        if (td.name == alias && is_interface(std::string(base_type_identifier(td.resolved))))
+                            declared = td.resolved;
+            std::string_view type = declared;
             for (const std::string_view word : {"virtual", "interface"}) {
                 while (!type.empty() && std::isspace(static_cast<unsigned char>(type.front())))
                     type.remove_prefix(1);
@@ -11826,6 +12283,16 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         const char before = dot > 0 ? text[dot - 1] : '\0';
         return syntax_fragment_edge_is_wordlike(before) || before == ')' || before == ']';
     };
+    // Whether the package that `include`s @p file is or imports the target's.
+    const auto included_where_visible = [&](const std::string& file) {
+        return std::any_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
+            const auto& index = extra.index_ref();
+            return (index.package_symbols.contains(target_package) ||
+                    imports_target_package(index.imports)) &&
+                   std::find(index.include_dependencies.begin(), index.include_dependencies.end(),
+                             file) != index.include_dependencies.end();
+        });
+    };
     const auto is_target = [&](const Location& def) {
         return proven.contains({def.uri, def.line, def.col}) ||
                seen.contains({def.uri, def.line, def.col});
@@ -11848,11 +12315,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 if (base_class_lookup_name(owner) != use.scope_class)
                     return Meaning::Unresolved;
             }
+        if (def && !member && !target_package.empty() && !is_target(*def) &&
+            def->uri != queries.uri && use.kind == DefinitionTargetKind::Generic &&
+            outside_any_package(*def) &&
+            (imports_target_package(get_dynamic_index(doc).imports) ||
+             included_where_visible(queries.uri)))
+            return Meaning::Target;
         if (def)
             // Or a declaration that is renamed with it: `input data;` of a
             // clocking block for the interface's signal `data`.
             return is_target(*def)
-                       ? type_parameter_receiver(doc, use) ? Meaning::Unknown : Meaning::Target
+                       ? type_parameter_receiver(doc, use, at.first) ? Meaning::Unknown : Meaning::Target
                    // `list[0].path` looked up as a bare `path`.
                    : use.kind == DefinitionTargetKind::Generic &&
                            (class_target || target_symbol_debug.starts_with("typedef_field::")) &&
@@ -11872,6 +12345,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                        ? Meaning::Other
                        : Meaning::Unknown;
         if (!member) {
+            // `bins ra = {1};`, `err: coverpoint item.err`: names of their own.
+            if (labels_coverage(doc.text, lsp_position_to_byte_offset(doc.text, at.first, at.second),
+                                target->name.size()))
+                return Meaning::Other;
             // `coverpoint item.data` outside a class: a member all the same.
             if (after_dot(doc, at))
                 return Meaning::Unknown;
@@ -11883,6 +12360,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 if (dot > 0 && doc.text[dot - 1] == '.')
                     return Meaning::Other;
             }
+            // No formal or local of the body, so a field its class inherits.
+            if (class_target && !method_target && !use.body_class.empty())
+                for (const auto& shard : hierarchy_shards)
+                    for (const auto& cls : shard.index->classes)
+                        if (std::any_of(cls.fields.begin(), cls.fields.end(),
+                                        [&](const FieldEntry& field) {
+                                            return field.name == target->name;
+                                        }) &&
+                            class_derives_from(hierarchy_shards, use.body_class, cls.name))
+                            return cls.name == class_member_class ? Meaning::Target
+                                                                  : Meaning::Other;
             // `randomize() with { data == 1; }` of an object whose type is not
             // known here.
             return class_target && !method_target && names_target_class(doc.text)
@@ -11912,9 +12400,18 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto signal = definition_of_state(
                 doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri,
                 &queries, DefinitionUse::Navigation);
+            // `mode.name()`: a call, and a signal is not one.
+            auto end = lsp_position_to_byte_offset(doc.text, at.first, at.second) +
+                       target->name.size();
+            while (end < doc.text.size() &&
+                   std::isspace(static_cast<unsigned char>(doc.text[end])))
+                ++end;
+            if (signal_target && !subroutine_target && !signal && end < doc.text.size() &&
+                doc.text[end] == '(')
+                return Meaning::Other;
             // It takes the first interface that has the name.
             if (signal_target && is_interface(signal_owner)) {
-                const auto through = interface_of_receiver(doc, use);
+                const auto through = interface_of_receiver(doc, use, at.first);
                 if (!through.empty())
                     return through == signal_owner ? Meaning::Target : Meaning::Other;
                 if (signal && doc.uri != target_def->uri && shared_by_interfaces(signal_owner))
@@ -11924,7 +12421,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 return Meaning::Unknown;
             return is_target(*signal) ? Meaning::Target : Meaning::Other;
         }
-        if (foreign_receiver(doc, use))
+        if (foreign_receiver(doc, use, at.first))
             return Meaning::Other;
         // The project does not declare the receiver, or not its type: a base
         // class whose library is not in the filelist, a macro nothing expands.
@@ -11956,7 +12453,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const bool interface_target = !signal_owner.empty() && is_interface(signal_owner);
     if (rename && state->tree && interface_target &&
         target_info.kind == DefinitionTargetKind::ClassMember && target_def->uri != uri) {
-        const auto through = interface_of_receiver(*state, target_info);
+        const auto through = interface_of_receiver(*state, target_info, line);
         if (through.empty() ? shared_by_interfaces(signal_owner) : through != signal_owner) {
             *rename_refusal = "cannot tell whose `" + target->name + "` is used at " +
                               path_from_file_uri(uri) + ":" + std::to_string(line + 1) +
@@ -12052,11 +12549,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 return Known::No;
             if (!id.starts_with("class_member::"))
                 return Known::Yes;
-            if (!class_target)
-                return Known::SaysNothing;
             const auto owner =
                 std::string(id.substr(14, id.size() - 14 - std::min(id.size() - 14,
                                                                   ref.name.size() + 2)));
+            // `vif.gnt` of a `wire gnt;`, which the index gives no identity.
+            if (!class_target)
+                return target_symbol_debug.empty() && is_interface(owner) ? Known::No
+                                                                          : Known::SaysNothing;
             if (override_active)
                 return known(override_resolve_at(file, index, ref, index.imports, owner) != nullptr);
             return known(owner != class_member_class && declares_type(owner) &&
@@ -12115,9 +12614,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
         // The index does not list a name in the arguments of a macro it could
         // not expand.  The text shows it.
-        std::set<std::tuple<std::string, int, int>> unlisted;
         std::map<std::string, std::set<size_t>> unread_macro_calls;
         std::set<std::tuple<std::string, int, int>> in_constraint;
+        std::set<std::tuple<std::string, int, int>> in_macro_call;
         {
             std::map<std::string, std::set<std::pair<int, int>>> listed;
             const auto list = [&](const std::string& file, const SyntaxIndex& index) {
@@ -12145,35 +12644,22 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                       : read_file_text_optional(path);
                 if (!text)
                     continue;
-                for (const auto& [at, macro_calls, in_with] : written_names(*text, target->name))
+                for (const auto& [at, macro_calls, in_with] : written_names(*text, target->name)) {
+                    // Another shard may list a name this file's own parse has not.
+                    unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
+                    if (!macro_calls.empty())
+                        in_macro_call.emplace(file, at.first, at.second);
                     if (in_with && class_target && !signal_target && !method_target) {
                         // The index files it under the class around it.
                         open_questions[file][at] = false;
                         in_constraint.emplace(file, at.first, at.second);
-                        if (!positions.contains(at)) {
-                            unlisted.emplace(file, at.first, at.second);
-                            unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
-                        }
                     } else if (!positions.contains(at) &&
                                !seen.contains({file, at.first, at.second})) {
                         open_questions[file].emplace(at, false);
-                        unlisted.emplace(file, at.first, at.second);
-                        unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
                     }
+                }
             }
         }
-
-        // Whether the package that `include`s @p file is or imports the target's.
-        const auto included_where_visible = [&](const std::string& file) {
-            return std::any_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
-                const auto& index = extra.index_ref();
-                return (index.package_symbols.contains(target_package) ||
-                        imports_target_package(index.imports)) &&
-                       std::find(index.include_dependencies.begin(),
-                                 index.include_dependencies.end(),
-                                 file) != index.include_dependencies.end();
-            });
-        };
 
         const auto field_of_class_around = [&](const DocumentState& doc, const std::string& file,
                                                const std::pair<int, int>& at) {
@@ -12193,6 +12679,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return has_member(around->name) ? Meaning::Other : Meaning::Unknown;
         };
 
+        std::vector<std::string> to_read;
+        for (const auto& [file, positions] : open_questions)
+            if (std::any_of(positions.begin(), positions.end(),
+                            [](const auto& position) { return !position.second; }))
+                to_read.push_back(file);
         for (const auto& [file, positions] : open_questions) {
             std::vector<std::pair<int, int>> asked;
             for (const auto& [at, known] : positions)
@@ -12211,6 +12702,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             };
             if (rename && unknown_use)
                 break; // refused already
+            if (!open_state_by_uri.contains(file) && !parsed_states.contains(file))
+                parse_ahead(std::span<const std::string>(to_read)
+                                .subspan(size_t(std::find(to_read.begin(), to_read.end(), file) -
+                                                to_read.begin())));
             const auto doc = tree_of(file);
             if (!doc || !doc->tree) {
                 for (const auto& at : asked)
@@ -12231,7 +12726,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto read_as_calls = [&] {
                 if (as_calls || !unread_macro_calls.contains(file))
                     return;
-                auto text = doc->text;
+                // An open file was read with the macros of whatever `include`s it.
+                const auto alone = open_state_by_uri.contains(file)
+                                       ? make_state(file, doc->text)
+                                       : doc;
+                if (!alone || !alone->tree)
+                    return;
+                auto text = without_unknown_macros(*alone, unread_macro_calls[file]);
                 for (const auto tick : unread_macro_calls[file])
                     if (tick < text.size() && text[tick] == '`')
                         text[tick] = '$';
@@ -12243,59 +12744,99 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             };
             // `obj.randomize() with { addr == local::addr; }`: ask what `obj.addr`
             // is, by writing it so.
-            std::map<std::pair<int, int>, std::pair<int, int>> as_member;
-            std::shared_ptr<const DocumentState> members;
-            std::optional<DefinitionTreeQueries> member_queries;
+            struct Rewritten {
+                std::map<std::pair<int, int>, std::pair<int, int>> places;
+                std::shared_ptr<const DocumentState> state;
+                std::optional<DefinitionTreeQueries> queries;
+            };
+            Rewritten as_members, as_macro_members;
+            const auto read_rewritten = [&](Rewritten& rewritten, std::string text) {
+                if (rewritten.places.empty())
+                    return;
+                std::vector<std::pair<int, int>> places;
+                for (const auto& [at, place] : rewritten.places)
+                    places.push_back(place);
+                rewritten.state = make_state(file, text);
+                if (rewritten.state && rewritten.state->tree) {
+                    rewritten.queries.emplace(*rewritten.state, file, method_target);
+                    rewritten.queries->prefetch(places);
+                }
+            };
             if (std::any_of(asked.begin(), asked.end(), [&](const auto& at) {
                     return in_constraint.contains({file, at.first, at.second});
                 })) {
                 std::string text;
                 size_t copied = 0;
                 int line = -1, shift = 0;
-                std::vector<std::pair<int, int>> places;
-                for (const auto& [at, object] : randomized_objects(*doc, file, target->name)) {
+                for (const auto& [at, object] : named_objects(*doc, file, target->name)) {
                     if (at.first != line) {
                         line = at.first;
                         shift = 0;
                     }
-                    const auto offset = lsp_position_to_byte_offset(doc->text, at.first, at.second);
+                    const auto offset = lsp_position_to_byte_offset(doc->text, at.first,
+                                                                    at.second - object.length);
+                    if (offset < copied)
+                        continue;
                     text.append(doc->text, copied, offset - copied);
-                    text += object + ".";
-                    copied = offset;
-                    shift += lsp_column_width(object) + 1;
-                    places.push_back(as_member[at] = {at.first, at.second + shift});
+                    text += object.text;
+                    copied = lsp_position_to_byte_offset(doc->text, at.first, at.second);
+                    shift += lsp_column_width(object.text) - object.length;
+                    as_members.places[at] = {at.first, at.second + shift};
                 }
-                if (!places.empty()) {
-                    text.append(doc->text, copied);
-                    members = make_state(file, text);
-                    if (members && members->tree) {
-                        member_queries.emplace(*members, file, method_target);
-                        member_queries->prefetch(places);
-                    }
-                }
+                text.append(doc->text, copied);
+                read_rewritten(as_members, std::move(text));
+                auto spelled_out =
+                    macro_constraints_as_members(doc->text, target->name, as_macro_members.places);
+                // An expanded macro's constraints are in the tree.
+                std::vector<std::pair<int, int>> places;
+                for (const auto& [at, place] : as_macro_members.places)
+                    places.push_back(at);
+                const auto tokens = identifier_tokens_at(*doc->tree, file, places);
+                for (size_t i = 0; i < places.size(); ++i)
+                    if (tokens[i] && as_members.places.contains(places[i]))
+                        as_macro_members.places.erase(places[i]);
+                read_rewritten(as_macro_members, std::move(spelled_out));
             }
             for (const auto& at : asked) {
-                if (const auto it = as_member.find(at); member_queries && it != as_member.end()) {
-                    const auto meaning = meaning_of(*members, *member_queries, it->second);
+                bool decided = false;
+                for (auto* rewritten : {&as_members, &as_macro_members}) {
+                    const auto it = rewritten->places.find(at);
+                    if (decided || !rewritten->queries || it == rewritten->places.end())
+                        continue;
+                    const auto meaning =
+                        meaning_of(*rewritten->state, *rewritten->queries, it->second);
+                    decided = meaning == Meaning::Target || meaning == Meaning::Other;
                     if (meaning == Meaning::Target) {
                         add(at);
-                        continue;
-                    }
-                    if (meaning == Meaning::Other) {
+                    } else if (meaning == Meaning::Other) {
                         if (seen.erase({file, at.first, at.second}) > 0)
                             std::erase_if(result, [&](const Location& found) {
                                 return found.uri == file && found.line == at.first &&
                                        found.col == at.second;
                             });
-                        continue;
                     }
                 }
+                if (decided)
+                    continue;
+                // A macro's own text, listed as if it were written in this file.
+                if (std::string_view(doc->text)
+                        .substr(lsp_position_to_byte_offset(doc->text, at.first, at.second),
+                                target->name.size()) != target->name)
+                    continue;
                 auto meaning = meaning_of(*doc, queries, at);
                 // Nothing in the tree is there: switched off, or in a macro's
                 // arguments that this parse could not expand either.
-                if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) &&
-                    unlisted.contains({file, at.first, at.second}) &&
-                    !identifier_tokens_at(*doc->tree, file, {at}).front()) {
+                const bool in_tree = identifier_tokens_at(*doc->tree, file, {at}).front().operator bool();
+                // The arguments of a macro this parse does not know are read as
+                // whatever can follow it, and can end the class they are in.
+                if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) && in_tree &&
+                    (class_target || in_macro_call.contains({file, at.first, at.second})) &&
+                    queries.target_at(at.first, at.second).scope_class.empty()) {
+                    read_as_calls();
+                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front())
+                        meaning = meaning_of(*as_calls, *call_queries, at);
+                }
+                if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) && !in_tree) {
                     if (in_disabled_text(*doc,
                                          lsp_position_to_byte_offset(doc->text, at.first, at.second)))
                         continue;
@@ -12416,14 +12957,32 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                             users.insert(std::move(actual));
                     }
             }
-        for (const auto& file : users) {
-            const auto doc = tree_of(file);
-            if (!doc || !doc->tree)
-                continue;
-            const auto expanded = expand_macros_writing(*doc, target->name);
-            if (expanded.names.empty())
-                continue;
-            const auto spelled_out = make_state(file, expanded.text);
+        const std::vector<std::string> user_files(users.begin(), users.end());
+        struct SpelledOut {
+            ExpandedMacros expanded;
+            std::shared_ptr<const DocumentState> state;
+        };
+        std::vector<SpelledOut> spelled(user_files.size());
+        for (size_t i = 0; i < user_files.size(); ++i) {
+            const auto& file = user_files[i];
+            if (i % workers == 0) {
+                const auto batch = std::span<const std::string>(user_files)
+                                       .subspan(i, std::min(workers, user_files.size() - i));
+                parse_ahead(batch);
+                std::vector<std::shared_ptr<const DocumentState>> docs;
+                for (const auto& each : batch)
+                    docs.push_back(tree_of(each));
+                in_parallel(batch.size(), [&](size_t k) {
+                    if (!docs[k] || !docs[k]->tree)
+                        return;
+                    auto& out = spelled[i + k];
+                    out.expanded = expand_macros_writing(*docs[k], target->name);
+                    if (!out.expanded.names.empty())
+                        out.state = make_state(batch[k], out.expanded.text);
+                });
+            }
+            const auto& expanded = spelled[i].expanded;
+            const auto spelled_out = std::move(spelled[i].state);
             if (!spelled_out || !spelled_out->tree)
                 continue;
             std::vector<std::pair<int, int>> asked;
@@ -12453,6 +13012,54 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         return std::tie(a.uri, a.line, a.col) < std::tie(b.uri, b.line, b.col);
     });
     return result;
+}
+
+std::vector<Location> Analyzer::rename_locations(const std::string& uri, int line, int col,
+                                                 std::string& refusal) const {
+    const auto state = get_state(uri);
+    const auto name = state ? identifier_in_state(*state, uri, line, col) : std::nullopt;
+    if (!name)
+        return {};
+    const auto extra = extra_index_snapshot_ptr();
+    const auto open_now = [&] {
+        std::map<std::string, std::shared_ptr<const DocumentState>> open;
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        for (const auto& [open_uri, open_state] : docs_)
+            open.emplace(open_uri, open_state);
+        return open;
+    };
+    const auto open = open_now();
+    const auto same_open = [&](const auto& states) {
+        return states.size() == open.size() &&
+               std::all_of(states.begin(), states.end(), [&](const auto& entry) {
+                   const auto it = open.find(entry.first);
+                   return it != open.end() && it->second && it->second == entry.second.lock();
+               });
+    };
+    {
+        std::lock_guard<std::mutex> lock(last_rename_mutex_);
+        if (last_rename_.uri == uri && last_rename_.line == name->line &&
+            last_rename_.col == name->col && last_rename_.extra.lock() == extra &&
+            Clock::now() - last_rename_.at < std::chrono::seconds(30) &&
+            same_open(last_rename_.open)) {
+            refusal = last_rename_.refusal;
+            return last_rename_.locations;
+        }
+    }
+    auto locations = find_references(uri, line, col, true, false, &refusal);
+    LastRename last{.uri = uri,
+                    .line = name->line,
+                    .col = name->col,
+                    .open = {},
+                    .extra = extra,
+                    .at = Clock::now(),
+                    .locations = locations,
+                    .refusal = refusal};
+    for (const auto& [open_uri, open_state] : open)
+        last.open.emplace(open_uri, open_state);
+    std::lock_guard<std::mutex> lock(last_rename_mutex_);
+    last_rename_ = std::move(last);
+    return locations;
 }
 
 void Analyzer::set_project_index_publish_debounce_ms(int debounce_ms) {

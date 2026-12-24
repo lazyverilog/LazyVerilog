@@ -1,8 +1,8 @@
 #include "rename.hpp"
 #include "../string_utils.hpp"
-#include <chrono>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -22,12 +22,6 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
                                         params.position.character);
     if (!ident || ident->name.empty())
         return std::nullopt;
-    // No declaration (an inherited member of a library class the server never
-    // indexed): rename would touch only the uses, so refuse it up front.
-    if (!analyzer.definition_of(params.textDocument.uri.raw_uri_, params.position.line,
-                                params.position.character))
-        throw RenameRefused("cannot find the declaration of `" + ident->name +
-                            "`; not renaming it");
     // The rename itself, so that what is offered here is not refused there.
     TextDocumentRename::Params rename;
     rename.textDocument.uri = params.textDocument.uri;
@@ -117,8 +111,8 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
     }
 
     std::string refusal;
-    auto refs = analyzer.find_references(params.textDocument.uri.raw_uri_, params.position.line,
-                                         params.position.character, true, false, &refusal);
+    auto refs = analyzer.rename_locations(params.textDocument.uri.raw_uri_, params.position.line,
+                                          params.position.character, refusal);
     if (!refusal.empty())
         throw RenameRefused(refusal);
     std::map<std::string, std::vector<lsTextEdit>> changes;

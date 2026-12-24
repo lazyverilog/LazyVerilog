@@ -11,6 +11,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -628,6 +629,12 @@ class Analyzer {
                                           bool this_file_only = false,
                                           std::string* rename_refusal = nullptr) const;
 
+    /// What a rename at a position changes, or why it is refused.  An editor
+    /// asks twice, to offer the rename and to do it: the answer is kept until a
+    /// buffer or the index changes.
+    std::vector<Location> rename_locations(const std::string& uri, int line, int col,
+                                           std::string& refusal) const;
+
     /// Call f(uri, state) for every open document snapshot.
     ///
     /// The callback is intentionally invoked *after* releasing map_mutex_.  A
@@ -1148,6 +1155,18 @@ class Analyzer {
     // Open entries whose `state` the cached snapshot no longer matches.
     mutable std::unordered_set<std::string> extra_file_snapshot_stale_;
     mutable std::shared_ptr<const std::vector<ExtraIndexInfo>> extra_index_snapshot_cache_;
+    struct LastRename {
+        std::string uri;
+        int line{-1};
+        int col{-1};
+        std::map<std::string, std::weak_ptr<const DocumentState>> open;
+        std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
+        std::chrono::steady_clock::time_point at{};
+        std::vector<Location> locations;
+        std::string refusal;
+    };
+    mutable std::mutex last_rename_mutex_;
+    mutable LastRename last_rename_;
     mutable std::mutex override_class_table_mutex_;
     mutable std::shared_ptr<const OverrideClassTable> override_class_table_;
     // The last snapshot checked against the table, and the shards in which
