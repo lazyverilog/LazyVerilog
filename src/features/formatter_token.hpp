@@ -671,6 +671,10 @@ struct WrapMetadata {
     // its gap: the cost search's padding that lines a chain of nested
     // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
     int pad_before{0};
+    // On a statement block's `{` inside parentheses (`assert (r.randomize()
+    // with { a; b; })`): the block is laid out one statement per line, as
+    // one outside parentheses is, not kept on its line.
+    bool breaks_block{false};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).

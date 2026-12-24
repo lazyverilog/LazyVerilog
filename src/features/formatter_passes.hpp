@@ -2902,7 +2902,8 @@ inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
 
 // Whether `brace` sits in a statement block that is kept on its line: an
 // inline constraint inside parentheses, `if (!randomize(x) with { ... })`,
-// holding no comment that forces a line to end.
+// holding no comment that forces a line to end, that WrapPass does not lay
+// out one statement per line (WrapMetadata::breaks_block).
 inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     if (tokens[brace].immutable.syntax.paren_depth == 0)
         return false;
@@ -2917,7 +2918,8 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0)
+        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0 ||
+            e.mutable_.wrap.breaks_block)
             return false;
         const size_t close = e.immutable.syntax.matching_token;
         for (size_t k = n; close != npos && k < close; ++k)
@@ -2928,6 +2930,13 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         return true;
     }
     return false;
+}
+
+// The token sits directly in a statement block inside parentheses that
+// WrapPass lays out one statement per line (WrapMetadata::breaks_block).
+inline bool in_broken_block(const TokenStream& tokens, size_t i) {
+    const size_t open = innermost_open(tokens, i);
+    return open != npos && tokens[open].mutable_.wrap.breaks_block;
 }
 
 // Whether `brace` opens a statement block kept on its line
@@ -3043,6 +3052,7 @@ public:
             return next != npos && kind_is(tokens[next], TK::Semicolon);
         };
 
+        mark_broken_blocks(tokens);
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
             if (i == 0)
@@ -3096,11 +3106,13 @@ public:
                 tokens[i - 1].lex.comment_kind == CommentLexemeKind::Line)
                 t.mutable_.wrap.must_break_before = true;
             // A struct member's `;` ends its line inside parentheses too:
-            // `parameter type t = struct packed { logic a; logic b; }`.
+            // `parameter type t = struct packed { logic a; logic b; }`, as
+            // does a statement's in a block laid out broken there.
             if (kind_is(t, TK::Semicolon) &&
                 (t.immutable.syntax.paren_depth == 0 ||
                  (innermost_open(tokens, i) != npos &&
-                  tokens[innermost_open(tokens, i)].immutable.syntax.bracket == BracketKind::StructBody))) {
+                  (tokens[innermost_open(tokens, i)].immutable.syntax.bracket == BracketKind::StructBody ||
+                   in_broken_block(tokens, i))))) {
                 // Every statement-ending `;` ends its line -- including one
                 // before a delay (`@(posedge clk); #1 x = y;`), which used to
                 // be exempt.  The module-header `import p::*; #(...)` that
@@ -3166,7 +3178,10 @@ public:
                 t.immutable.syntax.paren_depth > 0 && !property_keyword &&
                 (kind_is(t, TK::BeginKeyword) || kind_is(t, TK::ElseKeyword) || fork_block ||
                  (is_close_block(t.lex.kind) && !kind_is(t, TK::CloseBrace)));
-            if (is_outer_close(t.lex.kind) ||
+            const bool closes_broken_block = kind_is(t, TK::CloseBrace) && t.immutable.syntax.matching_token != npos &&
+                                             t.immutable.syntax.matching_token < i &&
+                                             tokens[t.immutable.syntax.matching_token].mutable_.wrap.breaks_block;
+            if (is_outer_close(t.lex.kind) || closes_broken_block ||
                 (is_close_block(t.lex.kind) && !property_keyword && !block_keyword_in_argument &&
                  !(kind_is(t, TK::CloseBrace) &&
                    (t.immutable.syntax.paren_depth > 0 ||
@@ -3276,7 +3291,8 @@ public:
                     // `constraint c {}` -- nothing to put on a line of its own.
                 } else if (t.immutable.syntax.bracket == BracketKind::StructBody ||
                     (opens_statement_block(t) &&
-                     (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment())))
+                     (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment() ||
+                      t.mutable_.wrap.breaks_block)))
                     t.mutable_.wrap.must_break_after = true;
             }
             // A struct or union body's `}` starts its line, also after a
@@ -4466,6 +4482,65 @@ private:
     // the token-stream safety net cannot catch the damage -- and the result no
     // longer parses.  Clearing the flags here, after every rule above has run,
     // keeps the decision in one place instead of adding a guard to each.
+    // A statement block inside parentheses (`assert (r.randomize() with {
+    // a; b; })`) is laid out as clang-format lays out a lambda's body in a
+    // call (WrapMetadata::breaks_block): with no limit as the user wrote it
+    // -- broken when a line ends after its `{`, after one of its own
+    // statements' `;` or before its `}`, else kept on its line; with a limit
+    // broken when it holds more than one statement (clang never joins such a
+    // body) or its one statement does not fit -- the item's line, joined,
+    // runs past the limit by the block's `}` (clang joins a one-statement
+    // body only when it fits on the line).  Broken, it is laid out as one outside parentheses: each
+    // statement on a line of its own, the `}` too.  A block directly inside
+    // a broken one is broken as well, as outside parentheses.
+    void mark_broken_blocks(TokenStream& tokens) const {
+        LineGeometry geo(tokens, opts_);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            Tok& t = tokens[i];
+            const size_t close = t.immutable.syntax.matching_token;
+            if (!kind_is(t, TK::OpenBrace) || !opens_statement_block(t) || t.immutable.syntax.paren_depth == 0 ||
+                close == npos || close <= i + 1 || close >= tokens.size())
+                continue;
+            bool broken = false;
+            for (size_t o = t.immutable.syntax.enclosing_open; o != npos; o = tokens[o].immutable.syntax.enclosing_open) {
+                if (kind_is(tokens[o], TK::OpenParenthesis))
+                    break;
+                if (kind_is(tokens[o], TK::OpenBrace) && opens_statement_block(tokens[o])) {
+                    broken = tokens[o].mutable_.wrap.breaks_block;
+                    break;
+                }
+            }
+            size_t statements = 0;
+            bool user_broke = t.lex.ends_source_line;
+            size_t last_code = i;
+            for (size_t k = i + 1; k < close; ++k) {
+                if (!is_code_token(tokens[k]))
+                    continue;
+                last_code = k;
+                if (tokens[k].immutable.syntax.enclosing_open != i)
+                    continue;
+                const bool ends_statement = tokens[k].immutable.syntax.role == TokenRole::BlockItemSemicolon ||
+                                            (kind_is(tokens[k], TK::OpenBrace) && opens_statement_block(tokens[k]));
+                if (ends_statement) {
+                    ++statements;
+                    user_broke = user_broke || tokens[k].lex.ends_source_line;
+                }
+            }
+            user_broke = user_broke || tokens[last_code].lex.ends_source_line;
+            if (!broken && !opts_.has_line_limit())
+                broken = user_broke;
+            else if (!broken) {
+                // One statement: kept when the item's line, joined, ends
+                // the block within the limit (clang's child line fits).
+                const size_t item = t.immutable.syntax.item_first;
+                broken = statements > 1 ||
+                         (item != npos && item <= i &&
+                          geo.line_indent(item) + geo.width(item, close + 1) > opts_.line_limit());
+            }
+            t.mutable_.wrap.breaks_block = broken;
+        }
+    }
+
     static void freeze_attribute_instances(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (!tokens[i].lex.in_attribute_instance)

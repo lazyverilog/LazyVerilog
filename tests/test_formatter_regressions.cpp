@@ -2328,7 +2328,8 @@ endclass
     task run();
         if (!randomize() with {
             a < 5; // c
-            b > 2; })
+            b > 2;
+        })
             $error("x");
     endtask
 endclass
@@ -12205,8 +12206,11 @@ TEST_CASE("continuation: a brace-body member still formats the same", "[formatte
         "  function void f();\n"
         "    if (!randomize() with {\n"
         "      a < b; // first\n"
-        "      if (a) { b > 2; } // second\n"
-        "      c; })\n"
+        "      if (a) {\n"
+        "        b > 2;\n"
+        "      } // second\n"
+        "      c;\n"
+        "    })\n"
         "      x = 1;\n"
         "  endfunction\n"
         "endmodule\n";
