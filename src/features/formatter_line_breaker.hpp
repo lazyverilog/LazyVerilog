@@ -408,6 +408,14 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     return level == kUnknown ? kOperand : level;
 }
 
+// On an item's first token: the item owns a block or a brace-less statement
+// body (`if (c)`, a loop, `case (s)`), which starts a line of its own -- not
+// an assertion's action, which stands at the assertion's level.
+inline bool owns_statement_body(const Tok& first) {
+    const ItemBody body = first.immutable.syntax.item_body;
+    return body == ItemBody::Block || body == ItemBody::BraceLess;
+}
+
 // clang's TT_BinaryOperator for a token of getCurrentPrecedence() `level`:
 // an assignment or any binary operator above it, and the operators Verilog
 // lexing forces to prec::Comma (`|->`, `|=>`, `*>`, `=>`;
@@ -1147,10 +1155,7 @@ private:
     // assertion's action (ItemBody::Action): it stands at the assertion's
     // own level, `Q: assert (x) $info("p");` is one line that may fit, and
     // clang-format has no analog to follow.
-    bool statement_owns_body() const {
-        const ItemBody body = s_.tok(case_stmt_).immutable.syntax.item_body;
-        return body == ItemBody::Block || body == ItemBody::BraceLess;
-    }
+    bool statement_owns_body() const { return owns_statement_body(s_.tok(case_stmt_)); }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
     // operator (an assignment's included), before a ternary's `?` and `:`,
