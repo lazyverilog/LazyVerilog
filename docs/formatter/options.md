@@ -1286,7 +1286,7 @@ Controls formatting of function/task calls.
 
 Whether a call's arguments may break onto separate lines.
 
-- `"never"` — the call stays on one line
+- `"never"` — the call stays on one line; only a `//` comment inside it still ends a line there
 - `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
   you broke [stays broken](#without-a-limit)
 
