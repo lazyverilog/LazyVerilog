@@ -739,7 +739,8 @@ public:
     SegmentSearch(const TokenStream& t, const FormatOptions& opts, const LineMeasure& m, const Segment& seg,
                   const std::vector<ListCandidate>& lists)
         : t_(t), s_(t, m, seg), shape_(s_), seg_(seg), lists_(lists), limit_(opts.line_limit()),
-          has_limit_(opts.has_line_limit()), starts_item_(t[seg.first].immutable.syntax.starts_item ||
+          has_limit_(opts.has_line_limit()), indent_size_(opts.indent_size),
+          starts_item_(t[seg.first].immutable.syntax.starts_item ||
                        t[seg.first].immutable.syntax.member_kind != ItemKind::None) {
         read_lists();
         mark_candidates();
@@ -1067,15 +1068,41 @@ private:
     }
 
     // Each position's break: whether the search may take it, and its cost.
+    // And the statement of a case item the segment starts with (case_stmt_):
+    // the code after the item's CaseItemColon, unless it is a block's
+    // `begin`, which stays after its labels.  clang-format (LLVM with
+    // AllowShortCaseLabelsOnASingleLine: true) keeps `label: statement` on
+    // one line only when that line fits (tryMergeShortCaseLabels decides it
+    // before the line breaker runs); else the statement starts a line of its
+    // own.  So that break is no choice of the search: every layout takes it
+    // when the item's first line -- through the segment's first fixed break
+    // -- runs past the limit, and none does when it fits; it costs nothing
+    // (a line boundary, like clang's 0 after a `;`).  With no limit the line
+    // always fits.
     void mark_candidates() {
         const size_t n = s_.size();
         candidate_.assign(n, false);
         split_cost_.assign(n, 0);
+        case_stmt_ = npos;
+        bool first_line = true; // the segment's first line, through its first fixed break
+        int line_width = 0;
         for (size_t p = 0; p < n; ++p) {
+            first_line = first_line && !s_.fixed_start(p);
+            if (first_line)
+                line_width += s_.gap(p) + s_.width(p);
             candidate_[p] = can_break_before(p);
+            const size_t prev = s_.code_before(p);
+            if (candidate_[p] && s_.role(prev) == TokenRole::CaseItemColon) {
+                // No choice of the search: taken below or never.
+                candidate_[p] = false;
+                if (case_stmt_ == npos && first_line && s_.tok(prev).immutable.syntax.item_first == seg_.first &&
+                    s_.kind(p) != TK::BeginKeyword)
+                    case_stmt_ = p;
+            }
             if (candidate_[p] || structural_[p] >= 0)
                 split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
+        case_overflow_ = case_stmt_ != npos && seg_.indent + line_width > limit_;
     }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
@@ -1126,7 +1153,10 @@ private:
         if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
             role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
             return false;
-        return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev);
+        // After a case item's `:`, where its statement may start a line
+        // (mark_candidates() decides whether it does).
+        return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev) ||
+               s_.role(prev) == TokenRole::CaseItemColon;
     }
 
     // A control header's `(`: clang may break after it (`while (` / the
@@ -1195,6 +1225,8 @@ private:
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true;
+        if (p == case_stmt_)
+            return case_overflow_;
         if (structural_[p] >= 0)
             if (const ParenState* list = list_state(st, structural_[p]))
                 return layout_breaks_at(*list, p);
@@ -1212,6 +1244,8 @@ private:
         const size_t p = st.next;
         if (s_.fixed_start(p))
             return true; // a fixed break: every layout takes it
+        if (p == case_stmt_)
+            return case_overflow_; // a case item's statement (mark_candidates())
         if (structural_[p] >= 0)
             if (const ParenState* list = list_state(st, structural_[p]))
                 return layout_breaks_at(*list, p); // one item per line, never bin-packed
@@ -1252,6 +1286,9 @@ private:
         const ParenState& top = st.stack.back();
         const size_t p = st.next;
         const int step = BreakCost::kContinuationIndent;
+        // A case item's statement: under its labels, one indent in.
+        if (p == case_stmt_)
+            return {seg_.indent + indent_size_, s_.index(0)};
         // A broken list's own lines: its items at its item column (after
         // the bracket when hanging), a block list's `)` at its close column
         // (list_indent_rule()).
@@ -1587,7 +1624,10 @@ private:
     const std::vector<ListCandidate>& lists_;
     int limit_;
     bool has_limit_;
+    int indent_size_;
     bool starts_item_;
+    size_t case_stmt_{npos};      // position of a case item's statement (mark_candidates())
+    bool case_overflow_{false};   // ... which starts a line of its own
     std::vector<bool> candidate_;
     std::vector<long long> split_cost_;
     std::vector<int> list_at_;     // position of a list's opener -> its index in lists_, else -1

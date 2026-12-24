@@ -164,6 +164,17 @@ last item.
              bit_x(1)};
 ```
 
+A case item whose `labels: statement` line would pass the limit puts the statement on a line of its
+own, one indent in from the labels (clang-format's `AllowShortCaseLabelsOnASingleLine: true`), and
+breaks it there if it still does not fit. A `begin` stays after the labels.
+
+```systemverilog
+// column_limit = 60
+      CSR_MCYCLE, CSR_MINSTRET, CSR_MHPMCOUNTER3:
+        csr_rdata_int = mhpmcounter_q[csr_addr_i[4:0]];
+      CSR_A: x = y;
+```
+
 Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid
 out by their own options, at any line width.
 

@@ -1,7 +1,6 @@
-// lb: column_limit=50 reference=clang hand-edited
-// clang-format puts a case item's statement on a line of its own; lazyverilog
-// keeps it after the label.  Columns are clang's for the statement at column 12
-// (nested in begin blocks), the label put back in front.
+// lb: column_limit=50 reference=clang
+// A case item past the limit: the statement
+// goes under its label, as clang-format puts it.
 module m;
   always_comb begin
     case (state_q)
