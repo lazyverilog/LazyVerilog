@@ -13069,13 +13069,6 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             if (end < doc.text.size() && doc.text[end] == '(')
                 return Meaning::Other;
         }
-        // `node.next`, a field, where a method of that name is asked for.
-        if (member && method_target)
-            if (const auto field = definition_of_state(
-                    doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri,
-                    &queries, DefinitionUse::Member);
-                field && !proven.contains({field->uri, field->line, field->col}))
-                return Meaning::Other;
         if (!member && use.kind == DefinitionTargetKind::PackageMember)
             return !use.qualifier_path.empty() &&
                            !qualifier_may_mean_target(use.qualifier_path.back())

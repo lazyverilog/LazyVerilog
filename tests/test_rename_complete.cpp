@@ -1105,12 +1105,13 @@ TEST_CASE("rename complete: an argument named like a field a macro is given",
         "status",
         {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
          {"m.svh", "typedef int unsigned flag_t;\n`define UTILS_BEGIN(T) function void show();\n"
-                   "`define FIELD(F, FLAG) $display(F, FLAG);\n`define UTILS_END endfunction\n"},
-         {"c.svh", "virtual class c #(type STATUS = int);\n  static int n_of;\n  protected STATUS status;\n"
+                   "`define FIELD(F, FLAG) $display(F, FLAG);\n`define UTILS_END endfunction\n"
+                   "`define MAKE(T) function new(); endfunction\nclass base_o;\nendclass\n"},
+         {"c.svh", "virtual class c #(type BASE = base_o, type STATUS = int) extends BASE;\n  static int n_of;\n  protected STATUS status;\n"
                    "  virtual function void set_status(int status);\n    this.status = status;\n"
                    "  endfunction\n  virtual function void set_all(int n, int <status>);\n"
                    "    set_status(<status>);\n  endfunction\n"
-                   "  `UTILS_BEGIN(c #(STATUS))\n    `FIELD(n_of, 1 | 2)\n    `FIELD(status, 1 | 2)\n"
+                   "  `MAKE(c)\n  `UTILS_BEGIN(c #(BASE, STATUS))\n    `FIELD(n_of, 1 | 2)\n    `FIELD(status, 1 | 2)\n"
                    "  `UTILS_END\nendclass\n"}}));
 }
 
