@@ -462,6 +462,33 @@ function M.setup(user_config)
 	vim.lsp.commands["lazyverilog.autoffAll"] = handle_autoff_all_preview_command
 	vim.lsp.commands["lazyverilog.autoffAllPreview"] = handle_autoff_all_preview_command
 
+	-- "Register FOO as ... in lazyverilog.toml": Neovim applies the action's edit
+	-- to the toml buffer, then runs this.  The server computed the edit from the
+	-- file on disk and never sees the buffer, so an unsaved toml would neither
+	-- reload the config nor reach the next action (a second accept would add
+	-- [format.macros] twice).  Save it when the buffer is now exactly the text the
+	-- edit was computed for -- it had no unsaved changes before -- and otherwise
+	-- leave the user's changes alone and ask them to save.
+	vim.lsp.commands["lazyverilog.macroRoleRegistered"] = function(cmd, _ctx)
+		local uri = cmd.arguments and cmd.arguments[1]
+		local expected = cmd.arguments and cmd.arguments[2]
+		if type(uri) ~= "string" or type(expected) ~= "string" then return end
+		local bufnr = vim.uri_to_bufnr(uri)
+		if not vim.api.nvim_buf_is_loaded(bufnr) or not vim.bo[bufnr].modified then return end
+		local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n")
+		if vim.bo[bufnr].eol or vim.bo[bufnr].fixeol then
+			text = text .. "\n"
+		end
+		if text == expected:gsub("\r\n", "\n") then
+			vim.api.nvim_buf_call(bufnr, function()
+				vim.cmd("silent update")
+			end)
+		else
+			vim.notify("[LazyVerilog] Save lazyverilog.toml to apply the new macro role.",
+				vim.log.levels.WARN)
+		end
+	end
+
 	-- AutoWire: intercept code-action command client-side to show floating preview.
 	vim.lsp.commands["lazyverilog.autowire"] = function(_cmd, _ctx)
 		M.autowire()

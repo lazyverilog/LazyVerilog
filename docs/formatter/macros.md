@@ -233,3 +233,8 @@ The action is not offered when the macro already has a role or is `whitespace_se
 definition is found, when its definitions map to different roles, when the body maps to none of the
 rows above (a declaration head without `;`, such as `logic [7:0]`, for one), or when no
 `lazyverilog.toml` governs the file (it never creates one).
+
+Save `lazyverilog.toml` after accepting: the new role takes effect when the file is saved, and the
+next action is computed from the saved file. The Neovim plugin and the VS Code extension save it for
+you when it had no unsaved changes before the edit; otherwise they leave your changes alone and ask
+you to save. In other editors, save it yourself before accepting another one.

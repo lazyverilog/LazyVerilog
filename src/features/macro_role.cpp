@@ -604,5 +604,23 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
                               ProjectRootResolver::kMarker);
     action.kind = optional<std::string>(std::string("refactor.rewrite"));
     action.edit = optional<lsWorkspaceEdit>(we);
+    // Run by the client after the edit: the server never sees the toml buffer,
+    // and an edited but unsaved toml neither reloads the config nor reaches
+    // the next action, which is computed from the file on disk -- a second
+    // accept would add [format.macros] twice.  The client saves the toml when
+    // its buffer is now exactly @p after (so it had no unsaved changes) and
+    // otherwise asks the user to.  Neovim: lua/lazyverilog/init.lua; VS Code:
+    // vscode/src/commands.ts.  The server's own handler does nothing.
+    std::string after = toml_text->substr(0, ins->offset);
+    after += ins->text;
+    after += toml_text->substr(ins->offset);
+    lsCommandWithAny cmd;
+    cmd.title = action.title;
+    cmd.command = "lazyverilog.macroRoleRegistered";
+    lsp::Any uri_arg, text_arg;
+    uri_arg.SetJsonString(json_quoted(uri_from_path(toml_path)), lsp::Any::kUnKnown);
+    text_arg.SetJsonString(json_quoted(valid_utf8(after)), lsp::Any::kUnKnown);
+    cmd.arguments = optional<std::vector<lsp::Any>>({uri_arg, text_arg});
+    action.command = optional<lsCommandWithAny>(cmd);
     return action;
 }

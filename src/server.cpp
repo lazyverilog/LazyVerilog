@@ -1648,6 +1648,7 @@ void LazyVerilogServer::register_handlers() {
                 "lazyverilog.lintAll",
                 "lazyverilog.rescan",
                 "lazyverilog.autoinstRefused",
+                "lazyverilog.macroRoleRegistered",
                 "lazyverilog.diagram",
             };
             caps.executeCommandProvider = exec_opts;
@@ -2649,6 +2650,10 @@ void LazyVerilogServer::register_handlers() {
                 const auto roots = std::exchange(implicit_considered_, {});
                 for (const auto& root : roots)
                     consider_implicit_root(std::filesystem::path(root));
+            } else if (cmd == "lazyverilog.macroRoleRegistered") {
+                // The macro role action's follow-up: saving the edited
+                // lazyverilog.toml is the client's job (see macro_role.cpp);
+                // a client that forwards it here gets nothing done.
             } else if (cmd == "lazyverilog.autoinstRefused") {
                 // The code action's title, in full: menus cut long ones off.
                 if (const auto reason = get_string(0); !reason.empty())

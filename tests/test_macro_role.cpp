@@ -282,8 +282,23 @@ TEST_CASE("macro role action: registers a macro whose define ends in ; (new sect
     const auto* action = find_register(actions);
     REQUIRE(action);
     CHECK(action->title == "Register FOO as statement_terminator_like in lazyverilog.toml");
-    CHECK(edited(*action, toml_path, toml) ==
-          "# chip\n[design]\n\n[format.macros]\nstatement_terminator_like = [\"FOO\"]\n");
+    const std::string after =
+        "# chip\n[design]\n\n[format.macros]\nstatement_terminator_like = [\"FOO\"]\n";
+    CHECK(edited(*action, toml_path, toml) == after);
+    // The client saves the toml after the edit when the buffer holds exactly
+    // the text the edit was computed for (it had no unsaved changes), so the
+    // config reloads and a second accept is computed from the new file.
+    REQUIRE(action->command.has_value());
+    CHECK(action->command->command == "lazyverilog.macroRoleRegistered");
+    REQUIRE(action->command->arguments.has_value());
+    REQUIRE(action->command->arguments->size() == 2);
+    std::string arg_uri, arg_text;
+    lsp::Any uri_arg = (*action->command->arguments)[0];
+    lsp::Any text_arg = (*action->command->arguments)[1];
+    uri_arg.Get(arg_uri);
+    text_arg.Get(arg_text);
+    CHECK(arg_uri == uri_from_path(toml_path));
+    CHECK(arg_text == after);
 }
 
 TEST_CASE("macro role action: appends to the existing array", "[macro-role]") {
