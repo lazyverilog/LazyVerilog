@@ -931,6 +931,58 @@ TEST_CASE("rename complete: a package's parameter where another class has a fiel
     CHECK(edit.changes->at(project.uri("b.sv")).size() == 1);
 }
 
+TEST_CASE("rename complete: an argument of a method whose body is outside its class",
+          "[rename][rename-complete]") {
+    const std::string cls = "class fld;\n  extern function int get(int <map> = 0, int n = 1);\n"
+                            "  function int other(int map); return map; endfunction\nendclass\n"
+                            "class sub;\n  extern function int get(int map);\nendclass\n"
+                            "function int sub::get(int map);\n  return map;\nendfunction\n";
+    const std::string body = "function int fld::get(int <map> = 0, int n = 1);\n"
+                             "  return <map> + n;\nendfunction\n";
+    const std::string user = "class user;\n  fld f;\n  sub s;\n  function int run(int map);\n"
+                             "    return f.get(.<map>(map)) + s.get(.map(map));\n"
+                             "  endfunction\nendclass\n";
+    SECTION("in one file") {
+        check_complete(Project(
+            "map", {{"p.sv", "package p;\n`include \"fld.svh\"\n`include \"user.svh\"\nendpackage\n"},
+                    {"fld.svh", cls + body},
+                    {"user.svh", user}}));
+    }
+    SECTION("in two files") {
+        check_complete(Project("map", {{"p.sv", "package p;\n`include \"fld.svh\"\n"
+                                                "`include \"user.svh\"\n`include \"body.svh\"\n"
+                                                "endpackage\n"},
+                                       {"fld.svh", cls},
+                                       {"body.svh", body},
+                                       {"user.svh", user}}));
+    }
+}
+
+TEST_CASE("rename refused: an argument of a method whose body is nowhere",
+          "[rename][rename-complete]") {
+    Project project("map", {{"p.sv", "package p;\nclass fld;\n  extern function int get(int <map>);\n"
+                                     "endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("p.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("the body of `fld::get`"));
+}
+
+TEST_CASE("rename refused: a macro of an included file writes the package's name",
+          "[rename][rename-complete]") {
+    check_refused(Project("isa_list",
+                          {{"a.sv", "package a;\n`include \"set.sv\"\nendpackage\n"},
+                           {"set.sv", "int <isa_list>[$] = {1, 2};\n"},
+                           {"b.sv", "package b;\nimport a::*;\n`include \"cov.svh\"\nendpackage\n"},
+                           {"cov.svh", "`define IF_ISA(I) if (I inside {isa_list}) begin\n"
+                                       "class cov;\n  int n;\n  function void f();\n"
+                                       "    `IF_ISA(1)\n      n = 1;\n    end\n"
+                                       "    if (2 inside {isa_list}) n = 2;\n"
+                                       "  endfunction\nendclass\n"}}),
+                  "the macro `IF_ISA`");
+}
+
 TEST_CASE("rename complete: names in the arguments of a macro nothing expands",
           "[rename][rename-complete]") {
     // A loop's variable is no other file's, and `cfg` there is no field of `mon`.

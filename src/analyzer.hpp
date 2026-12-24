@@ -629,6 +629,22 @@ class Analyzer {
                                           bool this_file_only = false,
                                           std::string* rename_refusal = nullptr) const;
 
+    /// @p uri as it is open, or read and parsed for this request.
+    std::shared_ptr<const DocumentState> open_or_parsed(const std::string& uri) const;
+
+    /// Where the argument @p name written `.name(...)` at a position is declared.
+    std::optional<Location> named_argument_definition(const DocumentState& state,
+                                                      const std::string& uri, int line, int col,
+                                                      std::string_view name) const;
+
+    /// find_references() for one declaration: an argument of an `extern` method
+    /// has two.  @p asked_in is @p uri parsed, when it is not open.
+    std::vector<Location>
+    find_references_of_declaration(const std::string& uri, int line, int col,
+                                   bool include_declaration, bool this_file_only,
+                                   std::string* rename_refusal,
+                                   std::shared_ptr<const DocumentState> asked_in = nullptr) const;
+
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a
     /// buffer or the index changes.

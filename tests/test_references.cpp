@@ -3988,8 +3988,8 @@ endpackage
     const auto lines = [&](int line, int col) {
         return reference_lines(analyzer.find_references(uri, line, col, true), uri);
     };
-    // 0-based lines: field n 6, hook 15, set formal 18, this.n 19.
-    CHECK(lines(18, 29) == std::vector<int>{18, 19});
+    // 0-based lines: field n 6, set prototype 10, hook 15, set formal 18, this.n 19.
+    CHECK(lines(18, 29) == std::vector<int>{10, 18, 19});
     CHECK(lines(6, 8) == std::vector<int>{6, 15, 19});
     // local len 22 vs field len 8, constraint 9, coverpoint 16.
     CHECK(lines(22, 8) == std::vector<int>{22, 23, 24});

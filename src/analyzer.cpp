@@ -10654,16 +10654,280 @@ static bool in_disabled_text(const DocumentState& state, size_t offset) {
 /// use the index cannot attribute means.
 constexpr size_t kMaxReferenceParses = 256;
 
+struct NamedToken {
+    std::string name;
+    Location at;
+};
+
+/// The subroutine whose argument is declared at @p formal.
+static std::optional<NamedToken> subroutine_with_formal(const slang::syntax::SyntaxTree& tree,
+                                                        const Location& formal) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const Location& formal;
+        std::optional<NamedToken> found;
+        Visitor(const slang::SourceManager& sm, const Location& formal) : sm(sm), formal(formal) {}
+        void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
+            if (found || !node.portList)
+                return;
+            for (const auto* base : node.portList->ports)
+                if (const auto* port =
+                        base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr) {
+                    const auto at =
+                        location_from_token_actual_uri(sm, formal.uri, port->declarator->name);
+                    if (at.uri != formal.uri || at.line != formal.line || at.col != formal.col)
+                        continue;
+                    const auto name = node.name->getLastToken();
+                    found = NamedToken{std::string(name.valueText()),
+                                       location_from_token_actual_uri(sm, formal.uri, name)};
+                    return;
+                }
+        }
+    };
+    Visitor visitor(tree.sourceManager(), formal);
+    tree.root().visit(visitor);
+    return visitor.found;
+}
+
+/// The argument @p name of the subroutine whose own name is at @p subroutine.
+static std::optional<Location> formal_of_subroutine(const slang::syntax::SyntaxTree& tree,
+                                                    const Location& subroutine,
+                                                    std::string_view name) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const Location& subroutine;
+        std::string_view name;
+        std::optional<Location> found;
+        Visitor(const slang::SourceManager& sm, const Location& subroutine, std::string_view name)
+            : sm(sm), subroutine(subroutine), name(name) {}
+        void handle(const slang::syntax::FunctionPrototypeSyntax& node) {
+            if (found || !node.portList)
+                return;
+            const auto at =
+                location_from_token_actual_uri(sm, subroutine.uri, node.name->getLastToken());
+            if (at.uri != subroutine.uri || at.line != subroutine.line || at.col != subroutine.col)
+                return;
+            for (const auto* base : node.portList->ports)
+                if (const auto* port =
+                        base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr;
+                    port && port->declarator->name.valueText() == name)
+                    found = location_from_token_actual_uri(sm, subroutine.uri,
+                                                           port->declarator->name);
+        }
+    };
+    Visitor visitor(tree.sourceManager(), subroutine, name);
+    tree.root().visit(visitor);
+    return visitor.found;
+}
+
+/// What is called with the named argument written at @p line and @p col: its
+/// name is empty where that is not a call (`extends base(.a(1))`).
+static std::optional<NamedToken> callee_of_named_argument(const slang::syntax::SyntaxTree& tree,
+                                                          const std::string& uri, int line,
+                                                          int col) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const std::string& uri;
+        int line, col;
+        std::optional<NamedToken> found;
+        Visitor(const slang::SourceManager& sm, const std::string& uri, int line, int col)
+            : sm(sm), uri(uri), line(line), col(col) {}
+        void handle(const slang::syntax::NamedArgumentSyntax& node) {
+            const auto at = location_from_token_actual_uri(sm, uri, node.name);
+            if (at.uri != uri || at.line != line || at.col != col) {
+                visitDefault(node);
+                return;
+            }
+            found.emplace();
+            const slang::syntax::SyntaxNode* call = nullptr;
+            if (node.parent)
+                call = node.parent->parent;
+            slang::parsing::Token callee;
+            if (const auto* invocation =
+                    call ? call->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr)
+                callee = invocation->left->getLastToken();
+            else if (const auto* created =
+                         call ? call->as_if<slang::syntax::NewClassExpressionSyntax>() : nullptr)
+                callee = created->scopedNew->getLastToken();
+            if (callee)
+                found = NamedToken{std::string(callee.valueText()),
+                                   location_from_token_actual_uri(sm, uri, callee)};
+        }
+    };
+    Visitor visitor(tree.sourceManager(), uri, line, col);
+    tree.root().visit(visitor);
+    return visitor.found;
+}
+
+std::shared_ptr<const DocumentState> Analyzer::open_or_parsed(const std::string& uri) const {
+    if (auto open = get_state(uri))
+        return open;
+    const auto text = read_file_text_optional(path_from_file_uri(uri));
+    return text ? make_state(uri, *text) : nullptr;
+}
+
+std::optional<Location> Analyzer::named_argument_definition(const DocumentState& state,
+                                                            const std::string& uri, int line,
+                                                            int col, std::string_view name) const {
+    const auto callee =
+        state.tree ? callee_of_named_argument(*state.tree, uri, line, col) : std::nullopt;
+    if (!callee || callee->name.empty())
+        return std::nullopt;
+    const auto subroutine =
+        definition_of_state(state, uri, callee->at.line, callee->at.col,
+                            *ranked_extra_files(state), &uri, nullptr, DefinitionUse::Callee);
+    const auto declaring = subroutine ? open_or_parsed(subroutine->uri) : nullptr;
+    return declaring && declaring->tree ? formal_of_subroutine(*declaring->tree, *subroutine, name)
+                                        : std::nullopt;
+}
+
+/// One half of a method written in two: `extern function int f(int a);` in its
+/// class, or `function int C::f(int a);` outside it.  Both declare the argument.
+struct MethodHalf {
+    std::string class_name; ///< empty in a file `include`d in the class
+    std::string method;
+    bool is_body = false;
+    Location formal;
+};
+
+/// The halves in @p tree that have an argument @p formal, written in @p uri.
+static std::vector<MethodHalf> method_halves(const slang::syntax::SyntaxTree& tree,
+                                             const std::string& uri, std::string_view formal) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const std::string& uri;
+        std::string_view formal;
+        std::string class_name;
+        std::vector<MethodHalf> halves;
+        Visitor(const slang::SourceManager& sm, const std::string& uri, std::string_view formal)
+            : sm(sm), uri(uri), formal(formal) {}
+
+        void add(const slang::syntax::FunctionPrototypeSyntax& prototype, std::string cls,
+                 bool is_body) {
+            if (!prototype.portList)
+                return;
+            for (const auto* base : prototype.portList->ports) {
+                const auto* port =
+                    base ? base->as_if<slang::syntax::FunctionPortSyntax>() : nullptr;
+                if (!port || port->declarator->name.valueText() != formal)
+                    continue;
+                auto at = location_from_token_actual_uri(sm, uri, port->declarator->name);
+                if (at.uri == uri)
+                    halves.push_back({std::move(cls),
+                                      std::string(prototype.name->getLastToken().valueText()),
+                                      is_body, std::move(at)});
+                return;
+            }
+        }
+        void handle(const slang::syntax::ClassDeclarationSyntax& node) {
+            auto outer = std::exchange(class_name, std::string(node.name.valueText()));
+            visitDefault(node);
+            class_name = std::move(outer);
+        }
+        void handle(const slang::syntax::ClassMethodPrototypeSyntax& node) {
+            if (std::any_of(node.qualifiers.begin(), node.qualifiers.end(), [](const auto& token) {
+                    return token.kind == slang::parsing::TokenKind::ExternKeyword;
+                }))
+                add(*node.prototype, class_name, false);
+        }
+        void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
+            if (const auto* scoped =
+                    node.prototype->name->as_if<slang::syntax::ScopedNameSyntax>())
+                add(*node.prototype, std::string(scoped->left->getLastToken().valueText()), true);
+        }
+    };
+    Visitor visitor(tree.sourceManager(), uri, formal);
+    tree.root().visit(visitor);
+    return std::move(visitor.halves);
+}
+
 std::vector<Location> Analyzer::find_references(const std::string& uri, int line, int col,
-                                                bool include_declaration,
-                                                bool this_file_only,
+                                                bool include_declaration, bool this_file_only,
                                                 std::string* rename_refusal) const {
+    auto result = find_references_of_declaration(uri, line, col, include_declaration,
+                                                 this_file_only, rename_refusal);
+    if (this_file_only || (rename_refusal && !rename_refusal->empty()))
+        return result;
+    // The language wants an argument to have one name in both halves.
+    const auto state = get_state(uri);
+    const auto name = state ? identifier_in_state(*state, uri, line, col) : std::nullopt;
+    if (!name || !state->tree)
+        return result;
+    auto def = named_argument_definition(*state, uri, name->line, name->col, name->name);
+    if (!def)
+        def = definition_of(uri, line, col);
+    if (!def)
+        return result;
+    const auto halves_in = [&](const std::string& file) {
+        const auto doc = open_or_parsed(file);
+        return doc && doc->tree ? method_halves(*doc->tree, file, name->name)
+                                : std::vector<MethodHalf>{};
+    };
+    const auto here = halves_in(def->uri);
+    const auto own = std::find_if(here.begin(), here.end(), [&](const MethodHalf& half) {
+        return half.formal.line == def->line && half.formal.col == def->col;
+    });
+    if (own == here.end())
+        return result;
+    std::vector<Location> others;
+    const auto collect = [&](const std::vector<MethodHalf>& halves) {
+        for (const auto& half : halves)
+            if (half.is_body != own->is_body && half.method == own->method &&
+                !half.class_name.empty() && half.class_name == own->class_name)
+                others.push_back(half.formal);
+    };
+    collect(here);
+    if (others.empty() && !own->class_name.empty()) {
+        const auto member = own->class_name + "::" + own->method;
+        const auto extra = extra_index_snapshot_ptr();
+        for (const auto& file : *extra) {
+            const auto& index = file.index_ref();
+            std::set<std::string> files;
+            for (const auto& ref : index.references)
+                if (ref.name == own->method && (ref.symbol_debug == "class_method::" + member ||
+                                                ref.symbol_debug == "scoped_member::" + member)) {
+                    auto actual = index.source_uri(ref.file_id);
+                    files.insert(actual.empty() ? file.uri : std::move(actual));
+                }
+            for (const auto& each : files)
+                if (each != def->uri &&
+                    std::none_of(others.begin(), others.end(),
+                                 [&](const Location& found) { return found.uri == each; }))
+                    collect(halves_in(each));
+        }
+    }
+    if (others.size() != 1) {
+        if (rename_refusal)
+            *rename_refusal = "cannot tell where the " +
+                              std::string(own->is_body ? "`extern` declaration" : "body") + " of `" +
+                              (own->class_name.empty() ? "" : own->class_name + "::") +
+                              own->method + "` is, whose argument `" + name->name +
+                              "` has to keep the same name; not renaming it";
+        return result;
+    }
+    // A search starts in an open file; a closed one is parsed for it.
+    const auto more = find_references_of_declaration(others[0].uri, others[0].line, others[0].col,
+                                                     include_declaration, false, rename_refusal,
+                                                     open_or_parsed(others[0].uri));
+    result.insert(result.end(), more.begin(), more.end());
+    const auto key = [](const Location& at) { return std::tie(at.uri, at.line, at.col); };
+    std::sort(result.begin(), result.end(),
+              [&](const Location& a, const Location& b) { return key(a) < key(b); });
+    result.erase(std::unique(result.begin(), result.end(),
+                             [&](const Location& a, const Location& b) { return key(a) == key(b); }),
+                 result.end());
+    return result;
+}
+
+std::vector<Location> Analyzer::find_references_of_declaration(
+    const std::string& uri, int line, int col, bool include_declaration, bool this_file_only,
+    std::string* rename_refusal, std::shared_ptr<const DocumentState> asked_in) const {
     // References/Rename must not walk closed project-file ASTs.  Current and
     // other open files are live SyntaxTrees; closed project files require a
     // future reference-occurrence index before they can participate scalably.
     // The definition_of_state() calls below therefore pass no candidates at
     // all, which restricts them to the current document.
-    auto state = get_state(uri);
+    std::shared_ptr<const DocumentState> state = asked_in ? std::move(asked_in) : get_state(uri);
     if (!state)
         return {};
     auto target = identifier_in_state(*state, uri, line, col);
@@ -10681,6 +10945,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     auto target_info = state->tree ? definition_target_at(*state->tree, uri, line, col)
                                    : DefinitionTarget{};
     auto target_def = definition_of_state(*state, uri, line, col, {});
+    if (!this_file_only)
+        if (const auto def =
+                named_argument_definition(*state, uri, target->line, target->col, target->name)) {
+            target_def = def;
+            target_info.kind = DefinitionTargetKind::NamedArgument;
+            retargeted = true;
+        }
     if (state->tree && !this_file_only) {
         // `addr` in `obj.randomize() with { addr == 1; }` is `obj.addr` first.
         const auto objects = named_objects(*state, uri, target->name);
@@ -12601,12 +12872,37 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 return true;
         return false;
     }();
+    // For an argument: the subroutine that has it.
+    const auto target_subroutine = [&]() -> std::optional<NamedToken> {
+        const auto declaring = tree_of(target_def->uri);
+        return declaring && declaring->tree ? subroutine_with_formal(*declaring->tree, *target_def)
+                                            : std::nullopt;
+    }();
     const auto meaning_of = [&](const DocumentState& doc, DefinitionTreeQueries& queries,
                                 const std::pair<int, int>& at) {
         const auto use = queries.target_at(at.first, at.second);
         const bool member = use.kind == DefinitionTargetKind::ClassMember;
         const auto dot =
             dot_before(doc.text, lsp_position_to_byte_offset(doc.text, at.first, at.second));
+        // `.a(1)` is an argument of what is called.
+        if (target_subroutine && dot.dot && !dot.receiver)
+            if (const auto callee =
+                    callee_of_named_argument(*doc.tree, queries.uri, at.first, at.second)) {
+                if (!callee->name.empty() && callee->name != target_subroutine->name)
+                    return Meaning::Other;
+                const auto called =
+                    callee->name.empty()
+                        ? std::nullopt
+                        : definition_of_state(doc, queries.uri, callee->at.line, callee->at.col,
+                                              *ranked_extra_files(doc), &queries.uri, nullptr,
+                                              DefinitionUse::Callee);
+                if (!called)
+                    return Meaning::Unknown;
+                const auto& own = target_subroutine->at;
+                return called->uri == own.uri && called->line == own.line && called->col == own.col
+                           ? Meaning::Target
+                           : Meaning::Other;
+            }
         // `.cfg(c)`: an argument or a port, where a class, a type, a value or a
         // subroutine of a package is asked for; so is no member, nor what a class
         // inherits under that name.
@@ -12771,7 +13067,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     [&](std::string_view prefix) { return target_symbol_debug.starts_with(prefix); }) ||
         target_symbol_debug.starts_with("module::") || target_symbol_debug.starts_with("macro::");
     // A module's own names are settled by the index, but for those to ask about.
-    const bool ask_all = class_target || !module_target;
+    const bool ask_all = class_target || !module_target || target_subroutine;
     // `vif.master.cb.gnt`, and `cb.gnt` in the interface itself: the index does
     // not know which interface or clocking block is meant.
     const bool interface_target = !signal_owner.empty() && is_interface(signal_owner);
@@ -12968,7 +13264,18 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                       : read_file_text_optional(path);
                 if (!text)
                     continue;
+                // Another file can only name an argument as `.a(1)`.
+                if (target_subroutine && file != target_def->uri)
+                    open_questions.erase(file);
                 for (const auto& [at, macro_calls, in_with] : written_names(*text, target->name)) {
+                    if (target_subroutine) {
+                        const auto dot = dot_before(
+                            *text, lsp_position_to_byte_offset(*text, at.first, at.second));
+                        if (dot.dot && !dot.receiver)
+                            open_questions[file][at] = false;
+                        else if (file != target_def->uri)
+                            continue;
+                    }
                     // Another shard may list a name this file's own parse has not.
                     unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
                     if (!macro_calls.empty())
@@ -13325,7 +13632,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             queries.prefetch(asked);
             for (const auto& name : expanded.names) {
                 const auto meaning = meaning_of(*spelled_out, queries, name.at);
-                if (meaning != Meaning::Target && !(meaning == Meaning::Unknown && in_class))
+                // `inside {supported_isa}` in a file that does not say which
+                // package it sees: refused as a use written there would be.
+                if (meaning != Meaning::Target && !(meaning == Meaning::Unknown && in_class) &&
+                    !(meaning == Meaning::Unresolved && !target_package.empty() && !class_target))
                     continue;
                 *rename_refusal = "the macro `" + name.macro + "`, used at " +
                                   path_from_file_uri(file) + ":" +
