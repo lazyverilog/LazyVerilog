@@ -66,11 +66,21 @@ passes. A failure writes two files to `--out`:
 
 - `fail-<seed>.jsonl` -- the session: a header line, then one `{"send": ...}`
   line per message, in order. Replies to server-to-client requests are not
-  recorded; the client sends them itself.
+  recorded; the client sends them itself. The header holds `seed`, `root`,
+  `src`, `server`, `seconds`, `reply_timeout` and `command_timeout`.
 - `fail-<seed>.txt` -- the kind and detail on the first line, the number of
-  messages sent, then the last 64 KiB of the server's stderr.
+  messages sent, the `replay:` command, then the last 64 KiB of the server's
+  stderr.
+
+A failing replay writes `replay-<session name>.jsonl` and `.txt`, adding `-2`,
+`-3`, ... rather than writing over an earlier one.
 
 ## Replaying and minimizing
+
+A failure prints the command that replays it, on stderr and on the `replay:`
+line of the `.txt` report. It is quoted for a POSIX shell, with absolute paths
+and the run's server command and timeouts. For a report from another machine
+(a CI artifact), replace `--server` and the paths with your own. By hand:
 
 ```bash
 python3 -I tools/lsp_fuzz.py --server build/lazyverilog-lsp \

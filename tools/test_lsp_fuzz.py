@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -280,6 +283,68 @@ class Oracle(unittest.TestCase):
                             "--stderr-stack")
         self.assertEqual(code, 1)
         self.assertIn("#0 0x1 in frame_zero", next(self.out.glob("fail-*.txt")).read_text())
+
+    def replay_line(self, report: Path) -> list[str]:
+        lines = report.read_text(encoding="utf-8").splitlines()
+        return shlex.split(next(l for l in lines if l.startswith("replay: "))[len("replay: "):])
+
+    def crash_session(self) -> Path:
+        self.fuzz("--exit-after 5")
+        return self.out / "fail-1.jsonl"
+
+    def replay_crash(self, *sessions: Path) -> int:
+        code, _ = run_fuzz("--server", f"{FAKE} --exit-after 5", "--replay",
+                           *map(str, sessions), "--reply-timeout", "2", "--out", str(self.out))
+        return code
+
+    def test_printed_replay_command_reproduces(self):
+        out = self.out / "with space"
+        fuzzed = subprocess.run(
+            [sys.executable, "-I", str(HERE / "lsp_fuzz.py"), "--server", f"{FAKE} --exit-after 5",
+             "--root", str(CORPUS), "--seed", "1", "--seconds", "5", "--out", str(out),
+             "--reply-timeout", "2", "--command-timeout", "30"], capture_output=True, timeout=60)
+        self.assertIn(b"replay: ", fuzzed.stderr)
+        session = out / "fail-1.jsonl"
+        recorded = session.read_bytes()
+        header = json.loads(recorded.splitlines()[0])
+        self.assertIn("fake_lsp_server.py", header["server"])
+        self.assertEqual((header["seconds"], header["reply_timeout"], header["command_timeout"]),
+                         (5.0, 2.0, 30.0))
+        again = subprocess.run(self.replay_line(out / "fail-1.txt"), cwd=tempfile.gettempdir(),
+                               capture_output=True, timeout=60)
+        self.assertEqual(again.returncode, 1, again.stderr)
+        self.assertEqual(session.read_bytes(), recorded)
+
+    def test_replay_failure_never_overwrites(self):
+        session = self.crash_session()
+        recorded = session.read_bytes()
+        self.assertEqual(self.replay_crash(session), 1)
+        first = (self.out / "replay-fail-1.jsonl").read_bytes()
+        self.assertEqual(self.replay_crash(session), 1)
+        self.assertEqual(session.read_bytes(), recorded)
+        self.assertEqual((self.out / "replay-fail-1.jsonl").read_bytes(), first)
+        self.assertTrue((self.out / "replay-fail-1-2.jsonl").exists())
+        command = self.replay_line(self.out / "replay-fail-1.txt")
+        self.assertEqual(command[command.index("--replay") + 1], session.resolve().as_posix())
+        self.assertNotIn("--command-timeout", command)
+        self.assertNotIn("None", command)
+
+    def test_each_replayed_session_reports_itself(self):
+        session = self.crash_session()
+        a, b = self.out / "a.jsonl", self.out / "b.jsonl"
+        shutil.copy(session, a)
+        shutil.copy(session, b)
+        self.assertEqual(self.replay_crash(a, b), 1)
+        for name, source in (("replay-a.txt", a), ("replay-b.txt", b)):
+            command = self.replay_line(self.out / name)
+            self.assertEqual(command[command.index("--replay") + 1], source.resolve().as_posix())
+
+    def test_server_path_is_recorded_resolved(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(HERE.parent)
+        self.assertEqual(lsp_fuzz.server_argv("tools/lsp_fuzz.py --x"),
+                         [(HERE / "lsp_fuzz.py").as_posix(), "--x"])
 
     def test_replay_reproduces_crash(self):
         self.fuzz("--exit-after 5")
