@@ -1,1 +1,3 @@
 tests/fixtures/formatter_corpus/r_crlf.sv -text
+
+tests/fixtures/line_breaker/** text eol=lf

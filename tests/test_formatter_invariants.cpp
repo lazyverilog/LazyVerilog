@@ -543,8 +543,9 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
     const auto& fc = c.opts.function_call;
     if (fc.break_policy != "auto")
         return;
-    // A call inside another call's arguments or a bracket is an operand and
-    // is never broken on its own.
+    // A call inside another call's arguments or a bracket is not held to
+    // its own width: the cost search breaks its statement as a whole, at the
+    // enclosing list or an operator as readily as inside the call.
     std::vector<bool> nested(r.tokens.size(), false);
     std::vector<size_t> lists;
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -620,12 +621,12 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
     }
 }
 
-// WrapPass decides a call by the width it predicts for the call's line:
-// indent, the text before the `(`, the call and what follows the `)` up to
-// the next break point.  For every call left on one line that prediction
-// must be the rendered width, or a call that fit breaks or one that did not
-// stays whole.  Alignment padding is left out: WrapPass runs before
-// AlignPass and does not count it.
+// The cost search (WrapPass) keeps or breaks a line by the columns
+// LineGeometry predicts.  For every call left on one line, the predicted end
+// of that line -- the column after its last token, the `;` and a trailing
+// comment included, which the search counts -- must be the rendered one, or
+// a line that fit breaks or one that did not stays whole.  Alignment padding
+// is left out: WrapPass runs before AlignPass and does not count it.
 void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     std::vector<int> lists_open(r.tokens.size(), 0);
     int depth = 0;
@@ -649,43 +650,21 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
             continue;
         const size_t close = t.immutable.syntax.matching_token;
         const int line = r.trace.line[open];
-        if (t.mutable_.wrap.list_kind != svfmt::WrapListKind::None) {
-            // The other way round: a call broken for its width did not fit by
-            // the estimate either.  Too high an estimate breaks calls that fit.
-            const auto& fc = c.opts.function_call;
-            const bool by_width = (t.mutable_.wrap.list_kind == svfmt::WrapListKind::FunctionBlock ||
-                                   t.mutable_.wrap.list_kind == svfmt::WrapListKind::FunctionHanging) &&
-                                  fc.break_policy == "auto" && fc.arg_count < 0;
-            bool comment = false;
-            for (size_t k = open + 1; k < close && k < r.tokens.size() && !comment; ++k)
-                comment = r.tokens[k].lex.comment_kind != svfmt::CommentLexemeKind::None;
-            if (by_width && !comment) {
-                const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
-                if (estimate <= c.opts.line_limit())
-                    rep.add("call-estimate-high", f, c, line,
-                            "broken, but estimated " + std::to_string(estimate) + " <= " +
-                                std::to_string(c.opts.column_limit) + ": " + r.lines[line]);
-            }
+        // A broken call is the cost search's decision (formatter_line_breaker.hpp),
+        // made for the whole statement, not for the call's own width: there
+        // is no estimate to hold it to.
+        if (t.mutable_.wrap.list_kind != svfmt::WrapListKind::None)
             continue;
-        }
         if (close == svfmt::npos || close >= r.tokens.size() || !visible(r, close) || r.trace.line[close] != line)
             continue;
-        // The rendered end of what follows the `)` on its line, through the
-        // next break point.
+        // The line's last token, after the `)`.
         size_t last = close;
         for (size_t k = close + 1; k < r.tokens.size(); ++k) {
-            const svfmt::Tok& n = r.tokens[k];
             if (r.trace.line[k] < 0)
                 continue;
-            if (r.trace.line[k] != line || !svfmt::prints_inline(n))
+            if (r.trace.line[k] != line || !svfmt::prints_inline(r.tokens[k]))
                 break;
             last = k;
-            const auto kind = n.lex.kind;
-            if (kind == svfmt::TK::Semicolon || kind == svfmt::TK::OpenBrace ||
-                kind == svfmt::TK::ApostropheOpenBrace ||
-                (kind == svfmt::TK::OpenParenthesis &&
-                 (opens_call_list(n) || opens_parameter_list(n))))
-                break;
         }
         int padding = 0;
         for (size_t k = last + 1; k-- > 0 && r.trace.line[k] == line;)
@@ -698,8 +677,9 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
                 padding += r.tokens[k].mutable_.align.indent_shift;
                 break;
             }
-        const int rendered = r.trace.column[last] + static_cast<int>(svfmt::token_width(r.tokens[last])) - padding;
-        const int estimate = svfmt::one_line_list_width(r.tokens, open, close, 1 << 20, c.opts);
+        const int width = static_cast<int>(svfmt::token_width(r.tokens[last]));
+        const int rendered = r.trace.column[last] + width - padding;
+        const int estimate = svfmt::LineGeometry(r.tokens, c.opts).column(last) + width;
         if (estimate != rendered)
             rep.add("call-estimate", f, c, line,
                     "estimated " + std::to_string(estimate) + ", rendered " + std::to_string(rendered) + ": " +
@@ -1651,6 +1631,152 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             ++offenders_by_function[fn];
             offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- line " +
                                 std::to_string(line_of(text, pos)) + ": " + source_line(original, pos));
+        }
+    }
+
+    // The line breaker's cost model (formatter_line_breaker.hpp) is a
+    // consumer too: it will run inside WrapPass (Task 3 wires it in) and
+    // reads what SyntaxPass decided -- the ternary, `<=` and prefix roles,
+    // the header `(` roles, the item facts -- so every function in it is
+    // checked, with the checks the consumer regions above get (the banned
+    // calls, a layout neighbour's kind) and the breaker's own retired
+    // classifiers.  It walks no raw neighbour either, in any loop form: a
+    // walk needs index arithmetic, so any `++`/`--`, `+= N`/`-= N`, `x - N` /
+    // `x + N`, `std::prev`/`std::next`/`std::advance` or range-for over the
+    // stream fails, except the occurrences listed below, each a fact-bounded
+    // count or the break's own two tokens.
+    {
+        const std::string lb_path =
+            std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features/formatter_line_breaker.hpp";
+        std::ifstream lb_in(lb_path, std::ios::binary);
+        REQUIRE(lb_in.good());
+        std::stringstream lb_buf;
+        lb_buf << lb_in.rdbuf();
+        const std::string lb_original = lb_buf.str();
+        const std::string lb_text = strip_comments_and_literals(lb_original);
+        std::vector<std::string> lb_banned = banned_names;
+        for (const char* n : {"is_unary_operator", "ends_operand", "scan_statement_back", "is_ternary_colon",
+                              "is_nonblocking_assignment", "in_for_header", "is_condition_paren"})
+            lb_banned.push_back(n);
+        const std::regex lb_call("\\b(" + alternation(lb_banned) + ")\\s*\\(");
+        const std::regex walk("\\+\\+\\s*\\w+|\\w+\\s*\\+\\+|--\\s*\\w+|\\w+\\s*--|"
+                              "[-+]=\\s*\\d|\\b\\w+\\s*[-+]\\s*\\d|"
+                              "\\bstd\\s*::\\s*(prev|next|advance)\\s*\\(|"
+                              "\\bfor\\s*\\([^;()]*[^:]:[^:]");
+        // (function, the exact text matched, how many times): why each is
+        // no neighbour walk.  The count is exact: one more of the same text
+        // in the function fails, one fewer leaves the entry stale.
+        struct Sanctioned {
+            std::string fn;
+            std::string text;
+            int count;
+        };
+        const std::vector<Sanctioned> sanctioned = {
+            // splitPenalty(Left, Right): the break's own two tokens, clang's input.
+            {"split_penalty", "right - 1", 1},
+            // clang OperatorIndex: a forward count from item_first /
+            // enclosing_open (facts) to the `<<`, over one bracket level.
+            {"shift_operator_index", "++j", 1},
+            {"shift_operator_index", "++n", 1},
+            // SegmentTokens::read(): the one place that reads a segment's
+            // tokens in order, [Segment::first, Segment::last] -- bounds
+            // WrapPass gives, from wrap_starts_line() and the item facts --
+            // mapping each to a position (skipped tokens left out) and the
+            // code position before and after it.  The search reads tokens
+            // only through these positions.
+            {"read", "first + 1", 1},                // the segment's size
+            {"read", "for (const size_t k : ", 2},   // Segment::skipped / fixed_starts, lists not the stream
+            {"read", "++k", 1},                      // token index -> position
+            {"read", "++p", 1},                      // widths, gaps, levels, code before
+            {"read", "q--", 1},                      // code after
+            {"read", "p - 1", 2},                    // single-line columns: a running sum, same pass
+            // ExpressionShape: clang's ExpressionParser over the positions,
+            // one forward pass; a fake paren count and the level recursion.
+            {"add_fake_paren", "++rparens", 1},      // a count at a position, no step
+            {"parse", "level + 1", 1},               // the next precedence level, no position
+            {"parse", "++index", 1},                 // OperatorIndex of the next operator on a level
+            {"first_code", "p = s_.code_after(p)", 1},       // past the comments the segment starts with
+            {"advance", "cur_ = s_.code_after(cur_)", 1},    // the parser's cursor, one code token on
+            // SegmentSearch: the state counters and the positions it places.
+            {"solve", "++count", 1},                 // clang's tie break counter
+            {"solve", "++expanded", 1},              // the state limit
+            {"solve", "placed - 1", 1},              // the token the chosen break ends the line after
+            {"solve", "next - 1", 1},                // the position just placed (a list's opener?)
+            // read_lists(): WrapPass's ListCandidates (not the stream), the
+            // positions inside one list -- bounded by its opener and its
+            // matching close, both facts -- and its line starts.
+            {"read_lists", "++c", 1},                // the candidates
+            {"read_lists", "open + 1", 2},           // a fixed start inside the list; one besides the first item
+            {"read_lists", "++p", 2},
+            {"first_layout", "for (const ListLayout layout : ", 1}, // the layouts in order
+            {"solve", "for (const ListLayout layout : ", 1},        // the other layouts of a list
+            {"solve", "for (Node& other : ", 1},                    // ... enqueued after the first
+            {"read_lists", "for (const size_t k : ", 1}, // ListCandidate::line_starts
+            {"read_lists", "for (const size_t p : ", 1}, // the starts kept
+            {"list_state", "++s", 1},                // the stack, from the top
+            {"finish_greedily", "++k", 1},           // the nodes just pushed
+            {"solve", "++p", 1},                     // every position once, for a fixed start
+            {"mark_candidates", "++p", 1},           // every position once
+            {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
+            {"on_new_line", "++k", 1},               // the stack's levels, no position
+            {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
+            {"advance", "p + 1", 1},                 // the next position to place
+            {"past_fake_lparens", "++level", 1},     // the fake parens' levels, no position
+            {"past_scope_closer", "--k", 1},         // the stack, from the top
+            {"past_scope_closer", "k - 1", 3},       // the stack, from the top
+            {"past_fake_rparens", "--k", 1},         // a fake paren count
+            // alignChainedConditionals: over the plan's lines, by position.
+            {"align_chained_conditionals", "++p", 1},
+            {"align_chained_conditionals", "++start", 1},
+            {"align_chained_conditionals", "for (const std::vector<size_t>& marks : ", 1}, // a chain's sequences
+            {"align_marks", "for (const size_t m : ", 3}, // a sequence's members
+            {"align_marks", "for (auto& entry : ", 1},    // BreakPlan::indents
+        };
+        std::map<std::pair<std::string, std::string>, int> sanctioned_seen;
+        // A position neighbour's kind inside the search (`s_.kind(p - 1)`,
+        // `tok(p + 1)`): the breaker's form of a layout neighbour's kind,
+        // never sanctioned.
+        // A walk through the code positions: a variable stepped to its own
+        // code_before()/code_after() (`q = s_.code_before(q)`), which no
+        // index arithmetic shows.  Sanctioned like a walk.
+        const std::regex code_walk("\\b(\\w+)\\s*=\\s*s_\\s*\\.\\s*code_(before|after)\\s*\\(\\s*\\1\\s*\\)");
+        const std::regex position_kind("\\b(s_\\s*\\.\\s*)?(kind|tok)\\s*\\(\\s*\\w+\\s*[-+]\\s*1\\s*\\)");
+        const std::vector<Span> lb_bodies = function_bodies(lb_text);
+        auto lb_inner = [&](size_t pos) {
+            const Span* inner = nullptr;
+            for (const Span& b : lb_bodies)
+                if (pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
+                    inner = &b;
+            return inner ? inner->name : std::string("?");
+        };
+        auto is_definition = [&](size_t pos) {
+            return std::any_of(lb_bodies.begin(), lb_bodies.end(), [&](const Span& b) { return b.name_pos == pos; });
+        };
+        for (const std::regex* re : {&lb_call, &neighbour_kind, &position_kind, &walk, &code_walk}) {
+            for (std::sregex_iterator it(lb_text.begin(), lb_text.end(), *re), end; it != end; ++it) {
+                const size_t pos = static_cast<size_t>(it->position(0));
+                if (re == &lb_call && is_definition(pos))
+                    continue;
+                const std::string inner = lb_inner(pos);
+                if (re == &walk || re == &code_walk) {
+                    const auto entry = std::find_if(sanctioned.begin(), sanctioned.end(), [&](const Sanctioned& s) {
+                        return s.fn == inner && s.text == it->str(0);
+                    });
+                    if (entry != sanctioned.end() && ++sanctioned_seen[{inner, it->str(0)}] <= entry->count)
+                        continue;
+                }
+                const std::string fn = "formatter_line_breaker.hpp::" + inner;
+                ++offenders_by_function[fn];
+                offenders.push_back(fn + ": " + it->str(0) + " -- line " + std::to_string(line_of(lb_text, pos)) +
+                                    ": " + source_line(lb_original, pos));
+            }
+        }
+        // A sanctioned entry the file no longer has is stale.
+        for (const Sanctioned& s : sanctioned) {
+            const int seen = sanctioned_seen[{s.fn, s.text}];
+            if (seen < s.count)
+                missing.push_back("sanctioned breaker walk " + s.fn + ": " + s.text + " (" + std::to_string(seen) +
+                                  " of " + std::to_string(s.count) + ")");
         }
     }
 

@@ -70,12 +70,12 @@ name wider than section3 + section4 overruns the preferred `,`/`;` column;
 that column then moves to where the text ends instead of being promised
 inside the name.
 
-`call-too-long` mirrors WrapPass's exceptions: gate terminals, task and
-function formals (they follow `[format.function_declaration]`), calls
-nested in another call or a bracket are never broken as calls; with
-`layout = "hanging"` a one-argument call has no break that shortens it
-(the argument stays after the `(`). Alignment padding is subtracted,
-because WrapPass runs before AlignPass and does not count it.
+`call-too-long` looks only at calls the cost search is sure to have a reason
+to break. It skips gate terminals, task and function formals (they follow
+`[format.function_declaration]`), calls nested in another call or a bracket,
+and, with `layout = "hanging"`, one-argument calls. The search itself may
+break a nested call. Alignment padding is subtracted, because WrapPass runs
+before AlignPass and does not count it.
 
 `align-past-limit`: alignment gives way at `column_limit`. No line that
 holds an aligned column ends past the limit (a trailing `//` comment not
@@ -117,33 +117,38 @@ Spacing and alignment options own indent only through hanging continuation
 lines, which sit under a column of the line above (`compute(alpha,` /
 `        beta)`). Alignment options do not own breaks: WrapPass runs before
 AlignPass and measures every line unaligned. Spacing options do: WrapPass runs before
-SpacingPass, and `compact_width()` measures every gap with `spacing_gap()`,
+SpacingPass, and `LineGeometry::gap()` measures every gap with `spacing_gap()`,
 the same rule SpacingPass prints with, so a line is measured as it will be
-printed. Inline block comments are measured too.
+printed.
 
-A call's and a function header's `column_limit` counts what follows the `)`
-up to the next place WrapPass can break: the `;`, the next call's or port
-list's `(`, a `{`, a blank line BlankLinePass keeps, or a break already
-decided (`LineGeometry::tail_width()`). Operators, `?:`, `@(...)` and
-`iff (...)` are not break points, so `fn(a) ? x : y;` is measured through
-its `;`. The indent comes from `LineGeometry::line_indent()`: the block indent
+`column_limit` is applied by one cost search (`solve_segment()`,
+`formatter_line_breaker.hpp`), which `WrapPass::break_long_lines()` runs on a
+whole statement: its operators and its lists together, not one list at a time.
+The width is everything printed on the line, so the `;`, what follows a `)`
+(`fn(a) ? x : y;`) and a trailing `//` comment count. There are no separate
+length rules per list: `classify_list()` says only, by structure and options,
+whether a list must break, may or must not. Each column past the limit costs
+far more than a break, so when no layout fits the search may still break a
+line to leave fewer columns past it. A statement the search cannot take whole
+(`searchable()`) has each line that runs past the limit searched on its own.
+
+The indent comes from `LineGeometry::line_indent()`: the column the search gave
+a line it placed (`WrapMetadata::line_indent`), else the block indent
 `IndentPass::run_blocks()` set before WrapPass ran (scopes, brace-less
-bodies), or on a line of a broken list `list_indent_rule()`, the rule
-WrapPass also sets those lines' indents by once it is done
-(`WrapMetadata::line_indent`, which `IndentPass::run_lines()` takes); a
-blank line BlankLinePass keeps starts a line. A call
-that is past the limit even when broken stays whole. Nor does a call break when only what follows its `)` is
-past the limit and the `)` line would be too: the overflow just moves down.
-The invariants test checks that the predicted width of every call left on
-one line equals its rendered width, and that a call broken for its width
-was predicted past the limit.
+bodies), or on a line of a broken list `list_indent_rule()`, the rule WrapPass
+also sets those lines' indents by once it is done (`IndentPass::run_lines()`
+takes them), plus a level on a line that continues its statement. A blank line
+BlankLinePass keeps starts a line.
 
-WrapPass decides lists in source order and measures only up to the list
-it is deciding, so `LineGeometry` caches line starts, widths, indents and
-gaps. The only value cached past that list before its decision is a gap,
-and `spacing_gap()` does not depend on the decision; `invalidate()` is
-defensive. Walking back to the line's start for every
-call made a statement of n calls O(n^3). `[formatter][scaling]` guards it.
+The invariants test checks, for every call left on one line that is not inside
+another list or a bracket, that `LineGeometry::column()` of its `)` equals the
+rendered column (`call-estimate`).
+
+The search takes statements in source order and measures only up to the
+statement it is breaking, so `LineGeometry` caches line starts, widths, indents
+and gaps; `invalidate()` drops what a statement's breaks can change. Walking
+back to the line's start for every query made a statement of n calls O(n^3).
+`[formatter][scaling]` guards it.
 
 The test flips every value of every option from eight base configs (default,
 all aligners on, six random mixes) and
