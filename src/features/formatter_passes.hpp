@@ -2991,7 +2991,8 @@ inline bool opens_kept_block(const TokenStream& tokens, size_t k) {
     const Tok& t = tokens[k];
     const size_t close = t.immutable.syntax.matching_token;
     return kind_is(t, TK::OpenBrace) && opens_statement_block(t) && t.immutable.syntax.paren_depth > 0 &&
-           !t.mutable_.wrap.breaks_block && close != npos && close > k + 1 && close < tokens.size();
+           !t.mutable_.wrap.breaks_block && !t.mutable_.wrap.block_as_text && close != npos && close > k + 1 &&
+           close < tokens.size();
 }
 
 // The token is laid out as a statement's outside parentheses are: outside
@@ -4697,10 +4698,42 @@ private:
             }
             return npos;
         };
+        // Outermost first: a block in a macro argument kept as text
+        // (kept_macro_arguments(): one holding statements, which the
+        // formatter keeps on its line as a call's argument is kept whole) is
+        // text of it, as the argument's `begin`, `end` and `else` are, and
+        // so is every block inside it -- not a block that is the argument
+        // itself (`` `uvm_do_with(req, { a; b; }) ``), the argument's own.
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (!statement_block(i))
+                continue;
+            bool text = false;
+            for (size_t o = tokens[i].immutable.syntax.enclosing_open; o != npos;
+                 o = tokens[o].immutable.syntax.enclosing_open) {
+                if (kind_is(tokens[o], TK::OpenBrace) && opens_statement_block(tokens[o])) {
+                    text = tokens[o].mutable_.wrap.block_as_text;
+                    break;
+                }
+                if (line_breaker_detail::kept_macro_arguments(tokens, o, i)) {
+                    const size_t before = layout_prev(tokens, i);
+                    const size_t after = layout_next(tokens, tokens[i].immutable.syntax.matching_token + 1, tokens.size());
+                    auto separates = [&](size_t k) {
+                        return k != npos && (k == o || k == tokens[o].immutable.syntax.matching_token ||
+                                             (tokens[k].immutable.syntax.role == TokenRole::ListComma &&
+                                              tokens[k].immutable.syntax.enclosing_open == o) ||
+                                             (kind_is(tokens[k], TK::Comma) &&
+                                              tokens[k].immutable.syntax.enclosing_open == o));
+                    };
+                    text = !(tokens[i].immutable.syntax.enclosing_open == o && separates(before) && separates(after));
+                    break;
+                }
+            }
+            tokens[i].mutable_.wrap.block_as_text = text;
+        }
         // Innermost first: in the order the blocks close.
         std::vector<size_t> blocks;
         for (size_t i = 0; i < tokens.size(); ++i)
-            if (statement_block(i))
+            if (statement_block(i) && !tokens[i].mutable_.wrap.block_as_text)
                 blocks.push_back(i);
         std::sort(blocks.begin(), blocks.end(), [&](size_t a, size_t b) {
             return tokens[a].immutable.syntax.matching_token < tokens[b].immutable.syntax.matching_token;
@@ -6475,8 +6508,7 @@ private:
                 continue;
             }
             if (at_line_start) {
-                const int indent = tok.mutable_.indent.base_indent + tok.mutable_.wrap.indent_shift +
-                                   tok.mutable_.indent.continuation_indent;
+                const int indent = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent;
                 const size_t anchor = tok.mutable_.indent.anchor_token;
                 line_shift = (anchor != npos && anchor < i) ? drift[anchor] : 0;
                 tok.mutable_.align.indent_shift = line_shift;

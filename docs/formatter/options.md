@@ -205,7 +205,10 @@ broken. With no limit, it breaks only if you ended a line right after its `{`, a
 constraints' `;` or before its `}`; a line you broke elsewhere inside it (in the middle of a
 constraint) keeps it on one line. Either way a block that holds a broken block breaks too. A broken
 block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
-`(`), its constraints one indent in, laid out as outside parentheses.
+`(`), its constraints one indent in, laid out as outside parentheses. A block written inside a
+macro argument that holds statements (`` `DV_CHECK_RANDOMIZE_WITH_FATAL(x, a < 1; if (c) { b < 2; }) ``)
+is text of that argument and stays on its line with it; a block that is the whole argument
+(`` `uvm_do_with(req, { a < 1; b < 2; }) ``) is laid out as above.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
 [`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and
