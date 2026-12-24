@@ -1,22 +1,26 @@
 #pragma once
 
-// Where a comment ends a line, decided once: every pass that asks about a
-// comment's line breaks asks here.  The answers read only a comment's kind and
-// the role SyntaxPass gave it (CommentFacts); WrapPass writes them as breaks
-// (WrapMetadata), which the passes after it read.
+// Where a comment ends a line, decided once: every formatter pass that asks what
+// a comment is or where the lines around it break asks here.  The answers read
+// only a comment's kind and the role SyntaxPass gave it (CommentFacts); WrapPass
+// writes them as breaks (WrapMetadata), which the passes after it read.  Guard:
+// invariant "only the break API reads a comment's kind and role".
 
 #include "formatter_token.hpp"
 
 namespace svfmt {
 
+inline bool is_comment(const Tok& t) { return t.lex.comment_kind != CommentLexemeKind::None; }
+inline bool is_block_comment(const Tok& t) { return t.lex.comment_kind == CommentLexemeKind::Block; }
+
 // A comment with a line of its own.
 inline bool is_own_line_comment(const Tok& t) {
-    return t.lex.comment_kind != CommentLexemeKind::None && t.immutable.comment.role == CommentRole::OwnLine;
+    return is_comment(t) && t.immutable.comment.role == CommentRole::OwnLine;
 }
 
 // A comment that stays on the line of the code before it.
 inline bool is_trailing_comment(const Tok& t) {
-    return t.lex.comment_kind != CommentLexemeKind::None && t.immutable.comment.role == CommentRole::Trailing;
+    return is_comment(t) && t.immutable.comment.role == CommentRole::Trailing;
 }
 
 // A `//` comment, with a line of its own or not.
@@ -96,7 +100,7 @@ inline void clear_break_after(TokenStream& tokens, size_t a) {
 // Whether a comment sits between `a` and the next code token.
 inline bool comment_before_next_code(const TokenStream& tokens, size_t a) {
     for (size_t k = a + 1; k < tokens.size() && !is_code_token(tokens[k]); ++k)
-        if (tokens[k].lex.comment_kind != CommentLexemeKind::None)
+        if (is_comment(tokens[k]))
             return true;
     return false;
 }

@@ -16,6 +16,7 @@
 //     model;
 //   * PenaltyBreakOpenParenthesis (LLVM: 0) and PenaltyBreakTemplateDeclaration.
 
+#include "formatter_breaks.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
 #include <functional>
@@ -67,8 +68,6 @@ enum Prec {
     kInclusiveOr = 6, kExclusiveOr = 7, kAnd = 8, kEquality = 9, kRelational = 10, kSpaceship = 11,
     kShift = 12, kAdditive = 13, kMultiplicative = 14, kPointerToMember = 15
 };
-
-inline bool is_comment_tok(const Tok& t) { return t.lex.comment_kind != CommentLexemeKind::None; }
 
 inline TokenRole role_of(const Tok& t) { return t.immutable.syntax.role; }
 
@@ -208,7 +207,7 @@ inline int shift_operator_index(const TokenStream& t, size_t i) {
     int n = 0;
     for (; j < i; ++j) {
         const Tok& x = t[j];
-        if (x.immutable.syntax.enclosing_open != s.enclosing_open || is_comment_tok(x))
+        if (x.immutable.syntax.enclosing_open != s.enclosing_open || is_comment(x))
             continue;
         const int level = is_conditional(x) ? kConditional : precedence_at(t, j);
         if (level == kShift)
@@ -253,7 +252,7 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
         return 500;
     if (lk == TK::ClassKeyword || lk == TK::StructKeyword || lk == TK::UnionKeyword) // 4585
         return 5000;
-    if (is_comment_tok(L)) // 4587
+    if (is_comment(L)) // 4587
         return 1000;
     if (rk == TK::Dot) { // 4595 Right.isMemberAccess(): PenaltyBreakBeforeMemberAccess (Format.cpp:2106)
         // Only a `.` after `,` or `{` is designated (TT_DesignatedInitializerPeriod,
@@ -491,8 +490,8 @@ public:
     bool fixed_start(size_t p) const { return fixed_[p]; }
     TK kind(size_t p) const { return tok(p).lex.kind; }
     TokenRole role(size_t p) const { return role_of(tok(p)); }
-    bool comment(size_t p) const { return is_comment_tok(tok(p)); }
-    bool block_comment(size_t p) const { return tok(p).lex.comment_kind == CommentLexemeKind::Block; }
+    bool comment(size_t p) const { return is_comment(tok(p)); }
+    bool line_comment(size_t p) const { return is_line_comment(tok(p)); }
     int width(size_t p) const { return width_[p]; }
     int gap(size_t p) const { return gap_[p]; }
     size_t code_before(size_t p) const { return code_before_[p]; }
@@ -559,7 +558,7 @@ private:
                 offset_[p] = offset_[p - 1] + width_[p - 1] + gap_[p];
             }
             code_before_[p] = last_code;
-            if (!is_comment_tok(x)) {
+            if (!is_comment(x)) {
                 level_[p] = operator_level(p);
                 last_code = p;
             }
@@ -567,7 +566,7 @@ private:
         size_t after = npos;
         for (size_t q = n_; q-- > 0;) {
             code_after_[q] = after;
-            if (!is_comment_tok(tok(q)))
+            if (!is_comment(tok(q)))
                 after = q;
         }
     }
@@ -1244,12 +1243,11 @@ private:
     // line the user ends after an unknown macro keeps its break
     // (MacroLineBreak), so one placed there would not be found again.
     // Never before a comment (clang's canBreakBefore: only
-    // where the input broke, which the formatter does not read); after a
-    // block comment at clang's cost for it (split_penalty(): 1000).
+    // where the input broke, which the formatter does not read), nor after a
+    // `//`, which ends its line already; after a block comment at clang's
+    // cost for it (split_penalty(): 1000).
     bool can_break_before(size_t p) const {
-        if (p == 0 || s_.comment(p))
-            return false;
-        if (s_.comment(p - 1) && !s_.block_comment(p - 1))
+        if (p == 0 || s_.comment(p) || s_.line_comment(p - 1))
             return false;
         const size_t prev = s_.code_before(p);
         if (prev == npos)

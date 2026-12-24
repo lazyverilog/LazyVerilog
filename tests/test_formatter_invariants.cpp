@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -1403,6 +1404,67 @@ std::string source_line(const std::string& s, size_t pos) {
 
 } // namespace consumer_guard
 
+// What a comment is and where the lines around it break is decided in
+// formatter_breaks.hpp: no other formatter source reads a comment's role, its
+// ends_line, or whether it is a `//` or a block comment.  Whether a token is a
+// comment at all (`comment_kind` against None) is free to ask.
+TEST_CASE("invariant: only the break API reads a comment's kind and role", "[formatter][invariants]") {
+    using namespace consumer_guard;
+    struct Exception {
+        std::string file;
+        std::string cls; // the class exempt in `file`; "" for the whole file
+        std::string reason;
+    };
+    const std::vector<Exception> exceptions = {
+        {"formatter_breaks.hpp", "", "the API"},
+        {"formatter_token.hpp", "", "declares the facts"},
+        {"formatter_lexer.hpp", "", "sets a comment's kind"},
+        {"formatter_log.hpp", "", "prints the facts"},
+        {"formatter.cpp", "", "the safety net: the input's and the output's kinds must match"},
+        {"formatter_passes.hpp", "SyntaxPass", "sets a comment's role"},
+    };
+    const std::regex reads("\\bCommentRole\\b|\\bcomment\\s*\\.\\s*(role|ends_line)\\b|"
+                           "\\bcomment_kind\\b(?!\\s*[!=]=\\s*CommentLexemeKind::None\\b)|"
+                           "\\bCommentLexemeKind::(Line|Block)\\b");
+    std::vector<int> used(exceptions.size(), 0);
+    std::string offenders;
+    size_t files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features")) {
+        const std::string file = entry.path().filename().string();
+        if (file.rfind("formatter", 0) != 0)
+            continue;
+        ++files;
+        std::ifstream in(entry.path(), std::ios::binary);
+        REQUIRE(in.good());
+        std::stringstream buf;
+        buf << in.rdbuf();
+        const std::string original = buf.str();
+        const std::string text = strip_comments_and_literals(original);
+        for (std::sregex_iterator it(text.begin(), text.end(), reads), end; it != end; ++it) {
+            const size_t pos = static_cast<size_t>(it->position(0));
+            bool exempt = false;
+            for (size_t e = 0; e < exceptions.size() && !exempt; ++e) {
+                if (exceptions[e].file != file)
+                    continue;
+                const auto cls = exceptions[e].cls.empty() ? std::nullopt : class_body(text, exceptions[e].cls);
+                exempt = exceptions[e].cls.empty() || (cls && pos > cls->begin && pos < cls->end);
+                used[e] += exempt;
+            }
+            if (!exempt)
+                offenders += "  " + file + ":" + std::to_string(line_of(text, pos)) + ": " +
+                             source_line(original, pos) + "\n";
+        }
+    }
+    CHECK(files > exceptions.size());
+    for (size_t e = 0; e < exceptions.size(); ++e) {
+        INFO("a stale exception: " << exceptions[e].file << " " << exceptions[e].cls << " (" << exceptions[e].reason
+                                   << ")");
+        CHECK(used[e] > 0);
+    }
+    INFO("ask formatter_breaks.hpp instead:\n" << offenders);
+    CHECK(offenders.empty());
+}
+
 TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
     using namespace consumer_guard;
     // The passes, then the comment break API they call: its functions are
@@ -1732,7 +1794,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"solve", "++p", 1},                     // every position once, for a fixed start
             {"mark_candidates", "++p", 1},           // every position once
             {"mark_case_labels", "++p", 1},          // every position once, up to the labels' `:`
-            {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
+            {"can_break_before", "p - 1", 1},        // canBreakBefore(Left, Right): a comment on the left
             {"on_new_line", "++k", 1},               // the stack's levels, no position
             {"past_scope_opener", "for (const ParenState& s : ", 1}, // the stack's levels, no position
             {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket

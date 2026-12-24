@@ -577,7 +577,7 @@ struct AlignField {
 // A token printed on the line it shares with its neighbours: code, or a
 // block comment that keeps its place.  A line comment ends its line.
 inline bool prints_inline(const Tok& t) {
-    return is_code_token(t) || (t.lex.comment_kind == CommentLexemeKind::Block && !is_passthrough(t) &&
+    return is_code_token(t) || (is_block_comment(t) && !is_passthrough(t) &&
                                 last_newline_offset(t.lex.text) == std::string_view::npos);
 }
 
@@ -616,7 +616,7 @@ inline int rendered_width(const TokenStream& tokens, size_t first, size_t end) {
     end = std::min(end, tokens.size());
     for (size_t i = first; i < end; ++i) {
         const Tok& t = tokens[i];
-        const bool inline_comment = t.lex.comment_kind == CommentLexemeKind::Block && !is_passthrough(t) &&
+        const bool inline_comment = is_block_comment(t) && !is_passthrough(t) &&
                                     !t.mutable_.wrap.must_break_before &&
                                     last_newline_offset(t.lex.text) == std::string_view::npos;
         if (!is_code_token(t) && !inline_comment) continue;
@@ -885,7 +885,7 @@ inline VarDeclItem read_var_decl_line(const TokenStream& tokens, size_t start, s
     const size_t first = skip_attribute_instances(tokens, start, end);
     if (first == npos)
         return item;
-    item.comment = tokens[first].lex.comment_kind != CommentLexemeKind::None;
+    item.comment = is_comment(tokens[first]);
     if (first >= end || tokens[first].immutable.syntax.role != TokenRole::DeclarationStart)
         return item;
     size_t eq = npos;
@@ -1465,7 +1465,7 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
         if (k < close && kind_is(t, TK::Comma) && innermost_open(tokens, k) == o &&
             (break_before(k) || break_after(k - 1)))
             indent = r.item;
-        if (k < close && t.lex.comment_kind != CommentLexemeKind::None && (own_line_comment || break_before(k)) &&
+        if (k < close && is_comment(t) && (own_line_comment || break_before(k)) &&
             bodies == 0)
             indent = r.item;
         if (k < close &&
@@ -1504,7 +1504,7 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
         return false;
     // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
     // belongs with the line it sits above, and continues as that line does.
-    if (t.lex.comment_kind != CommentLexemeKind::None) {
+    if (is_comment(t)) {
         const size_t nx = layout_next(tokens, i + 1, tokens.size());
         return !t.immutable.syntax.starts_item && nx != npos && line_continues(tokens, opts, nx);
     }
@@ -1830,9 +1830,9 @@ inline bool parameter_list_contains_directive(const TokenStream& tokens, size_t 
 // directive, comments passed over (`` `endif // W `` right before the `)`)?
 inline bool list_edge_is_directive(const TokenStream& tokens, size_t open, size_t close) {
     size_t first = open + 1, last = close;
-    while (first < close && tokens[first].lex.comment_kind != CommentLexemeKind::None)
+    while (first < close && is_comment(tokens[first]))
         ++first;
-    while (last > first && tokens[last - 1].lex.comment_kind != CommentLexemeKind::None)
+    while (last > first && is_comment(tokens[last - 1]))
         --last;
     return first < last && (tokens[first].lex.is_directive || tokens[last - 1].lex.is_directive);
 }
@@ -3355,7 +3355,7 @@ public:
             // Whichever rule above ended the line after this token -- a
             // statement's `;`, a block's keyword, a final `endmodule` -- the
             // comments that trail it stay on that line.
-            if (t.mutable_.wrap.must_break_after && t.lex.comment_kind == CommentLexemeKind::None)
+            if (t.mutable_.wrap.must_break_after && !is_comment(t))
                 request_break_after(tokens, i);
         }
 
@@ -3737,10 +3737,8 @@ private:
                 // list the statement opened.
                 const Tok& before = tokens[k - 1];
                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
-                const bool own_line_comment = tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                                              tokens[k].immutable.comment.role == CommentRole::OwnLine;
-                const bool fixed = !directive_lines.empty() || own_line_comment ||
-                                   before.lex.comment_kind != CommentLexemeKind::None ||
+                const bool fixed = !directive_lines.empty() || is_own_line_comment(tokens[k]) ||
+                                   is_comment(before) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
                 // A kept break is inside its statement by its kind (after an
@@ -3907,7 +3905,7 @@ private:
     static bool item_follows_on_line(const TokenStream& tokens, size_t i) {
         size_t k = i;
         while (!tokens[k].lex.ends_source_line && k + 1 < tokens.size() &&
-               tokens[k + 1].lex.comment_kind == CommentLexemeKind::Block)
+               is_block_comment(tokens[k + 1]))
             ++k;
         return !tokens[k].lex.ends_source_line && k + 1 < tokens.size() && is_code_token(tokens[k + 1]);
     }
@@ -3920,7 +3918,7 @@ private:
     static size_t input_break_end(const TokenStream& tokens, size_t i) {
         size_t end = i;
         size_t k = i + 1;
-        for (; k < tokens.size() && tokens[k].lex.comment_kind == CommentLexemeKind::Block && !is_passthrough(tokens[k]);
+        for (; k < tokens.size() && is_block_comment(tokens[k]) && !is_passthrough(tokens[k]);
              ++k) {
             if (last_newline_offset(tokens[k].lex.text) != std::string_view::npos)
                 return npos;
@@ -3989,7 +3987,7 @@ private:
             // suppress_wrapping) stay: the search breaks their list only at
             // its own lines, never inside an argument (can_break_before()).
             if (is_passthrough(t) || t.lex.is_directive || t.lex.is_whitespace_sensitive ||
-                (t.lex.comment_kind != CommentLexemeKind::None &&
+                (is_comment(t) &&
                  last_newline_offset(t.lex.text) != std::string_view::npos))
                 return false;
             const size_t match = t.immutable.syntax.matching_token;
@@ -4231,7 +4229,7 @@ private:
     // A comment right after the opener: nothing to hang the items from.
     static bool comment_after_open(const TokenStream& tokens, size_t open) {
         const size_t close = tokens[open].immutable.syntax.matching_token;
-        return open + 1 < close && tokens[open + 1].lex.comment_kind != CommentLexemeKind::None &&
+        return open + 1 < close && is_comment(tokens[open + 1]) &&
                !is_passthrough(tokens[open + 1]);
     }
 
@@ -5117,7 +5115,7 @@ public:
             ln.lhs_first = scan_start;
             for (size_t k = scan_start; k < end_idx; ++k) {
                 auto& tok = tokens[k];
-                if (is_passthrough(tok) || tok.lex.comment_kind != CommentLexemeKind::None) continue;
+                if (is_passthrough(tok) || is_comment(tok)) continue;
                 if (kind_is(tok, TK::OpenParenthesis) || kind_is(tok, TK::OpenBracket) ||
                     kind_is(tok, TK::OpenBrace)) {
                     k = group_close_before(tokens, k, end_idx);
@@ -5676,7 +5674,7 @@ public:
                 return false;
             // A `//` comment or a directive ends the row whatever the flags say.
             for (size_t k = prev.last + 1; k < item.first; ++k)
-                if (tokens[k].lex.is_directive || tokens[k].lex.comment_kind == CommentLexemeKind::Line)
+                if (tokens[k].lex.is_directive || is_line_comment(tokens[k]))
                     return false;
             return true;
         };
@@ -5709,7 +5707,7 @@ public:
                     size_t row = first;
                     while (row > 0 && !tokens[row].mutable_.wrap.must_break_before &&
                            !tokens[row - 1].mutable_.wrap.must_break_after &&
-                           tokens[row - 1].lex.comment_kind == CommentLexemeKind::Block)
+                           is_block_comment(tokens[row - 1]))
                         --row;
                     int w = 0;
                     for (size_t k = row; k <= last; ++k) {
@@ -6044,8 +6042,7 @@ public:
                             const size_t last = layout_prev(tokens, close);
                             const size_t c = last == npos ? npos : last + 1;
                             if (c != npos && c < close && last >= d.name &&
-                                tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                                tokens[c].immutable.comment.role == CommentRole::Trailing &&
+                                is_trailing_comment(tokens[c]) &&
                                 !tokens[c].mutable_.wrap.must_break_before) {
                                 tokens[c].mutable_.align.enabled = true;
                                 tokens[c].mutable_.align.target_column = comma_target + 2;
@@ -6100,7 +6097,7 @@ public:
                 };
                 size_t row = dot;
                 while (row > open + 1 && !starts_row(row) &&
-                       tokens[row - 1].lex.comment_kind != CommentLexemeKind::None)
+                       is_comment(tokens[row - 1]))
                     --row;
                 const size_t lead = layout_prev(tokens, dot);
                 const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
@@ -6274,8 +6271,7 @@ public:
                         // goes where it would sit after one, in line with
                         // the comments of the items above.
                         const size_t c = e.last + 1;
-                        if (c < close && tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                            tokens[c].immutable.comment.role == CommentRole::Trailing &&
+                        if (c < close && is_trailing_comment(tokens[c]) &&
                             !tokens[c].mutable_.wrap.must_break_before) {
                             tokens[c].mutable_.align.enabled = true;
                             tokens[c].mutable_.align.target_column = comma_target + 2;
@@ -6508,15 +6504,15 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // `( /*autoinst*/` keeps its space before the list.  A block
     // comment that is the parens' only content is padded like any
     // other first token, symmetric with its `)`: `.o(/* unused */)`.
-    if (t.lex.comment_kind != CommentLexemeKind::None && kind_is(L, TK::OpenParenthesis)) {
-        const bool sole_content = t.lex.comment_kind == CommentLexemeKind::Block &&
+    if (is_comment(t) && kind_is(L, TK::OpenParenthesis)) {
+        const bool sole_content = is_block_comment(t) &&
             L.immutable.syntax.matching_token != npos &&
             layout_next(tokens, i + 1, tokens.size()) == L.immutable.syntax.matching_token;
         if (!sole_content) spaces = 1;
     }
     // `typedef enum { // open` -- a comment after a `{` keeps its
     // space too, as it does after a block brace.
-    if (t.lex.comment_kind != CommentLexemeKind::None && kind_is(L, TK::OpenBrace) &&
+    if (is_comment(t) && kind_is(L, TK::OpenBrace) &&
         layout_next(tokens, i + 1, tokens.size()) != L.immutable.syntax.matching_token)
         spaces = 1;
     // Empty positional argument: `, ,` — keep one space so the slot is visible
@@ -6602,7 +6598,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // (`a ##1 b`, `##[1:3]`) and binds the same way.  A comment
     // after it is no operand and keeps its space: `# /* d */ 5`.
     if (kind_is(L, TK::Hash) || kind_is(L, TK::DoubleHash)) {
-        const bool comment = t.lex.comment_kind != CommentLexemeKind::None;
+        const bool comment = is_comment(t);
         return comment ? 1 : 0;
     }
 
@@ -6911,8 +6907,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
                    (is_binary_op(tok.lex.kind) || is_assignment_op(tok.lex.kind) ||
                     kind_is(tok, TK::At));
         };
-        if ((t.lex.comment_kind != CommentLexemeKind::None && operator_like(L)) ||
-            (L.lex.comment_kind != CommentLexemeKind::None && operator_like(t)))
+        if ((is_comment(t) && operator_like(L)) ||
+            (is_comment(L) && operator_like(t)))
             spaces = std::max(spaces, 1);
     }
 
