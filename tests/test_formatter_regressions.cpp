@@ -4764,6 +4764,21 @@ TEST_CASE("formatter regression: a comment after a modport item's comma stays on
     CHECK(format_source(off, FormatOptions{}) == off);
 }
 
+// A format-off region ends its lines as a comment does: the `with` block that
+// holds it breaks after its `{`, in a macro argument that holds statements too.
+TEST_CASE("formatter regression: a format-off region breaks the constraint block around it",
+          "[formatter][regression]") {
+    const std::string src = "module m;\ninitial begin\n"
+                            "`CHK(x = 1; assert(r.randomize() with { a < 1;\n"
+                            "// verilog_format: off\n  b  < 2;\n// verilog_format: on\n});, y)\n"
+                            "end\nendmodule\n";
+    const std::string out = format_source(src, FormatOptions{});
+    INFO(out);
+    CHECK(out.find("with {\n") != std::string::npos);
+    CHECK(out.find("\n// verilog_format: off\n  b  < 2;\n// verilog_format: on\n") != std::string::npos);
+    CHECK(format_source(out, FormatOptions{}) == out);
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.

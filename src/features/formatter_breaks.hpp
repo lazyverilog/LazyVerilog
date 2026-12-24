@@ -103,11 +103,13 @@ inline bool comment_before_next_code(const TokenStream& tokens, size_t a) {
 
 // Whether a comment ends a line inside the brackets `open` opens: a `//` or an
 // own-line comment at the list's own depth, or at any depth when `any_depth`.
-inline bool forces_break_inside(const TokenStream& tokens, size_t open, bool any_depth) {
+// One in a format-off region counts too, since the region ends its lines the
+// same way, unless `regions` is false (classify_list()).
+inline bool forces_break_inside(const TokenStream& tokens, size_t open, bool any_depth, bool regions = true) {
     const size_t close = tokens[open].immutable.syntax.matching_token;
     for (size_t k = open + 1; close != npos && k < close; ++k)
-        if (comment_must_break_after(tokens[k]) && !is_passthrough(tokens[k]) &&
-            (any_depth || at_list_depth(tokens, open, k)))
+        if (comment_must_break_after(tokens[k]) && (any_depth || at_list_depth(tokens, open, k)) &&
+            (regions || !is_passthrough(tokens[k])))
             return true;
     return false;
 }

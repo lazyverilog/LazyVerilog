@@ -4260,13 +4260,15 @@ private:
                     return true;
             return false;
         };
+        // A format-off region does not break the list around it, where
+        // clang-format breaks it at every item as after any other comment.
+        auto comment_inside = [&](bool any_depth) { return forces_break_inside(tokens, open, any_depth, false); };
         const size_t items = top_level_list_items(tokens, open + 1, close).size();
         // `'{8, // byte` / `16, // half` -- a comment that ends a line inside
         // a pattern or a concatenation breaks it there anyway, and a list
         // that breaks breaks at every element.
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
-            return forces_break_inside(tokens, open, false) || directive_at_depth() || user ? ListChoice::MustBreak
-                                                                                            : ListChoice::Free;
+            return comment_inside(false) || directive_at_depth() || user ? ListChoice::MustBreak : ListChoice::Free;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {
             // A `#(` that is no parameter port list -- a specialization, an
             // instance's overrides, a parameterized type, a delay -- is a
@@ -4277,7 +4279,7 @@ private:
                 find_header_keyword_before(tokens, open) != npos || bracket == BracketKind::ClassParameterPorts;
             const bool instance = bracket == BracketKind::InstanceParams;
             const bool directive = parameter_list_contains_directive(tokens, open, close);
-            const bool breaks_inside = directive || user || forces_break_inside(tokens, open, true);
+            const bool breaks_inside = directive || user || comment_inside(true);
             if (declaration ? list_kind_is_block(broken_list_kind(tokens, open)) || items > 1 || directive ||
                                   user || holds_body()
                             : breaks_inside)
@@ -4299,7 +4301,7 @@ private:
             bool directive = false;
             for (size_t k = open + 1; k < close && !directive; ++k)
                 directive = tokens[k].lex.is_directive;
-            return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || directive ||
+            return comment_after_open(tokens, open) || comment_inside(false) || directive ||
                            user || holds_body()
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
@@ -4311,8 +4313,7 @@ private:
         // `foo(a, // first` / `b, c);` -- one that ends a line between the
         // arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among
         // them, laid out in a branch run of its own.
-        return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || user ||
-                       directive_at_depth()
+        return comment_after_open(tokens, open) || comment_inside(false) || user || directive_at_depth()
                    ? ListChoice::MustBreak
                    : ListChoice::Free;
     }
