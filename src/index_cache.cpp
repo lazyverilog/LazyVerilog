@@ -43,7 +43,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 25: modules carry what their body proves about clocks, resets and FIFOs.
 // 26: the reset branch of a flop may be the `else`.
 // 27: a reset compared with `1'h1` or `1'd0` has a level.
-constexpr uint32_t kFormatVersion = 27;
+// 28: classes carry the interface classes they implement.
+constexpr uint32_t kFormatVersion = 28;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -588,6 +589,7 @@ void write_class(Writer& w, const ClassEntry& c) {
     };
     w.seq(c.params, write_param);
     w.seq(c.base_args, write_param);
+    w.seq(c.implements, [&](const std::string& name) { w.str(name); });
 }
 
 ClassEntry read_class(Reader& r) {
@@ -608,6 +610,7 @@ ClassEntry read_class(Reader& r) {
     };
     c.params = r.seq<ClassParamEntry>(read_param);
     c.base_args = r.seq<ClassParamEntry>(read_param);
+    c.implements = r.seq<std::string>([&] { return std::string(r.str()); });
     return c;
 }
 
@@ -823,7 +826,7 @@ static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MethodEntry) == 112, "MethodEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ClassParamEntry) == 64, "ClassParamEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ClassEntry) == 208, "ClassEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ClassEntry) == 232, "ClassEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");

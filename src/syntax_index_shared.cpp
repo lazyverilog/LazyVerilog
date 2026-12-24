@@ -622,6 +622,11 @@ void index_class_params(const slang::syntax::ClassDeclarationSyntax& cls,
             }
         }
     }
+    if (cls.implementsClause)
+        for (const auto* name : cls.implementsClause->interfaces)
+            if (name)
+                entry.implements.push_back(
+                    base_class_lookup_name(render_syntax_node_text(sm, *name)));
     if (!cls.extendsClause)
         return;
     const NameSyntax* base = cls.extendsClause->baseName;
@@ -794,7 +799,8 @@ std::vector<std::string> collect_include_dependency_uris(const slang::SourceMana
             const auto parent = sm.getIncludedFrom(current);
             if (!parent.valid())
                 break;
-            current = parent.buffer();
+            // A macro can write the `include; the file its use is in includes.
+            current = sm.getFullyExpandedLoc(parent).buffer();
         }
         if (current != owning_buffer)
             continue;  // rooted at an overlay, not the owning file
@@ -2456,11 +2462,21 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             return true;
         }
 
+        /// Where @p token is typed: the text around a macro's argument is there,
+        /// not in the expansion.
+        slang::SourceLocation written_location(const slang::parsing::Token& token) const {
+            auto location = token.location();
+            while (sm.isMacroArgLoc(location))
+                location = sm.getOriginalLoc(location);
+            return location;
+        }
+
         std::string object_before_member_dot(const slang::parsing::Token& token) const {
             if (!token || !token.location().valid())
                 return {};
-            const auto source = sm.getSourceText(token.location().buffer());
-            size_t i = token.location().offset();
+            const auto written = written_location(token);
+            const auto source = sm.getSourceText(written.buffer());
+            size_t i = written.offset();
             if (i > source.size())
                 return {};
             while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
@@ -2497,8 +2513,9 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             std::vector<std::string> chain;
             if (!token || !token.location().valid())
                 return chain;
-            const auto source = sm.getSourceText(token.location().buffer());
-            size_t i = token.location().offset();
+            const auto written = written_location(token);
+            const auto source = sm.getSourceText(written.buffer());
+            size_t i = written.offset();
             if (i > source.size())
                 return chain;
             // Bounded so a pathological chain cannot walk far.
@@ -2573,8 +2590,9 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
                                               std::string_view receiver) const {
             if (!token || !token.location().valid() || receiver.empty())
                 return {};
-            const auto source = sm.getSourceText(token.location().buffer());
-            size_t i = token.location().offset();
+            const auto written = written_location(token);
+            const auto source = sm.getSourceText(written.buffer());
+            size_t i = written.offset();
             if (i > source.size())
                 return {};
             // Step back over "<receiver>[...] ." to land just before the

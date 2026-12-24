@@ -11,13 +11,17 @@ struct RenameRefused : std::runtime_error {
 };
 
 /// A symbol whose declaration cannot be found (a library member the server
-/// never indexed) throws RenameRefused: its rename could only be partial.
+/// never indexed) throws RenameRefused: its rename could only be partial.  So
+/// does whatever provide_rename() refuses.
 std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
-                                                  const lsTextDocumentPositionParams& params);
+                                                  const lsTextDocumentPositionParams& params,
+                                                  bool implicit_project = false);
 
 /// @p implicit_project: the file asking is in an implicit project, whose file
 /// set nobody chose.  Renaming a module, interface or package declared more
-/// than once there would rewrite every copy, so it throws std::runtime_error
-/// with a message for the user instead.
+/// than once there would rewrite every copy, so it throws RenameRefused.
+///
+/// Also refused: a rename that would leave a use as it is -- the one asked
+/// from, one a macro writes, or one whose owner cannot be told.
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
                                bool implicit_project = false);

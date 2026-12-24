@@ -197,30 +197,8 @@ TEST_CASE("rename: refuses to rewrite a macro-pasted declaration", "[rename]") {
     params.position = lsPosition(3, 10); // on `status_reg`
     params.newName = "stat2_reg";
 
-    auto edit = provide_rename(analyzer, params);
-
-    // Either no edits at all, or only edits whose current text really is the old
-    // name.  What must never happen is an edit whose range covers other source.
-    if (edit.changes.has_value()) {
-        for (const auto& [edit_uri, edits] : *edit.changes) {
-            CHECK(edit_uri == uri);
-            for (const auto& e : edits) {
-                REQUIRE(e.range.start.line == e.range.end.line);
-                std::string line;
-                {
-                    size_t pos = 0;
-                    for (int i = 0; i < e.range.start.line; ++i)
-                        pos = text.find('\n', pos) + 1;
-                    const size_t end = text.find('\n', pos);
-                    line = text.substr(pos, end - pos);
-                }
-                REQUIRE(e.range.end.character <= (int)line.size());
-                CHECK(line.substr(e.range.start.character,
-                                  e.range.end.character - e.range.start.character) ==
-                      "status_reg");
-            }
-        }
-    }
+    CHECK_THROWS_WITH(provide_rename(analyzer, params),
+                      Catch::Matchers::ContainsSubstring("not written as such"));
 }
 
 // Renaming a module-level signal used to rewrite a same-named declaration inside

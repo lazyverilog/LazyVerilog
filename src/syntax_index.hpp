@@ -277,6 +277,9 @@ struct ClassEntry {
     std::vector<ClassParamEntry> params;
     /// The arguments of this class's own `extends X #(...)`, in order.
     std::vector<ClassParamEntry> base_args;
+    /// Bare names of the interface classes it `implements`, or an interface
+    /// class `extends`.
+    std::vector<std::string> implements;
 };
 
 struct EnumMemberEntry {

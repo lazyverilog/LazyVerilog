@@ -656,7 +656,7 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
         } else if (const auto* clocking = member->as_if<ClockingDeclarationSyntax>()) {
             index_clocking_block(*clocking, index, resolver, sm, module.name);
         } else if (const auto* proto = member_subroutine_prototype(*member)) {
-            if (auto* value = add_value(index, resolver, sm, proto->keyword,
+            if (auto* value = add_value(index, resolver, sm, subroutine_name_token(*proto),
                                         node_text_raw(sm, *proto->returnType), "function",
                                         module.name))
                 value->name = node_text_raw(sm, *proto->name);

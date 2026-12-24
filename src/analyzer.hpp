@@ -733,6 +733,11 @@ class Analyzer {
     /// the background worker to become idle.
     void wait_for_background_index_idle() const;
 
+    /// Wait at most @p limit for the tree of @p uri and for the queued index
+    /// work; false if either is still to come.  For a rename, which must see
+    /// every use.
+    bool wait_until_read(const std::string& uri, std::chrono::milliseconds limit) const;
+
     /// Whether files are still to be indexed or published.  Never waits.
     bool background_index_busy() const;
 

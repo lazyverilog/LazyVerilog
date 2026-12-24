@@ -1,5 +1,6 @@
 #include "rename.hpp"
 #include "../string_utils.hpp"
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -7,8 +8,16 @@
 #include <stdexcept>
 #include <unordered_map>
 
+/// A rename before every file is read would miss the uses in the others.
+static void require_everything_read(const Analyzer& analyzer, const std::string& uri) {
+    if (!analyzer.wait_until_read(uri, std::chrono::seconds(2)))
+        throw RenameRefused("the project is still being read; try the rename again in a moment");
+}
+
 std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
-                                                  const lsTextDocumentPositionParams& params) {
+                                                  const lsTextDocumentPositionParams& params,
+                                                  bool implicit_project) {
+    require_everything_read(analyzer, params.textDocument.uri.raw_uri_);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
     if (!ident || ident->name.empty())
@@ -19,6 +28,12 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
                                 params.position.character))
         throw RenameRefused("cannot find the declaration of `" + ident->name +
                             "`; not renaming it");
+    // The rename itself, so that what is offered here is not refused there.
+    TextDocumentRename::Params rename;
+    rename.textDocument.uri = params.textDocument.uri;
+    rename.position = params.position;
+    rename.newName = ident->name;
+    provide_rename(analyzer, rename, implicit_project);
 
     PrepareRenameResult result;
     result.range.start = lsPosition(ident->line, ident->col);
@@ -84,6 +99,7 @@ std::optional<std::string_view> text_in_range(std::string_view text, const lsRan
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
                                bool implicit_project) {
     lsWorkspaceEdit workspace_edit;
+    require_everything_read(analyzer, params.textDocument.uri.raw_uri_);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
     if (!ident || ident->name.empty())
@@ -94,7 +110,7 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         if (auto index = analyzer.project_index_snapshot()) {
             const auto dup = index->module_duplicates.find(ident->name);
             if (dup != index->module_duplicates.end() && dup->second.size() > 1)
-                throw std::runtime_error(
+                throw RenameRefused(
                     "`" + ident->name + "` is declared " + std::to_string(dup->second.size()) +
                     " times in the implicit project; add a lazyverilog.toml to scope rename");
         }
@@ -107,6 +123,10 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         throw RenameRefused(refusal);
     std::map<std::string, std::vector<lsTextEdit>> changes;
     std::unordered_map<std::string, std::string> texts;
+    const auto place = [](const std::string& uri, int line) {
+        return path_from_file_uri(uri) + ":" + std::to_string(line + 1);
+    };
+    bool covers_cursor = false;
     for (const auto& ref : refs) {
         lsTextEdit edit;
         edit.range.start = lsPosition(ref.line, ref.col);
@@ -139,11 +159,22 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         const auto* text = file_text(analyzer, ref.uri, texts);
         const auto covered = text ? text_in_range(*text, edit.range) : std::nullopt;
         if (!covered || *covered != ident->name)
-            return lsWorkspaceEdit{};
+            throw RenameRefused("`" + ident->name + "` is not written as such at " +
+                                place(ref.uri, ref.line) + "; not renaming it");
+        covers_cursor |= ref.uri == params.textDocument.uri.raw_uri_ && ref.line == ident->line &&
+                         ref.col == ident->col;
 
         changes[ref.uri].push_back(std::move(edit));
     }
-    if (!changes.empty())
-        workspace_edit.changes = std::move(changes);
+    if (refs.empty())
+        throw RenameRefused("cannot find the declaration of `" + ident->name +
+                            "`; not renaming it");
+    if (!covers_cursor)
+        throw RenameRefused("the declaration of `" + ident->name + "` at " +
+                            place(refs.front().uri, refs.front().line) +
+                            " does not lead back to the use at " +
+                            place(params.textDocument.uri.raw_uri_, ident->line) +
+                            "; not renaming it, because uses would be left behind");
+    workspace_edit.changes = std::move(changes);
     return workspace_edit;
 }

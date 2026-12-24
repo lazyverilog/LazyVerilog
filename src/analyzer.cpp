@@ -3153,6 +3153,11 @@ struct GenericDefinitionVisitor : public slang::syntax::SyntaxVisitor<GenericDef
     // An embedded covergroup declares a member of the class, named like the
     // group, and its `with function sample(...)` is the group's own method:
     // visible inside the group only, never as the class's `sample`.
+    void handle(const slang::syntax::ClockingDeclarationSyntax& node) {
+        maybe_set(node.blockName);
+        visitDefault(node);
+    }
+
     void handle(const slang::syntax::CovergroupDeclarationSyntax& node) {
         maybe_set(node.name);
         push_scope(node.sourceRange());
@@ -4592,10 +4597,34 @@ struct OverrideClassTable {
     std::deque<OverrideClassNode> nodes; ///< snapshot order, i.e. sorted by path
     std::unordered_map<std::string, std::vector<size_t>> by_name;
     std::unordered_map<std::string, std::vector<size_t>> by_base;
+    std::unordered_map<std::string, std::vector<size_t>> by_interface; ///< it implements
+
+    /// `typedef agent_base #(...) my_agent_base;`, which a class can extend.
+    struct Alias {
+        std::string name;
+        std::string target; ///< bare name of the type
+        std::string shard_uri;
+        std::string uri;
+    };
+    std::deque<Alias> aliases;
+    std::unordered_map<std::string, std::vector<size_t>> alias_by_name;
+    std::unordered_map<std::string, std::vector<size_t>> alias_by_target;
 
     void add(const SyntaxIndex& index, const std::string& shard_uri) {
         for (const auto& cls : index.classes)
             add_class(cls, index, shard_uri);
+        for (const auto& td : index.typedefs) {
+            if (td.is_enum || td.is_struct || td.resolved.empty())
+                continue;
+            auto target = base_class_lookup_name(td.resolved);
+            if (target.empty() || target == td.name)
+                continue;
+            auto uri = index.source_uri(td.file_id);
+            alias_by_name[td.name].push_back(aliases.size());
+            alias_by_target[target].push_back(aliases.size());
+            aliases.push_back({td.name, std::move(target), shard_uri,
+                               uri.empty() ? shard_uri : std::move(uri)});
+        }
     }
 
     void add_class(const ClassEntry& cls, const SyntaxIndex& index, const std::string& shard_uri) {
@@ -4607,6 +4636,8 @@ struct OverrideClassTable {
         by_name[cls.name].push_back(nodes.size());
         if (!base.empty())
             by_base[base].push_back(nodes.size());
+        for (const auto& name : cls.implements)
+            by_interface[name].push_back(nodes.size());
         nodes.push_back({&cls, &index, shard_uri, std::move(cls_uri), std::move(cls_path),
                          std::move(base)});
     }
@@ -4630,7 +4661,31 @@ class OverrideClassView {
         return collect(name, &OverrideClassTable::by_name);
     }
     std::vector<const OverrideClassNode*> extending(const std::string& name) const {
-        return collect(name, &OverrideClassTable::by_base);
+        auto result = collect(name, &OverrideClassTable::by_base);
+        // And those that extend a typedef of it.
+        std::unordered_set<std::string> followed{name};
+        std::vector<std::string> todo{name};
+        while (!todo.empty()) {
+            const auto target = std::move(todo.back());
+            todo.pop_back();
+            for (const auto* table : {&table_, &open_})
+                if (const auto it = table->alias_by_target.find(target);
+                    it != table->alias_by_target.end())
+                    for (const size_t i : it->second) {
+                        const auto& alias = table->aliases[i];
+                        if ((table == &table_ && hidden_.contains(alias.shard_uri)) ||
+                            !followed.insert(alias.name).second || !named(alias.name).empty())
+                            continue;
+                        todo.push_back(alias.name);
+                        for (const auto* node : collect(alias.name, &OverrideClassTable::by_base))
+                            if (const auto* base = base_of(*node); base && base->cls->name == name)
+                                result.push_back(node);
+                    }
+        }
+        return result;
+    }
+    std::vector<const OverrideClassNode*> implementing(const std::string& name) const {
+        return collect(name, &OverrideClassTable::by_interface);
     }
 
     /// The class @p name means when written in @p from_uri: one declared in that
@@ -4685,7 +4740,18 @@ class OverrideClassView {
     const OverrideClassNode* base_of(const OverrideClassNode& node) const {
         if (node.base.empty())
             return nullptr;
-        return resolve(node.base, node.uri, node.path, scope_of(node), node.index->imports);
+        auto base = node.base;
+        // `typedef agent_base #(...) my_base; class agent extends my_base;`
+        for (int depth = 0; depth < 8; ++depth) {
+            if (const auto* cls =
+                    resolve(base, node.uri, node.path, scope_of(node), node.index->imports))
+                return cls;
+            const auto* alias = alias_near(base, node);
+            if (!alias)
+                return nullptr;
+            base = alias->target;
+        }
+        return nullptr;
     }
 
     /// The package @p node is declared in.  A header opened on its own does
@@ -4738,9 +4804,28 @@ class OverrideClassView {
         return best ? std::string_view(best->cls->parent_scope) : std::string_view{};
     }
 
-  public:
+    /// The typedef @p name that @p node sees: its own file's, else the nearest.
+    const OverrideClassTable::Alias* alias_near(const std::string& name,
+                                                const OverrideClassNode& node) const {
+        const OverrideClassTable::Alias* best = nullptr;
+        std::pair<bool, PathProximityScore> best_rank;
+        for (const auto* table : {&open_, &table_})
+            if (const auto it = table->alias_by_name.find(name); it != table->alias_by_name.end())
+                for (const size_t i : it->second) {
+                    const auto& alias = table->aliases[i];
+                    if (table == &table_ && hidden_.contains(alias.shard_uri))
+                        continue;
+                    const std::pair rank{alias.uri == node.uri,
+                                         path_proximity_score(node.uri, alias.uri)};
+                    if (!best || rank.first > best_rank.first ||
+                        (rank.first == best_rank.first && rank.second > best_rank.second)) {
+                        best = &alias;
+                        best_rank = rank;
+                    }
+                }
+        return best;
+    }
 
-  private:
     std::vector<const OverrideClassNode*>
     collect(const std::string& name,
             std::unordered_map<std::string, std::vector<size_t>> OverrideClassTable::*map) const {
@@ -5081,6 +5166,26 @@ static OverrideChain override_chain(const OverrideClassView& view, const Overrid
         }
     }
     return chain;
+}
+
+/// Whether the interface class @p name, or one it extends, declares @p method.
+static bool interface_class_declares(const OverrideClassView& view, const std::string& name,
+                                     std::string_view method) {
+    std::vector<std::string> queue{name};
+    std::unordered_set<std::string> seen{name};
+    for (size_t i = 0; i < queue.size(); ++i)
+        for (const auto* node : view.named(queue[i])) {
+            const auto& methods = node->cls->methods;
+            if (std::any_of(methods.begin(), methods.end(),
+                            [&](const MethodEntry& m) { return m.name == method; }))
+                return true;
+            for (const auto& base : node->cls->implements)
+                if (seen.insert(base).second)
+                    queue.push_back(base);
+            if (!node->base.empty() && seen.insert(node->base).second)
+                queue.push_back(node->base);
+        }
+    return false;
 }
 
 std::shared_ptr<const OverrideClassTable> Analyzer::override_class_table(
@@ -6402,7 +6507,11 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
         // ClassNameSyntax instead — same identifier, plus a parameter list this
         // lookup doesn't need. Accept either so a parameterized-class static
         // method call isn't left to fall through to an unscoped bare lookup.
-        const auto* right = node.right->as_if<slang::syntax::IdentifierNameSyntax>();
+        slang::parsing::Token right_identifier;
+        if (const auto* name = node.right->as_if<slang::syntax::IdentifierNameSyntax>())
+            right_identifier = name->identifier;
+        else if (const auto* select = node.right->as_if<slang::syntax::IdentifierSelectNameSyntax>())
+            right_identifier = select->identifier; // `C::list[i]`
         slang::parsing::Token left_identifier;
         std::string left_owner;
         if (const auto* left_id = node.left->as_if<slang::syntax::IdentifierNameSyntax>())
@@ -6435,10 +6544,10 @@ struct DefinitionTargetVisitor : public slang::syntax::SyntaxVisitor<DefinitionT
             }
         }
 
-        if (left_identifier && right) {
-            if (auto* target = claim(right->identifier)) {
+        if (left_identifier && right_identifier) {
+            if (auto* target = claim(right_identifier)) {
                 target->kind = DefinitionTargetKind::PackageMember;
-                target->name = std::string(right->identifier.valueText());
+                target->name = std::string(right_identifier.valueText());
                 target->package_qualifier = std::string(left_identifier.valueText());
                 target->qualifier_scope = std::move(left_owner);
                 if (!scope_path_of(sm, *node.left, target->qualifier_path))
@@ -9012,6 +9121,20 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
             // Its own typedef, which only a click asks for: found by name.
             if (!method && class_alias_text(decl, member))
                 break;
+            // A member of an enum it declares: `instr::OVERFLOW`.
+            if (!method)
+                for (const auto& td : decl.index->typedefs) {
+                    if (!td.is_enum || td.parent_scope != decl.cls->name ||
+                        td.file_id != decl.cls->file_id)
+                        continue;
+                    for (const auto& value : td.enum_members)
+                        if (value.name == member) {
+                            const auto actual = decl.index->source_uri(value.file_id);
+                            const int at = to_lsp_line(value.line);
+                            return Location{actual.empty() ? decl.uri : actual, at, value.col, at,
+                                            value.col + lsp_column_width(value.name)};
+                        }
+                }
             cur = base_of_type(*cur);
         }
         return std::nullopt;
@@ -9689,6 +9812,331 @@ static bool target_kind_recoverable_from_shards(DefinitionTargetKind kind) {
     }
 }
 
+/// A file with every macro use that writes a name itself spelled out, and where
+/// the name then stands.
+struct ExpandedMacros {
+    struct Name {
+        std::string macro;
+        int use_line{0};
+        std::pair<int, int> at; ///< in `text`
+    };
+    std::string text;
+    std::vector<Name> names;
+};
+
+/// The uses in @p state whose macro text writes @p name -- not as an argument
+/// typed at the use -- replaced by what they expand to, so that the name can be
+/// looked up like any other.
+static ExpandedMacros expand_macros_writing(const DocumentState& state, const std::string& name) {
+    struct Use {
+        size_t end{0};
+        std::string macro;
+        std::string text;
+        std::vector<size_t> names; ///< offsets in `text`
+    };
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const std::string& name;
+        std::map<size_t, Use> uses; ///< by offset in the file
+
+        Visitor(const slang::SourceManager& sm, const std::string& name) : sm(sm), name(name) {}
+
+        void visitToken(slang::parsing::Token token) {
+            if (!token || !token.location().valid() || !sm.isMacroLoc(token.location()))
+                return;
+            slang::SourceRange range(token.location(), token.location());
+            while (sm.isMacroLoc(range.start()))
+                range = sm.getExpansionRange(range.start());
+            auto& use = uses[range.start().offset()];
+            use.end = std::max(use.end, range.end().offset());
+            if (token.kind == slang::parsing::TokenKind::Identifier && token.valueText() == name &&
+                !sm.isMacroArgLoc(token.location())) {
+                use.macro = std::string(sm.getMacroName(token.location()));
+                use.names.push_back(use.text.size());
+            }
+            use.text.append(token.rawText()).append(" ");
+        }
+    };
+    Visitor visitor(state.tree->sourceManager(), name);
+    state.tree->root().visit(visitor);
+
+    ExpandedMacros result;
+    size_t copied = 0;
+    std::vector<std::pair<size_t, ExpandedMacros::Name>> names;
+    for (const auto& [start, use] : visitor.uses) {
+        if (use.names.empty() || start < copied || use.end > state.text.size())
+            continue;
+        result.text.append(state.text, copied, start - copied);
+        const int line = int(std::count(state.text.begin(), state.text.begin() + start, '\n'));
+        for (const auto offset : use.names)
+            names.push_back({result.text.size() + offset, {use.macro, line, {}}});
+        result.text += use.text;
+        copied = use.end;
+    }
+    result.text.append(state.text, copied);
+    for (auto& [offset, found] : names) {
+        const auto start = offset ? result.text.rfind('\n', offset - 1) : std::string::npos;
+        const size_t line_start = start == std::string::npos ? 0 : start + 1;
+        found.at = {int(std::count(result.text.begin(), result.text.begin() + offset, '\n')),
+                    lsp_column_width(std::string_view(result.text).substr(line_start,
+                                                                          offset - line_start))};
+        result.names.push_back(std::move(found));
+    }
+    return result;
+}
+
+/// Whether @p macro's text spells @p name, or pastes something together that
+/// may (`` write``SFX `` for `write_x`).
+/// @p qualifier_may_mean_target answers for the `C` of a `C::name` it spells.
+static bool macro_may_write(const MacroEntry& macro, std::string_view name,
+                            const std::function<bool(const std::string&)>& qualifier_may_mean_target) {
+    // Not the word test of the index, for which a backtick is part of a word.
+    const auto is_identifier_char = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+    };
+    const std::string_view body = macro.body;
+    for (size_t at = 0; at < body.size();) {
+        if (!is_identifier_char(body[at])) {
+            ++at;
+            continue;
+        }
+        size_t end = at;
+        while (end < body.size() && is_identifier_char(body[end]))
+            ++end;
+        const auto word = body.substr(at, end - at);
+        const bool formal =
+            std::find(macro.params.begin(), macro.params.end(), word) != macro.params.end();
+        if (!formal && word == name) {
+            const auto before = body.substr(0, at);
+            size_t start = before.size() - std::min<size_t>(before.size(), 2);
+            while (start > 0 && is_identifier_char(before[start - 1]))
+                --start;
+            const std::string qualifier(
+                before.ends_with("::") ? before.substr(start, before.size() - 2 - start) : "");
+            if (qualifier.empty() ||
+                std::find(macro.params.begin(), macro.params.end(), qualifier) !=
+                    macro.params.end() ||
+                qualifier_may_mean_target(qualifier))
+                return true;
+        }
+        if (!formal && ((body.substr(end).starts_with("``") && name.starts_with(word)) ||
+                        (body.substr(0, at).ends_with("``") && name.ends_with(word))))
+            return true;
+        at = end;
+    }
+    return false;
+}
+
+struct WrittenName {
+    std::pair<int, int> at; ///< zero-based line and UTF-16 column
+    /// Offsets of the backticks of the macro calls it is an argument of.
+    std::vector<size_t> macro_calls;
+    /// In the braces of a `with`, or an argument of a macro named after one.
+    bool in_with = false;
+};
+
+/// Every @p name written in @p text, but for those in comments, strings and
+/// `define bodies.
+static std::vector<WrittenName> written_names(std::string_view text, std::string_view name) {
+    std::vector<WrittenName> result;
+    const auto word = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+    };
+    // Open parentheses: the backtick of the macro called, or npos.
+    std::vector<size_t> open;
+    size_t macro_name_end = 0;
+    size_t macro_tick = 0;
+    std::vector<bool> braces; // opened by a `with`
+    bool with_seen = false;
+    const auto in_with_macro = [&] {
+        return std::any_of(open.begin(), open.end(), [&](size_t tick) {
+            if (tick == std::string_view::npos)
+                return false;
+            auto end = tick + 1;
+            std::string macro;
+            while (end < text.size() && word(text[end]))
+                macro += char(std::tolower(static_cast<unsigned char>(text[end++])));
+            return macro.find("with") != std::string::npos;
+        });
+    };
+    if (name.empty() || text.find(name) == std::string_view::npos)
+        return result;
+    int line = 0;
+    size_t line_start = 0;
+    const auto step = [&](size_t& at) {
+        if (text[at++] == '\n') {
+            ++line;
+            line_start = at;
+        }
+    };
+    for (size_t at = 0; at < text.size();) {
+        const auto rest = text.substr(at);
+        if (rest.starts_with("//")) {
+            while (at < text.size() && text[at] != '\n')
+                ++at;
+        } else if (rest.starts_with("/*")) {
+            const auto end = text.find("*/", at + 2);
+            for (const auto stop = end == std::string_view::npos ? text.size() : end + 2; at < stop;)
+                step(at);
+        } else if (text[at] == '"') {
+            for (step(at); at < text.size() && text[at] != '"' && text[at] != '\n';)
+                if (text[at] == '\\' && at + 1 < text.size()) {
+                    ++at;
+                    step(at);
+                } else {
+                    ++at;
+                }
+            if (at < text.size() && text[at] == '"')
+                ++at;
+        } else if (rest.starts_with("`define")) {
+            for (char last = 0; at < text.size() && (text[at] != '\n' || last == '\\');) {
+                if (text[at] != '\r')
+                    last = text[at];
+                step(at);
+            }
+        } else if (word(text[at])) {
+            const auto start = at;
+            while (at < text.size() && word(text[at]))
+                ++at;
+            const bool macro = start > 0 && text[start - 1] == '`';
+            if (macro) {
+                macro_name_end = at;
+                macro_tick = start - 1;
+            } else if (text.substr(start, at - start) == name) {
+                WrittenName found{
+                    {line, lsp_column_width(text.substr(line_start, start - line_start))}, {}};
+                for (const auto tick : open)
+                    if (tick != std::string_view::npos)
+                        found.macro_calls.push_back(tick);
+                found.in_with = (!braces.empty() && braces.back()) || in_with_macro();
+                result.push_back(std::move(found));
+            } else if (text.substr(start, at - start) == "with") {
+                with_seen = true;
+            }
+        } else {
+            if (text[at] == '{') {
+                braces.push_back(with_seen || (!braces.empty() && braces.back()));
+                with_seen = false;
+            } else if (text[at] == '}' && !braces.empty()) {
+                braces.pop_back();
+            } else if (text[at] == ';') {
+                with_seen = false;
+            }
+            if (text[at] == '(')
+                open.push_back(macro_name_end != 0 && macro_name_end == at ? macro_tick
+                                                                          : std::string_view::npos);
+            else if (text[at] == ')' && !open.empty())
+                open.pop_back();
+            else if (macro_name_end == at && (text[at] == ' ' || text[at] == '\t'))
+                ++macro_name_end;
+            step(at);
+        }
+    }
+    return result;
+}
+
+/// The object each bare @p name in the constraints of an `obj.randomize() with
+/// {...}` is looked up in first: "this" for a plain `randomize()`.
+static std::map<std::pair<int, int>, std::string>
+randomized_objects(const DocumentState& state, const std::string& uri, std::string_view name) {
+    struct Names : public slang::syntax::SyntaxVisitor<Names> {
+        const slang::SourceManager& sm;
+        const std::string& uri;
+        std::string_view name;
+        const std::string& object;
+        std::map<std::pair<int, int>, std::string>& result;
+        slang::parsing::TokenKind previous{slang::parsing::TokenKind::Unknown};
+        Names(const slang::SourceManager& sm, const std::string& uri, std::string_view name,
+              const std::string& object, std::map<std::pair<int, int>, std::string>& result)
+            : sm(sm), uri(uri), name(name), object(object), result(result) {}
+        void visitToken(slang::parsing::Token token) {
+            const auto before = previous;
+            previous = token.kind;
+            if (token.kind != slang::parsing::TokenKind::Identifier || token.valueText() != name ||
+                before == slang::parsing::TokenKind::Dot ||
+                before == slang::parsing::TokenKind::DoubleColon ||
+                (sm.isMacroLoc(token.location()) && !sm.isMacroArgLoc(token.location())))
+                return;
+            const auto start = visible_range_for_token(sm, token).start();
+            if (uri_from_path(sm.getFullPath(start.buffer())) == uri)
+                result[{to_lsp_line(int(sm.getFileLineNumber(start))), lsp_column(sm, start)}] =
+                    object;
+        }
+    };
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const std::string& uri;
+        std::string_view name;
+        std::map<std::pair<int, int>, std::string> result;
+        Visitor(const slang::SourceManager& sm, const std::string& uri, std::string_view name)
+            : sm(sm), uri(uri), name(name) {}
+        void handle(const slang::syntax::ArrayOrRandomizeMethodExpressionSyntax& node) {
+            if (node.constraints && node.method) {
+                std::string object;
+                for (auto it = node.method->tokens_begin(); it != node.method->tokens_end(); ++it)
+                    object += std::string((*it).rawText());
+                const auto call = object.rfind("randomize");
+                object.resize(call == std::string::npos ? 0 : call);
+                if (object.empty())
+                    object = "this.";
+                if (object.ends_with('.')) { // not `std::`
+                    object.pop_back();
+                    Names names(sm, uri, name, object, result);
+                    node.constraints->visit(names);
+                }
+            }
+            visitDefault(node);
+        }
+    };
+    Visitor visitor(state.tree->sourceManager(), uri, name);
+    state.tree->root().visit(visitor);
+    return std::move(visitor.result);
+}
+
+/// Whether @p offset of @p state's text is code an `ifdef leaves out.
+static bool in_disabled_text(const DocumentState& state, size_t offset) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const std::string& text;
+        size_t offset;
+        bool found{false};
+        Visitor(const slang::SourceManager& sm, const std::string& text, size_t offset)
+            : sm(sm), text(text), offset(offset) {}
+        void look(const slang::syntax::TokenList& tokens) {
+            for (const auto& token : tokens) {
+                const auto at = token.location();
+                if (at.valid() && at.offset() == offset && sm.isFileLoc(at) &&
+                    sm.getSourceText(at.buffer()).substr(0, text.size()) == text)
+                    found = true;
+            }
+        }
+        void visitToken(slang::parsing::Token token) {
+            if (found || !token)
+                return;
+            for (const auto& trivia : token.trivia()) {
+                const auto* directive =
+                    trivia.kind == slang::parsing::TriviaKind::Directive ? trivia.syntax() : nullptr;
+                if (!directive)
+                    continue;
+                if (const auto* branch =
+                        directive->as_if<slang::syntax::ConditionalBranchDirectiveSyntax>())
+                    look(branch->disabledTokens);
+                else if (const auto* other =
+                             directive->as_if<slang::syntax::UnconditionalBranchDirectiveSyntax>())
+                    look(other->disabledTokens);
+                directive->visit(*this);
+            }
+        }
+    };
+    Visitor visitor(state.tree->sourceManager(), state.text, offset);
+    state.tree->root().visit(visitor);
+    return visitor.found;
+}
+
+/// How many closed files one references or rename request parses to see what a
+/// use the index cannot attribute means.
+constexpr size_t kMaxReferenceParses = 256;
+
 std::vector<Location> Analyzer::find_references(const std::string& uri, int line, int col,
                                                 bool include_declaration,
                                                 bool this_file_only,
@@ -9711,9 +10159,30 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto extra_idx = extra_index_snapshot_ptr();
     if (!target)
         return {};
-    const auto target_info = state->tree ? definition_target_at(*state->tree, uri, line, col)
-                                         : DefinitionTarget{};
+    bool in_constraint_of_object = false;
+    auto target_info = state->tree ? definition_target_at(*state->tree, uri, line, col)
+                                   : DefinitionTarget{};
     auto target_def = definition_of_state(*state, uri, line, col, {});
+    if (state->tree && !this_file_only) {
+        // `addr` in `obj.randomize() with { addr == 1; }` is `obj.addr` first.
+        const auto objects = randomized_objects(*state, uri, target->name);
+        if (const auto it = objects.find({target->line, target->col}); it != objects.end()) {
+            auto text = state->text;
+            text.insert(lsp_position_to_byte_offset(text, target->line, target->col),
+                        it->second + ".");
+            const auto member_col = target->col + lsp_column_width(it->second) + 1;
+            const auto member = make_state(uri, text);
+            if (member && member->tree)
+                if (const auto def = definition_of_state(*member, uri, target->line, member_col,
+                                                         *ranked_extra_files(*state), &uri, nullptr,
+                                                         DefinitionUse::Member)) {
+                    target_info =
+                        definition_target_at(*member->tree, uri, target->line, member_col);
+                    target_def = def;
+                    in_constraint_of_object = true;
+                }
+        }
+    }
     if (!target_def && target_kind_recoverable_from_shards(target_info.kind)) {
         // A name only a closed project file can explain -- an instantiated
         // module, a port or parameter on one, or a package member reached
@@ -9755,7 +10224,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     return std::nullopt; // guarded by target_kind_recoverable_from_shards()
                 }
             });
-    } else if (target_info.kind == DefinitionTargetKind::ClassMember) {
+    } else if (!in_constraint_of_object &&
+               (target_info.kind == DefinitionTargetKind::ClassMember ||
+                target_info.kind == DefinitionTargetKind::PackageMember)) {
         // Even when the open-buffer lookup answered: with the declaring type out
         // of view it settles for a same-named declaration in this file, so
         // `cfg.PLEN` became the module's own `PLEN` parameter.
@@ -9776,6 +10247,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (auto full = definition_of_state(*state, uri, line, col, *extra_full, &uri))
             target_def = full;
     }
+    // An inherited member written bare, or a class another file declares.
+    if (!target_def && state->tree)
+        target_def =
+            definition_of_state(*state, uri, line, col, *ranked_extra_files(*state), &uri);
     if (!target_def) {
         // Last resort, still miss-path only: a hierarchical path such as
         // `u_mid.u_leaf.r_stage` is resolved by hierarchical_definition(), which
@@ -9787,6 +10262,26 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     if (!target_def)
         return {};
+    // `configuration.vif` in a class with a `vif` of its own: go-to-definition
+    // offers that one, but it is only a guess.
+    if (rename_refusal && !in_constraint_of_object &&
+        target_info.kind == DefinitionTargetKind::ClassMember && target_def->uri == uri) {
+        const auto extra_full = ranked_extra_files(*state);
+        const auto strictly = [&](DefinitionUse use) {
+            return definition_of_state(*state, uri, line, col, *extra_full, &uri, nullptr, use);
+        };
+        const auto& values = get_dynamic_index(*state).values;
+        const bool of_clocking =
+            std::any_of(values.begin(), values.end(), [&](const ValueEntry& value) {
+                return value.kind == "clocking" && value.name == target_info.object_name;
+            });
+        if (!of_clocking && !strictly(DefinitionUse::Member) && !strictly(DefinitionUse::Callee)) {
+            *rename_refusal = "cannot tell whose `" + target->name + "` is used at " +
+                              path_from_file_uri(uri) + ":" + std::to_string(line + 1) +
+                              "; not renaming it";
+            return {};
+        }
+    }
 
     std::string target_symbol_debug;
     if (target_info.kind == DefinitionTargetKind::Instance) {
@@ -9874,7 +10369,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         // Recovering that ID first prevents same-name typedef fields from being
         // merged by references/rename.  It is also what identifies an override
         // as itself rather than as the base method it resolves to.
-        if (auto id = symbol_id_for_index_location(current_structural_index, clicked_loc)) {
+        if (auto id = in_constraint_of_object ? std::nullopt
+                                              : symbol_id_for_index_location(
+                                                    current_structural_index, clicked_loc)) {
             // Two spellings name a *use*, not a declaration, and must not be
             // adopted here:
             //
@@ -9902,6 +10399,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             if (auto id = symbol_id_for_index_location(current_structural_index, *target_def))
                 target_symbol_debug = *id;
         }
+        if (target_symbol_debug.empty() && target_def->uri != uri)
+            if (const auto declaring = get_state(target_def->uri); declaring && declaring->tree)
+                if (auto id = symbol_id_for_index_location(get_structural_index(*declaring),
+                                                           *target_def))
+                    target_symbol_debug = *id;
         if (target_symbol_debug.empty()) {
             for (const auto& extra : *extra_idx) {
                 if (extra.uri != target_def->uri)
@@ -9911,7 +10413,47 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 break;
             }
         }
+        // The name of a clocking block is only listed as a value; its uses are
+        // spelled like those of a signal.
+        if (target_symbol_debug.empty()) {
+            const auto name_clocking = [&](const SyntaxIndex& index) {
+                for (const auto& value : index.values)
+                    if (value.kind == "clocking" && value.name == target->name &&
+                        to_lsp_line(value.line) == target_def->line && value.col == target_def->col)
+                        target_symbol_debug =
+                            "module_signal::" + value.parent_scope + "::" + value.name;
+            };
+            if (const auto declaring = get_state(target_def->uri); declaring && declaring->tree)
+                name_clocking(get_dynamic_index(*declaring));
+            else
+                for (const auto& extra : *extra_idx)
+                    if (extra.uri == target_def->uri)
+                        name_clocking(extra.index_ref());
+        }
     }
+    // A fragment `include`d in a class body does not know the class.
+    bool in_class_fragment = false;
+    if (!target_symbol_debug.starts_with("class_"))
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            if (std::find(index.include_dependencies.begin(), index.include_dependencies.end(),
+                          target_def->uri) == index.include_dependencies.end())
+                continue;
+            const auto here = [&](const auto& member) {
+                return member.name == target->name && to_lsp_line(member.line) == target_def->line &&
+                       member.col == target_def->col &&
+                       index.source_uri(member.file_id) == target_def->uri;
+            };
+            for (const auto& cls : index.classes) {
+                const bool method = std::any_of(cls.methods.begin(), cls.methods.end(), here);
+                if (method || std::any_of(cls.fields.begin(), cls.fields.end(), here))
+                    target_symbol_debug = symbol_canonical(method ? "class_method" : "class_field",
+                                                           cls.name, target->name);
+            }
+            in_class_fragment = target_symbol_debug.starts_with("class_");
+            if (in_class_fragment)
+                break;
+        }
     // A loop variable is scoped to its loop, but its ID names the whole module:
     // drop the ID so the AST path below verifies each same-named token instead.
     if (target_symbol_debug.starts_with("module_signal::") && target_def->uri == uri &&
@@ -9976,7 +10518,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         break;
     }
 
-    const SymbolID target_symbol_id = SymbolID::from_canonical(target_symbol_debug);
     const SymbolID fallback_symbol_id = SymbolID::from_canonical(fallback_symbol_debug);
     const bool allow_include_name_bridge =
         target && target_info.scope_package.empty() &&
@@ -10016,7 +10557,88 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 break;
             }
         }
+        // An enum's members are the package's, but only listed with the enum.
+        if (constexpr std::string_view kEnumMember = "enum_member::";
+            target_package.empty() && target_symbol_debug.starts_with(kEnumMember)) {
+            auto scope = target_symbol_debug.substr(kEnumMember.size());
+            scope.resize(scope.find("::"));
+            const auto is_scope = [&](const SyntaxIndex& index) {
+                return index.package_symbols.contains(scope);
+            };
+            if (is_scope(get_structural_index(*state)) ||
+                std::any_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
+                    return is_scope(extra.index_ref());
+                }))
+                target_package = std::move(scope);
+        }
+        // A header parsed alone does not know the package that `include`s it.
+        if (target_package.empty()) {
+            const auto declares_target = [&](const SyntaxIndex& index) {
+                const auto here = [&](const auto& entry) {
+                    return entry.name == target->name && to_lsp_line(entry.line) == target_def->line &&
+                           entry.col == target_def->col &&
+                           index.source_uri(entry.file_id) == target_def->uri;
+                };
+                return std::any_of(index.values.begin(), index.values.end(), here) ||
+                       std::any_of(index.classes.begin(), index.classes.end(), here) ||
+                       std::any_of(index.typedefs.begin(), index.typedefs.end(),
+                                   [&](const TypedefEntry& td) {
+                                       return here(td) || std::any_of(td.enum_members.begin(),
+                                                                      td.enum_members.end(), here);
+                                   });
+            };
+            for (const auto& extra : *extra_idx) {
+                const auto& index = extra.index_ref();
+                if (std::find(index.include_dependencies.begin(), index.include_dependencies.end(),
+                              target_def->uri) == index.include_dependencies.end())
+                    continue;
+                auto package = owning_package(index);
+                if (package.empty() || !declares_target(index))
+                    continue;
+                target_package = std::move(package);
+                // The package's shard names it so, whatever it is.
+                for (const auto kind :
+                     {"package_value", "package_subroutine", "typedef", "class"}) {
+                    auto id = symbol_canonical(kind, target_package, target->name);
+                    alias_symbol_ids.push_back(SymbolID::from_canonical(id));
+                    if (target_symbol_debug.empty())
+                        target_symbol_debug = std::move(id);
+                }
+                break;
+            }
+        }
     }
+    // A class or typedef of a header opened alone: its package's shards write the
+    // package before it.
+    for (const auto prefix :
+         {std::string_view("class_field::"), std::string_view("class::"),
+          std::string_view("typedef::"), std::string_view("typedef_field::"),
+          std::string_view("enum_member::")}) {
+        if (!target_symbol_debug.starts_with(prefix))
+            continue;
+        const auto rest = std::string_view(target_symbol_debug).substr(prefix.size());
+        const auto owner = rest.substr(0, rest.find("::"));
+        const auto declares_owner = [&](const SyntaxIndex& index, const auto& entry) {
+            return entry.name == owner && !entry.parent_scope.empty() &&
+                   index.package_symbols.contains(entry.parent_scope) &&
+                   index.source_uri(entry.file_id) == target_def->uri;
+        };
+        std::unordered_set<std::string> packages;
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            for (const auto& cls : index.classes)
+                if (declares_owner(index, cls))
+                    packages.insert(cls.parent_scope);
+            for (const auto& td : index.typedefs)
+                if (declares_owner(index, td))
+                    packages.insert(td.parent_scope);
+        }
+        for (const auto& package : packages)
+            alias_symbol_ids.push_back(SymbolID::from_canonical(
+                std::string(prefix) + package + "::" + std::string(rest)));
+        break;
+    }
+    const SymbolID target_symbol_id = SymbolID::from_canonical(target_symbol_debug);
     const SymbolID import_bridge_name_id =
         target_package.empty() ? SymbolID{} : SymbolID::from_canonical("name:" + target->name);
 
@@ -10241,6 +10863,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     bool override_outside_evidence = false;
     std::string override_unseen_base;
     std::string override_unseen_from;
+    std::vector<Location> override_declarations;
+    /// Occurrences whose class name several classes bear, and the index's guess.
+    std::map<std::tuple<std::string, int, int>, bool> override_by_name;
+    std::unordered_set<std::string> override_chain_names;
     std::shared_ptr<const OverrideClassTable> override_table;
     std::optional<OverrideClassView> override_view;
     // documentHighlight runs on every cursor move, so it never walks the
@@ -10330,7 +10956,15 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (!override_ambiguous.contains(it->second))
             return true;
         const auto* node = override_resolve_at(file_uri, index, ref, imports, it->second);
-        return node && override_chain_keys.contains(OverrideClassView::key(*node));
+        const bool in_chain = node && override_chain_keys.contains(OverrideClassView::key(*node));
+        // `b_pkg::agent other; other.go()` is spelled `agent` as well: the tree
+        // tells which one is meant, and this answer stands where it cannot.
+        auto actual = index.source_uri(ref.file_id);
+        if (actual.empty())
+            actual = file_uri;
+        auto& answer = override_by_name[{std::move(actual), to_lsp_line(ref.line), ref.col}];
+        answer = answer || in_chain;
+        return false;
     };
 
     auto reference_matches_target = [&](const SyntaxIndex& index, const ReferenceEntry& ref,
@@ -10344,8 +10978,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return true;
         if (include_bridge_name_id && ref.symbol_id == include_bridge_name_id &&
             !(bridge_skips_interface_items && ref.form == RefForm::ViaInterface) &&
-            index_includes_target_source(index))
-            return true;
+            index_includes_target_source(index)) {
+            if (this_file_only)
+                return true;
+            // An includer writes the name for its own locals too: the tree
+            // tells, and this answer stands where it cannot.
+            const auto actual = index.source_uri(ref.file_id);
+            if (actual.empty())
+                return true;
+            override_by_name[{actual, to_lsp_line(ref.line), ref.col}] = true;
+            return false;
+        }
         if (import_bridge_name_id && ref.symbol_id == import_bridge_name_id &&
             imports_target_package(imports))
             return true;
@@ -10422,6 +11065,26 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             for (const auto& [candidate_uri, ref_line, ref_col] : visitor.candidates)
                 add_if_same_definition(candidate_uri, ref_line, ref_col, resolver);
         };
+
+    // A buffer being parsed again has no tree, and the loops below pass over it.
+    if (rename_refusal) {
+        std::vector<std::shared_ptr<const DocumentState>> pending;
+        {
+            std::lock_guard<std::mutex> lock(map_mutex_);
+            for (const auto& [state_uri, open] : docs_)
+                if (open && !open->tree && open->text.find(target->name) != std::string::npos)
+                    pending.push_back(open);
+        }
+        for (const auto& open : pending) {
+            get_parsed_state(open->uri, std::chrono::seconds(2));
+            const auto now = get_state(open->uri);
+            if (now && !now->tree) {
+                *rename_refusal = path_from_file_uri(open->uri) + " also writes `" + target->name +
+                                  "` and is still being read; try again in a moment";
+                return {};
+            }
+        }
+    }
 
     std::vector<std::pair<std::string, std::shared_ptr<const DocumentState>>> open_states;
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
@@ -10554,7 +11217,22 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             static const std::vector<MethodEntry> kNoMethods;
             if (view.named(start_class).size() > 1) {
                 const auto& asking = get_dynamic_index(*state);
-                for (const auto& ref : asking.references)
+                // The class whose method the cursor leads to.
+                for (const auto* node : view.named(start_class)) {
+                    std::unordered_set<std::string> walked;
+                    for (const auto* cls = node;
+                         !start && cls && walked.insert(OverrideClassView::key(*cls)).second;
+                         cls = view.base_of(*cls))
+                        for (const auto& m : cls->cls->methods) {
+                            auto m_uri = cls->index->source_uri(m.file_id);
+                            if (m_uri.empty())
+                                m_uri = cls->uri;
+                            if (m.name == member && m_uri == target_def->uri &&
+                                to_lsp_line(m.line) == target_def->line && m.col == target_def->col)
+                                start = cls;
+                        }
+                }
+                for (const auto& ref : start ? std::vector<ReferenceEntry>{} : asking.references)
                     if (ref.line == line + 1 && ref.col <= col && col < ref.end_col &&
                         ref.name == member && override_spelled_class(ref) == start_class) {
                         start = override_resolve_at(uri, asking, ref, asking.imports, start_class);
@@ -10588,6 +11266,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 override_root_key = OverrideClassView::key(*chain.root);
             }
             override_chain_keys = chain.keys;
+            override_chain_names = chain.names;
+            for (const auto& declaration : chain.declarations)
+                override_declarations.push_back(declaration.location);
             const auto spellings = [&](const std::string& name) {
                 return std::array{
                     SymbolID::from_canonical(symbol_canonical("class_method", name, member)),
@@ -10636,12 +11317,150 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                         "; renaming it here would break the override, so it is not renamed";
                     break;
                 }
+                // An interface class's method and its implementations are not
+                // one chain, so renaming either would leave the other behind.
+                for (const auto& name : chain.names) {
+                    const auto refuse = [&](const std::string& cls, const std::string& iface) {
+                        *rename_refusal = "`" + cls + "` implements the interface class `" + iface +
+                                          "`, which has to declare `" + member +
+                                          "` under the same name; not renaming it";
+                    };
+                    for (const auto* node : view.named(name)) {
+                        if (!chain.keys.contains(OverrideClassView::key(*node)))
+                            continue;
+                        for (const auto& iface : node->cls->implements)
+                            if (rename_refusal->empty() &&
+                                interface_class_declares(view, iface, member))
+                                refuse(name, iface);
+                    }
+                    const auto users = view.implementing(name);
+                    if (!users.empty() && rename_refusal->empty())
+                        refuse(users.front()->cls->name, name);
+                }
             }
         }
     }
 
+    if (rename_refusal && !rename_refusal->empty())
+        return {};
     const bool override_active = !override_member.empty();
 
+    // Whether a member use's receiver is of a type parameter of the class
+    // around it: which class that is depends on who specializes it.
+    std::optional<Location> through_type_parameter;
+    const auto type_parameter_receiver = [&](const DocumentState& doc,
+                                             const DefinitionTarget& use) {
+        if (use.scope_class.empty())
+            return false;
+        std::unordered_set<std::string_view> parameters;
+        for (const auto& cls : get_dynamic_index(doc).classes)
+            if (cls.name == use.scope_class)
+                for (const auto& parameter : cls.params)
+                    parameters.insert(parameter.name);
+        if (parameters.empty())
+            return false;
+        if (use.kind == DefinitionTargetKind::PackageMember)
+            return !use.qualifier_path.empty() && parameters.contains(use.qualifier_path.front());
+        if (use.kind != DefinitionTargetKind::ClassMember || use.object_path.empty())
+            return false;
+        const auto& object = use.object_path.front() == "this" && use.object_path.size() > 1
+                                 ? use.object_path[1]
+                                 : use.object_path.front();
+        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, object))
+            if (declaration.owner == use.scope_class &&
+                parameters.contains(base_type_identifier(declaration.type)))
+                return true;
+        return false;
+    };
+
+    // Whether `C` of a `C::name` can be the target's class.  The answer of most:
+    // `type_id` is no class, and every typedef of that name is of a registry.
+    std::unordered_map<std::string, bool> qualifier_answers;
+    const std::function<bool(const std::string&)> qualifier_may_mean_target =
+        [&](const std::string& name) {
+            if (!override_active)
+                return true;
+            const auto [it, added] = qualifier_answers.try_emplace(name, true);
+            if (!added)
+                return it->second;
+            bool declared = false, may = false;
+            for (const auto* node : override_view->named(name)) {
+                declared = true;
+                may |= override_chain_keys.contains(OverrideClassView::key(*node));
+            }
+            std::unordered_set<std::string> aliased;
+            for (const auto& shard : hierarchy_shards)
+                if (shard.index->typedef_by_name.contains(name))
+                    for (const auto& td : shard.index->typedefs)
+                        if (td.name == name)
+                            aliased.insert(base_class_lookup_name(td.resolved));
+            for (const auto& base : aliased) {
+                declared = true;
+                const auto nodes = override_view->named(base);
+                may |= nodes.empty(); // another typedef, or a type parameter
+                for (const auto* node : nodes)
+                    may |= override_chain_keys.contains(OverrideClassView::key(*node));
+            }
+            return qualifier_answers[name] = !declared || may;
+        };
+    const bool method_target = target_symbol_debug.starts_with("class_method::");
+    const auto is_enum_type = [&](const std::string& name) {
+        return std::any_of(hierarchy_shards.begin(), hierarchy_shards.end(),
+                           [&](const ClassLookupShard& shard) {
+                               return shard.index->typedef_by_name.contains(name) &&
+                                      std::any_of(shard.index->typedefs.begin(),
+                                                  shard.index->typedefs.end(),
+                                                  [&](const TypedefEntry& td) {
+                                                      return td.name == name && td.is_enum;
+                                                  });
+                           });
+    };
+    // Whether the receiver @p use names is of a type no class of the project is:
+    // a built-in class, an enum, or a type parameter that defaults to an enum.
+    const auto foreign_receiver = [&](const DocumentState& doc, const DefinitionTarget& use) {
+        auto path = use.object_path;
+        if (path.empty())
+            path.push_back(use.object_name);
+        if (path.size() > 1 && path.front() == "this")
+            path.erase(path.begin());
+        // `vif.cb.data`: a clocking block inside an interface.
+        for (size_t i = 1;
+             target_symbol_debug.starts_with("class_") && i < path.size(); ++i) {
+            bool clocking = false, field = false;
+            for (const auto& shard : hierarchy_shards) {
+                for (const auto& value : shard.index->values)
+                    clocking |= value.kind == "clocking" && value.name == path[i];
+                for (const auto& cls : shard.index->classes)
+                    field |= std::any_of(cls.fields.begin(), cls.fields.end(),
+                                         [&](const FieldEntry& f) { return f.name == path[i]; });
+            }
+            if (clocking && !field)
+                return true;
+        }
+        if (path.size() != 1)
+            return false;
+        bool foreign = false;
+        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, path.front())) {
+            if (declaration.owner != use.scope_class)
+                continue;
+            std::string type(base_type_identifier(declaration.type));
+            bool parameter_type = false;
+            for (const auto& cls : get_dynamic_index(doc).classes)
+                if (cls.name == use.scope_class)
+                    for (const auto& parameter : cls.params)
+                        if (parameter.name == type) {
+                            type = base_type_identifier(parameter.value);
+                            parameter_type = true;
+                            break;
+                        }
+            foreign = type == "mailbox" || type == "semaphore" || type == "process" ||
+                      is_enum_type(type) ||
+                      (method_target && !parameter_type && !qualifier_may_mean_target(type));
+            if (!foreign)
+                return false;
+        }
+        return foreign;
+    };
     // `receiver.name` through the receiver's type, whichever file declares it;
     // nullopt for any other token and for a receiver of unknown type.
     // The candidate files are ranked once per file asking, not per token.
@@ -10656,8 +11475,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         auto& ranked = ranked_for[candidate_uri];
         if (!ranked)
             ranked = ranked_extra_files(doc);
-        return definition_of_state(doc, candidate_uri, ref_line, ref_col, *ranked, &candidate_uri,
-                                   queries->second.get(), DefinitionUse::Member);
+        auto def = definition_of_state(doc, candidate_uri, ref_line, ref_col, *ranked,
+                                       &candidate_uri, queries->second.get(),
+                                       DefinitionUse::Member);
+        if (rename_refusal && def && same_location(*def, *target_def) &&
+            type_parameter_receiver(doc, queries->second->target_at(ref_line, ref_col)))
+            through_type_parameter = Location{candidate_uri, ref_line, ref_col, ref_line, ref_col};
+        return def;
     };
     auto resolve_snapshot = [&](const std::string& candidate_uri, int ref_line,
                                 int ref_col) -> std::optional<Location> {
@@ -10669,6 +11493,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             // without it `cfg.active` would settle for this file's own `active`.
             if (auto member = resolve_member(candidate_uri, ref_line, ref_col))
                 return member;
+            // This file's own `get` is no answer for `box.get()` of a mailbox.
+            if (queries != tree_queries.end())
+                if (const auto use = queries->second->target_at(ref_line, ref_col);
+                    use.kind == DefinitionTargetKind::ClassMember &&
+                    foreign_receiver(*it->second, use))
+                    return std::nullopt;
             return definition_of_state(*it->second, candidate_uri, ref_line, ref_col, {}, nullptr,
                                        queries == tree_queries.end() ? nullptr
                                                                      : queries->second.get());
@@ -10816,6 +11646,713 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
     }
 
+    // What the scans above could not attribute: `C::m`, `a.b.m`, `f().m` in a
+    // file whose shard knows neither the class nor the receiver.  Each is
+    // resolved the way go-to-definition would there.  A closed file that writes
+    // one is parsed for this request only.
+    // An interface's signal is one too: `vif.data` is spelled like a member.
+    const bool class_target = !class_member_class.empty();
+    const bool signal_target = target_symbol_debug.starts_with("module_signal::") ||
+                               target_symbol_debug.starts_with("module_port::");
+    const bool rename = rename_refusal != nullptr;
+    std::unordered_map<std::string, std::shared_ptr<const DocumentState>> parsed_states;
+    bool parse_limit_hit = false;
+    const auto tree_of = [&](const std::string& file) -> std::shared_ptr<const DocumentState> {
+        if (const auto it = open_state_by_uri.find(file); it != open_state_by_uri.end())
+            return it->second;
+        const auto [it, added] = parsed_states.try_emplace(file);
+        if (!added)
+            return it->second;
+        if (parsed_states.size() > kMaxReferenceParses) {
+            parse_limit_hit = true;
+            return nullptr;
+        }
+        if (auto text = read_file_text_optional(path_from_file_uri(file)))
+            it->second = make_state(file, *text);
+        return it->second;
+    };
+    std::optional<Location> unknown_use = through_type_parameter;
+    // Every declaration and use found so far: what an occurrence has to lead to.
+    auto proven = seen;
+    proven.emplace(target_def->uri, target_def->line, target_def->col);
+    for (const auto& at : override_declarations)
+        proven.emplace(at.uri, at.line, at.col);
+    // Whether the project declares the type @p text names, or it is a type
+    // parameter of the class around @p use.
+    const auto may_be_declared = [&](const DocumentState& doc, const DefinitionTarget& use,
+                                     const std::string& text) {
+        const std::string type(base_type_identifier(text));
+        if (type.empty())
+            return true;
+        for (const auto& cls : get_dynamic_index(doc).classes)
+            if (cls.name == use.scope_class)
+                for (const auto& parameter : cls.params)
+                    if (parameter.name == type)
+                        return true;
+        return std::any_of(hierarchy_shards.begin(), hierarchy_shards.end(),
+                           [&](const ClassLookupShard& shard) {
+                               return shard.index->class_by_name.contains(type) ||
+                                      shard.index->typedef_by_name.contains(type) ||
+                                      shard.index->interface_names.contains(type);
+                           });
+    };
+    // Whether a class of the project has a field @p name, which another may
+    // inherit through a base nobody can name (`extends BASE`).
+    const auto is_field_name = [&](const std::string& name) {
+        return std::any_of(hierarchy_shards.begin(), hierarchy_shards.end(),
+                           [&](const ClassLookupShard& shard) {
+                               return std::any_of(
+                                   shard.index->classes.begin(), shard.index->classes.end(),
+                                   [&](const ClassEntry& cls) {
+                                       return std::any_of(cls.fields.begin(), cls.fields.end(),
+                                                          [&](const FieldEntry& field) {
+                                                              return field.name == name;
+                                                          });
+                                   });
+                           });
+    };
+    // Whether @p text writes the name of the target's class, of one that
+    // extends it, or of a typedef of either.
+    std::unordered_set<std::string> target_class_names;
+    const auto names_target_class = [&](std::string_view text) {
+        if (target_class_names.empty()) {
+            target_class_names.insert(class_member_class);
+            for (bool grown = true; grown;) {
+                grown = false;
+                const auto add = [&](const std::string& name, const std::string& of) {
+                    if (!of.empty() && target_class_names.contains(base_class_lookup_name(of)))
+                        grown |= target_class_names.insert(name).second;
+                };
+                for (const auto& shard : hierarchy_shards) {
+                    for (const auto& cls : shard.index->classes)
+                        add(cls.name, cls.base_class);
+                    for (const auto& td : shard.index->typedefs)
+                        add(td.name, td.resolved);
+                }
+            }
+        }
+        const auto word = [](char c) {
+            return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+        };
+        for (size_t at = 0; at < text.size();) {
+            size_t end = at;
+            while (end < text.size() && word(text[end]))
+                ++end;
+            if (end > at && target_class_names.contains(std::string(text.substr(at, end - at))))
+                return true;
+            at = end + 1;
+        }
+        return false;
+    };
+    enum class Meaning {
+        Target,
+        Other,
+        Unknown,   ///< a member of something whose type is not known
+        Unresolved ///< a bare name nothing seen from there declares
+    };
+    // The module or interface of a signal.
+    const auto signal_owner = [&]() -> std::string {
+        for (const std::string_view prefix : {"module_signal::", "module_port::"})
+            if (target_symbol_debug.starts_with(prefix)) {
+                const auto owner = std::string_view(target_symbol_debug).substr(prefix.size());
+                return std::string(owner.substr(0, owner.find("::")));
+            }
+        return {};
+    }();
+    const auto any_index = [&](const auto& test) {
+        return std::any_of(open_states.begin(), open_states.end(),
+                           [&](const auto& open) {
+                               return open.second && open.second->tree &&
+                                      test(get_dynamic_index(*open.second));
+                           }) ||
+               std::any_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
+                   return !open_uris.contains(extra.uri) && test(extra.index_ref());
+               });
+    };
+    const auto is_interface = [&](const std::string& name) {
+        return any_index(
+            [&](const SyntaxIndex& index) { return index.interface_names.contains(name); });
+    };
+    // Whether another interface than @p owner declares the target's name.
+    const auto shared_by_interfaces = [&](const std::string& owner) {
+        return any_index([&](const SyntaxIndex& index) {
+            return std::any_of(index.values.begin(), index.values.end(),
+                               [&](const ValueEntry& value) {
+                                   return value.name == target->name && value.parent_scope != owner &&
+                                          index.interface_names.contains(value.parent_scope);
+                               });
+        });
+    };
+    // The interface `vif.cb.data` goes through, as its handle is declared;
+    // empty when that is not known.
+    const auto interface_of_receiver = [&](const DocumentState& doc,
+                                           const DefinitionTarget& use) -> std::string {
+        auto path = use.object_path;
+        if (path.empty())
+            path.push_back(use.object_name);
+        if (path.size() > 1 && path.front() == "this")
+            path.erase(path.begin());
+        std::string found;
+        for (const auto& declaration : object_type_declarations(*doc.tree, doc.uri, path.front())) {
+            if (declaration.owner != use.scope_class)
+                continue;
+            std::string_view type(declaration.type);
+            for (const std::string_view word : {"virtual", "interface"}) {
+                while (!type.empty() && std::isspace(static_cast<unsigned char>(type.front())))
+                    type.remove_prefix(1);
+                if (type.starts_with(word) && type.size() > word.size() &&
+                    std::isspace(static_cast<unsigned char>(type[word.size()])))
+                    type.remove_prefix(word.size());
+            }
+            while (!type.empty() && std::isspace(static_cast<unsigned char>(type.front())))
+                type.remove_prefix(1);
+            const std::string name(type.substr(0, type.find_first_of(".#[ \t\r\n")));
+            if ((!found.empty() && found != name) || !is_interface(name))
+                return {};
+            found = name;
+        }
+        return found;
+    };
+    // Whether `x.`, `x[i].` or `x().` is written before @p at.
+    const auto after_dot = [](const DocumentState& doc, const std::pair<int, int>& at) {
+        const std::string_view text(doc.text);
+        auto dot = lsp_position_to_byte_offset(doc.text, at.first, at.second);
+        while (dot > 0 && std::isspace(static_cast<unsigned char>(text[dot - 1])))
+            --dot;
+        if (dot < 2 || text[dot - 1] != '.')
+            return false;
+        for (--dot; dot > 0 && std::isspace(static_cast<unsigned char>(text[dot - 1]));)
+            --dot;
+        const char before = dot > 0 ? text[dot - 1] : '\0';
+        return syntax_fragment_edge_is_wordlike(before) || before == ')' || before == ']';
+    };
+    const auto is_target = [&](const Location& def) {
+        return proven.contains({def.uri, def.line, def.col}) ||
+               seen.contains({def.uri, def.line, def.col});
+    };
+    const auto meaning_of = [&](const DocumentState& doc, DefinitionTreeQueries& queries,
+                                const std::pair<int, int>& at) {
+        const auto use = queries.target_at(at.first, at.second);
+        const bool member = use.kind == DefinitionTargetKind::ClassMember;
+        const auto def = definition_of_state(
+            doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri, &queries,
+            method_target ? DefinitionUse::Callee
+            : member      ? DefinitionUse::Member
+                          : DefinitionUse::Navigation);
+        // `INCR` of a package where another class of the file has a field `INCR`.
+        if (def && !member && !class_target && !target_package.empty() && def->uri == queries.uri &&
+            use.kind != DefinitionTargetKind::PackageMember)
+            if (const auto id = symbol_id_for_index_location(get_structural_index(doc), *def);
+                id && id->starts_with("class_field::")) {
+                const auto owner = std::string_view(*id).substr(13, id->rfind("::") - 13);
+                if (base_class_lookup_name(owner) != use.scope_class)
+                    return Meaning::Unresolved;
+            }
+        if (def)
+            // Or a declaration that is renamed with it: `input data;` of a
+            // clocking block for the interface's signal `data`.
+            return is_target(*def)
+                       ? type_parameter_receiver(doc, use) ? Meaning::Unknown : Meaning::Target
+                   // `list[0].path` looked up as a bare `path`.
+                   : use.kind == DefinitionTargetKind::Generic &&
+                           (class_target || target_symbol_debug.starts_with("typedef_field::")) &&
+                           after_dot(doc, at)
+                       ? Meaning::Unknown
+                       : Meaning::Other;
+        // `node.next`, a field, where a method of that name is asked for.
+        if (member && method_target)
+            if (const auto field = definition_of_state(
+                    doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri,
+                    &queries, DefinitionUse::Member);
+                field && !proven.contains({field->uri, field->line, field->col}))
+                return Meaning::Other;
+        if (!member && use.kind == DefinitionTargetKind::PackageMember)
+            return !use.qualifier_path.empty() &&
+                           !qualifier_may_mean_target(use.qualifier_path.back())
+                       ? Meaning::Other
+                       : Meaning::Unknown;
+        if (!member) {
+            // `coverpoint item.data` outside a class: a member all the same.
+            if (after_dot(doc, at))
+                return Meaning::Unknown;
+            // `.data(x)`: a port or a formal of that name.
+            if (class_target && !method_target) {
+                auto dot = lsp_position_to_byte_offset(doc.text, at.first, at.second);
+                while (dot > 0 && std::isspace(static_cast<unsigned char>(doc.text[dot - 1])))
+                    --dot;
+                if (dot > 0 && doc.text[dot - 1] == '.')
+                    return Meaning::Other;
+            }
+            // `randomize() with { data == 1; }` of an object whose type is not
+            // known here.
+            return class_target && !method_target && names_target_class(doc.text)
+                       ? Meaning::Unknown
+                       : Meaning::Unresolved;
+        }
+        const auto& values = get_dynamic_index(doc).values;
+        const auto& head = use.object_path.empty() ? use.object_name : use.object_path.front();
+        // Of a base class no shard declares, which the target's class is not.
+        if (use.object_path.size() < 2 && (head == "super" || head == "this"))
+            return Meaning::Unresolved;
+        // `cb.data` of a clocking block here is no member of a class.
+        if (std::any_of(values.begin(), values.end(), [&](const ValueEntry& value) {
+                return value.kind == "clocking" && value.name == head;
+            })) {
+            // It is the signal's of this module.
+            const auto signal = !signal_target
+                                    ? std::nullopt
+                                    : definition_of_state(doc, queries.uri, at.first, at.second,
+                                                          *ranked_extra_files(doc), &queries.uri,
+                                                          &queries, DefinitionUse::Navigation);
+            return signal && is_target(*signal) ? Meaning::Target : Meaning::Other;
+        }
+        if (signal_target ||
+            (!class_target && !target_symbol_debug.starts_with("typedef_field::"))) {
+            // A signal, through an interface or a clocking block.
+            const auto signal = definition_of_state(
+                doc, queries.uri, at.first, at.second, *ranked_extra_files(doc), &queries.uri,
+                &queries, DefinitionUse::Navigation);
+            // It takes the first interface that has the name.
+            if (signal_target && is_interface(signal_owner)) {
+                const auto through = interface_of_receiver(doc, use);
+                if (!through.empty())
+                    return through == signal_owner ? Meaning::Target : Meaning::Other;
+                if (signal && doc.uri != target_def->uri && shared_by_interfaces(signal_owner))
+                    return Meaning::Unknown;
+            }
+            if (!signal || (signal->uri == target_def->uri && !is_target(*signal)))
+                return Meaning::Unknown;
+            return is_target(*signal) ? Meaning::Target : Meaning::Other;
+        }
+        if (foreign_receiver(doc, use))
+            return Meaning::Other;
+        // The project does not declare the receiver, or not its type: a base
+        // class whose library is not in the filelist, a macro nothing expands.
+        // Any class can override a method; a field is the target's only if the
+        // file names a class that has it.
+        if (!method_target) {
+            const auto declarations = object_type_declarations(*doc.tree, doc.uri, head);
+            if (std::none_of(declarations.begin(), declarations.end(),
+                             [&](const ObjectTypeDeclaration& declaration) {
+                                 return may_be_declared(doc, use, declaration.type);
+                             }) &&
+                !(declarations.empty() && is_field_name(head)) && !names_target_class(doc.text))
+                return Meaning::Unresolved;
+        }
+        return Meaning::Unknown;
+    };
+    // What a class declares besides fields and methods: a parameter, an enum.
+    const bool in_class =
+        class_target || target_symbol_debug.starts_with("class_member::") ||
+        (target_package.empty() && target_symbol_debug.starts_with("enum_member::"));
+    const bool module_target =
+        std::any_of(kModuleMemberPrefixes.begin(), kModuleMemberPrefixes.end(),
+                    [&](std::string_view prefix) { return target_symbol_debug.starts_with(prefix); }) ||
+        target_symbol_debug.starts_with("module::") || target_symbol_debug.starts_with("macro::");
+    // A module's own names are settled by the index, but for those to ask about.
+    const bool ask_all = class_target || !module_target;
+    // `vif.master.cb.gnt`, and `cb.gnt` in the interface itself: the index does
+    // not know which interface or clocking block is meant.
+    const bool interface_target = !signal_owner.empty() && is_interface(signal_owner);
+    if (rename && state->tree && interface_target &&
+        target_info.kind == DefinitionTargetKind::ClassMember && target_def->uri != uri) {
+        const auto through = interface_of_receiver(*state, target_info);
+        if (through.empty() ? shared_by_interfaces(signal_owner) : through != signal_owner) {
+            *rename_refusal = "cannot tell whose `" + target->name + "` is used at " +
+                              path_from_file_uri(uri) + ":" + std::to_string(line + 1) +
+                              "; not renaming it";
+            return {};
+        }
+    }
+    if (!this_file_only) {
+        // Positions the index does not settle, by file.
+        enum class Known { No, Yes, SaysNothing };
+        std::map<std::string, std::map<std::pair<int, int>, bool>> open_questions;
+        std::unordered_map<std::string, bool> declared_types;
+        const auto declares_type = [&](const std::string& name) {
+            const auto [it, added] = declared_types.try_emplace(name, false);
+            if (added)
+                for (const auto& shard : hierarchy_shards)
+                    if (shard.index->class_by_name.contains(name) ||
+                        shard.index->interface_names.contains(name) ||
+                        std::any_of(shard.index->typedefs.begin(), shard.index->typedefs.end(),
+                                    [&](const TypedefEntry& td) {
+                                        // An alias may be of the target's class.
+                                        return td.name == name && (td.is_struct || td.is_enum);
+                                    })) {
+                        it->second = true;
+                        break;
+                    }
+            return it->second;
+        };
+        // A bare name in a class is spelled as the class's own, also inside
+        // `randomize() with { name == 1; }`, where it is the object's.
+        std::unordered_map<std::string, bool> member_answers;
+        const auto has_member = [&](const std::string& owner) {
+            const auto [it, added] = member_answers.try_emplace(owner, false);
+            if (!added)
+                return it->second;
+            std::unordered_set<std::string> visited;
+            std::vector<std::string> todo{owner};
+            const auto named = [&](const auto& members) {
+                return std::any_of(members.begin(), members.end(),
+                                   [&](const auto& m) { return m.name == target->name; });
+            };
+            while (!todo.empty() && !it->second) {
+                const auto name = std::move(todo.back());
+                todo.pop_back();
+                if (name.empty() || !visited.insert(name).second)
+                    continue;
+                // Inherited from the target's class: the target itself.
+                if (name == class_member_class) {
+                    it->second = false;
+                    break;
+                }
+                for (const auto& shard : hierarchy_shards) {
+                    for (const auto& cls : shard.index->classes)
+                        if (cls.name == name) {
+                            it->second |= named(cls.fields) || named(cls.methods) || named(cls.params);
+                            todo.push_back(base_class_lookup_name(cls.base_class));
+                        }
+                    for (const auto& td : shard.index->typedefs)
+                        if (td.name == name)
+                            it->second |= named(td.fields);
+                    it->second |= shard.index->interface_names.contains(name);
+                }
+            }
+            return it->second;
+        };
+        const auto settled = [&](const std::string& file, const SyntaxIndex& index,
+                                 const ReferenceEntry& ref) {
+            const std::string_view id = ref.symbol_debug;
+            const auto known = [](bool yes) { return yes ? Known::Yes : Known::No; };
+            if (id.starts_with("name:")) {
+                if (target_symbol_debug.empty() || interface_target)
+                    return Known::No;
+                // A bare name can mean what a package declares; what a class
+                // does is spelled with the class.
+                if (!class_target && target_package.empty())
+                    return Known::SaysNothing;
+                return known(ref.form == RefForm::ViaInterface && class_target);
+            }
+            if (id.starts_with("scoped_member::")) {
+                auto scope = id.substr(15);
+                scope.remove_suffix(std::min(scope.size(), ref.name.size() + 2));
+                return known(!qualifier_may_mean_target(base_class_lookup_name(scope)));
+            }
+            if (in_class_fragment && id.starts_with("unit_subroutine::"))
+                return Known::No;
+            // `list[i].item` is taken for a local `item` of the subroutine.
+            if (class_target && id.starts_with("module_signal::") &&
+                id.find('.') != std::string_view::npos)
+                return Known::No;
+            // The same without the package, as a header read alone spells it.
+            if (id.starts_with("class_field::") && class_target &&
+                id.substr(13) == class_member_class + "::" + class_member_name)
+                return Known::No;
+            if (!id.starts_with("class_member::"))
+                return Known::Yes;
+            if (!class_target)
+                return Known::SaysNothing;
+            const auto owner =
+                std::string(id.substr(14, id.size() - 14 - std::min(id.size() - 14,
+                                                                  ref.name.size() + 2)));
+            if (override_active)
+                return known(override_resolve_at(file, index, ref, index.imports, owner) != nullptr);
+            return known(owner != class_member_class && declares_type(owner) &&
+                         has_member(owner));
+        };
+        // Uses in files of another project, which are never edited.
+        std::map<std::string, std::vector<std::pair<int, int>>> elsewhere;
+        const auto collect_elsewhere = [&](const std::string& file, const SyntaxIndex& index) {
+            if (!rename || !class_target)
+                return;
+            for (const auto& ref : index.references)
+                if (ref.name == target->name &&
+                    (reference_matches_target(index, ref, index.imports) ||
+                     (override_active &&
+                      override_chain_match(file, index, ref, index.imports).value_or(false)) ||
+                     settled(file, index, ref) == Known::No)) {
+                    auto actual = index.source_uri(ref.file_id);
+                    if (actual.empty())
+                        actual = file;
+                    if (!file_can_mean_target(path_from_file_uri(actual)))
+                        elsewhere[actual].emplace_back(to_lsp_line(ref.line), ref.col);
+                }
+        };
+        const auto collect = [&](const std::string& file, const SyntaxIndex& index) {
+            for (const auto& ref : index.references) {
+                if (ref.name != target->name)
+                    continue;
+                auto actual = index.source_uri(ref.file_id);
+                if (actual.empty())
+                    actual = file;
+                const int ref_line = to_lsp_line(ref.line);
+                if (seen.contains({actual, ref_line, ref.col}))
+                    continue;
+                const bool by_name = override_by_name.contains({actual, ref_line, ref.col});
+                if (!ask_all && !by_name &&
+                    !(interface_target &&
+                      (ref.form == RefForm::ViaInterface ||
+                       (actual == target_def->uri && ref.symbol_debug.starts_with("name:")))))
+                    continue;
+                const auto answer = settled(file, index, ref);
+                if (answer == Known::SaysNothing && !by_name)
+                    continue;
+                auto& known = open_questions[actual][{ref_line, ref.col}];
+                known = !by_name && (known || answer == Known::Yes);
+            }
+        };
+        for (const auto& [file, open] : open_states)
+            if (open && open->tree)
+                file_can_mean_target(open->normalized_path)
+                    ? collect(file, get_dynamic_index(*open))
+                    : collect_elsewhere(file, get_dynamic_index(*open));
+        for (const auto& extra : *extra_idx)
+            if (!open_uris.contains(extra.uri))
+                file_can_mean_target(extra.path) ? collect(extra.uri, extra.index_ref())
+                                                 : collect_elsewhere(extra.uri, extra.index_ref());
+
+        // The index does not list a name in the arguments of a macro it could
+        // not expand.  The text shows it.
+        std::set<std::tuple<std::string, int, int>> unlisted;
+        std::map<std::string, std::set<size_t>> unread_macro_calls;
+        std::set<std::tuple<std::string, int, int>> in_constraint;
+        {
+            std::map<std::string, std::set<std::pair<int, int>>> listed;
+            const auto list = [&](const std::string& file, const SyntaxIndex& index) {
+                listed[file];
+                for (const auto& ref : index.references)
+                    if (ref.name == target->name) {
+                        const auto actual = index.source_uri(ref.file_id);
+                        listed[actual.empty() ? file : actual].emplace(to_lsp_line(ref.line),
+                                                                       ref.col);
+                    }
+            };
+            for (const auto& [file, open] : open_states)
+                if (open && open->tree)
+                    list(file, get_dynamic_index(*open));
+            for (const auto& extra : *extra_idx)
+                if (!open_uris.contains(extra.uri))
+                    list(extra.uri, extra.index_ref());
+            for (const auto& [file, positions] : listed) {
+                const auto path = path_from_file_uri(file);
+                if ((!ask_all && file != target_def->uri) || !file_can_mean_target(path))
+                    continue;
+                const auto open = open_state_by_uri.find(file);
+                const auto text = open != open_state_by_uri.end()
+                                      ? std::optional<std::string>(open->second->text)
+                                      : read_file_text_optional(path);
+                if (!text)
+                    continue;
+                for (const auto& [at, macro_calls, in_with] : written_names(*text, target->name))
+                    if (in_with && class_target && !signal_target && !method_target) {
+                        // The index files it under the class around it.
+                        open_questions[file][at] = false;
+                        in_constraint.emplace(file, at.first, at.second);
+                        if (!positions.contains(at)) {
+                            unlisted.emplace(file, at.first, at.second);
+                            unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
+                        }
+                    } else if (!positions.contains(at) &&
+                               !seen.contains({file, at.first, at.second})) {
+                        open_questions[file].emplace(at, false);
+                        unlisted.emplace(file, at.first, at.second);
+                        unread_macro_calls[file].insert(macro_calls.begin(), macro_calls.end());
+                    }
+            }
+        }
+
+        // Whether the package that `include`s @p file is or imports the target's.
+        const auto included_where_visible = [&](const std::string& file) {
+            return std::any_of(extra_idx->begin(), extra_idx->end(), [&](const ExtraIndexInfo& extra) {
+                const auto& index = extra.index_ref();
+                return (index.package_symbols.contains(target_package) ||
+                        imports_target_package(index.imports)) &&
+                       std::find(index.include_dependencies.begin(),
+                                 index.include_dependencies.end(),
+                                 file) != index.include_dependencies.end();
+            });
+        };
+
+        const auto field_of_class_around = [&](const DocumentState& doc, const std::string& file,
+                                               const std::pair<int, int>& at) {
+            const auto& index = get_dynamic_index(doc);
+            const ClassEntry* around = nullptr;
+            for (const auto& cls : index.classes) {
+                const auto uri = index.source_uri(cls.file_id);
+                if ((uri.empty() || uri == file) && to_lsp_line(cls.line) <= at.first &&
+                    (!around || cls.line > around->line))
+                    around = &cls;
+            }
+            if (!around)
+                return Meaning::Unknown;
+            if (around->name == class_member_class ||
+                class_derives_from(hierarchy_shards, around->name, class_member_class))
+                return Meaning::Target;
+            return has_member(around->name) ? Meaning::Other : Meaning::Unknown;
+        };
+
+        for (const auto& [file, positions] : open_questions) {
+            std::vector<std::pair<int, int>> asked;
+            for (const auto& [at, known] : positions)
+                if (!known)
+                    asked.push_back(at);
+            if (asked.empty())
+                continue;
+            const auto by_name = [&](const std::pair<int, int>& at) {
+                const auto it = override_by_name.find({file, at.first, at.second});
+                return it != override_by_name.end() && it->second;
+            };
+            const auto add = [&](const std::pair<int, int>& at) {
+                if (seen.emplace(file, at.first, at.second).second)
+                    result.push_back(Location{file, at.first, at.second, at.first,
+                                              at.second + lsp_column_width(target->name)});
+            };
+            if (rename && unknown_use)
+                break; // refused already
+            const auto doc = tree_of(file);
+            if (!doc || !doc->tree) {
+                for (const auto& at : asked)
+                    if (by_name(at))
+                        add(at);
+                if (!unknown_use)
+                    unknown_use = Location{file, asked.front().first, asked.front().second,
+                                           asked.front().first, asked.front().second};
+                continue;
+            }
+            DefinitionTreeQueries queries(*doc, file, method_target);
+            queries.prefetch(asked);
+            // The file with the macro calls nothing expands read as calls of a
+            // system task, `$uvm_info(...)`: the same columns, and arguments that
+            // are expressions of the scope they are written in.
+            std::shared_ptr<const DocumentState> as_calls;
+            std::optional<DefinitionTreeQueries> call_queries;
+            const auto read_as_calls = [&] {
+                if (as_calls || !unread_macro_calls.contains(file))
+                    return;
+                auto text = doc->text;
+                for (const auto tick : unread_macro_calls[file])
+                    if (tick < text.size() && text[tick] == '`')
+                        text[tick] = '$';
+                as_calls = make_state(file, text);
+                if (as_calls && as_calls->tree) {
+                    call_queries.emplace(*as_calls, file, method_target);
+                    call_queries->prefetch(asked);
+                }
+            };
+            // `obj.randomize() with { addr == local::addr; }`: ask what `obj.addr`
+            // is, by writing it so.
+            std::map<std::pair<int, int>, std::pair<int, int>> as_member;
+            std::shared_ptr<const DocumentState> members;
+            std::optional<DefinitionTreeQueries> member_queries;
+            if (std::any_of(asked.begin(), asked.end(), [&](const auto& at) {
+                    return in_constraint.contains({file, at.first, at.second});
+                })) {
+                std::string text;
+                size_t copied = 0;
+                int line = -1, shift = 0;
+                std::vector<std::pair<int, int>> places;
+                for (const auto& [at, object] : randomized_objects(*doc, file, target->name)) {
+                    if (at.first != line) {
+                        line = at.first;
+                        shift = 0;
+                    }
+                    const auto offset = lsp_position_to_byte_offset(doc->text, at.first, at.second);
+                    text.append(doc->text, copied, offset - copied);
+                    text += object + ".";
+                    copied = offset;
+                    shift += lsp_column_width(object) + 1;
+                    places.push_back(as_member[at] = {at.first, at.second + shift});
+                }
+                if (!places.empty()) {
+                    text.append(doc->text, copied);
+                    members = make_state(file, text);
+                    if (members && members->tree) {
+                        member_queries.emplace(*members, file, method_target);
+                        member_queries->prefetch(places);
+                    }
+                }
+            }
+            for (const auto& at : asked) {
+                if (const auto it = as_member.find(at); member_queries && it != as_member.end()) {
+                    const auto meaning = meaning_of(*members, *member_queries, it->second);
+                    if (meaning == Meaning::Target) {
+                        add(at);
+                        continue;
+                    }
+                    if (meaning == Meaning::Other) {
+                        if (seen.erase({file, at.first, at.second}) > 0)
+                            std::erase_if(result, [&](const Location& found) {
+                                return found.uri == file && found.line == at.first &&
+                                       found.col == at.second;
+                            });
+                        continue;
+                    }
+                }
+                auto meaning = meaning_of(*doc, queries, at);
+                // Nothing in the tree is there: switched off, or in a macro's
+                // arguments that this parse could not expand either.
+                if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) &&
+                    unlisted.contains({file, at.first, at.second}) &&
+                    !identifier_tokens_at(*doc->tree, file, {at}).front()) {
+                    if (in_disabled_text(*doc,
+                                         lsp_position_to_byte_offset(doc->text, at.first, at.second)))
+                        continue;
+                    read_as_calls();
+                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front())
+                        meaning = meaning_of(*as_calls, *call_queries, at);
+                    else if (class_target && !method_target && !after_dot(*doc, at))
+                        // `uvm_field_int(data, UVM_ALL_ON) between the members.
+                        meaning = field_of_class_around(*doc, file, at);
+                    if (meaning == Meaning::Unresolved)
+                        meaning = Meaning::Unknown;
+                }
+                if (meaning == Meaning::Target ||
+                    (meaning == Meaning::Unresolved && !target_package.empty() && !class_target &&
+                     included_where_visible(file)))
+                    add(at);
+                else if (meaning == Meaning::Unresolved && in_class_fragment &&
+                         file == target_def->uri)
+                    add(at);
+                else if ((meaning == Meaning::Unknown ||
+                          (meaning == Meaning::Unresolved && !target_package.empty() &&
+                           !class_target)) &&
+                         !unknown_use)
+                    unknown_use = Location{file, at.first, at.second, at.first, at.second};
+                if (meaning != Meaning::Target && meaning != Meaning::Other && by_name(at))
+                    add(at);
+            }
+        }
+        for (auto& [file, positions] : elsewhere) {
+            if (unknown_use || !rename_refusal->empty())
+                break;
+            const auto doc = tree_of(file);
+            if (!doc || !doc->tree)
+                continue;
+            std::sort(positions.begin(), positions.end());
+            positions.erase(std::unique(positions.begin(), positions.end()), positions.end());
+            DefinitionTreeQueries queries(*doc, file, method_target);
+            queries.prefetch(positions);
+            for (const auto& at : positions)
+                if (meaning_of(*doc, queries, at) == Meaning::Target) {
+                    *rename_refusal = "`" + target->name + "` is also used in another project, at " +
+                                      path_from_file_uri(file) + ":" + std::to_string(at.first + 1) +
+                                      "; not renaming it";
+                    break;
+                }
+        }
+    }
+    // The declaration is an occurrence whatever its shard calls it.
+    const bool declaration_found = std::any_of(seen.begin(), seen.end(), [&](const auto& at) {
+        return std::get<0>(at) == target_def->uri && std::get<1>(at) == target_def->line;
+    });
+    if (include_declaration && !this_file_only && !result.empty() && !declaration_found &&
+        seen.emplace(target_def->uri, target_def->line, target_def->col).second)
+        result.push_back(Location{target_def->uri, target_def->line, target_def->col,
+                                  target_def->line,
+                                  target_def->col + lsp_column_width(target->name)});
+
     // An ancestor no shard declares (uvm_test with uvm-core not in the
     // filelist) is refused only on evidence: a `super.m()` in the chain shows
     // `m` overrides something there.  A brand-new method in such a class is
@@ -10828,6 +12365,89 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                           "`, which is not indexed, and a `super." + target->name +
                           "` call shows `" + target->name +
                           "` overrides a method declared there; not renaming it";
+
+    if (rename && rename_refusal->empty() && unknown_use)
+        *rename_refusal = "cannot tell whose `" + target->name + "` is used at " +
+                          path_from_file_uri(unknown_use->uri) + ":" +
+                          std::to_string(unknown_use->line + 1) +
+                          "; not renaming it, because that use may have to change too";
+    if (rename && rename_refusal->empty()) {
+        // A macro whose text writes the name: an edit at its use cannot change
+        // that, and other uses of the macro may mean something else.
+        std::vector<std::pair<std::string, const SyntaxIndex*>> indexes;
+        for (const auto& [file, open] : open_states)
+            if (open && open->tree)
+                indexes.emplace_back(file, &get_dynamic_index(*open));
+        for (const auto& extra : *extra_idx)
+            if (!open_uris.contains(extra.uri))
+                indexes.emplace_back(extra.uri, &extra.index_ref());
+        std::unordered_set<std::string> writers;
+        for (const auto& [file, index] : indexes)
+            for (const auto& macro : index->macros)
+                if (macro_may_write(macro, target->name, qualifier_may_mean_target))
+                    writers.insert(macro.name);
+        // And the macros that use one of those.
+        for (bool grown = !writers.empty(); grown;) {
+            grown = false;
+            for (const auto& [file, index] : indexes)
+                for (const auto& macro : index->macros)
+                    if (!writers.contains(macro.name) &&
+                        std::any_of(writers.begin(), writers.end(), [&](const std::string& name) {
+                            const auto at = macro.body.find("`" + name);
+                            return at != std::string::npos &&
+                                   (at + name.size() + 1 == macro.body.size() ||
+                                    !syntax_fragment_edge_is_wordlike(
+                                        macro.body[at + name.size() + 1]));
+                        }))
+                        grown = writers.insert(macro.name).second;
+        }
+        std::set<std::string> users;
+        const bool elsewhere = class_target || !target_package.empty();
+        if (!writers.empty() && !target_symbol_debug.starts_with("macro::"))
+            for (const auto& [file, index] : indexes) {
+                if (!file_can_mean_target(path_from_file_uri(file)))
+                    continue;
+                for (const auto& ref : index->references)
+                    if (ref.symbol_debug.starts_with("macro::") && writers.contains(ref.name)) {
+                        auto actual = index->source_uri(ref.file_id);
+                        if (actual.empty())
+                            actual = file;
+                        if (elsewhere || actual == target_def->uri)
+                            users.insert(std::move(actual));
+                    }
+            }
+        for (const auto& file : users) {
+            const auto doc = tree_of(file);
+            if (!doc || !doc->tree)
+                continue;
+            const auto expanded = expand_macros_writing(*doc, target->name);
+            if (expanded.names.empty())
+                continue;
+            const auto spelled_out = make_state(file, expanded.text);
+            if (!spelled_out || !spelled_out->tree)
+                continue;
+            std::vector<std::pair<int, int>> asked;
+            for (const auto& name : expanded.names)
+                asked.push_back(name.at);
+            DefinitionTreeQueries queries(*spelled_out, file, method_target);
+            queries.prefetch(asked);
+            for (const auto& name : expanded.names) {
+                const auto meaning = meaning_of(*spelled_out, queries, name.at);
+                if (meaning != Meaning::Target && !(meaning == Meaning::Unknown && in_class))
+                    continue;
+                *rename_refusal = "the macro `" + name.macro + "`, used at " +
+                                  path_from_file_uri(file) + ":" +
+                                  std::to_string(name.use_line + 1) + ", writes `" + target->name +
+                                  "` itself, which a rename cannot change; not renaming it";
+                break;
+            }
+            if (!rename_refusal->empty())
+                break;
+        }
+    }
+    if (rename && rename_refusal->empty() && parse_limit_hit)
+        *rename_refusal = "too many files use the name `" + target->name +
+                          "` to check them all; not renaming it";
 
     std::sort(result.begin(), result.end(), [](const Location& a, const Location& b) {
         return std::tie(a.uri, a.line, a.col) < std::tie(b.uri, b.line, b.col);
@@ -11981,6 +13601,33 @@ bool Analyzer::parse_failed(const std::string& uri) const {
     const auto latest = latest_version_.find(uri);
     return failed != failed_version_.end() && latest != latest_version_.end() &&
            failed->second == latest->second;
+}
+
+bool Analyzer::wait_until_read(const std::string& uri, std::chrono::milliseconds limit) const {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    const auto parsed = [&] {
+        const auto state = get_state(uri);
+        return !state || state->tree || parse_failed(uri);
+    };
+    // Both at one time: indexing an includer has its open header parsed again.
+    while (true) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0)
+            return false;
+        if (!parsed())
+            get_parsed_state(uri, left);
+        {
+            std::unique_lock<std::mutex> lock(map_mutex_);
+            if (!background_cv_.wait_until(lock, deadline, [&] {
+                    return background_pending_files_.empty() && background_index_active_ == 0 &&
+                           !background_publish_requested_ && background_publish_building_ == 0;
+                }))
+                return false;
+        }
+        if (parsed())
+            return true;
+    }
 }
 
 bool Analyzer::background_index_busy() const {

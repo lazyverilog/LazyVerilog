@@ -128,6 +128,10 @@ def duplicate_module_refused(binary: str, ws: Path, timeout: float) -> list[str]
             failures.append("duplicate: a refused rename got no reply")
         elif error.get("code") != -32803 or "declared 2 times" not in error.get("message", ""):
             failures.append(f"duplicate: rename not refused with RequestFailed: {msg}")
+        else:
+            _, msg = client.request("textDocument/prepareRename", at(b, 3, 2), timeout=10)
+            if "declared 2 times" not in (msg.get("error") or {}).get("message", ""):
+                failures.append(f"duplicate: prepareRename offers what rename refuses: {msg}")
         if client.proc.poll() is not None:
             failures.append("duplicate: the server exited")
     finally:

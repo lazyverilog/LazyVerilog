@@ -32,7 +32,10 @@ alu.sv closed in .f   -> project SyntaxIndex shard
 
 Additional rules:
 
-- request handlers should not walk closed project-file ASTs;
+- request handlers should not walk closed project-file ASTs; the one exception
+  is find-references and rename, which parse a closed file for that request when
+  it writes the name in a way its shard cannot attribute (`C::m` of another
+  file, `a.b.m`), up to `kMaxReferenceParses` files;
 - whole-design features may build a structural view from the current AST, but
   should use index data for project files.
 

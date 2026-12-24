@@ -1773,6 +1773,38 @@ TEST_CASE("rename: an override chain reaching outside the project is refused",
     }
 }
 
+TEST_CASE("rename: a class another project uses is refused, an unrelated one there is not",
+          "[rename][rename-complete]") {
+    for (const bool uses_it : {true, false}) {
+        CAPTURE(uses_it);
+        TempTree tree("rename-other-project");
+        tree.write("lib/lazyverilog.toml", "[design]\n");
+        tree.write("app/lazyverilog.toml", "[design]\n");
+        const std::string text = "class item;\n  function int size(); return 1; endfunction\nendclass\n";
+        const auto lib = tree.write("lib/item.sv", text);
+        std::string use = "class user;\n  item it;\n"
+                          "  function int f(); return it.size(); endfunction\nendclass\n";
+        if (!uses_it)
+            use = "class item;\n  function int size(); return 2; endfunction\nendclass\n" + use;
+        const auto app = tree.write("app/user.sv", use);
+        Analyzer analyzer;
+        analyzer.set_project_index_publish_debounce_ms(0);
+        analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+        analyzer.set_extra_files({lib.string(), app.string()});
+        analyzer.wait_for_background_index_idle();
+        const auto uri = uri_from_path(lib);
+        analyzer.open(uri, text);
+        std::string message;
+        try {
+            const auto edit = provide_rename(analyzer, rename_run_at(uri, 1, 16));
+            CHECK(edit_starts(edit, uri).size() == 1);
+        } catch (const RenameRefused& e) {
+            message = e.what();
+        }
+        CHECK((message.find("user.sv:3") != std::string::npos) == uses_it);
+    }
+}
+
 namespace {
 
 /// One indexed file under proj/ (with a lazyverilog.toml), opened.
