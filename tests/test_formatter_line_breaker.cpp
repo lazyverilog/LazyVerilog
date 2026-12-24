@@ -1,6 +1,6 @@
 // Reference fixtures for the cost-based line breaker: tests/fixtures/line_breaker.
-// Inputs carry a header `// lb: column_limit=N [layout=..] [break_policy=..]
-// [arg_count=N] [reference=clang] [pending] [hand-edited]`; the expected file
+// Inputs carry a header `// lb: column_limit=N [layout=..] [parameter_layout=..]
+// [break_policy=..] [arg_count=N] [reference=clang] [pending] [hand-edited]`; the expected file
 // `<name>.expected.sv` is clang-format's output (tools/gen_line_breaker_refs.py)
 // or hand-written.  `pending` marks a fixture whose breaking is not implemented
 // yet: the harness skips it until that word is removed from the header.
@@ -120,6 +120,8 @@ FormatOptions options_for(const Fixture& f) {
     opts.column_limit = std::stoi(f.header.at("column_limit"));
     if (f.has("layout"))
         opts.function_call.layout = f.header.at("layout");
+    if (f.has("parameter_layout"))
+        opts.module.parameter_layout = f.header.at("parameter_layout");
     if (f.has("break_policy"))
         opts.function_call.break_policy = f.header.at("break_policy");
     if (f.has("arg_count"))
@@ -492,9 +494,11 @@ TEST_CASE("line breaker: a segment ending at an unclosed opener", "[formatter][l
     CHECK(format_source(once, opts) == once);
 }
 
-// A macro's arguments are not split into items, so a line of statements
-// there is one segment: the search leaves it, as it leaves any line that
-// holds two items at one level (`begin a = 1; b = 0; end`).
+// Macro arguments that hold statements (a `;` directly inside:
+// SyntaxPass's holds_statements) are not split into items, so a line of
+// statements there is one segment: the search breaks nothing inside it, as
+// it leaves any line that holds two items at one level (`begin a = 1; b =
+// 0; end`).  Only the macro's list breaks, at its own lines.
 TEST_CASE("line breaker: statements inside macro arguments are not searched", "[formatter][line-breaker]") {
     const FormatOptions opts = limit_options(60);
     const std::string input = "module m;\n"
