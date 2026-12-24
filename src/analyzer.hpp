@@ -490,7 +490,7 @@ class ClassFinder {
 
 class Analyzer {
   public:
-    Analyzer() = default;
+    Analyzer();
     ~Analyzer();
 
     /// Join every thread this analyzer started.  Idempotent.
@@ -1427,6 +1427,9 @@ private:
     // Also guarded by its own mutex, and for the same reason: make_state()
     // parses outside map_mutex_.
     mutable OpenParseHeaderCache open_parse_header_texts_;
+    // Its own mutex too.  Which macros the files that `include` a header define
+    // before it, for every header parsed on its own.
+    std::shared_ptr<class IncluderWalkCache> includer_walks_;
 
     /// Shards for `include`d headers, one per header rather than one per
     /// including file.

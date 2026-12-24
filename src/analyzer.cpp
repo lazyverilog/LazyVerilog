@@ -1184,19 +1184,47 @@ static std::optional<std::string> overlay_or_disk_text(const std::string& path,
     return read_file_text_optional(path);
 }
 
-using IncluderMacroTable = std::map<std::string, IncluderMacro, std::less<>>;
+using IncluderMacroTable = std::map<std::string, std::shared_ptr<const IncluderMacro>, std::less<>>;
 
 /// One slang predefine holding @p macros.  One rather than one per macro:
 /// slang copies its whole macro table per predefine, which for UVM's few
 /// hundred macros is quadratic.  predefine() prepends "`define " and makes the
 /// first '=' the separator, so the text leads with a sentinel it `undef's.
-template <typename Macros>
-static std::string includer_predefine_text(const Macros& macros) {
+static std::string includer_predefine_text(std::span<const std::shared_ptr<const IncluderMacro>> macros) {
     constexpr std::string_view sentinel = "__lazyverilog_includer_context__";
     std::string text = std::string(sentinel) + "=1";
-    for (const IncluderMacro* macro : macros)
+    for (const auto& macro : macros)
         text.append(macro->definition);
     return text.append("\n`undef ").append(sentinel);
+}
+
+/// @p def as its includer wrote it; null for one that spans buffers.
+static std::shared_ptr<const IncluderMacro>
+includer_macro_of(const slang::SourceManager& sm, const slang::syntax::DefineDirectiveSyntax& def) {
+    const auto start = def.directive.location();
+    const auto end = def.sourceRange().end();
+    if (!start.valid() || !sm.isFileLoc(start) || end.buffer() != start.buffer())
+        return nullptr;
+    IncluderMacro macro;
+    macro.name = std::string(def.name.valueText());
+    const auto body =
+        sm.getSourceText(start.buffer()).substr(start.offset(), end.offset() - start.offset());
+    // A `line naming the file and an indent to the same column, so go to
+    // definition, hover and anything declared by an expansion land where the
+    // macro is really written rather than in the predefine buffer.
+    macro.definition.append("\n`line ")
+        .append(std::to_string(sm.getFileLineNumber(start)))
+        .append(" \"")
+        .append(uri_from_path(sm.getFullPath(start.buffer())))
+        .append("\" 0\n")
+        .append(sm.getColumnNumber(start) - 1, ' ')
+        .append(body);
+    MacroNameScan scan;
+    scan_macro_names(body, scan);
+    scan.uses.erase(macro.name);
+    macro.uses.assign(scan.uses.begin(), scan.uses.end());
+    macro.prefix_uses.assign(scan.prefixes.begin(), scan.prefixes.end());
+    return std::make_shared<const IncluderMacro>(std::move(macro));
 }
 
 /// Adds to @p table the macros @p prefix (the start of @p path, up to an
@@ -1211,9 +1239,9 @@ static void collect_prefix_macros(std::string_view prefix, const std::string& pa
     slang::parsing::PreprocessorOptions ppo;
     ppo.predefines = inputs.defines;
     if (!table.empty()) {
-        std::vector<const IncluderMacro*> inherited;
+        IncluderMacros inherited;
         for (const auto& [name, macro] : table)
-            inherited.push_back(&macro);
+            inherited.push_back(macro);
         ppo.predefines.push_back(includer_predefine_text(inherited));
     }
     ppo.additionalIncludePaths = inputs.include_dir_paths;
@@ -1230,35 +1258,15 @@ static void collect_prefix_macros(std::string_view prefix, const std::string& pa
             [](const slang::syntax::DefineDirectiveSyntax* def) { return def->name.valueText(); });
     });
     for (const auto* def : defined) {
-        const auto start = def->directive.location();
-        const auto end = def->sourceRange().end();
-        if (!start.valid() || !sm->isFileLoc(start) || end.buffer() != start.buffer())
-            continue;
         // What the includer and its headers wrote.  Predefines -- the table
         // itself among them -- and built-ins are not.
-        if (!sm->getIncludedFrom(start.buffer()).valid() &&
-            std::ranges::find(own_buffers, start.buffer()) == own_buffers.end())
+        const auto start = def->directive.location();
+        if (!start.valid() || !sm->isFileLoc(start) ||
+            (!sm->getIncludedFrom(start.buffer()).valid() &&
+             std::ranges::find(own_buffers, start.buffer()) == own_buffers.end()))
             continue;
-        IncluderMacro macro;
-        macro.name = std::string(def->name.valueText());
-        const auto body =
-            sm->getSourceText(start.buffer()).substr(start.offset(), end.offset() - start.offset());
-        // A `line naming the file and an indent to the same column, so go to
-        // definition, hover and anything declared by an expansion land where the
-        // macro is really written rather than in the predefine buffer.
-        macro.definition.append("\n`line ")
-            .append(std::to_string(sm->getFileLineNumber(start)))
-            .append(" \"")
-            .append(uri_from_path(sm->getFullPath(start.buffer())))
-            .append("\" 0\n")
-            .append(sm->getColumnNumber(start) - 1, ' ')
-            .append(body);
-        MacroNameScan scan;
-        scan_macro_names(body, scan);
-        scan.uses.erase(macro.name);
-        macro.uses.assign(scan.uses.begin(), scan.uses.end());
-        macro.prefix_uses.assign(scan.prefixes.begin(), scan.prefixes.end());
-        table.insert_or_assign(macro.name, std::move(macro));
+        if (auto macro = includer_macro_of(*sm, *def))
+            table.insert_or_assign(macro->name, std::move(macro));
     }
 }
 
@@ -1316,6 +1324,258 @@ static bool macros_where_included(const std::string& header_path, const std::str
     return false;
 }
 
+/// One file preprocessed to its end, and which macros exist at every `include on
+/// the way.  A package `include`s a hundred class files, and each of them, read
+/// alone, needs the macros defined before it.
+struct IncluderWalk {
+    struct Event {
+        enum Kind { Define, Undef, UndefAll } kind;
+        std::shared_ptr<const IncluderMacro> macro; ///< Define
+        std::string name;                           ///< Undef
+    };
+    struct Inclusion {
+        std::string path;
+        size_t parent;       ///< into `inclusions`, or npos for the file itself
+        size_t events_before;
+    };
+    static constexpr size_t npos = size_t(-1);
+
+    std::vector<Event> events;
+    std::vector<Inclusion> inclusions;
+    /// Every file read, and directive_lines_hash() of what was read.
+    std::unordered_map<std::string, size_t> paths;
+    /// The file names its `include`s ask for, found or not.
+    std::unordered_set<std::string> names;
+
+    /// The first inclusion of @p path, inside @p within unless that is npos.
+    size_t find(const std::string& path, size_t within = npos) const {
+        if (!paths.contains(path))
+            return npos;
+        for (size_t i = within == npos ? 0 : within + 1; i < inclusions.size(); ++i) {
+            if (inclusions[i].path != path)
+                continue;
+            auto around = inclusions[i].parent;
+            while (around != within && around != npos)
+                around = inclusions[around].parent;
+            if (around == within)
+                return i;
+        }
+        return npos;
+    }
+
+    std::shared_ptr<const IncluderMacros> macros_at(size_t inclusion) const {
+        std::map<std::string_view, const std::shared_ptr<const IncluderMacro>*> defined;
+        for (size_t i = 0; i < inclusions[inclusion].events_before; ++i) {
+            const auto& event = events[i];
+            if (event.kind == Event::Define)
+                defined.insert_or_assign(event.macro->name, &event.macro);
+            else if (event.kind == Event::Undef)
+                defined.erase(event.name);
+            else
+                defined.clear();
+        }
+        IncluderMacros macros;
+        macros.reserve(defined.size());
+        for (const auto& [name, macro] : defined)
+            macros.push_back(*macro);
+        return std::make_shared<const IncluderMacros>(std::move(macros));
+    }
+};
+
+/// What @p text writes that another file's macros can depend on: every line with
+/// a directive or a macro use, where it stands, and what comments out others.
+static size_t directive_lines_hash(std::string_view text) {
+    size_t hash = 0;
+    const auto mix = [&](size_t value) {
+        hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2);
+    };
+    bool continued = false;
+    size_t line = 0;
+    for (size_t at = 0; at < text.size(); ++line) {
+        const auto end = std::min(text.find('\n', at), text.size());
+        auto here = text.substr(at, end - at);
+        if (here.ends_with('\r'))
+            here.remove_suffix(1);
+        if (continued || here.find('`') != std::string_view::npos ||
+            here.find("/*") != std::string_view::npos || here.find("*/") != std::string_view::npos) {
+            mix(line);
+            mix(std::hash<std::string_view>{}(here));
+            continued = here.ends_with('\\');
+        }
+        at = end + 1;
+    }
+    return hash;
+}
+
+static std::shared_ptr<const IncluderWalk> walk_includer(std::string_view text,
+                                                         const std::string& path,
+                                                         const ParseInputs& inputs,
+                                                         const std::vector<OpenTextOverlay>& overlays) {
+    auto sm = make_lsp_source_manager();
+    preload_open_text_overlays(*sm, overlays, path);
+    slang::parsing::PreprocessorOptions ppo;
+    ppo.predefines = inputs.defines;
+    ppo.additionalIncludePaths = inputs.include_dir_paths;
+    slang::Bag bag;
+    bag.set(std::move(ppo));
+    slang::BumpAllocator alloc;
+    slang::Diagnostics diagnostics;
+    slang::parsing::Preprocessor preprocessor(*sm, alloc, diagnostics, bag);
+    const auto root = sm->assignText(std::string_view(path), text);
+    preprocessor.pushSource(root);
+
+    auto walk = std::make_shared<IncluderWalk>();
+    // The buffer of each `include, which the directive itself does not know.
+    std::vector<std::pair<const slang::syntax::SyntaxNode*, size_t>> includes;
+    for (;;) {
+        const auto token = preprocessor.next();
+        for (const auto& trivia : token.trivia()) {
+            if (trivia.kind != slang::parsing::TriviaKind::Directive)
+                continue;
+            const auto* node = trivia.syntax();
+            if (const auto* define = node->as_if<slang::syntax::DefineDirectiveSyntax>()) {
+                if (define->name.isMissing() || define->name.valueText().empty())
+                    continue;
+                if (auto macro = includer_macro_of(*sm, *define))
+                    walk->events.push_back({IncluderWalk::Event::Define, std::move(macro), {}});
+            } else if (const auto* undef = node->as_if<slang::syntax::UndefDirectiveSyntax>()) {
+                walk->events.push_back(
+                    {IncluderWalk::Event::Undef, nullptr, std::string(undef->name.valueText())});
+            } else if (node->kind == slang::syntax::SyntaxKind::UndefineAllDirective) {
+                walk->events.push_back({IncluderWalk::Event::UndefAll, nullptr, {}});
+            } else if (node->kind == slang::syntax::SyntaxKind::IncludeDirective) {
+                includes.emplace_back(node, walk->events.size());
+            }
+        }
+        if (token.kind == slang::parsing::TokenKind::EndOfFile)
+            break;
+    }
+
+    const auto metadata = preprocessor.getMetadata();
+    std::unordered_map<const slang::syntax::SyntaxNode*, slang::BufferID> buffers;
+    for (const auto& include : metadata.includeDirectives)
+        if (include.buffer.id.valid())
+            buffers.emplace(include.syntax, include.buffer.id);
+    std::unordered_map<uint32_t, size_t> inclusion_of;
+    for (const auto& [node, events_before] : includes) {
+        const auto buffer = buffers.find(node);
+        // Absent also for a file its guard skipped: that was not the first time.
+        if (buffer == buffers.end() || inclusion_of.contains(buffer->second.getId()))
+            continue;
+        const auto parent = inclusion_of.find(sm->getIncludedFrom(buffer->second).buffer().getId());
+        inclusion_of.emplace(buffer->second.getId(), walk->inclusions.size());
+        walk->inclusions.push_back(
+            {normalize_filesystem_path(sm->getFullPath(buffer->second)).string(),
+             parent == inclusion_of.end() ? IncluderWalk::npos : parent->second, events_before});
+        if (const auto& read = walk->inclusions.back().path; !walk->paths.contains(read))
+            walk->paths.emplace(read, directive_lines_hash(sm->getSourceText(buffer->second)));
+    }
+    walk->paths.insert_or_assign(path, directive_lines_hash(text));
+    for (const auto& include : metadata.includeDirectives) {
+        const auto slash = include.path.find_last_of("/\\");
+        walk->names.emplace(include.path.substr(slash == std::string_view::npos ? 0 : slash + 1));
+    }
+    return walk;
+}
+
+/// The walks of the includers asked about last.  A closed file's text is
+/// revalidated by the watcher alone, as OpenParseHeaderCache's is; an open one's
+/// by its directives.
+class IncluderWalkCache {
+  public:
+    std::shared_ptr<const IncluderWalk>
+    get(const std::string& path, std::string_view text,
+        const std::shared_ptr<const ProjectParseInputs>& inputs,
+        const std::vector<OpenTextOverlay>& open) {
+        std::shared_ptr<Entry> entry;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto& slot = entries_[path];
+            if (!slot)
+                slot = std::make_shared<Entry>();
+            entry = slot;
+            entry->used = ++clock_;
+            if (entries_.size() > kMaxWalks)
+                entries_.erase(std::ranges::min_element(entries_, {}, [](const auto& each) {
+                    return each.second->used;
+                }));
+        }
+        // Whoever else wants this one waits for it, and nobody for another.
+        std::lock_guard<std::mutex> lock(entry->mutex);
+        if (entry->walk && entry->inputs == inputs && still_as_read(*entry, path, text, open))
+            return entry->walk;
+        entry->inputs = inputs;
+        entry->walk = walk_includer(text, path, inputs->for_path(path), open);
+        entry->open.clear();
+        for (const auto& overlay : open)
+            if (overlay.state && entry->walk->paths.contains(overlay.path))
+                entry->open.emplace(overlay.path, overlay.state);
+        return entry->walk;
+    }
+
+    /// The file at @p path was written, created or deleted.
+    void invalidate(const std::string& path) {
+        const auto name = path.substr(path.find_last_of("/\\") + 1);
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::erase_if(entries_, [&](const auto& each) {
+            // One being walked right now may have read the old text.
+            std::unique_lock<std::mutex> walking(each.second->mutex, std::try_to_lock);
+            // By name also: a new file can stand before the one that was read.
+            return !walking || !each.second->walk || each.second->walk->paths.contains(path) ||
+                   each.second->walk->names.contains(name);
+        });
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        entries_.clear();
+    }
+
+  private:
+    struct Entry {
+        std::mutex mutex;
+        std::shared_ptr<const ProjectParseInputs> inputs;
+        std::shared_ptr<const IncluderWalk> walk;
+        /// The buffers read from, or known to have the same directives.
+        std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
+        uint64_t used{0}; ///< guarded by the cache's mutex
+    };
+
+    static bool still_as_read(Entry& entry, const std::string& path, std::string_view text,
+                              const std::vector<OpenTextOverlay>& open) {
+        const auto& paths = entry.walk->paths;
+        std::unordered_map<std::string, std::shared_ptr<const DocumentState>> now;
+        for (const auto& overlay : open) {
+            const auto read = paths.find(overlay.path);
+            if (!overlay.state || read == paths.end())
+                continue;
+            const auto known = entry.open.find(overlay.path);
+            if ((known == entry.open.end() || known->second != overlay.state) &&
+                directive_lines_hash(overlay.state->text) != read->second)
+                return false;
+            now.emplace(overlay.path, overlay.state);
+        }
+        // Closed since: maybe without saving.
+        for (const auto& [was_open, state] : entry.open)
+            if (!now.contains(was_open)) {
+                const auto disk = read_file_text_optional(was_open);
+                if (!disk || directive_lines_hash(*disk) != paths.at(was_open))
+                    return false;
+            }
+        if (!now.contains(path) && directive_lines_hash(text) != paths.at(path))
+            return false;
+        entry.open = std::move(now);
+        return true;
+    }
+
+    static constexpr size_t kMaxWalks = 32;
+    std::mutex mutex_;
+    std::unordered_map<std::string, std::shared_ptr<Entry>> entries_;
+    uint64_t clock_{0};
+};
+
+Analyzer::Analyzer() : includer_walks_(std::make_shared<IncluderWalkCache>()) {}
+
 /// How many headers deep an includer is followed.  UVM agents are one or two.
 constexpr int kIncluderNestingDepth = 3;
 
@@ -1330,8 +1590,11 @@ constexpr int kIncluderNestingDepth = 3;
 /// again (see includer_gained_outer_locked()).
 static std::shared_ptr<const IncluderMacros>
 find_includer_macros(const std::string& header_path, std::vector<IncluderCandidate> includers,
-                     const ProjectParseInputs& inputs,
-                     const std::vector<OpenTextOverlay>& overlays, std::string& outer_from) {
+                     const std::shared_ptr<const ProjectParseInputs>& all_inputs,
+                     const std::vector<OpenTextOverlay>& overlays,
+                     const std::vector<OpenTextOverlay>& all_open, IncluderWalkCache& walks,
+                     std::string& outer_from) {
+    const auto& inputs = *all_inputs;
     const auto nearest_first = [&](const IncluderFile& a, const IncluderFile& b) {
         const auto score_a = path_proximity_score(header_path, a.path);
         const auto score_b = path_proximity_score(header_path, b.path);
@@ -1350,7 +1613,7 @@ find_includer_macros(const std::string& header_path, std::vector<IncluderCandida
         IncluderMacros macros;
         macros.reserve(table.size());
         for (auto& [name, macro] : table)
-            macros.push_back(std::move(macro));
+            macros.push_back(macro);
         return std::make_shared<const IncluderMacros>(std::move(macros));
     };
     for (auto& includer : includers) {
@@ -1368,6 +1631,12 @@ find_includer_macros(const std::string& header_path, std::vector<IncluderCandida
             const auto outer_text = text_of(outer, outer_disk);
             if (!outer_text)
                 continue;
+            const auto walk = walks.get(outer.path, *outer_text, all_inputs, all_open);
+            if (const auto through = walk->find(includer.path); through != IncluderWalk::npos)
+                if (const auto at = walk->find(header_path, through); at != IncluderWalk::npos)
+                    return walk->macros_at(at);
+            // Not on the way slang takes: switched off, or an `include that is
+            // being typed.  The text still says where it stands.
             const auto& outer_inputs = inputs.for_path(outer.path);
             IncluderMacroTable table;
             if (macros_where_included(includer.path, outer.path, *outer_text, outer_inputs,
@@ -1375,6 +1644,12 @@ find_includer_macros(const std::string& header_path, std::vector<IncluderCandida
                 macros_where_included(header_path, includer.path, *text, outer_inputs, overlays,
                                       table, kIncluderNestingDepth))
                 return found(table);
+        }
+        if (const auto walk = walks.get(includer.path, *text, all_inputs, all_open);
+            walk->find(header_path) != IncluderWalk::npos) {
+            if (includer.outers.empty())
+                outer_from = includer.uri;
+            return walk->macros_at(walk->find(header_path));
         }
         IncluderMacroTable table;
         if (macros_where_included(header_path, includer.path, *text, inputs.for_path(includer.path),
@@ -1399,13 +1674,11 @@ static std::vector<std::string> used_includer_macros(const IncluderMacros& all, 
     scan_macro_names(text, scan);
     std::vector<std::string_view> pending(scan.uses.begin(), scan.uses.end());
     pending.insert(pending.end(), extras.begin(), extras.end());
-    const auto by_name = [](const IncluderMacro& macro, std::string_view name) {
-        return macro.name < name;
-    };
+    const auto name_of = [](const auto& macro) -> std::string_view { return macro->name; };
     const auto add_prefix = [&](std::string_view prefix) {
-        for (auto it = std::ranges::lower_bound(all, prefix, {}, &IncluderMacro::name);
-             it != all.end() && it->name.starts_with(prefix); ++it)
-            pending.push_back(it->name);
+        for (auto it = std::ranges::lower_bound(all, prefix, {}, name_of);
+             it != all.end() && (*it)->name.starts_with(prefix); ++it)
+            pending.push_back((*it)->name);
     };
     for (const auto& prefix : scan.prefixes)
         add_prefix(prefix);
@@ -1416,12 +1689,13 @@ static std::vector<std::string> used_includer_macros(const IncluderMacros& all, 
         if (scan.defines.contains(name) || picked.contains(name) ||
             std::ranges::binary_search(hidden, name))
             continue;
-        const auto it = std::lower_bound(all.begin(), all.end(), name, by_name);
-        if (it == all.end() || it->name != name)
+        const auto it = std::ranges::lower_bound(all, name, {}, name_of);
+        if (it == all.end() || (*it)->name != name)
             continue;
-        picked.insert(it->name);
-        pending.insert(pending.end(), it->uses.begin(), it->uses.end());
-        for (const auto& prefix : it->prefix_uses)
+        const auto& macro = **it;
+        picked.insert(macro.name);
+        pending.insert(pending.end(), macro.uses.begin(), macro.uses.end());
+        for (const auto& prefix : macro.prefix_uses)
             add_prefix(prefix);
     }
     return {picked.begin(), picked.end()};
@@ -1431,11 +1705,12 @@ static std::shared_ptr<const std::string> includer_predefine_for(const IncluderM
                                                                 const std::vector<std::string>& names) {
     if (names.empty())
         return nullptr;
-    std::vector<const IncluderMacro*> macros;
+    IncluderMacros macros;
     for (const auto& name : names) {
-        const auto it = std::ranges::lower_bound(all, name, {}, &IncluderMacro::name);
-        if (it != all.end() && it->name == name)
-            macros.push_back(&*it);
+        const auto it = std::ranges::lower_bound(
+            all, name, {}, [](const auto& macro) -> const std::string& { return macro->name; });
+        if (it != all.end() && (*it)->name == name)
+            macros.push_back(*it);
     }
     return std::make_shared<const std::string>(includer_predefine_text(macros));
 }
@@ -1453,6 +1728,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     std::vector<std::string> defines;
     std::vector<std::filesystem::path> include_dirs;
     std::vector<OpenTextOverlay> open_overlays;
+    std::vector<OpenTextOverlay> all_open;
     std::vector<std::string> previous_dependencies;
     std::unordered_set<std::string> standalone_headers;
     std::shared_ptr<const IncluderMacros> includer_macros;
@@ -1513,6 +1789,10 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         }
         open_overlays.reserve(docs_.size());
         for (const auto& [open_uri, open_state] : docs_) {
+            // A walk is shared with the headers after this one, so it reads this
+            // one as it is open too.
+            if (open_state && !includer_macros)
+                all_open.push_back({open_uri, open_state->normalized_path, open_state});
             if (!open_state || open_uri == uri)
                 continue;
             if (open_state->normalized_path == normalized_current_path)
@@ -1578,8 +1858,8 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         includer_macros = includers.empty()
                               ? std::make_shared<const IncluderMacros>()
                               : find_includer_macros(normalized_current_path, std::move(includers),
-                                                     *parse_inputs, open_overlays,
-                                                     includer_outer_from);
+                                                     parse_inputs, open_overlays, all_open,
+                                                     *includer_walks_, includer_outer_from);
     // Only the ones this text uses: all of UVM is ~280 KB to lex per keystroke.
     std::vector<std::string> macro_names;
     if (!includer_macros->empty())
@@ -1640,7 +1920,9 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
                 macro_extras.push_back(spelled->starts_with('`') ? spelled->substr(1) : *spelled);
         }
         std::erase_if(macro_extras, [&](const std::string& name) {
-            return !std::ranges::binary_search(*includer_macros, name, {}, &IncluderMacro::name);
+            return !std::ranges::binary_search(
+                *includer_macros, name, {},
+                [](const auto& macro) -> const std::string& { return macro->name; });
         });
         std::ranges::sort(macro_extras);
         macro_extras.erase(std::unique(macro_extras.begin(), macro_extras.end()), macro_extras.end());
@@ -7906,6 +8188,8 @@ struct DefinitionTreeQueries {
     std::vector<std::pair<int, int>> cursors;
     std::vector<DefinitionTarget> targets;
     std::vector<std::optional<IdentifierAtPosition>> identifiers;
+    /// Set to have `identifiers` for callees too.
+    bool want_identifiers{false};
     std::map<std::string, std::vector<GenericDeclarationCandidate>> generic_declarations_by_name;
     std::map<std::string, std::vector<ObjectTypeDeclaration>> object_type_declarations_by_name;
     std::map<std::vector<std::string>, std::optional<Location>> locations;
@@ -7951,8 +8235,14 @@ struct DefinitionTreeQueries {
         targets.clear();
         for (size_t i = 0; i < cursors.size(); ++i)
             targets.push_back(visitor.result(i));
-        if (!callees)
+        if (!callees || want_identifiers)
             identifiers = identifier_tokens_at(*state.tree, uri, cursors);
+    }
+
+    /// Whether the tree has an identifier at a prefetched position.
+    bool in_tree(const std::pair<int, int>& at) const {
+        const auto i = cursor_index(at.first, at.second);
+        return i && *i < identifiers.size() && identifiers[*i];
     }
 
     std::optional<size_t> cursor_index(int line, int col) const {
@@ -10384,6 +10674,13 @@ static bool is_local_variable(const slang::syntax::SyntaxTree& tree, const Locat
             visitDefault(node);
             --bodies;
         }
+        void handle(const slang::syntax::LoopGenerateSyntax& node) {
+            ++bodies;
+            if (node.genvar)
+                check(node.identifier);
+            --bodies;
+            visitDefault(node);
+        }
         void handle(const slang::syntax::FunctionPortSyntax&) {}
         void handle(const slang::syntax::PortDeclarationSyntax&) {}
         void handle(const slang::syntax::DeclaratorSyntax& node) { check(node.name); }
@@ -12760,7 +13057,18 @@ std::vector<Location> Analyzer::find_references_of_declaration(
     };
     // Parses the first of @p files that are not yet, as many as there are
     // processors to do it.
-    const auto parse_ahead = [&](std::span<const std::string> files) {
+    std::unordered_map<std::string, std::unique_ptr<DefinitionTreeQueries>> prepared_queries;
+    const auto prepared = [&](const DocumentState& doc, const std::string& file,
+                              const std::vector<std::pair<int, int>>& asked) {
+        auto queries = std::make_unique<DefinitionTreeQueries>(doc, file, method_target);
+        queries->want_identifiers = true;
+        queries->prefetch(asked);
+        get_dynamic_index(doc);
+        get_structural_index(doc);
+        return queries;
+    };
+    // @p asked_in gives the places to be asked about in one of them.
+    const auto parse_ahead = [&](std::span<const std::string> files, const auto& asked_in) {
         std::vector<std::string> wanted;
         for (const auto& file : files) {
             if (wanted.size() == workers ||
@@ -12772,12 +13080,19 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         if (wanted.size() < 2)
             return;
         std::vector<std::shared_ptr<const DocumentState>> parsed(wanted.size());
+        std::vector<std::unique_ptr<DefinitionTreeQueries>> queries(wanted.size());
         in_parallel(wanted.size(), [&](size_t i) {
             if (const auto text = read_file_text_optional(path_from_file_uri(wanted[i])))
                 parsed[i] = make_state(wanted[i], *text);
+            if (const auto asked = asked_in(wanted[i]);
+                !asked.empty() && parsed[i] && parsed[i]->tree)
+                queries[i] = prepared(*parsed[i], wanted[i], asked);
         });
-        for (size_t i = 0; i < wanted.size(); ++i)
+        for (size_t i = 0; i < wanted.size(); ++i) {
             parsed_states.emplace(wanted[i], std::move(parsed[i]));
+            if (queries[i])
+                prepared_queries.emplace(wanted[i], std::move(queries[i]));
+        }
     };
     std::optional<Location> unknown_use = through_type_parameter;
     // Every declaration and use found so far: what an occurrence has to lead to.
@@ -13184,6 +13499,14 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             return {};
         }
     }
+    // A loop's `i` is no other file's.
+    const bool local_target = [&] {
+        if (this_file_only || !(target_subroutine || target_symbol_debug.empty() ||
+                                target_symbol_debug.starts_with("module_signal::")))
+            return false;
+        const auto declaring = tree_of(target_def->uri);
+        return declaring && declaring->tree && is_local_variable(*declaring->tree, *target_def);
+    }();
     if (!this_file_only) {
         // Positions the index does not settle, by file.
         enum class Known { No, Yes, SaysNothing };
@@ -13309,6 +13632,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 auto actual = index.source_uri(ref.file_id);
                 if (actual.empty())
                     actual = file;
+                if (local_target && actual != target_def->uri)
+                    continue;
                 const int ref_line = to_lsp_line(ref.line);
                 if (seen.contains({actual, ref_line, ref.col}))
                     continue;
@@ -13374,7 +13699,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     list(extra.uri, extra.index_ref());
             for (const auto& [file, positions] : listed) {
                 const auto path = path_from_file_uri(file);
-                if ((!ask_all && file != target_def->uri) || !file_can_mean_target(path))
+                if (((!ask_all || local_target) && file != target_def->uri) ||
+                    !file_can_mean_target(path))
                     continue;
                 const auto open = open_state_by_uri.find(file);
                 const auto text = open != open_state_by_uri.end()
@@ -13445,17 +13771,11 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             return has_member(around->name) ? Meaning::Other : Meaning::Unknown;
         };
 
-        // A loop's `i` is no other file's, and like an argument no other
-        // subroutine's.
+        // Like an argument it is no other subroutine's.
         if (target_subroutine || target_symbol_debug.empty() ||
             target_symbol_debug.starts_with("module_signal::"))
             if (const auto declaring = tree_of(target_def->uri); declaring && declaring->tree) {
-                const bool local = is_local_variable(*declaring->tree, *target_def);
-                if (local)
-                    std::erase_if(open_questions, [&](const auto& questions) {
-                        return questions.first != target_def->uri;
-                    });
-                const auto lines = local || target_subroutine
+                const auto lines = local_target || target_subroutine
                                        ? subroutine_lines(*declaring->tree, *target_def)
                                        : std::nullopt;
                 if (const auto own = open_questions.find(target_def->uri);
@@ -13466,7 +13786,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                             return false;
                         const auto dot = dot_before(
                             declaring->text, lsp_position_to_byte_offset(declaring->text, line, col));
-                        return local || !dot.dot || dot.receiver;
+                        return local_target || !dot.dot || dot.receiver;
                     });
             }
         std::vector<std::string> to_read;
@@ -13474,11 +13794,15 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             if (std::any_of(positions.begin(), positions.end(),
                             [](const auto& position) { return !position.second; }))
                 to_read.push_back(file);
-        for (const auto& [file, positions] : open_questions) {
+        const auto asked_in = [&](const std::string& file) {
             std::vector<std::pair<int, int>> asked;
-            for (const auto& [at, known] : positions)
+            for (const auto& [at, known] : open_questions.at(file))
                 if (!known)
                     asked.push_back(at);
+            return asked;
+        };
+        for (const auto& [file, positions] : open_questions) {
+            const auto asked = asked_in(file);
             if (asked.empty())
                 continue;
             const auto by_name = [&](const std::pair<int, int>& at) {
@@ -13495,7 +13819,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             if (!open_state_by_uri.contains(file) && !parsed_states.contains(file))
                 parse_ahead(std::span<const std::string>(to_read)
                                 .subspan(size_t(std::find(to_read.begin(), to_read.end(), file) -
-                                                to_read.begin())));
+                                                to_read.begin())),
+                            asked_in);
             const auto doc = tree_of(file);
             if (!doc || !doc->tree) {
                 for (const auto& at : asked)
@@ -13506,8 +13831,10 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                            asked.front().first, asked.front().second};
                 continue;
             }
-            DefinitionTreeQueries queries(*doc, file, method_target);
-            queries.prefetch(asked);
+            auto ready = prepared_queries.extract(file);
+            const auto own_queries =
+                ready ? std::move(ready.mapped()) : prepared(*doc, file, asked);
+            auto& queries = *own_queries;
             // The file with the macro calls nothing expands read as calls of a
             // system task, `$uvm_info(...)`: the same columns, and arguments that
             // are expressions of the scope they are written in.
@@ -13529,6 +13856,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 as_calls = make_state(file, text);
                 if (as_calls && as_calls->tree) {
                     call_queries.emplace(*as_calls, file, method_target);
+                    call_queries->want_identifiers = true;
                     call_queries->prefetch(asked);
                 }
             };
@@ -13616,14 +13944,14 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 auto meaning = meaning_of(*doc, queries, at);
                 // Nothing in the tree is there: switched off, or in a macro's
                 // arguments that this parse could not expand either.
-                const bool in_tree = identifier_tokens_at(*doc->tree, file, {at}).front().operator bool();
+                const bool in_tree = queries.in_tree(at);
                 // The arguments of a macro this parse does not know are read as
                 // whatever can follow it, and can end the class they are in.
                 if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) && in_tree &&
                     (class_target || in_macro_call.contains({file, at.first, at.second})) &&
                     queries.target_at(at.first, at.second).scope_class.empty()) {
                     read_as_calls();
-                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front())
+                    if (call_queries && call_queries->in_tree(at))
                         meaning = meaning_of(*as_calls, *call_queries, at);
                 }
                 if ((meaning == Meaning::Unresolved || meaning == Meaning::Unknown) && !in_tree) {
@@ -13631,7 +13959,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                          lsp_position_to_byte_offset(doc->text, at.first, at.second)))
                         continue;
                     read_as_calls();
-                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front()) {
+                    if (call_queries && call_queries->in_tree(at)) {
                         meaning = meaning_of(*as_calls, *call_queries, at);
                     } else {
                         if (class_target && !method_target && !after_dot(*doc, at))
@@ -13760,7 +14088,9 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             if (i % workers == 0) {
                 const auto batch = std::span<const std::string>(user_files)
                                        .subspan(i, std::min(workers, user_files.size() - i));
-                parse_ahead(batch);
+                parse_ahead(batch, [](const std::string&) {
+                    return std::vector<std::pair<int, int>>{};
+                });
                 std::vector<std::shared_ptr<const DocumentState>> docs;
                 for (const auto& each : batch)
                     docs.push_back(tree_of(each));
@@ -15007,10 +15337,11 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
     // this notification is the only thing that can make it stale.  Drop it before
     // taking map_mutex_: OpenParseHeaderCache has its own mutex and the same rule
     // as HeaderTextCache — never take it under map_mutex_.
-    for (const auto& path : deleted_paths)
-        open_parse_header_texts_.invalidate(path);
-    for (const auto& path : changed_paths)
-        open_parse_header_texts_.invalidate(path);
+    for (const auto* paths : {&deleted_paths, &changed_paths})
+        for (const auto& path : *paths) {
+            open_parse_header_texts_.invalidate(path);
+            includer_walks_->invalidate(path);
+        }
 
     std::lock_guard<std::mutex> lock(map_mutex_);
 
@@ -16085,6 +16416,7 @@ void Analyzer::schedule_background_reindex_locked() const {
     // an `include to is no longer evidence of what the same directive resolves
     // to now.  Size and mtime cannot catch that; only dropping the cache can.
     open_parse_header_texts_.clear();
+    includer_walks_->clear();
     background_pending_files_.clear();
     background_pending_set_.clear();
     // Header shards belong to the generation that built them.  A changed header,

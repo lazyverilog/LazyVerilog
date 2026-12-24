@@ -89,8 +89,9 @@ struct IncluderMacro {
     std::vector<std::string> uses;
     std::vector<std::string> prefix_uses;
 };
-/// Sorted by name.
-using IncluderMacros = std::vector<IncluderMacro>;
+/// Sorted by name.  Shared: every header a package `include`s has nearly the
+/// same few hundred.
+using IncluderMacros = std::vector<std::shared_ptr<const IncluderMacro>>;
 
 /// Immutable snapshot of a single open document.
 /// Handlers receive a shared_ptr<const DocumentState>; didChange atomically
