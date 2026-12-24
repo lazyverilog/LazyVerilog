@@ -132,6 +132,14 @@ far more than a break, so when no layout fits the search may still break a
 line to leave fewer columns past it. A statement the search cannot take whole
 (`searchable()`) has each line that runs past the limit searched on its own.
 
+A macro's arguments are a call's (`BracketKind::ArgList`, as clang-format
+reads an unknown macro call): the search breaks inside them as inside a
+call's arguments, and with no limit a user break there counts as in a call.
+Only `kept_macro_arguments()` are not: arguments that hold statements
+(SyntaxPass's `holds_statements`, a `;` directly inside) and a
+whitespace-sensitive macro's (MacroPass's `suppress_wrapping`). Those break
+only at the macro's own list lines.
+
 The indent comes from `LineGeometry::line_indent()`: the column the search gave
 a line it placed (`WrapMetadata::line_indent`), else the block indent
 `IndentPass::run_blocks()` set before WrapPass ran (scopes, brace-less
