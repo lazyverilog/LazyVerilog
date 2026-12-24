@@ -260,15 +260,40 @@ static std::optional<std::vector<std::string>> find_func_or_task_ports(
 
 // ── Generate function call text ───────────────────────────────────────────────
 
+// The line breaks are the ones `[format.function_call].layout` itself writes,
+// because the formatter keeps a break the text already has (a break after `(`
+// stays with no column limit).  "block": a break after `(`, one argument per
+// line one level in, `)` on its own line.  "hanging": the first argument on the
+// `(` line, the rest aligned after the `(`, `)` after the last.
 static std::string generate_func_call(
     const std::string& name,
     const std::vector<std::string>& ports,
     const std::string& indent,
+    int call_col,
     const std::map<std::string, std::string>& wire_map,
-    const AutoFuncOptions& options)
+    const AutoFuncOptions& options,
+    const FunctionOptions& call)
 {
     if (ports.empty())
         return name + "();";
+
+    auto argument = [&](const std::string& p) {
+        std::string wire = p;
+        if (auto it = wire_map.find(p); it != wire_map.end())
+            wire = it->second;
+        return options.use_named_arguments ? "." + p + "(" + wire + ")" : wire;
+    };
+
+    if (call.layout == "hanging") {
+        const std::string align(call_col + name.size() + 1, ' ');
+        std::string out = name + "(";
+        for (size_t i = 0; i < ports.size(); ++i) {
+            if (i > 0)
+                out += ",\n" + align;
+            out += argument(ports[i]);
+        }
+        return out + ");";
+    }
 
     int base_col = (int)indent.size();
     int indent_size = std::max(1, options.indent_size);
@@ -278,15 +303,8 @@ static std::string generate_func_call(
 
     std::string out = name + "(\n";
     for (size_t i = 0; i < ports.size(); ++i) {
-        const auto& p = ports[i];
-        std::string wire = p;
-        auto it = wire_map.find(p);
-        if (it != wire_map.end()) wire = it->second;
         std::string comma = (i + 1 < ports.size()) ? "," : "";
-        if (options.use_named_arguments)
-            out += arg_indent + "." + p + "(" + wire + ")" + comma + "\n";
-        else
-            out += arg_indent + wire + comma + "\n";
+        out += arg_indent + argument(ports[i]) + comma + "\n";
     }
     out += indent + ");";
     return out;
@@ -296,7 +314,7 @@ static std::string generate_func_call(
 
 std::optional<lsWorkspaceEdit> autofunc(
     const Analyzer& analyzer, const std::string& uri,
-    int line, int col, const AutoFuncOptions& options)
+    int line, int col, const AutoFuncOptions& options, const FunctionOptions& call)
 {
     auto state = analyzer.get_state(uri);
     if (!state) return std::nullopt;
@@ -341,7 +359,8 @@ std::optional<lsWorkspaceEdit> autofunc(
     }
 
     // Generate replacement text
-    std::string new_call = generate_func_call(ident->name, *ports, indent, wire_map, options);
+    std::string new_call = generate_func_call(ident->name, *ports, indent, extent.start_col,
+                                              wire_map, options, call);
 
     // Build workspace edit
     lsWorkspaceEdit we;
