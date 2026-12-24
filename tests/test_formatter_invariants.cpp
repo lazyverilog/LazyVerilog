@@ -118,9 +118,12 @@ const std::vector<Knob>& knobs() {
         LV_VALUES(instance.instance_port_name_width, Space | Indent, 1, 16),
         LV_VALUES(instance.instance_port_between_paren_width, Space | Indent, 0, 16),
 
-        LV_VALUES(function_call.break_policy, Breaks | Indent | Space, "auto", "always", "never"),
+        // The second "auto" was "always", and the no-op row after
+        // column_limit was arg_count: both kept so random_config() draws as
+        // before.
+        LV_VALUES(function_call.break_policy, Breaks | Indent | Space, "auto", "auto", "never"),
         LV_VALUES(column_limit, Breaks | Indent | Space, 40, 100, 0),
-        LV_VALUES(function_call.arg_count, Breaks | Indent | Space, -1, 3),
+        Knob{"(removed function_call.arg_count)", 0, {{"-1", [](FormatOptions&) {}}, {"3", [](FormatOptions&) {}}}},
         LV_VALUES(function_call.layout, Breaks | Indent | Space, "block", "hanging"),
         // Spacing a call widens it, which may tip it past its line length.
         LV_BOOL(function_call.space_before_paren, Breaks | Indent | Space),

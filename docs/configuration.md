@@ -131,5 +131,5 @@ A value of the wrong type or out of range, an unknown key, and an unknown sectio
 (`window/showMessage`) and as a diagnostic on `lazyverilog.toml`, and the command-line tools print it
 to stderr. The rest of the file still applies: a bad value keeps its default, and an unknown key or
 section is ignored. A string option set to something other than its listed values is reported too, but
-it may not act like the default (`break_policy = "Auto"` does not break calls as `"auto"` does), so fix
-it. A TOML syntax error is different: then the whole file is ignored and every option keeps its default.
+it may not act like the default (`binary_operator_spacing = "Both"` puts no space around `+`, where the
+default `"both"` puts one on each side), so fix it. A TOML syntax error is different: then the whole file is ignored and every option keeps its default.

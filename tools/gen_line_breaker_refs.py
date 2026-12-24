@@ -4,7 +4,7 @@
 Dev tool, not run in CI:  python -I tools/gen_line_breaker_refs.py tests/fixtures/line_breaker
 
 Every input fixture whose first line is
-    // lb: column_limit=<N> [layout=..] [break_policy=..] [arg_count=..] [reference=clang] [pending] [hand-edited]
+    // lb: column_limit=<N> [layout=..] [parameter_layout=..] [break_policy=..] [reference=clang] [pending] [hand-edited]
 and carries `reference=clang` gets its expected file from clang-format
 (LLVM style, one list item per line).  Fixtures marked `hand-edited` keep
 their expected file untouched (spacing clang-format prints differently, such

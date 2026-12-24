@@ -139,6 +139,11 @@ column_limit = 40   # default 0: no limit
 
 A statement can break after a binary operator or `=`, before `?` and `:`, and inside a bracketed list:
 a call's arguments, a concatenation `{...}`, a pattern `'{...}`, a parameter list, a function's formals.
+A macro's arguments are a call's, as clang-format reads an unknown macro call: they break the same
+way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
+arguments break only at the macro's own `(`, `,` and `)`: those of a
+[`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` in them
+outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, a constraint block `{ a == 1; }`).
 
 ```systemverilog
 // column_limit = 40
@@ -183,9 +188,9 @@ Port lists, instance port connections, modport lists, `enum` bodies and constrai
 out by their own options, at any line width.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
-[`break_policy = "never"`](#break-policy) and
-[`whitespace_sensitive`](macros.md) macro arguments rule some breaks out. When no layout fits, the
-formatter may still break a line, to leave fewer columns past the limit.
+[`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and
+macro arguments that hold statements rule some breaks out. When no layout fits, the formatter may
+still break a line, to leave fewer columns past the limit.
 
 #### What counts toward the width
 
@@ -1279,15 +1284,18 @@ Controls formatting of function/task calls.
 
 ### `break_policy`
 
-When to break function call arguments onto separate lines.
+Whether a call's arguments may break onto separate lines.
 
-- `"never"` — always single-line
-- `"always"` — break every call with more than one argument
-- `"auto"` — break when [`column_limit`](#column-limit) calls for it, or when the argument count reaches `arg_count`
+- `"never"` — the call stays on one line; only a `//` comment or a conditional directive inside it still ends a line there
+- `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
+  you broke [stays broken](#without-a-limit)
 
-These rule out layouts, and [`column_limit`](#column-limit) picks among the rest. With `"never"` the
-call stays on one line, but the statement around it can still break at an operator. `"always"` breaks
-every call with more than one argument, a call nested in another call or in a dimension too.
+Neither counts a call's arguments: as in clang-format, the width decides where a call breaks. With
+`"never"` the call stays on one line, but the statement around it can still break at an operator.
+
+The value `"always"` and the `arg_count` option, which broke a call by its number of arguments whatever
+its width, were removed. A config that still sets either gets a warning, and the call is laid out as
+under `"auto"`.
 
 Default: `"auto"`.
 
@@ -1305,36 +1313,10 @@ break_policy = "auto"
 
 ---
 
-### `arg_count`
-
-When `break_policy = "auto"`, a call with at least this many arguments breaks, nested calls too. Set to `-1` to
-disable arg-count breaking.
-
-Default: `-1`.
-
-```toml
-[format.function_call]
-arg_count = 3
-```
-
-```systemverilog
-// arg_count = 3, 2 args → stays single-line
-foo(a, b);
-
-// arg_count = 3, 3 args → breaks
-foo(
-    a,
-    b,
-    c
-);
-```
-
----
-
 ### `layout`
 
 How to indent broken arguments. It sets the shape a broken call takes; whether a call breaks is
-decided by `break_policy`, `arg_count` and [`column_limit`](#column-limit).
+decided by `break_policy` and [`column_limit`](#column-limit).
 
 - `"block"` — one argument per line, one level in from the call, the `)` on its own line
 - `"hanging"` — arguments aligned after the opening parenthesis. When that costs more (the call starts
