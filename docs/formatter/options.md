@@ -173,15 +173,20 @@ last item.
              bit_x(1)};
 ```
 
-A case item whose `labels: statement` line would pass the limit puts the statement on a line of its
-own, one indent in from the labels (clang-format's `AllowShortCaseLabelsOnASingleLine: true`), and
-breaks it there if it still does not fit. A `begin` stays after the labels.
+A case item stays `labels: statement` on one line only when the whole statement fits there; else
+the statement goes on a line of its own, one indent in from the labels (clang-format's
+`AllowShortCaseLabelsOnASingleLine: true`), and breaks there if it still does not fit. A statement
+that owns a body (`if`, `for`, `while`) never fits on one line, and neither does one with a `//`
+comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
 
 ```systemverilog
 // column_limit = 60
       CSR_MCYCLE, CSR_MINSTRET, CSR_MHPMCOUNTER3:
         csr_rdata_int = mhpmcounter_q[csr_addr_i[4:0]];
       CSR_A: x = y;
+      CSR_B:
+        if (valid_q)
+          x = z;
 ```
 
 Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid
@@ -270,7 +275,16 @@ end
 ```
 
 A line break after a `//` comment or around a preprocessor directive always stays, with or without a
-limit.
+limit. With a limit, a list of more than one item with such a break inside breaks one item per line,
+even when the break is in its last item (clang-format counts it as a line past the limit):
+
+```systemverilog
+// column_limit = 100, [format.function_call] layout = "hanging"
+    x = foo(aaa,
+            bbb,
+            g(x, // c
+              y));
+```
 
 #### Alignment
 
@@ -1286,7 +1300,7 @@ Controls formatting of function/task calls.
 
 Whether a call's arguments may break onto separate lines.
 
-- `"never"` — the call stays on one line; only a `//` comment or a conditional directive inside it still ends a line there
+- `"never"` — the call stays on one line; only what cannot share a line still ends one there: a `//` comment, a comment on its own line, a preprocessor directive, and (with `column_limit = 0`) a `{...}` / `'{...}` argument you broke
 - `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
   you broke [stays broken](#without-a-limit)
 

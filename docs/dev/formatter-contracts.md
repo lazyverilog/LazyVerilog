@@ -73,9 +73,10 @@ inside the name.
 `call-too-long` looks only at calls the cost search is sure to have a reason
 to break. It skips gate terminals, task and function formals (they follow
 `[format.function_declaration]`), calls nested in another call or a bracket,
-and, with `layout = "hanging"`, one-argument calls. The search itself may
-break a nested call. Alignment padding is subtracted, because WrapPass runs
-before AlignPass and does not count it.
+and, with `layout = "hanging"`, one-argument calls. Those skips are the
+check's only: the search breaks a statement as a whole and may break a nested
+call as readily as the call around it, or neither. Alignment padding is
+subtracted, because WrapPass runs before AlignPass and does not count it.
 
 `align-past-limit`: alignment gives way at `column_limit`. No line that
 holds an aligned column ends past the limit (a trailing `//` comment not
@@ -150,8 +151,9 @@ takes them), plus a level on a line that continues its statement. A blank line
 BlankLinePass keeps starts a line.
 
 The invariants test checks, for every call left on one line that is not inside
-another list or a bracket, that `LineGeometry::column()` of its `)` equals the
-rendered column (`call-estimate`).
+another list or a bracket, that the end of that line `LineGeometry` predicts
+(`column()` of the line's last token plus its width, the `;` and a trailing
+comment included) equals the rendered one (`call-estimate`).
 
 The search takes statements in source order and measures only up to the
 statement it is breaking, so `LineGeometry` caches line starts, widths, indents

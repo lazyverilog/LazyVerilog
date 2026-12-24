@@ -397,11 +397,23 @@ inline int operator_level_at(const TokenStream& t, size_t i) {
     // `assign`: the target, not the keyword, is the expression's start.
     if (x.lex.kind == TK::AssignKeyword)
         return kUnknown;
+    // Nor is a case item's `default`, which ends its labels when no colon
+    // follows (`default x = 0;`): the statement starts after it.
+    if (x.lex.kind == TK::DefaultKeyword && x.immutable.syntax.item_kind == ItemKind::CaseItem)
+        return kUnknown;
     // The `<<` of a stream concatenation is spelled like a shift and is none.
     if (role_of(x) == TokenRole::PrefixOperator || role_of(x) == TokenRole::StreamOperator)
         return kOperand;
     const int level = precedence_at(t, i);
     return level == kUnknown ? kOperand : level;
+}
+
+// On an item's first token: the item owns a block or a brace-less statement
+// body (`if (c)`, a loop, `case (s)`), which starts a line of its own -- not
+// an assertion's action, which stands at the assertion's level.
+inline bool owns_statement_body(const Tok& first) {
+    const ItemBody body = first.immutable.syntax.item_body;
+    return body == ItemBody::Block || body == ItemBody::BraceLess;
 }
 
 // clang's TT_BinaryOperator for a token of getCurrentPrecedence() `level`:
@@ -902,7 +914,8 @@ private:
     // start there (kept_macro_arguments() around it) is no candidate.  Outer
     // lists first, so an inner one sees its parent.  The layouts each list
     // may take (layout_allowed()): kept whole only if no fixed break is at
-    // one of its own lines nor before a later item -- clang-format's
+    // one of its own lines nor before a later item, nor, with a limit,
+    // anywhere inside a list of more than one item -- clang-format's
     // BreakBeforeParameter, which a break inside an item sets on every
     // enclosing level, makes each later item start a line (`f(g(a, // c` /
     // `b), d)` breaks `f` before `d`) and takes no layout from the items
@@ -934,10 +947,14 @@ private:
             std::vector<size_t> starts;
             bool placeable = true;
             size_t last_start = npos; // the last item's line, when broken
+            size_t item_lines = 0;    // its items' lines, when broken (a block list's first among them)
             for (const size_t k : list.line_starts) {
                 const size_t p = s_.position(k);
-                if (p != npos && p > open && p < close && (last_start == npos || p > last_start))
-                    last_start = p;
+                if (p != npos && p > open && p < close) {
+                    ++item_lines;
+                    if (last_start == npos || p > last_start)
+                        last_start = p;
+                }
                 if (p == npos || p <= open || p > close || (must && !s_.fixed_start(p)))
                     continue;
                 starts.push_back(p);
@@ -950,10 +967,15 @@ private:
                                     brackets_allow_break(first, list.open);
             const bool fixed_first = first != npos && s_.fixed_start(first);
             // Kept whole, a fixed break must lie inside the last item, past
-            // where it starts.
+            // where it starts -- and, with a limit, the list must have that
+            // one item: clang counts a forced break as a line past the limit
+            // (TotalLength += ColumnLimit), so a list with one inside never
+            // fits and breaks before each later item (BinPackArguments:
+            // false).  With no limit a forced break adds nothing.
             const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
-            bool whole = !must;
+            const bool later_item = item_lines > (list.block ? 1u : 0u);
+            bool whole = !must && (!has_limit_ || !fixed_inside || !later_item);
             for (size_t p = open + 1; p <= close; ++p) {
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
                 whole = whole && (!s_.fixed_start(p) || (last_item != npos && p > last_item && p < close));
@@ -1078,16 +1100,19 @@ private:
 
     // Each position's break: whether the search may take it, and its cost.
     // And the statement of a case item the segment starts with (case_stmt_):
-    // the code after the item's CaseItemColon, unless it is a block's
-    // `begin`, which stays after its labels.  clang-format (LLVM with
-    // AllowShortCaseLabelsOnASingleLine: true) keeps `label: statement` on
-    // one line only when that line fits (tryMergeShortCaseLabels decides it
-    // before the line breaker runs); else the statement starts a line of its
-    // own.  So that break is no choice of the search: every layout takes it
-    // when the item's first line -- through the segment's first fixed break
-    // -- runs past the limit, and none does when it fits; it costs nothing
-    // (a line boundary, like clang's 0 after a `;`).  With no limit the line
-    // always fits.
+    // the code after the item's labels (ends_case_labels()), unless it is a
+    // block's `begin`, which stays after its labels.  clang-format (LLVM
+    // with AllowShortCaseLabelsOnASingleLine: true) keeps `label: statement`
+    // on one line only when the whole statement is one line that fits
+    // (tryMergeShortCaseLabels decides it before the line breaker runs);
+    // else the statement starts a line of its own.  So that break is no
+    // choice of the search: every layout takes it when the item's first line
+    // -- through the segment's first fixed break -- runs past the limit, or
+    // the statement goes on past that line (a fixed break inside it, which
+    // clang counts as past the limit, or a body it owns: `if (c)` /
+    // `x = 1;`), and none does when it fits; it costs nothing (a line
+    // boundary, like clang's 0 after a `;`).  With no limit the line always
+    // fits.
     void mark_candidates() {
         const size_t n = s_.size();
         candidate_.assign(n, false);
@@ -1101,7 +1126,7 @@ private:
                 line_width += s_.gap(p) + s_.width(p);
             candidate_[p] = can_break_before(p);
             const size_t prev = s_.code_before(p);
-            if (candidate_[p] && s_.role(prev) == TokenRole::CaseItemColon) {
+            if (candidate_[p] && ends_case_labels(prev, p)) {
                 // No choice of the search: taken below or never.
                 candidate_[p] = false;
                 if (case_stmt_ == npos && first_line && s_.tok(prev).immutable.syntax.item_first == seg_.first &&
@@ -1111,8 +1136,26 @@ private:
             if (candidate_[p] || structural_[p] >= 0)
                 split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
-        case_overflow_ = case_stmt_ != npos && seg_.indent + line_width > limit_;
+        case_overflow_ = case_stmt_ != npos &&
+                         (seg_.indent + line_width > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
     }
+
+    // The last token of a case item's labels, before its statement at p:
+    // the CaseItemColon, or `default` with none (`default x = 0;`), whose
+    // statement is the first token past the item's CaseItem part.
+    bool ends_case_labels(size_t prev, size_t p) const {
+        return s_.role(prev) == TokenRole::CaseItemColon ||
+               (s_.tok(prev).immutable.syntax.item_kind == ItemKind::CaseItem &&
+                s_.tok(p).immutable.syntax.item_kind != ItemKind::CaseItem);
+    }
+
+    // Whether the case item's statement owns a body -- a block or a
+    // brace-less statement body (`if (c)`, a loop, `case (s)`) -- which
+    // starts a line of its own: the statement is never one line.  Not an
+    // assertion's action (ItemBody::Action): it stands at the assertion's
+    // own level, `Q: assert (x) $info("p");` is one line that may fit, and
+    // clang-format has no analog to follow.
+    bool statement_owns_body() const { return owns_statement_body(s_.tok(case_stmt_)); }
 
     // CanBreakBefore, for the breaks this search decides: after a binary
     // operator (an assignment's included), before a ternary's `?` and `:`,
@@ -1162,10 +1205,10 @@ private:
         if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
             role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
             return false;
-        // After a case item's `:`, where its statement may start a line
+        // After a case item's labels, where its statement may start a line
         // (mark_candidates() decides whether it does).
         return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev) ||
-               s_.role(prev) == TokenRole::CaseItemColon;
+               ends_case_labels(prev, p);
     }
 
     // A control header's `(`: clang may break after it (`while (` / the
