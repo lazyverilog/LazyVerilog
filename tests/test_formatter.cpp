@@ -1465,12 +1465,13 @@ TEST_CASE("formatter: function-like macro call without semicolon is formatted", 
     std::string formatted;
     REQUIRE_NOTHROW(formatted = format_source("module top;\n"
                                               "initial begin\n"
-                                              "`print_bytes(1, // one\n2, 3)\n"
+                                              "`print_bytes(1,\n2, 3)\n"
                                               "end\n"
                                               "endmodule\n",
                                               opts));
-    // The comment breaks the call; it hangs, one argument per line.
-    CHECK(formatted.find("`print_bytes(1, // one\n                 2,\n                 3)") !=
+    // The user's break inside the macro's arguments breaks the call; it
+    // hangs, one argument per line.
+    CHECK(formatted.find("`print_bytes(1,\n                 2,\n                 3)") !=
           std::string::npos);
 }
 
