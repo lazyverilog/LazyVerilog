@@ -1057,11 +1057,19 @@ void Analyzer::stop() {
     }
 }
 
-/// A file that `include`s the buffer being parsed.
-struct IncluderCandidate {
+/// A file that `include`s the buffer being parsed, or one of those.
+struct IncluderFile {
     std::string path;
     /// Its open buffer, or null to read it from disk.
     std::shared_ptr<const DocumentState> open_state;
+    std::string uri;
+};
+
+/// A file that `include`s the buffer being parsed.
+struct IncluderCandidate : IncluderFile {
+    /// Files that `include` this one: it is a step on their way to the buffer
+    /// (pkg.sv -> seq_list.sv -> this), so they are asked through it first.
+    std::vector<IncluderFile> outers;
 };
 
 /// The macro names @p text uses and defines, by a token scan with no parse:
@@ -1311,32 +1319,69 @@ static bool macros_where_included(const std::string& header_path, const std::str
 /// How many headers deep an includer is followed.  UVM agents are one or two.
 constexpr int kIncluderNestingDepth = 3;
 
-/// The macros of the first of @p includers that reaches @p header_path, nearest
-/// first and then by path -- the order find_module() ranks same-name modules
-/// in, so the choice is the same on every run.  Empty, not null, when none
-/// does: the caller keeps it so it is not looked for again.
+/// The macros of the first of @p includers that reaches @p header_path,
+/// nearest first and by path -- the order find_module() ranks same-name
+/// modules in, so the choice is the same on every run.  A candidate other
+/// files include is a step on their way here, so it is asked through them
+/// first (nearest first too), and on its own only when none of them reaches
+/// it.  Empty, not null, when none does: the caller keeps it so it is not
+/// looked for again.  @p outer_from is set to the candidate they came from
+/// when nothing included it: one that later turns out to be included is asked
+/// again (see includer_gained_outer_locked()).
 static std::shared_ptr<const IncluderMacros>
 find_includer_macros(const std::string& header_path, std::vector<IncluderCandidate> includers,
                      const ProjectParseInputs& inputs,
-                     const std::vector<OpenTextOverlay>& overlays) {
-    std::ranges::sort(includers, [&](const IncluderCandidate& a, const IncluderCandidate& b) {
+                     const std::vector<OpenTextOverlay>& overlays, std::string& outer_from) {
+    const auto nearest_first = [&](const IncluderFile& a, const IncluderFile& b) {
         const auto score_a = path_proximity_score(header_path, a.path);
         const auto score_b = path_proximity_score(header_path, b.path);
         return score_a == score_b ? a.path < b.path : score_a > score_b;
-    });
-    for (const auto& includer : includers) {
+    };
+    std::ranges::sort(includers, nearest_first);
+    const auto text_of = [](const IncluderFile& file, std::optional<std::string>& disk)
+        -> std::optional<std::string_view> {
+        if (file.open_state)
+            return std::string_view(file.open_state->text);
+        if (!(disk = read_file_text_optional(file.path)))
+            return std::nullopt;
+        return std::string_view(*disk);
+    };
+    const auto found = [](IncluderMacroTable& table) {
+        IncluderMacros macros;
+        macros.reserve(table.size());
+        for (auto& [name, macro] : table)
+            macros.push_back(std::move(macro));
+        return std::make_shared<const IncluderMacros>(std::move(macros));
+    };
+    for (auto& includer : includers) {
         std::optional<std::string> disk;
-        if (!includer.open_state && !(disk = read_file_text_optional(includer.path)))
+        const auto text = text_of(includer, disk);
+        if (!text)
             continue;
-        const std::string_view text = includer.open_state ? includer.open_state->text : *disk;
+        // pkg.sv -> seq_list.sv -> this: the macros seq_list.sv sees are the
+        // ones pkg.sv defined before reaching it, and then its own.  The walk
+        // goes to the candidate, not to this header: an outer file that also
+        // includes this header bare, before the package, gives the package's.
+        std::ranges::sort(includer.outers, nearest_first);
+        for (const auto& outer : includer.outers) {
+            std::optional<std::string> outer_disk;
+            const auto outer_text = text_of(outer, outer_disk);
+            if (!outer_text)
+                continue;
+            const auto& outer_inputs = inputs.for_path(outer.path);
+            IncluderMacroTable table;
+            if (macros_where_included(includer.path, outer.path, *outer_text, outer_inputs,
+                                      overlays, table, kIncluderNestingDepth) &&
+                macros_where_included(header_path, includer.path, *text, outer_inputs, overlays,
+                                      table, kIncluderNestingDepth))
+                return found(table);
+        }
         IncluderMacroTable table;
-        if (macros_where_included(header_path, includer.path, text, inputs.for_path(includer.path),
+        if (macros_where_included(header_path, includer.path, *text, inputs.for_path(includer.path),
                                   overlays, table, kIncluderNestingDepth)) {
-            IncluderMacros macros;
-            macros.reserve(table.size());
-            for (auto& [name, macro] : table)
-                macros.push_back(std::move(macro));
-            return std::make_shared<const IncluderMacros>(std::move(macros));
+            if (includer.outers.empty())
+                outer_from = includer.uri;
+            return found(table);
         }
     }
     return std::make_shared<const IncluderMacros>();
@@ -1416,6 +1461,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     std::vector<std::string> macro_hidden;
     std::shared_ptr<const std::string> includer_predefine;
     uint64_t graph_generation = 0;
+    std::string includer_outer_from;
     std::vector<IncluderCandidate> includers;
     const auto normalized_current_path = normalize_filesystem_path(path).string();
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
@@ -1434,10 +1480,14 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
             const auto& previous = *it->second;
             previous_dependencies = previous.include_dependencies;
-            // "No includer" holds until the include graph changes.
-            if (previous.includer_macros && (!previous.includer_macros->empty() ||
-                                             previous.includer_graph_generation == graph_generation)) {
+            // "No includer" holds until the include graph changes, and so do
+            // macros from an includer nothing has since turned out to include.
+            if (previous.includer_macros &&
+                (previous.includer_graph_generation == graph_generation ||
+                 (!previous.includer_macros->empty() &&
+                  !includer_gained_outer_locked(previous.includer_macros_outer_from, uri)))) {
                 includer_macros = previous.includer_macros;
+                includer_outer_from = previous.includer_macros_outer_from;
                 previous_macro_names = previous.includer_macro_names;
                 macro_extras = previous.includer_macro_extras;
                 macro_hidden = previous.includer_macro_hidden;
@@ -1451,7 +1501,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
                     const auto entry = extra_cache_.find(includer_uri);
                     if (includer_uri != uri && !docs_.contains(includer_uri) &&
                         entry != extra_cache_.end() && entry->second.path != normalized_current_path)
-                        includers.push_back({entry->second.path, nullptr});
+                        includers.push_back({{entry->second.path, nullptr, includer_uri}, {}});
                 }
             }
         }
@@ -1468,12 +1518,46 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
             if (open_state->normalized_path == normalized_current_path)
                 continue;
             if (!includer_macros && open_state->include_dependency_set.contains(uri))
-                includers.push_back({open_state->normalized_path, open_state});
+                includers.push_back({{open_state->normalized_path, open_state, open_uri}, {}});
             open_overlays.push_back(OpenTextOverlay{
                 .uri = open_uri,
                 .path = open_state->normalized_path,
                 .state = open_state,
             });
+        }
+
+        // A candidate other files `include` is a step on their way to this
+        // header: pkg.sv -> seq_list.sv -> this.  seq_list.sv is listed in a
+        // flat filelist, so it has a shard that names this header too -- and,
+        // being in the header's directory, it ranks nearest, but its macros on
+        // their own are none: pkg.sv defines them before reaching it.  So each
+        // candidate carries the files that include it, to be asked through it
+        // first.  By the candidate's own includers, not by comparing every
+        // candidate with every other: a header with 4000 includers paid that
+        // square under this lock on each open and each keystroke after the
+        // include graph moved.  An open file that includes a candidate also
+        // reaches this header, so it is one of the candidates itself.
+        std::vector<IncluderFile> open_includers;
+        for (const auto& candidate : includers) {
+            if (candidate.open_state)
+                open_includers.push_back(candidate);
+        }
+        for (auto& candidate : includers) {
+            if (const auto it = extra_cache_includers_.find(candidate.uri);
+                it != extra_cache_includers_.end()) {
+                for (const auto& outer_uri : it->second) {
+                    const auto entry = extra_cache_.find(outer_uri);
+                    if (outer_uri != candidate.uri && outer_uri != uri &&
+                        !docs_.contains(outer_uri) && entry != extra_cache_.end() &&
+                        entry->second.path != normalized_current_path)
+                        candidate.outers.push_back({entry->second.path, nullptr, outer_uri});
+                }
+            }
+            for (const auto& open : open_includers) {
+                if (open.uri != candidate.uri &&
+                    open.open_state->include_dependency_set.contains(candidate.uri))
+                    candidate.outers.push_back(open);
+            }
         }
     }
 
@@ -1494,7 +1578,8 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         includer_macros = includers.empty()
                               ? std::make_shared<const IncluderMacros>()
                               : find_includer_macros(normalized_current_path, std::move(includers),
-                                                     *parse_inputs, open_overlays);
+                                                     *parse_inputs, open_overlays,
+                                                     includer_outer_from);
     // Only the ones this text uses: all of UVM is ~280 KB to lex per keystroke.
     std::vector<std::string> macro_names;
     if (!includer_macros->empty())
@@ -1573,6 +1658,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     state->normalized_path = normalized_current_path;
     state->includer_macros = std::move(includer_macros);
     state->includer_graph_generation = graph_generation;
+    state->includer_macros_outer_from = std::move(includer_outer_from);
     state->includer_macro_names = std::move(macro_names);
     state->includer_macro_extras = std::move(macro_extras);
     state->includer_macro_hidden = std::move(macro_hidden);
@@ -1691,6 +1777,22 @@ bool Analyzer::has_includer_locked(const std::string& uri, const std::string& no
     });
 }
 
+bool Analyzer::includer_gained_outer_locked(const std::string& from,
+                                            const std::string& header_uri) const {
+    if (from.empty())
+        return false;
+    if (const auto it = extra_cache_includers_.find(from); it != extra_cache_includers_.end()) {
+        for (const auto& outer_uri : it->second) {
+            if (outer_uri != from && outer_uri != header_uri && extra_cache_.contains(outer_uri))
+                return true;
+        }
+    }
+    return std::ranges::any_of(docs_, [&](const auto& open) {
+        return open.second && open.first != from && open.first != header_uri &&
+               open.second->include_dependency_set.contains(from);
+    });
+}
+
 void Analyzer::note_open_include_graph_locked(const std::string& uri) const {
     const auto doc = docs_.find(uri);
     if (doc == docs_.end() || !doc->second) {
@@ -1716,10 +1818,13 @@ void Analyzer::reparse_open_headers_missing_includer() {
         includer_scan_generation_ = include_graph_generation_;
         for (const auto& [uri, state] : docs_) {
             if (!state || (state->includer_macros &&
-                           (!state->includer_macros->empty() ||
-                            state->includer_graph_generation == include_graph_generation_)))
+                           state->includer_graph_generation == include_graph_generation_))
                 continue;
-            if (has_includer_locked(uri, state->normalized_path))
+            // Macros from an includer that another file now includes are
+            // looked for again: that one's shard arrived after this parse.
+            const bool missing = !state->includer_macros || state->includer_macros->empty();
+            if (missing ? has_includer_locked(uri, state->normalized_path)
+                        : includer_gained_outer_locked(state->includer_macros_outer_from, uri))
                 picked.push_back(state);
         }
     }
@@ -1762,6 +1867,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
                 const auto& previous = *it->second;
                 state->includer_macros = previous.includer_macros;
                 state->includer_graph_generation = previous.includer_graph_generation;
+                state->includer_macros_outer_from = previous.includer_macros_outer_from;
                 state->includer_macro_names = previous.includer_macro_names;
                 state->includer_macro_extras = previous.includer_macro_extras;
                 state->includer_macro_hidden = previous.includer_macro_hidden;
@@ -1787,7 +1893,10 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
     {
         std::lock_guard<std::mutex> lock(parse_mutex_);
         parse_pending_[uri] = ParseJob{uri, std::move(state), version};
-        if (!parse_worker_.joinable())
+        // Not once stop() has joined it: an indexer stop() is still joining
+        // can get here (a publish asks an open header to parse again), and a
+        // worker started then is still joinable when the destructor runs.
+        if (!parse_worker_.joinable() && !parse_stop_.load())
             parse_worker_ = std::thread([this] { parse_worker_loop(); });
     }
     parse_cv_.notify_one();
@@ -9975,7 +10084,6 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
         break;
     }
-
     const SymbolID target_symbol_id = SymbolID::from_canonical(target_symbol_debug);
     const SymbolID fallback_symbol_id = SymbolID::from_canonical(fallback_symbol_debug);
     const bool allow_include_name_bridge =
@@ -10013,6 +10121,37 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 if (extra.uri != target_def->uri)
                     continue;
                 target_package = owning_package(extra.index_ref());
+                break;
+            }
+        }
+    }
+    // A class file that is listed and also `include`d in its package is read
+    // twice: on its own, with the class at file scope (`class::cfg`), and by
+    // the package (`class::pkg::cfg`).  Both are the declaration's identities,
+    // so both are searched.  The package's other files -- listed too, so read
+    // on their own -- record a use of it as a bare `name:cfg`, which, written
+    // inside the package, means the package's class: those are bridged below
+    // (package_fragment_uris).  OpenTitan's key_sideload agent found 1 use of
+    // 8, on a cold start always and after #293 on a warm one too.
+    std::unordered_set<std::string> package_fragment_uris;
+    if (target && target_def && !target_symbol_debug.empty()) {
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            if (extra.uri != target_def->uri && !index.source_file_ids.contains(target_def->uri))
+                continue;
+            const auto id = symbol_id_for_index_location(index, *target_def);
+            if (!id || *id == target_symbol_debug || id->starts_with("scoped_member::") ||
+                id->starts_with("class_member::"))
+                continue;
+            alias_symbol_ids.push_back(SymbolID::from_canonical(*id));
+            for (const auto& [package_name, symbols] : index.package_symbols) {
+                if (std::find(symbols.begin(), symbols.end(), target->name) == symbols.end())
+                    continue;
+                if (target_package.empty())
+                    target_package = package_name;
+                if (package_name == target_package)
+                    package_fragment_uris.insert(index.source_files.begin(),
+                                                 index.source_files.end());
                 break;
             }
         }
@@ -10333,7 +10472,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         return node && override_chain_keys.contains(OverrideClassView::key(*node));
     };
 
-    auto reference_matches_target = [&](const SyntaxIndex& index, const ReferenceEntry& ref,
+    auto reference_matches_target = [&](const std::string& index_uri, const SyntaxIndex& index,
+                                        const ReferenceEntry& ref,
                                         const std::vector<ImportEntry>& imports) {
         if (target_symbol_id && ref.symbol_id == target_symbol_id)
             return true;
@@ -10347,7 +10487,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             index_includes_target_source(index))
             return true;
         if (import_bridge_name_id && ref.symbol_id == import_bridge_name_id &&
-            imports_target_package(imports))
+            (imports_target_package(imports) || package_fragment_uris.contains(index_uri)))
             return true;
         if (scoped_member_alias_id && ref.symbol_id == scoped_member_alias_id)
             return true;
@@ -10755,7 +10895,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 const auto chain = override_active ? override_chain_match(state_uri, open_index,
                                                                           ref, open_imports)
                                                    : std::nullopt;
-                if (chain ? *chain : reference_matches_target(open_index, ref, open_imports))
+                if (chain ? *chain : reference_matches_target(state_uri, open_index, ref, open_imports))
                     add_indexed_reference(state_uri, open_index, ref);
             }
         }
@@ -10806,12 +10946,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 const auto chain = ref.name == override_member
                                        ? override_chain_match(extra.uri, shard, ref, shard.imports)
                                        : std::nullopt;
-                if (chain ? *chain : reference_matches_target(shard, ref, shard.imports))
+                if (chain ? *chain : reference_matches_target(extra.uri, shard, ref, shard.imports))
                     add_indexed_reference(extra.uri, shard, ref);
             }
         } else {
             for (const auto& ref : shard.references)
-                if (reference_matches_target(shard, ref, shard.imports))
+                if (reference_matches_target(extra.uri, shard, ref, shard.imports))
                     add_indexed_reference(extra.uri, shard, ref);
         }
     }
@@ -11175,7 +11315,8 @@ void Analyzer::perform_shard_write(PendingShardWrite write) const {
         if (current_generation) {
             if (write.index)
                 store_shard_in_cache(write.uri, *write.index, write.include_resolutions,
-                                     write.extra_dependency_uri, write.stands_alone);
+                                     write.extra_dependency_uris, write.stands_alone, write.role,
+                                     write.config_uri);
             if (write.prune_only)
                 prune_cache_once_per_generation(write.generation, write.live_uris);
         }
@@ -11365,8 +11506,9 @@ std::optional<IndexCache::Digest> Analyzer::parsed_file_digest(const std::string
 
 void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
                                     const std::vector<IncludeResolution>& include_resolutions,
-                                    const std::string& extra_dependency_uri,
-                                    bool stands_alone) const {
+                                    const std::vector<std::string>& extra_dependency_uris,
+                                    bool stands_alone, IndexCache::ShardRole role,
+                                    const std::string& config_uri) const {
     std::shared_ptr<IndexCacheStorage> storage;
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
     uint64_t generation = 0;
@@ -11388,8 +11530,14 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
 
     // The digest this shard is keyed on is this file's project's, not the
     // session's.  Keying every shard on one digest would make a second project
-    // invalidate the first one's shards on every launch.
-    const auto config_digest = parse_inputs->for_uri(uri).config_digest;
+    // invalidate the first one's shards on every launch.  A header shard was
+    // parsed with its includer's inputs, which need not be its own project's,
+    // so it is keyed on those.
+    const auto config_digest =
+        parse_inputs->for_uri(role == IndexCache::ShardRole::Header && !config_uri.empty()
+                                  ? config_uri
+                                  : uri)
+            .config_digest;
 
     // Digests come from what the burst's parses read, never from a fresh read
     // of the file.  A shard keyed on bytes other than the ones it was built
@@ -11420,10 +11568,12 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
         if (!add_dependency(dependency))
             return;
     }
-    if (!add_dependency(extra_dependency_uri))
-        return;
+    for (const auto& dependency : extra_dependency_uris) {
+        if (!add_dependency(dependency))
+            return;
+    }
 
-    cache->store(uri, key, index, stands_alone);
+    cache->store(uri, key, index, stands_alone, role);
 }
 
 void Analyzer::preload_cached_shards(uint64_t generation) const {
@@ -11563,11 +11713,14 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // which no digest can -- a header created for the first time, or one added
     // to a directory earlier in the search order, changes no file the key
     // hashes.
-    const auto still_valid = [&](const std::string& uri, const IndexCache::Key& key) {
+    // @p config_uri is the file whose config the shard must have been parsed
+    // with: the file itself for its own shard, the includer for a header's.
+    const auto still_valid = [&](const std::string& uri, const IndexCache::Key& key,
+                                 const std::string& config_uri) {
         // This file's project's digest.  A burst can span projects, and keying
         // every shard on one of them would make every launch discard the other
         // project's shards as config-stale.
-        if (!(key.config == parse_inputs->for_uri(uri).config_digest))
+        if (!(key.config == parse_inputs->for_uri(config_uri).config_digest))
             return false;
         const auto content = digest_of(uri);
         if (!content || !(*content == key.content))
@@ -11593,14 +11746,21 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         /// Per entry of `headers`: a filelist entry hit itself, standing alone
         /// and parsed with this file's inputs, so its own shard is the header's.
         std::vector<bool> header_is_own_shard;
+        /// Headers it pulled in that have no shard for this file's config; see
+        /// check_one().
+        std::vector<std::string> missing_headers;
     };
     struct HeaderHit {
         std::shared_ptr<const SyntaxIndex> index;
         bool stands_alone{false};
     };
     std::mutex                                header_mutex;
+    // Keyed by memo_key(): one file has two shards (ShardRole), and a header's
+    // is valid only for an includer with the config it was parsed with.
     std::unordered_map<std::string, HeaderHit> header_hits;
     std::unordered_set<std::string> header_misses;
+    // Every file whose shard was read and validated, for the sweep below.
+    std::unordered_set<std::string> validated_uris;
 
     // Checking one file is independent of checking any other: read a shard,
     // hash what it was built from, and decide.  Nothing in it touches analyzer
@@ -11625,33 +11785,67 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // entry that another file `include`s has one shard file serving both as
     // its own shard and as the header's, and reading it twice per launch was
     // a third of a warm start's shard opens on a glob-built filelist.
-    const auto load_valid = [&](const std::string& uri) -> std::optional<HeaderHit> {
+    const auto load_valid = [&](const std::string& uri, IndexCache::ShardRole role,
+                                const std::string& config_uri) -> std::optional<HeaderHit> {
+        std::string memo_key = role == IndexCache::ShardRole::Own
+                                   ? std::string("o\n")
+                                   : "h\n" + parse_inputs->for_uri(config_uri).config_digest.hex() +
+                                         "\n";
+        memo_key += uri;
         {
             std::lock_guard<std::mutex> header_lock(header_mutex);
-            if (header_misses.count(uri))
+            if (header_misses.count(memo_key))
                 return std::nullopt;
-            if (const auto known = header_hits.find(uri); known != header_hits.end())
+            if (const auto known = header_hits.find(memo_key); known != header_hits.end())
                 return known->second;
         }
         // Read and validate with the map unlocked; see the header loop below.
         const IndexCache* cache = storage->for_uri(uri);
-        auto loaded = cache ? cache->load(uri) : std::optional<IndexCache::Loaded>{};
-        const bool usable = loaded && still_valid(uri, loaded->key);
+        // A Header shard is one file per includer config: the one this
+        // includer's parse would read.
+        auto loaded = cache ? cache->load(uri, role, parse_inputs->for_uri(config_uri).config_digest)
+                            : std::optional<IndexCache::Loaded>{};
+        const bool usable = loaded && still_valid(uri, loaded->key, config_uri);
         std::lock_guard<std::mutex> header_lock(header_mutex);
         if (!usable) {
-            header_misses.insert(uri);
+            header_misses.insert(memo_key);
             return std::nullopt;
         }
+        validated_uris.insert(uri);
         return header_hits
-            .try_emplace(uri, HeaderHit{std::make_shared<const SyntaxIndex>(std::move(loaded->index)),
-                                        loaded->stands_alone})
+            .try_emplace(memo_key,
+                         HeaderHit{std::make_shared<const SyntaxIndex>(std::move(loaded->index)),
+                                   loaded->stands_alone})
             .first->second;
+    };
+
+    // Filelist entries of this burst: the only headers that also have a shard
+    // of their own the parse path could serve the header from.
+    std::unordered_set<std::string> listed_uris;
+    listed_uris.reserve(files.size());
+    for (const auto& path : files)
+        listed_uris.insert(uri_from_path(path));
+
+    // A header's shard, as the parse path would have it for @p includer_uri.
+    // A filelist entry parsed with the includer's inputs that stood alone is
+    // its own header shard -- the parse path claims none for it -- so its own
+    // shard answers; any other header has the shard built for an includer.
+    const auto load_header = [&](const std::string& header_uri,
+                                 const std::string& includer_uri) -> std::optional<HeaderHit> {
+        if (listed_uris.contains(header_uri) &&
+            parse_inputs->for_uri(header_uri).config_digest ==
+                parse_inputs->for_uri(includer_uri).config_digest) {
+            if (auto own = load_valid(header_uri, IndexCache::ShardRole::Own, header_uri);
+                own && own->stands_alone)
+                return own;
+        }
+        return load_valid(header_uri, IndexCache::ShardRole::Header, includer_uri);
     };
 
     const auto check_one = [&](size_t index) {
         const auto& path = files[index];
         const auto  uri  = uri_from_path(path);
-        const auto own = load_valid(uri);
+        const auto own = load_valid(uri, IndexCache::ShardRole::Own, uri);
         if (!own)
             return;
 
@@ -11670,9 +11864,17 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
             // included from two designs is one file in one project, and looking
             // for its shard under the includer's root would miss it from one
             // side and write a second copy from the other.
-            const auto header = load_valid(dependency);
-            if (!header)
-                return;
+            const auto header = load_header(dependency, uri);
+            // A burst builds one shard per header, for whichever includer
+            // claims it first, so an includer from a project with other
+            // defines never has one of its own config.  Its parse would not
+            // have built one either: what it needs is that some hit of this
+            // launch brings the header, as some parse of a cold one did.
+            // Settled below, once every file has been checked.
+            if (!header) {
+                hit.missing_headers.push_back(dependency);
+                continue;
+            }
             hit.headers.emplace_back(dependency, header->index, header->stands_alone);
         }
 
@@ -11726,11 +11928,27 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
             worker.join();
     }
 
+    // Headers the complete hits bring.  A hit missing one of its own config
+    // stands only when one of those brings it; otherwise it is parsed, which
+    // is what builds that header.  Two projects that include one header with
+    // other defines (axi4_avip and core-v-verif sharing a UVM) parsed every
+    // includer of the second project again on each warm start, and never
+    // saved what it built.
+    std::unordered_set<std::string> brought_headers;
+    for (const auto& result : results) {
+        if (result && result->missing_headers.empty()) {
+            for (const auto& header : result->headers)
+                brought_headers.insert(std::get<0>(header));
+        }
+    }
     std::vector<Hit> hits;
     hits.reserve(results.size());
-    for (auto& result : results)
-        if (result)
+    for (auto& result : results) {
+        if (result && std::ranges::all_of(result->missing_headers, [&](const std::string& h) {
+                return brought_headers.contains(h);
+            }))
             hits.push_back(std::move(*result));
+    }
 
     // Queued whatever the preload found, but only for a burst that queued the
     // whole filelist.  The sweep has to happen on the launch that reuses
@@ -11764,8 +11982,8 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         live_uris.reserve(files.size() + header_hits.size());
         for (const auto& path : files)
             live_uris.insert(uri_from_path(path));
-        for (const auto& [header_uri, header_hit] : header_hits)
-            live_uris.insert(header_uri);
+        for (const auto& validated : validated_uris)
+            live_uris.insert(validated);
 
         reserve_shard_writes(1);
         queue_shard_write(PendingShardWrite{.prune_only = true,
@@ -13038,6 +13256,7 @@ void Analyzer::background_index_loop() const {
                              build_start);
                 lock.lock();
                 std::function<void()> publish_callback;
+                bool installed = false;
                 if (!snapshot) {
                     project_index_layout_dirty_ = true;
                     schedule_background_project_publish_locked();
@@ -13049,6 +13268,7 @@ void Analyzer::background_index_loop() const {
                     project_index_snapshot_cache_.swap(snapshot);
                     project_index_installed_epoch_ = epoch;
                     publish_callback = project_index_publish_callback_;
+                    installed = true;
                 }
                 background_cv_.notify_all();
                 lock.unlock();
@@ -13071,6 +13291,11 @@ void Analyzer::background_index_loop() const {
                 background_header_texts_.clear();
                 if (publish_callback)
                     publish_callback();
+                // Shards that arrived may include a header that is open: one
+                // opened before any includer was known, or whose includer turned
+                // out to be a step on another one's way to it.
+                if (installed)
+                    reparse_open_headers_after_publish_();
                 // The burst is over and its index is published, so the shard
                 // writes it produced are no longer in anybody's way.  On a
                 // one-CPU slice this thread is the only one there is to do
@@ -13511,12 +13736,12 @@ void Analyzer::background_index_loop() const {
                                                                    .uri = header.uri,
                                                                    .index = header.own_index,
                                                                });
-                            // A fragment's derived header shard below goes to
-                            // the same cache file, queued after this one, so
-                            // writing this one too would only be overwritten.
-                            if (header.stands_alone)
-                                adopted_to_cache.emplace_back(header.uri, header.own_index,
-                                                              header.stands_alone);
+                            // Written whether it stands alone or not: a
+                            // fragment's derived header shard below is a file
+                            // of its own (ShardRole::Header), and this is what
+                            // the file's own entry in the index holds.
+                            adopted_to_cache.emplace_back(header.uri, header.own_index,
+                                                          header.stands_alone);
                         }
                         listed_parse_stands_alone_[header.uri] = {generation, header.stands_alone};
                         // Standing alone, the file's shard *is* the header's
@@ -13602,19 +13827,36 @@ void Analyzer::background_index_loop() const {
                 .generation = generation,
             });
         }
+        std::vector<std::string> includer_dependencies;
+        if (!headers_to_cache.empty()) {
+            includer_dependencies.reserve(state->include_dependencies.size() + 1);
+            includer_dependencies.push_back(uri);
+            includer_dependencies.insert(includer_dependencies.end(),
+                                         state->include_dependencies.begin(),
+                                         state->include_dependencies.end());
+        }
         for (auto& [header_uri, header_index, stands_alone] : headers_to_cache) {
             if (!header_index)
                 continue;
             // A header that did not stand alone was sharded from this file's
-            // tree, so its shard is only valid while that file is unchanged --
-            // nothing inside the shard records that, so it is passed in.
+            // tree, so its shard is only valid while that file and every file
+            // its tree read are unchanged -- the macros it used may come from
+            // any of them (pa.sv's `include "ma.svh"), and nothing inside the
+            // shard records that, so they are passed in.
+            //
+            // Its own file, never the header's own shard: a listed header can
+            // have both in this burst, and they differ (see ShardRole).  Keyed
+            // on this file's config, which is what the header was parsed with.
             queue_shard_write(PendingShardWrite{
                 .uri = header_uri,
                 .index = std::move(header_index),
                 .include_resolutions =
                     resolutions_written_in(state->include_resolutions, header_uri),
-                .extra_dependency_uri = stands_alone ? std::string{} : uri,
+                .extra_dependency_uris = stands_alone ? std::vector<std::string>{}
+                                                      : includer_dependencies,
                 .stands_alone = stands_alone,
+                .role = IndexCache::ShardRole::Header,
+                .config_uri = uri,
                 .generation = generation,
             });
         }

@@ -972,10 +972,15 @@ class Analyzer {
     /// the shard itself records.
     /// @param include_resolutions  how the `include`s written *in this file*
     ///        resolved, filtered from the parse that produced @p index.
+    /// @param role  which of the file's shards this is; a Header shard is
+    ///        keyed on @p config_uri's config, the includer it was built for,
+    ///        whose defines and include directories the parse read.
     void store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
                               const std::vector<IncludeResolution>& include_resolutions,
-                              const std::string& extra_dependency_uri = {},
-                              bool stands_alone = false) const;
+                              const std::vector<std::string>& extra_dependency_uris = {},
+                              bool stands_alone = false,
+                              IndexCache::ShardRole role = IndexCache::ShardRole::Own,
+                              const std::string& config_uri = {}) const;
     /// What a publish builds its snapshot from: every shard in publish order,
     /// or the installed snapshot plus the shards that replaced some of its own.
     struct ProjectIndexPublishInput {
@@ -1021,6 +1026,12 @@ class Analyzer {
     /// Whether anything make_state() looks through includes @p uri.  Requires
     /// map_mutex_.
     bool has_includer_locked(const std::string& uri, const std::string& normalized_path) const;
+    /// Whether a file other than @p header_uri now `include`s @p from, the
+    /// includer @p header_uri's macros came from when nothing included it:
+    /// @p from is then a step on that file's way to the header, and the
+    /// header is to be asked through it.  By its shard or its open buffer.
+    /// Requires map_mutex_.
+    bool includer_gained_outer_locked(const std::string& from, const std::string& header_uri) const;
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
@@ -1151,6 +1162,11 @@ class Analyzer {
     mutable std::vector<std::string> override_class_table_stale_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
     mutable std::function<void()> project_index_publish_callback_;
+    /// reparse_open_headers_missing_includer(), for the background loop: it
+    /// runs const, and a snapshot it installs can bring an open header's
+    /// includer.
+    const std::function<void()> reparse_open_headers_after_publish_{
+        [this] { reparse_open_headers_missing_includer(); }};
     // Moved by every publish as it gathers its shards and by every clear; a
     // publish installs its snapshot only if nothing moved it while it built.
     mutable uint64_t project_index_snapshot_epoch_{0};
@@ -1294,8 +1310,16 @@ class Analyzer {
         std::string uri;
         std::shared_ptr<const SyntaxIndex> index;
         std::vector<IncludeResolution> include_resolutions;
-        std::string extra_dependency_uri;
+        /// Files the shard was built from besides the ones it includes: for a
+        /// header derived from its includer's tree, the includer and every
+        /// file that tree read.
+        std::vector<std::string> extra_dependency_uris;
         bool stands_alone{false};
+        /// A header shard is stored apart from the file's own; see ShardRole.
+        IndexCache::ShardRole role{IndexCache::ShardRole::Own};
+        /// For a header shard: the includer it was built for, whose config
+        /// keys it.
+        std::string config_uri;
         uint64_t generation{0};
         /// Files the preload knows are on disk, for prune_only entries: their
         /// shards are skipped by name instead of opened to read one back.

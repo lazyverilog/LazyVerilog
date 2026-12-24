@@ -312,6 +312,7 @@ struct IncluderTree {
     }
 
     static void write(const std::filesystem::path& path, const std::string& text) {
+        std::filesystem::create_directories(path.parent_path());
         std::ofstream(path, std::ios::binary) << text;
     }
     std::filesystem::path item() const { return root / "inc" / "item.svh"; }
@@ -462,6 +463,179 @@ TEST_CASE("a guarded header included through another header and then directly st
     REQUIRE(state != nullptr);
     CHECK(parses_active(*state));
     CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("a listed file between the package and a header does not hide the package's macros",
+          "[sync][includer-context]") {
+    // OpenTitan's push_pull agent: the package `include`s a sequence list,
+    // which `include`s each sequence, and with every .sv listed the list has a
+    // shard of its own.  Both then include the open header, and the list --
+    // in the header's own directory -- was the nearer of the two, so its
+    // macros were the header's: none, because the package defines them before
+    // it reaches the list.  Which of the two had a shard when the header was
+    // opened decided the parse, so a cold start and a warm one disagreed.
+    HeaderTree tree("listed-middle");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/seq_list.sv", "`include \"drv.svh\"\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"macros.svh\"\n`include \"seq_list.sv\"\n"
+                             "endpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("an open header takes the package's macros once the package's shard arrives",
+          "[sync][includer-context]") {
+    // core-v-verif's obi agent on a warm start: the guarded sequence list's
+    // shard was there when the header was opened, the package's came after.
+    // The list's macros -- only its guard -- were kept for good, because a
+    // non-empty answer was never looked for again.
+    HeaderTree tree("late-outer");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/seq_list.sv", "`ifndef SEQ_LIST_SV\n`define SEQ_LIST_SV\n"
+                                  "`include \"drv.svh\"\n`endif\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"macros.svh\"\n`include \"seq_list.sv\"\n"
+                             "endpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    const auto drv_uri = tree.uri("inc/drv.svh");
+    a.open(drv_uri, kDrvText);
+    const auto first = a.get_state(drv_uri);
+    REQUIRE(first != nullptr);
+    REQUIRE(unknown_macro_count(*first) == 2);
+
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "seq_list.sv").string()});
+    a.wait_for_background_index_idle();
+    std::shared_ptr<const DocumentState> now;
+    for (int i = 0; i < 500; ++i) {
+        now = a.get_state(drv_uri);
+        if (now && now->tree && unknown_macro_count(*now) == 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    REQUIRE(now != nullptr);
+    CHECK(now->tree != nullptr);
+    CHECK(unknown_macro_count(*now) == 0);
+}
+
+TEST_CASE("an inner includer still serves a header its package reaches too deep",
+          "[sync][includer-context]") {
+    // The other side of the rule above: the package is tried first, but it
+    // reaches the header through more headers than the walk follows, so the
+    // listed file nearest the header -- which defines what the header uses --
+    // must still be asked.  Dropping it lost 49 names in uvm-core.
+    HeaderTree tree("deep-outer");
+    tree.write("inc/l1.svh", "`include \"l2.svh\"\n");
+    tree.write("inc/l2.svh", "`include \"l3.svh\"\n");
+    tree.write("inc/l3.svh", "`include \"l4.sv\"\n");
+    tree.write("inc/l4.sv", "`define M_W 8\n`define LOG(x) $display(x)\n`include \"drv.svh\"\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("src/pkg.sv", "package pkg;\n`include \"l1.svh\"\nendpackage\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "src" / "pkg.sv").string(),
+                       (tree.root / "inc" / "l4.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("a bare includer does not win over the package a testbench includes",
+          "[sync][includer-context]") {
+    // The package is the nearest includer, and a testbench includes it; a
+    // module elsewhere includes the header bare.  Trying every file no other
+    // includer includes first made the bare one -- no macros -- the header's.
+    HeaderTree tree("bare-outer");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("inc/pkg.sv", "`include \"macros.svh\"\npackage pkg;\n`include \"drv.svh\"\n"
+                             "endpackage\n");
+    tree.write("top/tb.sv", "`ifndef PKG_DONE\n`include \"pkg.sv\"\n`endif\nmodule tb; endmodule\n");
+    tree.write("aaa/bare.sv", "module bare;\n`include \"drv.svh\"\nendmodule\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "top" / "tb.sv").string(),
+                       (tree.root / "inc" / "pkg.sv").string(),
+                       (tree.root / "aaa" / "bare.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("a file that includes a header bare and then its package gives the package's macros",
+          "[sync][includer-context]") {
+    // all.sv reaches drv.svh twice: bare first, then through the package.
+    // Asked as the package's outer includer, it is the way to the package that
+    // counts, not its own first `include of the header.
+    HeaderTree tree("bare-then-pkg");
+    tree.write("inc/macros.svh", "`define M_W 8\n`define LOG(x) $display(x)\n");
+    tree.write("inc/drv.svh", kDrvText);
+    tree.write("inc/pkg.sv", "`include \"macros.svh\"\npackage pkg;\n`include \"drv.svh\"\n"
+                             "endpackage\n");
+    tree.write("top/all.sv", "`include \"drv.svh\"\n`include \"pkg.sv\"\n");
+    Analyzer a;
+    a.set_project_index_publish_debounce_ms(0);
+    a.set_include_dirs({(tree.root / "inc").string()});
+    a.set_extra_files({(tree.root / "top" / "all.sv").string(),
+                       (tree.root / "inc" / "pkg.sv").string()});
+    a.wait_for_background_index_idle();
+    a.open(tree.uri("inc/drv.svh"), kDrvText);
+    const auto state = a.get_state(tree.uri("inc/drv.svh"));
+    REQUIRE(state != nullptr);
+    CHECK(parses_active(*state));
+    CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("stopping while a publish finds an open header its includer does not start a parse",
+          "[sync][includer-context]") {
+    // The publish that installs the package's shard asks the open header to
+    // parse again.  If that ran while stop() was joining the indexers, after
+    // the parse worker was joined, it started a new one, and the destructor
+    // found it still joinable: std::terminate.
+    HeaderTree tree("stop-race");
+    tree.write("inc/m.svh", "`define T int\n");
+    tree.write("inc/h.svh", "`T x;\n");
+    tree.write("src/pkg.sv", "`include \"m.svh\"\npackage p;\n`include \"h.svh\"\nendpackage\n");
+    for (int i = 0; i < 3; ++i) {
+        std::atomic<bool> installing{false};
+        auto a = std::make_unique<Analyzer>();
+        a->set_project_index_install_hook_for_testing([&] {
+            installing = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        a->enqueue_parse(tree.uri("inc/h.svh"), "`T x;\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        a->set_project_index_publish_debounce_ms(0);
+        a->set_include_dirs({(tree.root / "inc").string()});
+        a->set_extra_files({(tree.root / "src" / "pkg.sv").string()});
+        while (!installing)
+            std::this_thread::yield();
+        a->stop();
+        a.reset();
+    }
+    SUCCEED();
 }
 
 TEST_CASE("a header included only through another header gets the package's macros",
@@ -753,3 +927,4 @@ TEST_CASE("doc sync: an unconvertible `line file name does not abort the parse",
     const auto loc = state->tree->root().getFirstToken().location();
     CHECK(state->tree->sourceManager().getLineNumber(loc) == 100);
 }
+
