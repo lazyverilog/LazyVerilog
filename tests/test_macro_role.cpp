@@ -56,6 +56,17 @@ TEST_CASE("macro role: a body that is another macro's call takes that macro's ro
     CHECK(macro_role_for_body("`uvm_info(\"TAG\", m, UVM_LOW)", true, macros) == "statement_like");
     CHECK(macro_role_for_body("`uvm_error(\"TAG\", m) // wrapped", true, macros) ==
           "statement_like");
+    // What may sit between a macro's name and its arguments is no gap.
+    CHECK(macro_role_for_body("`uvm_info (\"T\", m, UVM_LOW)", true, macros) == "statement_like");
+    CHECK(macro_role_for_body("`uvm_info\t(\"T\", m, UVM_LOW)", true, macros) == "statement_like");
+    CHECK(macro_role_for_body("`uvm_info/*c*/(\"T\", m, UVM_LOW)", true, macros) ==
+          "statement_like");
+    CHECK(macro_role_for_body("`uvm_info // c\\\n  (\"T\", m, UVM_LOW)", true, macros) ==
+          "statement_like");
+    CHECK(macro_role_for_body("`uvm_info \\\n  (\"T\", m, UVM_LOW)", true, macros) ==
+          "statement_like");
+    CHECK(macro_role_for_body("`uvm_info \\\r\n  (\"T\", m, UVM_LOW)", true, macros) ==
+          "statement_like");
     // An inner macro with no role: the wrapper cannot be told apart from it.
     CHECK_FALSE(macro_role_for_body("`B", false, macros));
     CHECK_FALSE(macro_role_for_body("`B(x, (y))", true, macros));
@@ -384,8 +395,10 @@ TEST_CASE("macro role action: a wrapper of a built-in macro is offered its role"
     const std::string toml = "[design]\n";
     const auto toml_path = tree.write("lazyverilog.toml", toml);
     const std::string text = "`define MY_INFO(m) `uvm_info(\"TAG\", m, UVM_LOW)\n"
+                             "`define MY_SPACED(m) `uvm_info \\\n    (\"TAG\", m, UVM_LOW)\n"
                              "`define MY_ALIAS `NOBODY\n"
-                             "class c;\n  task run();\n    `MY_INFO(\"hi\")\n    `MY_ALIAS\n"
+                             "class c;\n  task run();\n    `MY_INFO(\"hi\")\n"
+                             "    `MY_SPACED(\"hi\")\n    `MY_ALIAS\n"
                              "  endtask\nendclass\n";
     const auto uri = uri_from_path(tree.write("c.sv", text));
     Analyzer analyzer;
@@ -400,6 +413,10 @@ TEST_CASE("macro role action: a wrapper of a built-in macro is offered its role"
     CHECK(edited(*action, toml_path, toml) ==
           "[design]\n\n[format.macros]\nstatement_like = [\"MY_INFO\"]\n");
     CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "    `MY_A")));
+    const auto spaced_actions = actions_at(analyzer, config, uri, text, "    `MY_S");
+    const auto* spaced = find_register(spaced_actions);
+    REQUIRE(spaced);
+    CHECK(spaced->title == "Register MY_SPACED as statement_like in lazyverilog.toml");
 }
 
 TEST_CASE("macro role action: a wrapper followed by more code is classified by its body",

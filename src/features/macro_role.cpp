@@ -177,7 +177,12 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
         while (end < code.size() && is_ident_char(code[end]))
             ++end;
         const std::string_view inner = std::string_view(code).substr(1, end - 1);
+        // Whitespace may sit between the name and its arguments, and
+        // code_of_body() already turned comments and line continuations
+        // there into spaces.
         size_t past = end;
+        while (past < code.size() && std::isspace(static_cast<unsigned char>(code[past])))
+            ++past;
         if (past < code.size() && code[past] == '(') {
             int depth = 0;
             for (; past < code.size(); ++past) {
