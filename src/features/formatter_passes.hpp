@@ -3824,8 +3824,10 @@ private:
                     if (opens_broken_block(tokens, k)) {
                         const size_t close = tokens[k].immutable.syntax.matching_token;
                         open_lists.push_back(close);
-                        bodies.emplace_back(k + 1, close);
-                        for (size_t j = k + 1; j < close; ++j)
+                        // The comments after its `{` are on the line it ends.
+                        const size_t body = line_end(k) + 1;
+                        bodies.emplace_back(body, close);
+                        for (size_t j = body; j < close; ++j)
                             skipped.push_back(j);
                         k = close - 1;
                     }

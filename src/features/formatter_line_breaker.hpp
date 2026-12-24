@@ -1642,8 +1642,11 @@ private:
         // its statement's, as clang's child blocks do.
         const size_t around = s_.tok(p).immutable.syntax.enclosing_open;
         if (s_.tok(p).mutable_.wrap.breaks_block && around != npos && t_[around].mutable_.wrap.breaks_block) {
-            next.close_column = seg_.indent;
-            next.anchor = seg_.first;
+            // The `{`'s own scope, which is the statement's: the segment can
+            // start on a later line (`foreach (a[i] // c` / `) {`).
+            const Tok& brace = s_.tok(p);
+            next.close_column = brace.mutable_.indent.base_indent + brace.mutable_.wrap.indent_shift;
+            next.anchor = starts_item_ ? seg_.first : npos;
         } else if (s_.tok(p).mutable_.wrap.breaks_block) {
             next.close_column = st.line_column;
             next.anchor = s_.index(st.line_first);
