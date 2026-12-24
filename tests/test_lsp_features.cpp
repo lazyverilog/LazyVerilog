@@ -1542,6 +1542,25 @@ TEST_CASE("autofunc code action rewrites an existing multi-line call", "[autofun
                      "        );\n") != std::string::npos);
 }
 
+TEST_CASE("autofunc code action on a complete call writes it out by name", "[autofunc]") {
+    // docs/autofunc/index.md: a call with every argument is offered too.
+    const std::string before = R"(task add_number(input int a, input int b, output int result);
+    result = a + b;
+endtask
+
+module top;
+    initial begin
+        add_number(x, y, s);
+    end
+endmodule
+)";
+    const std::string after = autofunc_applied("file:///tmp/autofunc_complete.sv", before, 6, 9,
+                                               autofunc_config("hanging"));
+    CHECK(after.find("        add_number(.a(x),\n"
+                     "                   .b(y),\n"
+                     "                   .result(s));\n") != std::string::npos);
+}
+
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/autoarg_code_action_header.sv";

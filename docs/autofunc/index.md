@@ -1,8 +1,8 @@
 # AutoFunc
 
 **Code action.** Fills in the missing arguments of a function or task call from its signature. Put the
-cursor on the function or task name of a call that has fewer arguments than the signature. A complete
-call gets no action.
+cursor on the function or task name of a call. A call that already has every argument is offered the
+action too: it rewrites the call with one argument per line (named, with `use_named_arguments`).
 
 ```systemverilog
 task add_number(input int a, input int b, output int result);
