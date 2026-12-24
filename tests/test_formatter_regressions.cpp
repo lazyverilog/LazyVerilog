@@ -4754,6 +4754,14 @@ TEST_CASE("formatter regression: a comment after a modport item's comma stays on
         CHECK(out == want);
         CHECK(format_source(out, FormatOptions{}) == out);
     }
+    // A format-off marker is such a comment; on a line of its own it opened
+    // the region one line later, and the file was refused.
+    const std::string off = "interface i;\n  modport m1 (\n    input a\n  ), // verilog_format: off\n"
+                            "m2 (input b);\n// verilog_format: on\nendinterface\n";
+    CHECK(format_source("interface i;\nmodport m1 (input a), // verilog_format: off\n"
+                        "m2 (input b);\n// verilog_format: on\nendinterface\n",
+                        FormatOptions{}) == off);
+    CHECK(format_source(off, FormatOptions{}) == off);
 }
 
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {

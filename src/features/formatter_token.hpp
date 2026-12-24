@@ -765,6 +765,15 @@ inline bool opens_brace_body(const Tok& t) {
 
 using TokenStream = std::vector<Tok>;
 
+// Token k sits directly inside the list `open` opens: at its depth.
+inline bool at_list_depth(const TokenStream& tokens, size_t open, size_t k) {
+    const SyntaxFacts& o = tokens[open].immutable.syntax;
+    const SyntaxFacts& s = tokens[k].immutable.syntax;
+    const bool paren = tokens[open].lex.kind == slang::parsing::TokenKind::OpenParenthesis;
+    return s.paren_depth == o.paren_depth + (paren ? 1 : 0) && s.bracket_depth == o.bracket_depth &&
+           s.brace_depth == o.brace_depth + (paren ? 0 : 1);
+}
+
 // Text the formatter emits as written.
 inline bool is_passthrough(const Tok& t) { return t.lex.is_whitespace_sensitive; }
 // Not a comment, a directive or text emitted as written.

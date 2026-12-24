@@ -2981,13 +2981,7 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0 ||
             e.mutable_.wrap.breaks_block)
             return false;
-        const size_t close = e.immutable.syntax.matching_token;
-        for (size_t k = n; close != npos && k < close; ++k)
-            if (tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
-                (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                 tokens[k].immutable.comment.role == CommentRole::OwnLine))
-                return false;
-        return true;
+        return !forces_break_inside(tokens, n - 1, true);
     }
     return false;
 }
@@ -3335,22 +3329,11 @@ public:
                 // (`if (!randomize() with { a < 5; })`) has its `;`s and `}`
                 // kept on the line, so breaking only after `{` split it once.
                 // One holding a `//` or own-line comment cannot stay on a line.
-                auto holds_breaking_comment = [&]() {
-                    const size_t close = t.immutable.syntax.matching_token;
-                    if (close == npos)
-                        return false;
-                    for (size_t k = i + 1; k < close && k < tokens.size(); ++k)
-                        if (tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
-                            (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                             tokens[k].immutable.comment.role == CommentRole::OwnLine))
-                            return true;
-                    return false;
-                };
                 if (is_empty_brace_pair(tokens, i)) {
                     // `constraint c {}` -- nothing to put on a line of its own.
                 } else if (t.immutable.syntax.bracket == BracketKind::StructBody ||
                     (opens_statement_block(t) &&
-                     (t.immutable.syntax.paren_depth == 0 || holds_breaking_comment() ||
+                     (t.immutable.syntax.paren_depth == 0 || forces_break_inside(tokens, i, true) ||
                       t.mutable_.wrap.breaks_block)))
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -3392,7 +3375,6 @@ public:
             else
                 tokens[open].mutable_.wrap.must_break_after = false;
             auto leading_comma = [&](size_t comma) { return list_leading_comma(tokens, open, comma); };
-            auto comma_break_token = [&](size_t comma) { return list_comma_break(tokens, kind, comma); };
             // A statement block (`cp: coverpoint a { bins t = (1 => 2), (4 => 5); }`)
             // is `;`-separated: its statements break at their own `;`, and a
             // top-level comma belongs to the statement it sits in.
@@ -3406,51 +3388,30 @@ public:
                 // its line: read again, one that starts a line with code
                 // after it is still the comma's trailing comment, and one
                 // left alone on its line would read as an own-line comment.
-                size_t leading_block_comment = npos;
-                if (n > 0 && items[n - 1].comma != npos && !leading_comma(items[n - 1].comma)) {
-                    const size_t after_break = comma_break_token(items[n - 1].comma) + 1;
-                    for (size_t k = item.first; k > after_break; --k) {
-                        const Tok& c = tokens[k - 1];
-                        if (c.lex.comment_kind != CommentLexemeKind::Block ||
-                            c.immutable.comment.role != CommentRole::Trailing)
-                            break;
-                        leading_block_comment = k - 1;
-                    }
-                }
+                size_t line_first = item.first;
+                if (n > 0 && items[n - 1].comma != npos && !leading_comma(items[n - 1].comma))
+                    line_first = comments_leading(tokens, comma_break_slot(tokens, kind, items[n - 1].comma), item.first);
                 // An item that is a broken list itself (`'{'{1,` / `2},`) keeps
                 // its own layout, whichever of the two broke first.
                 if (tokens[item.first].mutable_.wrap.list_open != item.first) {
                     tokens[item.first].mutable_.wrap.list_kind = kind;
                     tokens[item.first].mutable_.wrap.list_open = open;
                 }
-                if (leading_block_comment != npos) {
-                    tokens[leading_block_comment].mutable_.wrap.list_kind = kind;
-                    tokens[leading_block_comment].mutable_.wrap.list_open = open;
-                    tokens[leading_block_comment].mutable_.wrap.must_break_before = true;
+                if (line_first != item.first) {
+                    tokens[line_first].mutable_.wrap.list_kind = kind;
+                    tokens[line_first].mutable_.wrap.list_open = open;
+                    tokens[line_first].mutable_.wrap.must_break_before = true;
                     tokens[item.first].mutable_.wrap.must_break_before = false;
                 } else if (n > 0 && leading_comma(layout_prev(tokens, item.first)))
                     tokens[item.first].mutable_.wrap.must_break_before = false;
                 else if (break_first_item || n > 0)
                     tokens[item.first].mutable_.wrap.must_break_before = true;
-                else {
-                    bool preceded_by_own_line_comment = false;
-                    for (size_t p = item.first; p > open + 1; --p) {
-                        size_t c = p - 1;
-                        if (tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                            tokens[c].immutable.comment.role == CommentRole::OwnLine) {
-                            preceded_by_own_line_comment = true;
-                            break;
-                        }
-                        if (is_code_token(tokens[c]))
-                            break;
-                    }
-                    if (!preceded_by_own_line_comment)
-                        tokens[item.first].mutable_.wrap.must_break_before = false;
-                }
+                else
+                    tokens[item.first].mutable_.wrap.must_break_before = false;
                 // A leading comma shares its line with the item after it;
                 // the break between the two items is already in front of it.
                 if (item.comma != npos && !statement_block && !leading_comma(item.comma)) {
-                    tokens[comma_break_token(item.comma)].mutable_.wrap.must_break_after = true;
+                    request_break_after_comma(tokens, kind, item.comma);
                     tokens[item.comma].mutable_.wrap.list_kind = kind;
                     tokens[item.comma].mutable_.wrap.list_open = open;
                 }
@@ -3465,18 +3426,8 @@ public:
             // `( /* a */ /* b */` -- comments that trail the opener stay on
             // its line, every one of them: one moved to the next line's start
             // would read as its own line's comment on the next run.
-            size_t last_trailing = npos;
-            for (size_t c = open + 1; c < close && tokens[c].lex.comment_kind != CommentLexemeKind::None &&
-                                      tokens[c].immutable.comment.role == CommentRole::Trailing;
-                 ++c) {
-                last_trailing = c;
-                if (tokens[c].lex.comment_kind == CommentLexemeKind::Line)
-                    break;
-            }
-            if (last_trailing != npos) {
-                tokens[open].mutable_.wrap.must_break_after = false;
-                tokens[last_trailing].mutable_.wrap.must_break_after = true;
-            }
+            if (line_break_slot(tokens, open) != open)
+                request_break_after(tokens, open);
 
             // A port declared without a keyword still declares: `bus_if.mp m`,
             // `pkg::cfg_t cfg`, `my_t [3:0] v` -- a name straight after a
@@ -3570,20 +3521,11 @@ public:
                         k = layout_next(tokens, tokens[k].immutable.syntax.matching_token + 1, item.last + 1);
                     return k == npos || kind_is(tokens[k], TK::Equals);
                 };
-                auto comma_carries_line_comment = [&](size_t comma) {
-                    for (size_t c = comma + 1; c < tokens.size(); ++c) {
-                        if (tokens[c].lex.comment_kind != CommentLexemeKind::None)
-                            return true;
-                        if (is_code_token(tokens[c]))
-                            return false;
-                    }
-                    return false;
-                };
                 bool continues = false; // an earlier item on this line declared
                 for (size_t n = 0; n < items.size(); ++n) {
                     const bool bare = is_bare_name(items[n]);
                     if (n > 0 && bare && continues && items[n - 1].comma != npos &&
-                        !comma_carries_line_comment(items[n - 1].comma)) {
+                        !comment_before_next_code(tokens, items[n - 1].comma)) {
                         tokens[items[n].first].mutable_.wrap.must_break_before = false;
                         clear_break_after(tokens, items[n - 1].comma);
                     } else {
@@ -3658,8 +3600,7 @@ public:
                 apply_list(open, WrapListKind::ModportBody, true, true, true);
                 size_t comma = layout_next(tokens, close + 1, tokens.size());
                 if (comma != npos && kind_is(tokens[comma], TK::Comma))
-                    tokens[list_comma_break(tokens, WrapListKind::ModportBody, comma)].mutable_.wrap.must_break_after =
-                        true;
+                    request_break_after_comma(tokens, WrapListKind::ModportBody, comma);
             } else if (bracket == BracketKind::InstancePorts) {
                 apply_list(open, WrapListKind::InstancePorts, true, true, true);
             }
@@ -4287,31 +4228,6 @@ private:
                                 kind_is(tokens[prev], TK::OpenBrace) || kind_is(tokens[prev], TK::ApostropheOpenBrace));
     }
 
-    // Token k sits directly inside the list `open` opens: at its depth.
-    static bool at_list_depth(const TokenStream& tokens, size_t open, size_t k) {
-        const SyntaxFacts& o = tokens[open].immutable.syntax;
-        const SyntaxFacts& s = tokens[k].immutable.syntax;
-        const bool paren = kind_is(tokens[open], TK::OpenParenthesis);
-        return s.paren_depth == o.paren_depth + (paren ? 1 : 0) && s.bracket_depth == o.bracket_depth &&
-               s.brace_depth == o.brace_depth + (paren ? 0 : 1);
-    }
-
-    // A `//` or own-line comment directly inside the list (at its own
-    // depth), or one at any depth when `any_depth`.
-    static bool comment_inside_list(const TokenStream& tokens, size_t open, bool any_depth) {
-        const size_t close = tokens[open].immutable.syntax.matching_token;
-        for (size_t k = open + 1; k < close; ++k) {
-            const Tok& c = tokens[k];
-            if (c.lex.comment_kind == CommentLexemeKind::None || is_passthrough(c))
-                continue;
-            if (!any_depth && !at_list_depth(tokens, open, k))
-                continue;
-            if (c.immutable.comment.role == CommentRole::OwnLine || c.lex.comment_kind == CommentLexemeKind::Line)
-                return true;
-        }
-        return false;
-    }
-
     // A comment right after the opener: nothing to hang the items from.
     static bool comment_after_open(const TokenStream& tokens, size_t open) {
         const size_t close = tokens[open].immutable.syntax.matching_token;
@@ -4349,7 +4265,7 @@ private:
         // a pattern or a concatenation breaks it there anyway, and a list
         // that breaks breaks at every element.
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
-            return comment_inside_list(tokens, open, false) || directive_at_depth() || user ? ListChoice::MustBreak
+            return forces_break_inside(tokens, open, false) || directive_at_depth() || user ? ListChoice::MustBreak
                                                                                             : ListChoice::Free;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {
             // A `#(` that is no parameter port list -- a specialization, an
@@ -4361,7 +4277,7 @@ private:
                 find_header_keyword_before(tokens, open) != npos || bracket == BracketKind::ClassParameterPorts;
             const bool instance = bracket == BracketKind::InstanceParams;
             const bool directive = parameter_list_contains_directive(tokens, open, close);
-            const bool breaks_inside = directive || user || comment_inside_list(tokens, open, true);
+            const bool breaks_inside = directive || user || forces_break_inside(tokens, open, true);
             if (declaration ? list_kind_is_block(broken_list_kind(tokens, open)) || items > 1 || directive ||
                                   user || holds_body()
                             : breaks_inside)
@@ -4383,7 +4299,7 @@ private:
             bool directive = false;
             for (size_t k = open + 1; k < close && !directive; ++k)
                 directive = tokens[k].lex.is_directive;
-            return comment_after_open(tokens, open) || comment_inside_list(tokens, open, false) || directive ||
+            return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || directive ||
                            user || holds_body()
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
@@ -4395,7 +4311,7 @@ private:
         // `foo(a, // first` / `b, c);` -- one that ends a line between the
         // arguments; `fn(a,` / `` `ifdef Z `` / ... -- a directive among
         // them, laid out in a branch run of its own.
-        return comment_after_open(tokens, open) || comment_inside_list(tokens, open, false) || user ||
+        return comment_after_open(tokens, open) || forces_break_inside(tokens, open, false) || user ||
                        directive_at_depth()
                    ? ListChoice::MustBreak
                    : ListChoice::Free;
@@ -4416,10 +4332,7 @@ private:
         // `int b // last` / `)` -- nor can the closer end a hanging list on
         // a line a comment has ended (clang-format puts `'{` / `8, // byte`
         // / ... / `32 // word` / `}` as a block).
-        const bool before_close = tokens[close - 1].lex.comment_kind != CommentLexemeKind::None &&
-                                  !is_passthrough(tokens[close - 1]) &&
-                                  (tokens[close - 1].lex.comment_kind == CommentLexemeKind::Line ||
-                                   tokens[close - 1].immutable.comment.role == CommentRole::OwnLine);
+        const bool before_close = !is_passthrough(tokens[close - 1]) && comment_must_break_after(tokens[close - 1]);
         if (kind_is(o, TK::ApostropheOpenBrace) || kind_is(o, TK::OpenBrace))
             return after_open || edge || before_close ? WrapListKind::BraceBlock : WrapListKind::ConcatenationHanging;
         if (is_parameter_list(bracket) || opens_delay(tokens, open)) {
@@ -4462,24 +4375,14 @@ private:
         const auto items = top_level_list_items(tokens, open + 1, close);
         if (!list.block && !items.empty())
             list.first_item = items.front().first;
-        if (list.block) {
-            // `( /* a */` -- comments trailing the opener stay on its line.
-            size_t start = open + 1;
-            while (start < close && tokens[start].lex.comment_kind != CommentLexemeKind::None &&
-                   tokens[start].immutable.comment.role == CommentRole::Trailing) {
-                const bool line = tokens[start].lex.comment_kind == CommentLexemeKind::Line;
-                ++start;
-                if (line)
-                    break;
-            }
-            list.line_starts.push_back(start);
-        }
+        if (list.block)
+            list.line_starts.push_back(line_break_slot(tokens, open) + 1);
         for (size_t n = 1; n < items.size(); ++n) {
             const size_t comma = items[n - 1].comma;
             if (comma == npos || list_leading_comma(tokens, open, comma))
                 list.line_starts.push_back(items[n].first);
             else
-                list.line_starts.push_back(list_comma_break(tokens, kind, comma) + 1);
+                list.line_starts.push_back(comma_break_slot(tokens, kind, comma) + 1);
         }
         if (list.block)
             list.line_starts.push_back(close);
@@ -4502,36 +4405,12 @@ private:
             // `input a // c` / `, input b` -- a `//` comment ends the line
             // the same way, and the comma after it would otherwise sit on a
             // line of its own.
-            if (t.lex.comment_kind == CommentLexemeKind::Line)
+            if (is_line_comment(t))
                 return true;
             if (is_code_token(t))
                 return false;
         }
         return false;
-    }
-
-    // The line break after an item's comma goes after the comments that
-    // trail the comma on its line: up to a `//` comment, one the input
-    // ended its line with, or one an own-line comment follows.  An instance
-    // port connection keeps its comma's first comment too, so the next
-    // `.port` starts its line where aligned columns can reach it.
-    static size_t list_comma_break(const TokenStream& tokens, WrapListKind kind, size_t comma) {
-        size_t first = npos;
-        for (size_t c = comma + 1; c < tokens.size(); ++c) {
-            const Tok& t = tokens[c];
-            if (t.lex.comment_kind == CommentLexemeKind::None) {
-                if (is_code_token(t)) break;
-                continue;
-            }
-            if (t.immutable.comment.role != CommentRole::Trailing)
-                break;
-            if (first == npos) first = c;
-            if (t.lex.comment_kind == CommentLexemeKind::Line || t.immutable.comment.ends_line ||
-                (c + 1 < tokens.size() && tokens[c + 1].lex.comment_kind != CommentLexemeKind::None &&
-                 tokens[c + 1].immutable.comment.role == CommentRole::OwnLine))
-                return c;
-        }
-        return first != npos && kind == WrapListKind::InstancePorts ? first : comma;
     }
 
     // The indent of each line of a list this pass broke, by
@@ -4737,10 +4616,7 @@ private:
             for (size_t k = i + 1; k < close; ++k) {
                 // A comment or a directive that ends its line: the body
                 // cannot be one line.
-                broken = broken || tokens[k].lex.is_directive ||
-                         tokens[k].lex.comment_kind == CommentLexemeKind::Line ||
-                         (tokens[k].lex.comment_kind != CommentLexemeKind::None &&
-                          tokens[k].immutable.comment.role == CommentRole::OwnLine);
+                broken = broken || tokens[k].lex.is_directive || comment_must_break_after(tokens[k]);
                 if (!is_code_token(tokens[k]))
                     continue;
                 last_code = k;
