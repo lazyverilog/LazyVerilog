@@ -552,6 +552,14 @@ struct SyntaxIndex {
     // use this compact occurrence index until a richer resolved-reference index
     // is available.
     std::vector<ReferenceEntry> references;
+
+    /// Names this file writes that `references` has no occurrence of here: in the
+    /// arguments of a macro nothing expanded, or switched off.  Sorted.  A search
+    /// for a name reads the files that write it, and no other.
+    std::vector<std::string> unlisted_names;
+    /// False for an index of an open buffer, whose text is at hand.
+    bool lists_unlisted_names{false};
+
     /// Build index from a parsed SyntaxTree.
     /// @param source  the source text that produced @p tree (used for line-number lookup).
     /// @param restrict_to_uri  when non-empty, index only entries originating in

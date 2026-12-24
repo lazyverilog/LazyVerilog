@@ -955,32 +955,6 @@ uint64_t source_token_key(const slang::parsing::Token& token) {
            static_cast<uint64_t>(token.location().offset());
 }
 
-/// Step @p i back over a `[...]` select that ends at it, and the blanks before
-/// the select.  No-op when no `]` ends there; false when the brackets do not
-/// balance.
-bool skip_select_backward(std::string_view source, size_t& i) {
-    if (i == 0 || source[i - 1] != ']')
-        return true;
-    size_t depth = 0;
-    size_t j = i;
-    while (j > 0) {
-        const char c = source[j - 1];
-        if (c == ']')
-            ++depth;
-        else if (c == '[' && --depth == 0) {
-            --j;
-            break;
-        }
-        --j;
-    }
-    if (depth != 0)
-        return false;
-    i = j;
-    while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-        --i;
-    return true;
-}
-
 } // namespace
 
 

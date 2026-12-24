@@ -643,11 +643,13 @@ class Analyzer {
 
     /// find_references() for one declaration: an argument of an `extern` method
     /// has two.  @p asked_in is @p uri parsed, when it is not open.
+    /// @p may_be_argument is set when the declaration is a subroutine's argument.
     std::vector<Location>
     find_references_of_declaration(const std::string& uri, int line, int col,
                                    bool include_declaration, bool this_file_only,
                                    std::string* rename_refusal,
-                                   std::shared_ptr<const DocumentState> asked_in = nullptr) const;
+                                   std::shared_ptr<const DocumentState> asked_in = nullptr,
+                                   bool* may_be_argument = nullptr) const;
 
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a

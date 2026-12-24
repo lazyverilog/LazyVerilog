@@ -426,6 +426,32 @@ inline size_t skip_blanks_and_comments_back(std::string_view text, size_t at) {
     }
 }
 
+/// Step @p i back over a `[...]` select that ends at it, and the blanks before
+/// the select.  No-op when no `]` ends there; false when the brackets do not
+/// balance.
+inline bool skip_select_backward(std::string_view source, size_t& i) {
+    if (i == 0 || source[i - 1] != ']')
+        return true;
+    size_t depth = 0;
+    size_t j = i;
+    while (j > 0) {
+        const char c = source[j - 1];
+        if (c == ']')
+            ++depth;
+        else if (c == '[' && --depth == 0) {
+            --j;
+            break;
+        }
+        --j;
+    }
+    if (depth != 0)
+        return false;
+    i = j;
+    while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
+        --i;
+    return true;
+}
+
 /// UTF-16 column of a byte offset that is known to lie on @p line_start's line.
 ///
 /// The outgoing half of the boundary above, for positions the server computed

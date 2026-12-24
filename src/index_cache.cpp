@@ -48,7 +48,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 //     under the other's name.
 // 29: was on main with nothing of its own.
 // 30: classes carry the interface classes they implement.
-constexpr uint32_t kFormatVersion = 30;
+// 31: names a file writes that no occurrence lists.
+constexpr uint32_t kFormatVersion = 31;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -841,7 +842,7 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 // sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
 // hand; the assert catches a layout change, not every field change.
 static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 856, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1405,6 +1406,8 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.values, [&](const ValueEntry& v) { write_value(w, v); });
     w.seq(index.imports, [&](const ImportEntry& i) { write_import(w, i); });
     w.seq(index.references, [&](const ReferenceEntry& e) { write_reference(w, e); });
+    w.boolean(index.lists_unlisted_names);
+    w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
 
     // The scoped-lookup maps are stored, not re-derived.  Deriving them needs
     // the whole-tree knowledge the build had -- which scopes are packages, and
@@ -1496,6 +1499,8 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.values = r.seq<ValueEntry>([&] { return read_value(r); });
     index.imports = r.seq<ImportEntry>([&] { return read_import(r); });
     index.references = r.seq<ReferenceEntry>([&] { return read_reference(r); });
+    index.lists_unlisted_names = r.boolean();
+    index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
 
     if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name) ||
         !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name) ||
