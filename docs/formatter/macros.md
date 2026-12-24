@@ -224,7 +224,7 @@ kept as written). The role comes from the body:
 | A statement or block: starts with `begin`, `if`, `for`, `foreach`, `while`, `repeat`, `case`, `fork`, ... and ends with `;` or its closing keyword | `statement_like` |
 | Anything else that ends with `;`, a declaration such as `logic a;` included | `statement_terminator_like` |
 | A complete expression with no `;` | `object_like_expr`, or `function_like_expr` for a macro with arguments |
-| Another macro's usage (`` `define MY_INFO(m) `uvm_info("T", m, UVM_LOW) ``) | That macro's role (`statement_like` here); none if it has none |
+| Exactly another macro's usage, nothing after it (`` `define MY_INFO(m) `uvm_info("T", m, UVM_LOW) ``) | That macro's role (`statement_like` here); none if it has none. With more after the usage (`` `ASSERT_EXPR(x); ``) the rows above apply |
 
 For a macro that declares something, `declaration_like` is usually the better choice; write it
 yourself.

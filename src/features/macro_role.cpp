@@ -169,12 +169,37 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
     if (code.empty())
         return std::nullopt;
 
-    // A wrapper: what it expands to is what the inner macro expands to.
+    // A wrapper -- the whole body one usage, `X or `X(...): what it expands
+    // to is what the inner macro expands to.  With more code after the usage
+    // (`ASSERT_EXPR(x);) the body is classified as any other.
     if (code.front() == '`') {
         size_t end = 1;
         while (end < code.size() && is_ident_char(code[end]))
             ++end;
-        return macro_configured_role(macros, std::string_view(code).substr(1, end - 1));
+        const std::string_view inner = std::string_view(code).substr(1, end - 1);
+        size_t past = end;
+        if (past < code.size() && code[past] == '(') {
+            int depth = 0;
+            for (; past < code.size(); ++past) {
+                const char c = code[past];
+                if (c == '"') {
+                    for (++past; past < code.size() && code[past] != '"'; ++past)
+                        if (code[past] == '\\')
+                            ++past;
+                } else if (c == '(' || c == '[' || c == '{') {
+                    ++depth;
+                } else if ((c == ')' || c == ']' || c == '}') && --depth == 0) {
+                    ++past;
+                    break;
+                }
+            }
+            if (depth != 0)
+                past = std::string::npos;
+        }
+        if (past != std::string::npos &&
+            std::all_of(code.begin() + static_cast<std::ptrdiff_t>(std::min(past, code.size())),
+                        code.end(), [](char c) { return std::isspace(static_cast<unsigned char>(c)); }))
+            return macro_configured_role(macros, inner);
     }
     const Scan scan = scan_code(code);
     if (!scan.balanced || !blocks_balance(scan.words))

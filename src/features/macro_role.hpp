@@ -21,10 +21,11 @@
 /// - otherwise ends with `;`: `statement_terminator_like`;
 /// - a complete expression with no `;`: `object_like_expr`, or
 ///   `function_like_expr` for a macro with formal arguments.
-/// - a body that is, or starts with, another macro's usage: that macro's role
-///   in @p macros (built-ins included), or none when it has none -- an
-///   expression role on a wrapper of `` `uvm_info `` would join the next
-///   statement onto it.
+/// - a body that is exactly another macro's usage (`` `X `` or `` `X(...) ``,
+///   nothing after it): that macro's role in @p macros (built-ins included),
+///   or none when it has none -- an expression role on a wrapper of
+///   `` `uvm_info `` would join the next statement onto it.  A usage with more
+///   code after it (`` `ASSERT_EXPR(x); ``) is classified like any body.
 /// Comments and line continuations in @p body are ignored.
 std::optional<std::string_view> macro_role_for_body(std::string_view body, bool function_like,
                                                     const MacroOptions& macros = {});

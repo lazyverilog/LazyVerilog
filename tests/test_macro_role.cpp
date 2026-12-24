@@ -58,9 +58,15 @@ TEST_CASE("macro role: a body that is another macro's call takes that macro's ro
           "statement_like");
     // An inner macro with no role: the wrapper cannot be told apart from it.
     CHECK_FALSE(macro_role_for_body("`B", false, macros));
-    CHECK_FALSE(macro_role_for_body("`B(x) + 1", true, macros));
+    CHECK_FALSE(macro_role_for_body("`B(x, (y))", true, macros));
     macros.object_like_expr.push_back("B");
     CHECK(macro_role_for_body("`B", false, macros) == "object_like_expr");
+    CHECK(macro_role_for_body("`B(x, (y)) /* c */", true, macros) == "object_like_expr");
+    // More code after the usage: the body is classified as any other.
+    macros.function_like_expr.push_back("ASSERT_EXPR");
+    CHECK(macro_role_for_body("`ASSERT_EXPR(x);", true, macros) == "statement_terminator_like");
+    CHECK(macro_role_for_body("`B foo();", false, macros) == "statement_terminator_like");
+    CHECK(macro_role_for_body("`B(x) + 1", true, macros) == "function_like_expr");
     // Only flagged whitespace_sensitive: still no role to take.
     macros.whitespace_sensitive.push_back("RAW");
     CHECK_FALSE(macro_role_for_body("`RAW(a  b)", true, macros));
@@ -396,6 +402,24 @@ TEST_CASE("macro role action: a wrapper of a built-in macro is offered its role"
     CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "    `MY_A")));
 }
 
+TEST_CASE("macro role action: a wrapper followed by more code is classified by its body",
+          "[macro-role]") {
+    // The reviewer's w0/w1 shape: CHECK wraps an expression macro and adds `;`.
+    ScratchTree tree("lazyverilog-macro-role-wrapper-more");
+    const std::string toml = "[format.macros]\nfunction_like_expr = [\"ASSERT_EXPR\"]\n";
+    tree.write("lazyverilog.toml", toml);
+    const std::string text = "`define CHECK(x) `ASSERT_EXPR(x);\n"
+                             "module m;\n  initial begin\n    `CHECK(a)\n    y = 1;\n  end\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("m.sv", text));
+    Analyzer analyzer;
+    index_project(analyzer, {});
+    analyzer.open(uri, text);
+    const auto actions = actions_at(analyzer, load_config(tree.root), uri, text, "    `CH");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register CHECK as statement_terminator_like in lazyverilog.toml");
+}
+
 TEST_CASE("macro role action: another project's definition does not count", "[macro-role]") {
     ScratchTree tree("lazyverilog-macro-role-other-project");
     const std::string toml = "[design]\n";
@@ -452,6 +476,7 @@ TEST_CASE("macro role action: an implicit project is not offered one, as config_
     CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
     tree.write("lazyverilog.toml", "[design]\n");
     CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
+
 }
 
 TEST_CASE("macro role action: a macro name inside a comment is not a usage", "[macro-role]") {
