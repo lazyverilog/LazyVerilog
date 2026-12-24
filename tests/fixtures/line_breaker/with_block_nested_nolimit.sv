@@ -2,6 +2,8 @@
 // With no limit a statement block inside parentheses that holds a broken
 // one breaks too (decided innermost first), so the layout is the same
 // when formatted again; a block directly inside a broken one is broken.
+// In an `if`'s condition the body stands one indent in from the column
+// after the `(` (clang's NestedBlockIndent there).
 module m;
   initial begin
     assert (r.randomize() with { if (a) { b < 2;

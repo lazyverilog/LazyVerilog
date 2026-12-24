@@ -3,8 +3,12 @@
 // out a lambda's body in a call argument (`f([&] { a; b; })`): with a limit
 // a body of more than one statement always breaks, one statement per
 // line, the `}` on its own line; a body of one statement stays on its line
-// when the line, joined, ends it within the limit.  Broken, it is laid out
-// as a block outside parentheses is.
+// when the line the search gives it ends within the limit (with_block_fit).
+// Broken, it is laid out as a block outside parentheses is.  Known clang
+// difference: `rand_success = ... with {` is no block inside parentheses
+// but a constraint block of the statement; its body follows the
+// statement's indent, where clang indents it from the continuation line
+// the block opens on (`std::randomize(` / `x, [&] {` / body one in).
 module m;
   initial begin
     assert (req.randomize() with { addr < 10; size == 4; kind == READ; });

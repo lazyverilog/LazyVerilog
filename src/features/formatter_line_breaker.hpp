@@ -359,6 +359,12 @@ struct Segment {
     std::vector<size_t> fixed_starts{};
     std::vector<size_t> skipped{};
 };
+// A token the plan places: the column after it, and whether it starts a line.
+struct PlacedToken {
+    size_t index;
+    int column_after;
+    bool starts_line;
+};
 struct BreakPlan {
     std::vector<size_t> break_after;                // tokens that end a line
     std::vector<size_t> expanded_lists;             // `open` of each list laid out broken
@@ -366,6 +372,7 @@ struct BreakPlan {
     std::vector<std::pair<size_t, size_t>> anchors; // line-start token -> token it lines up with
     std::vector<std::pair<size_t, int>> indents;    // line-start token -> its column
     std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
+    std::vector<PlacedToken> placed;                // each token placed, in order
     long long cost{0};
     bool state_limit{false}; // the search reached BreakCost::kMaxStates and finished greedily
 };
@@ -888,6 +895,10 @@ public:
         plan.state_limit = limited;
         std::vector<int> line_column(s_.size(), -1);
         for (size_t id = done; id != npos; id = nodes[id].parent) {
+            {
+                const size_t at = nodes[id].parent == npos ? 0 : nodes[nodes[id].parent].state.next;
+                plan.placed.push_back({s_.index(at), nodes[id].state.column, nodes[id].newline || at == 0});
+            }
             if (nodes[id].expanded_list >= 0) {
                 plan.expanded_lists.push_back(lists_[static_cast<size_t>(nodes[id].expanded_list)].open);
                 plan.expanded_layouts.push_back(nodes[id].expanded_layout);
@@ -911,6 +922,7 @@ public:
         std::reverse(plan.expanded_layouts.begin(), plan.expanded_layouts.end());
         std::reverse(plan.indents.begin(), plan.indents.end());
         std::reverse(plan.anchors.begin(), plan.anchors.end());
+        std::reverse(plan.placed.begin(), plan.placed.end());
         align_chained_conditionals(line_column, plan);
         return plan;
     }
@@ -1313,7 +1325,8 @@ private:
             // line of, or a grouping.
             const size_t at = s_.position(o);
             const bool allowed = o >= seg_.first
-                                     ? breaks_inside(t_[o]) || (at != npos && list_at_[at] >= 0)
+                                     ? breaks_inside(t_[o]) || (at != npos && list_at_[at] >= 0) ||
+                                           t_[o].mutable_.wrap.breaks_block
                                      : t_[o].immutable.syntax.bracket == BracketKind::Grouping ||
                                            t_[o].mutable_.wrap.list_kind != WrapListKind::None ||
                                            opens_brace_body(t_[o]);
@@ -1409,6 +1422,10 @@ private:
             return {seg_.indent + indent_size_, s_.index(0)};
         if (label_start_[p])
             return {seg_.indent, s_.index(0)};
+        // The `}` of a broken statement block (its body is laid out on its
+        // own): at the column of the line the block opens on.
+        if (s_.closes(p) && top.bracket && top.close == p && top.close_column >= 0 && top.list < 0)
+            return {top.close_column, top.anchor};
         // A broken list's own lines: its items at its item column (after
         // the bracket when hanging), a block list's `)` at its close column
         // (list_indent_rule()).
@@ -1595,9 +1612,34 @@ private:
         // list as its layout says (lay_out_list(): kept whole unless a fixed
         // break inside forces it broken, the other layout added in solve()).
         next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !breaks_inside(s_.tok(p));
+        // A broken statement block (WrapMetadata::breaks_block): its `}`
+        // stands at the column of the line it opens on -- clang's
+        // NestedBlockIndent, which inside an `if`'s or a `for`'s condition
+        // is at least the column after its `(` (the condition is laid out
+        // as a call's second argument).
+        if (s_.tok(p).mutable_.wrap.breaks_block) {
+            next.close_column = st.line_column;
+            next.anchor = s_.index(st.line_first);
+            const ParenState* condition = nullptr; // the innermost
+            for (const ParenState& s : st.stack)
+                if (s.bracket && s.close != npos && condition_open(s.close))
+                    condition = &s;
+            if (condition && condition->indent > next.close_column) {
+                next.close_column = condition->indent;
+                next.anchor = condition->anchor;
+            }
+        }
         st.stack.push_back(next);
         if (next.list >= 0)
             lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
+    }
+
+    // The bracket closed at position `close` is an `if`'s or a `for`'s
+    // header.
+    bool condition_open(size_t close) const {
+        const size_t open = s_.tok(close).immutable.syntax.matching_token;
+        return open != npos && (role_of(t_[open]) == TokenRole::IfHeaderOpen ||
+                                role_of(t_[open]) == TokenRole::ForHeaderOpen);
     }
 
     void past_fake_rparens(LineState& st) const {
