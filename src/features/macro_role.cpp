@@ -432,30 +432,25 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     if (macro_role_configured(config.format.macros, name))
         return std::nullopt;
 
-    // The lazyverilog.toml that governs the file.  None (a file in no project,
-    // or an implicit one) means no action: never create a project by side
+    // The project whose lazyverilog.toml governs the file, decided as
+    // config_for() decides it: a file in no project, or in an implicit one, is
+    // served no config, so it gets no action -- never create a project by side
     // effect.
     const auto inputs = analyzer.parse_inputs();
     if (!inputs || !inputs->has_resolver())
         return std::nullopt;
     const std::string path =
         state.normalized_path.empty() ? path_from_file_uri(uri) : state.normalized_path;
-    const auto root = inputs->project_root_for(path);
-    if (root.empty())
+    const auto info = inputs->project_info_for(path);
+    if (!info || info->implicit || info->source_root.empty())
         return std::nullopt;
-    const auto toml_path = root / ProjectRootResolver::kMarker;
-    const auto toml_text = read_file_text_optional(toml_path);
-    if (!toml_text)
-        return std::nullopt;
-    const std::string root_key = root.string();
-    const auto in_project = [&](const std::string& file) {
-        return inputs->project_root_for(file).string() == root_key;
-    };
+    const std::string root_key = info->source_root.string();
 
     // Every definition the file sees or its project holds must map to the same
     // role.  The live tree for this buffer (its own defines and its includes'),
-    // the other open buffers' indexes, then the published project shards for
-    // files not open: no AST walk, no merge.
+    // the other open buffers' indexes, then the project's macros in the
+    // published snapshot (ProjectIndexSnapshot::project_macros(), cached per
+    // root): no AST walk, no merge.
     std::optional<std::string_view> role;
     bool found = false;
     bool agree = true;
@@ -474,14 +469,18 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
                 take(macro_body_text(*def), def->formalArguments != nullptr);
         }
     }
-    std::set<std::string> seen_paths{path};
+    const auto project_of = [&](const std::string& file) {
+        return inputs->project_root_for(file).string();
+    };
+    // Files read live above: their published shards may be a keystroke old.
+    std::set<std::string> live_paths{path};
     if (const auto open = analyzer.opened_file_index_shards(uri)) {
         for (const auto& shard : *open) {
             if (!shard.index || !shard.state)
                 continue;
             const std::string& open_path = shard.state->normalized_path;
-            seen_paths.insert(open_path);
-            if (!in_project(open_path))
+            live_paths.insert(open_path);
+            if (project_of(open_path) != root_key)
                 continue;
             for (const auto& mac : shard.index->macros)
                 if (mac.name == name && mac.line > 0)
@@ -489,20 +488,37 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
         }
     }
     if (const auto snapshot = analyzer.project_index_snapshot()) {
-        for (const size_t slot : snapshot->macro_shard_slots) {
-            if (slot >= snapshot->shards.size())
-                continue;
-            const auto& shard = snapshot->shards[slot];
-            if (!shard.index || seen_paths.contains(shard.path) || !in_project(shard.path))
-                continue;
-            for (const auto& mac : shard.index->macros)
-                if (mac.name == name && mac.line > 0)
+        const auto macros =
+            snapshot->project_macros(root_key, inputs->root_generation(), project_of);
+        // One entry per name: a binary search says whether any shard defines it
+        // before the shards are read for every definition.
+        const auto& by_name = macros->order->by_name;
+        const auto it = std::lower_bound(
+            by_name.begin(), by_name.end(), name,
+            [&](uint32_t i, const std::string& n) { return macros->in_order[i]->name < n; });
+        if (it != by_name.end() && macros->in_order[*it]->name == name) {
+            for (const auto& index : macros->shards) {
+                for (const auto& mac : index->macros) {
+                    if (mac.name != name || mac.line <= 0)
+                        continue;
+                    const auto from = index->source_uri(mac.file_id);
+                    if (!from.empty() &&
+                        live_paths.contains(
+                            normalize_filesystem_path(path_from_file_uri(from)).string()))
+                        continue;
                     take(mac.body, mac.is_function_like);
+                }
+            }
         }
     }
     if (!found || !agree || !role)
         return std::nullopt;
 
+    // Only now the file: an undefined or ambiguous macro reads nothing.
+    const auto toml_path = info->source_root / ProjectRootResolver::kMarker;
+    const auto toml_text = read_file_text_optional(toml_path);
+    if (!toml_text)
+        return std::nullopt;
     const auto ins = macro_role_toml_insertion(*toml_text, *role, name);
     if (!ins)
         return std::nullopt;

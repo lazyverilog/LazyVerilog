@@ -349,3 +349,61 @@ TEST_CASE("macro role action: a wrapper of a built-in macro is offered its role"
           "[design]\n\n[format.macros]\nstatement_like = [\"MY_INFO\"]\n");
     CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "    `MY_A")));
 }
+
+TEST_CASE("macro role action: another project's definition does not count", "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-other-project");
+    const std::string toml = "[design]\n";
+    tree.write("chip_a/lazyverilog.toml", toml);
+    tree.write("chip_b/lazyverilog.toml", toml);
+    std::vector<std::string> files{tree.write("chip_a/inc/a.svh", "`define SHARED 1;\n"),
+                                   tree.write("chip_b/inc/b.svh", "`define SHARED 2\n")};
+    Analyzer analyzer;
+    index_project(analyzer, files);
+
+    const std::string text = "module m;\n  initial x = `SHARED\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("chip_a/rtl/m.sv", text));
+    analyzer.open(uri, text);
+    const auto actions =
+        actions_at(analyzer, load_config(tree.root / "chip_a"), uri, text, "x = `");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register SHARED as statement_terminator_like in lazyverilog.toml");
+}
+
+TEST_CASE("macro role action: an open buffer's define is read over its file on disk",
+          "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-open-buffer");
+    tree.write("lazyverilog.toml", "[design]\n");
+    const auto header = tree.write("inc/live.svh", "`define LIVE 1\n");
+    Analyzer analyzer;
+    index_project(analyzer, {header});
+    // Edited, not saved: the define now ends in `;`.
+    analyzer.open(uri_from_path(header), "`define LIVE 1;\n");
+
+    const std::string text = "module m;\n  initial x = `LIVE\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("rtl/m.sv", text));
+    analyzer.open(uri, text);
+    const auto actions = actions_at(analyzer, load_config(tree.root), uri, text, "x = `");
+    const auto* action = find_register(actions);
+    REQUIRE(action);
+    CHECK(action->title == "Register LIVE as statement_terminator_like in lazyverilog.toml");
+}
+
+TEST_CASE("macro role action: an implicit project is not offered one, as config_for() serves it "
+          "no config",
+          "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-implicit");
+    const std::string text = "`define FOO 1;\nmodule m;\n  initial x = `FOO\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("m.sv", text));
+    auto resolver = std::make_shared<ProjectRootResolver>();
+    resolver->set_implicit_roots({std::filesystem::canonical(tree.root)});
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(resolver);
+    analyzer.open(uri, text);
+    // The resolver has the file in the implicit project; a toml written now is
+    // not seen until it looks again, and config_for() serves the defaults.
+    CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
+    tree.write("lazyverilog.toml", "[design]\n");
+    CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
+}

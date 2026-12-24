@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -114,6 +115,9 @@ public:
     /// the file, and a caller asking whether two files are in the same one is
     /// not asking how either of them parses.
     std::filesystem::path project_root_for(const std::filesystem::path& path) const;
+    /// The same lookup with whether the root is implicit: what config_for()
+    /// asks, so a caller that must agree with it about "has a config" can.
+    std::optional<ProjectInfo> project_info_for(const std::filesystem::path& path) const;
 
     /// ProjectRootResolver::generation(): changes whenever project_root_for()
     /// may answer differently with these inputs.
