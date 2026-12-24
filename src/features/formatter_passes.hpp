@@ -1989,7 +1989,10 @@ class SyntaxPass final {
     // select's operand.  A `(` right after a loop, `if` or case keyword
     // opens its header (ForHeaderOpen, LoopHeaderOpen, IfHeaderOpen,
     // CaseHeaderOpen); a case's reads the keyword's PropertyOperator role,
-    // set before.
+    // set before.  A `;` in a macro's arguments, at their own depth or in
+    // braces there (a statement, a constraint block's or a coverpoint
+    // body's item) marks them holds_statements; one inside a nested
+    // parenthesis does not.
     static void finish_roles(TokenStream& tokens) {
         bool after_covergroup = false;  // a `covergroup` since the last `;`
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -2037,6 +2040,14 @@ class SyntaxPass final {
                            tokens[p].immutable.syntax.paren_depth == 0) {
                     role = TokenRole::CaseHeaderOpen;
                 }
+                break;
+            }
+            case TK::Semicolon: {
+                size_t open = t.immutable.syntax.enclosing_open;
+                while (open != npos && kind_is(tokens[open], TK::OpenBrace))
+                    open = tokens[open].immutable.syntax.enclosing_open;
+                if (open != npos && tokens[open].immutable.syntax.role == TokenRole::MacroArguments)
+                    tokens[open].immutable.syntax.holds_statements = true;
                 break;
             }
             case TK::Identifier: {

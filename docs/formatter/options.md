@@ -139,6 +139,11 @@ column_limit = 40   # default 0: no limit
 
 A statement can break after a binary operator or `=`, before `?` and `:`, and inside a bracketed list:
 a call's arguments, a concatenation `{...}`, a pattern `'{...}`, a parameter list, a function's formals.
+A macro's arguments are a call's, as clang-format reads an unknown macro call: they break the same
+way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
+arguments break only at the macro's own `(`, `,` and `)`: those of a
+[`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` in them
+outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, a constraint block `{ a == 1; }`).
 
 ```systemverilog
 // column_limit = 40
@@ -183,9 +188,9 @@ Port lists, instance port connections, modport lists, `enum` bodies and constrai
 out by their own options, at any line width.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
-[`break_policy = "never"`](#break-policy) and
-[`whitespace_sensitive`](macros.md) macro arguments rule some breaks out. When no layout fits, the
-formatter may still break a line, to leave fewer columns past the limit.
+[`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and
+macro arguments that hold statements rule some breaks out. When no layout fits, the formatter may
+still break a line, to leave fewer columns past the limit.
 
 #### What counts toward the width
 

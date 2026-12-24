@@ -525,6 +525,12 @@ struct SyntaxFacts {
     BracketKind bracket{BracketKind::None};
     // What this token does where it stands (TokenRole).
     TokenRole role{TokenRole::None};
+    // On a macro's arguments' `(` (MacroArguments): a `;` in them, at their
+    // own depth or in braces there, ends a statement or a body's item,
+    // `` `M(a = 1; b = 0;) ``, `` `M(cp : coverpoint x { bins b = {0}; }) ``
+    // -- the arguments hold statements, which the item walk does not split
+    // into items, rather than a call's argument expressions.
+    bool holds_statements{false};
 
     int paren_depth{0};
     int bracket_depth{0};

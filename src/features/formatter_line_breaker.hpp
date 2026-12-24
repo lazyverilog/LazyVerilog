@@ -415,11 +415,20 @@ inline bool is_binary_level(const Tok& x, int level) {
     return level >= kAssignment || (level == kComma && x.lex.kind != TK::Comma);
 }
 
-// Inside a macro's arguments, which the parser does not split into items
-// (`` `M(case (s) 1: a = 1; ...) ``): no break there is the search's.
-inline bool in_macro_arguments(const TokenStream& t, size_t i) {
+// The macro arguments `open` opens, around t[i], are no call's: they hold
+// statements (SyntaxPass's holds_statements: `` `M(case (s) 1: a = 1; ...)
+// ``, a constraint block), which the parser does not split into items, or
+// are a whitespace-sensitive macro's, which MacroPass froze
+// (suppress_wrapping on every token inside).
+// No break inside them is the search's.  Any other macro's arguments are a
+// call's (BracketKind::ArgList) and break as a call's do.
+inline bool kept_macro_arguments(const TokenStream& t, size_t open, size_t i) {
+    return role_of(t[open]) == TokenRole::MacroArguments &&
+           (t[open].immutable.syntax.holds_statements || t[i].mutable_.macro.suppress_wrapping);
+}
+inline bool in_kept_macro_arguments(const TokenStream& t, size_t i) {
     for (size_t o = t[i].immutable.syntax.enclosing_open; o != npos; o = t[o].immutable.syntax.enclosing_open)
-        if (role_of(t[o]) == TokenRole::MacroArguments)
+        if (kept_macro_arguments(t, o, i))
             return true;
     return false;
 }
@@ -890,7 +899,7 @@ private:
     // the positions that start a line when one is broken (structural_).  A
     // list with a fixed break inside tries each of its layouts whatever its
     // parent allows (forced_).  A Free list one of whose lines could not
-    // start there (a macro's arguments around it) is no candidate.  Outer
+    // start there (kept_macro_arguments() around it) is no candidate.  Outer
     // lists first, so an inner one sees its parent.  The layouts each list
     // may take (layout_allowed()): kept whole only if no fixed break is at
     // one of its own lines nor before a later item -- clang-format's
@@ -1180,18 +1189,19 @@ private:
     // layout's); one opened before it groups (Grouping) or is a broken list
     // whose item the segment is -- not a control header a line of its own
     // started in (after a broken list's `)`: that line's column is not the
-    // search's), nor a macro's arguments, which the parser does not split
-    // into items (`` `M(case (s) 1: a = 1; ...) ``).  The search has a
-    // column only for a line that starts where it may break.  With no
-    // column limit any bracket but a macro's arguments: nothing breaks for
-    // length there, and a break the user wrote (keeps_input_break()) is
-    // kept inside a call's argument or a select as clang-format keeps it,
-    // its line after the bracket.
+    // search's), nor macro arguments that are no call's
+    // (kept_macro_arguments(): ones holding statements, a
+    // whitespace-sensitive macro's).  The search has a column only for a
+    // line that starts where it may break.  With no column limit any
+    // bracket but those macro arguments: nothing breaks for length
+    // there, and a break the user wrote (keeps_input_break()) is kept inside
+    // a call's argument (a macro's too) or a select as clang-format keeps
+    // it, its line after the bracket.
     bool brackets_allow_break(size_t p, size_t own = npos) const {
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (o == own)
                 continue;
-            if (role_of(t_[o]) == TokenRole::MacroArguments)
+            if (kept_macro_arguments(t_, o, s_.index(p)))
                 return false;
             if (!has_limit_)
                 continue;
@@ -1644,15 +1654,16 @@ private:
 // `right` (only block comments between) may count at all with no column
 // limit: not after a macro (a break the user wrote there is
 // MacroLineBreak's, and a closer after one the formatter's to place), not
-// inside an attribute, a based literal or a macro's arguments, which the
-// parser does not split into items.
+// inside an attribute, a based literal or macro arguments that are no
+// call's (kept_macro_arguments()).  Inside any other macro's arguments it
+// counts as inside a call's.
 inline bool input_break_counts(const TokenStream& t, size_t left, size_t right) {
     using namespace line_breaker_detail;
     const Tok& l = t[left];
     const Tok& r = t[right];
     if (l.lex.in_attribute_instance || r.lex.in_attribute_instance || r.lex.continues_vector_literal)
         return false;
-    if (l.lex.kind == TK::MacroUsage || in_macro_arguments(t, right))
+    if (l.lex.kind == TK::MacroUsage || in_kept_macro_arguments(t, right))
         return false;
     return !(l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
              role_of(t[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments);

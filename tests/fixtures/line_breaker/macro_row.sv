@@ -1,7 +1,10 @@
 // lb: column_limit=40 hand-edited
-// clang breaks inside a macro's parentheses (`` `X( `` / `cccccccc)`); the
-// parser does not split macro arguments into items, so the row breaks
-// between two calls, the next call at the target + 4 (as after `=`).
+// clang-format on the equivalent C++ (`y = X(aaaaaaaa) X(bbbbbbbb) ...;`)
+// breaks the row between two calls: a break inside a call's arguments
+// costs more.  The next call goes at the expression's column after
+// `assign y =` (clang's C++ puts it at the target + 4).  Its Verilog
+// mode breaks `` `X( `` / `cccccccc)`` and after `assign`, reading the
+// backtick calls apart.
 module m;
   assign y = `X(aaaaaaaa) `X(bbbbbbbb) `X(cccccccc) `X(dddddddd);
   always_comb begin
