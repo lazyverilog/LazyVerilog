@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shlex
 import shutil
 import string
@@ -469,7 +470,7 @@ class SessionFile:
 def replay_command(args, session: Path, out: Path) -> str:
     """The command that replays `session`, quoted for a POSIX shell."""
     argv = [Path(sys.executable).as_posix(), "-I", Path(__file__).resolve().as_posix(),
-            "--server", shlex.join(server_argv(args.server)),
+            "--server", server_command(args.server),
             "--replay", session.resolve().as_posix(),
             "--reply-timeout", f"{args.reply_timeout:g}"]
     if args.command_timeout is not None:
@@ -550,9 +551,20 @@ def resource_usage(pid: int) -> str:
 def server_argv(server: str) -> list[str]:
     argv = shlex.split(server)
     # The server runs in `root`, so a relative binary path is resolved here first.
-    if Path(argv[0]).exists():
-        argv[0] = Path(argv[0]).resolve().as_posix()
+    path = Path(argv[0])
+    # Windows runs bin/srv.exe for ./bin/srv; a bare name is looked up on PATH.
+    if (os.name == "nt" and not path.exists() and not path.suffix
+            and ("/" in argv[0] or "\\" in argv[0])):
+        path = path.with_name(path.name + ".exe")
+    if path.exists():
+        argv[0] = path.resolve().as_posix()
     return argv
+
+
+def server_command(server: str) -> str:
+    """`server` as recorded: shlex.split reads it back.  Backslash escapes, not
+    quotes, so quoting the whole value again stays readable to PowerShell."""
+    return " ".join(re.sub(r"""([\s\\'"])""", r"\\\1", a) or '""' for a in server_argv(server))
 
 
 def start(server: str, root: Path) -> Client:
@@ -565,7 +577,7 @@ def fuzz(args) -> int:
     root = Path(args.root).resolve()
     srcs = [Path(s).resolve() for s in (args.src or [root])]
     header = {"seed": args.seed, "root": str(root), "src": [str(s) for s in srcs],
-              "server": shlex.join(server_argv(args.server)), "seconds": args.seconds,
+              "server": server_command(args.server), "seconds": args.seconds,
               "reply_timeout": args.reply_timeout, "command_timeout": args.command_timeout}
     client = start(args.server, root)
     record = SessionFile(Path(args.out) / f"session-{args.seed}.jsonl.part", header)
@@ -638,7 +650,7 @@ def replay(args) -> int:
             runner.shutdown(max(ids, default=0) + 1)
             print(f"ok: {session}")
         except Failure as e:
-            settings = {"server": shlex.join(server_argv(args.server)),
+            settings = {"server": server_command(args.server),
                         "reply_timeout": args.reply_timeout,
                         "command_timeout": args.command_timeout, "replay_of": str(session)}
             write_failure(args, {**header, **settings}, record, e, client, Path(session))

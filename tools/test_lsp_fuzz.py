@@ -346,6 +346,22 @@ class Oracle(unittest.TestCase):
         self.assertEqual(lsp_fuzz.server_argv("tools/lsp_fuzz.py --x"),
                          [(HERE / "lsp_fuzz.py").as_posix(), "--x"])
 
+    def test_server_with_spaces_needs_no_nested_quotes(self):
+        # PowerShell cannot read the '"'"' that quoting a quoted word produces.
+        argv = ["C:/a b/lsp", "--log", "C:/c d/x.log", ""]
+        word = lsp_fuzz.server_command(shlex.join(argv))
+        self.assertEqual(shlex.split(word), argv)
+        self.assertEqual(shlex.join([word]).count("'"), 2, shlex.join([word]))
+
+    @unittest.skipUnless(os.name == "nt", "Windows runs srv.exe for ./bin/srv")
+    def test_server_named_without_exe_is_recorded_resolved(self):
+        (self.out / "bin").mkdir()
+        (self.out / "bin" / "srv.exe").write_bytes(b"")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.out)
+        self.assertEqual(lsp_fuzz.server_argv("./bin/srv"),
+                         [(self.out / "bin" / "srv.exe").resolve().as_posix()])
+
     def test_replay_reproduces_crash(self):
         self.fuzz("--exit-after 5")
         session = next(self.out.glob("fail-*.jsonl"))
