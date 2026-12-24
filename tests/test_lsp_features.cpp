@@ -1488,6 +1488,60 @@ TEST_CASE("autofunc code action under a column limit is formatted at its column"
     }
 }
 
+TEST_CASE("autofunc code action on a function call inside an expression", "[autofunc]") {
+    const std::string before = R"(function int add_number(input int a, input int b);
+    return a + b;
+endfunction
+
+module top;
+    int sum;
+    initial begin
+        sum = add_number(a3);
+    end
+endmodule
+)";
+    const std::string block = autofunc_applied("file:///tmp/autofunc_expr_block.sv", before, 7,
+                                               16, autofunc_config("block"));
+    CHECK(block.find("        sum = add_number(\n") != std::string::npos);
+    const std::string hanging = autofunc_applied("file:///tmp/autofunc_expr_hanging.sv", before,
+                                                 7, 16, autofunc_config("hanging"));
+    CHECK(hanging.find("        sum = add_number(.a(a3),\n"
+                       "                         .b(b));\n") != std::string::npos);
+}
+
+TEST_CASE("autofunc code action rewrites an existing multi-line call", "[autofunc]") {
+    // The call as each layout writes it, missing its last argument.
+    const auto file = [](const std::string& call) {
+        return "task add_number(input int a, input int b, output int result);\n"
+               "    result = a + b;\n"
+               "endtask\n\n"
+               "module top;\n"
+               "    initial begin\n" +
+               call +
+               "    end\n"
+               "endmodule\n";
+    };
+    const std::string hanging = autofunc_applied(
+        "file:///tmp/autofunc_multiline_hanging.sv",
+        file("        add_number(.a(a3),\n"
+             "                   .b(b));\n"),
+        6, 9, autofunc_config("hanging"));
+    CHECK(hanging.find("        add_number(.a(a3),\n"
+                       "                   .b(b),\n"
+                       "                   .result(result));\n") != std::string::npos);
+    const std::string block = autofunc_applied("file:///tmp/autofunc_multiline_block.sv",
+                                               file("        add_number(\n"
+                                                    "            .a(a3),\n"
+                                                    "            .b(b)\n"
+                                                    "        );\n"),
+                                               6, 9, autofunc_config("block"));
+    CHECK(block.find("        add_number(\n"
+                     "            .a(a3),\n"
+                     "            .b(b),\n"
+                     "            .result(result)\n"
+                     "        );\n") != std::string::npos);
+}
+
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/autoarg_code_action_header.sv";
