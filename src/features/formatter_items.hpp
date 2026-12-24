@@ -803,6 +803,7 @@ private:
             if (kind(i) == TK::OpenBracket && code(t_[i]) && trailing_dimension(i))
                 set_role(i, TokenRole::TrailingDimensionOpen);
         members();
+        nested_levels();
         commas();
         macro_rows();
         declarations();
@@ -813,7 +814,8 @@ private:
     // A brace body the walk crosses whole -- a struct or union body (a
     // StructBody), a statement block inside brackets (`if (x.randomize()
     // with { a < b; })`) -- holds members, which are no items.  A member
-    // starts at the body's first code token, after a member's `;`
+    // starts at the body's first code token, after a control's header or
+    // `else` in it when brace-less (nested_body), after a member's `;`
     // (BlockItemSemicolon), after a macro that ends one (MacroItemEnd), and
     // after a nested statement block's `}` (`if (c) { x; }` / `y;`) -- not a
     // nested struct body's, whose declarator follows it (`union packed {
@@ -838,11 +840,15 @@ private:
     }
     void members() {
         std::vector<size_t> starts;
-        for (size_t x = 0; x < size(); ++x)
-            if (member_start(x)) {
+        std::vector<bool> body(size(), false); // starts a nested_body
+        for (size_t x = 0; x < size(); ++x) {
+            if (const size_t b = t_[x].immutable.syntax.nested_body; b != npos)
+                body[b] = true;
+            if (body[x] || member_start(x)) {
                 starts.push_back(x);
                 t_[x].immutable.syntax.member_kind = ItemKind::Unknown;
             }
+        }
         for (const size_t x : starts) {
             const size_t b = t_[x].immutable.syntax.enclosing_open;
             const size_t close = match(b);
@@ -860,6 +866,61 @@ private:
                 k = next_code(k + 1);
             t_[x].immutable.syntax.member_kind = k == npos || k > last ? ItemKind::Unknown : classify(k, last);
         }
+    }
+
+    // nested_level: one more in each brace-less body in a statement block
+    // inside parentheses (nested_body), from the own-line comments above it
+    // to the end of its statement -- its `;` or macro, its block's `}`, or,
+    // a control's, the end of the last body it owns.
+    void nested_levels() {
+        // Innermost first (a body comes after its header), so the bodies a
+        // body owns have their ends.
+        std::vector<size_t> end(size(), npos);
+        std::vector<int> step(size() + 1, 0);
+        for (size_t h = size(); h-- > 0;) {
+            const size_t body = t_[h].immutable.syntax.nested_body;
+            if (body == npos || end[body] != npos)
+                continue;
+            size_t last = npos;
+            for (size_t s = body;;) {
+                const size_t inner = t_[s].immutable.syntax.nested_body;
+                last = inner != npos ? end[inner] : nested_statement_end(s);
+                const size_t clause = kind(s) == TK::IfKeyword ? next_code(last + 1) : npos;
+                if (clause == npos || kind(clause) != TK::ElseKeyword)
+                    break;
+                // `else if (...)`: the statement goes on with that `if`.
+                const size_t after = next_code(clause + 1);
+                s = t_[clause].immutable.syntax.nested_body == npos && after != npos && kind(after) == TK::IfKeyword
+                        ? after
+                        : clause;
+            }
+            end[body] = last;
+            size_t start = body;
+            while (start > h + 1 && t_[start - 1].immutable.comment.role == CommentRole::OwnLine)
+                --start;
+            ++step[start];
+            --step[last + 1];
+        }
+        int level = 0;
+        for (size_t x = 0; x < size(); ++x) {
+            level += step[x];
+            t_[x].immutable.syntax.nested_level = static_cast<uint16_t>(level);
+        }
+    }
+    // The end of the statement that starts at `s` in a statement block,
+    // up to its first block's `}`; no `else` read.
+    size_t nested_statement_end(size_t s) const {
+        const size_t block = t_[s].immutable.syntax.enclosing_open;
+        const size_t close = match(block);
+        size_t last = s;
+        for (size_t x = s; x != npos && x < close; x = next_code(last + 1)) {
+            last = past_group(x);
+            if (last != x && opens_statement_block(t_[x]))
+                break;
+            if (role(last) == TokenRole::BlockItemSemicolon || role(last) == TokenRole::MacroItemEnd)
+                break;
+        }
+        return last;
     }
 
     // ---- commas --------------------------------------------------------------

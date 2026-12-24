@@ -143,7 +143,9 @@ A macro's arguments are a call's, as clang-format reads an unknown macro call: t
 way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
 arguments break only at the macro's own `(`, `,` and `)`: those of a
 [`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` in them
-outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, a constraint block `{ a == 1; }`).
+outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, `` `M(x, if (c) { a == 1; }) ``). The `;` in a
+block that is a whole argument (`` `uvm_do_with(req, { a == 1; }) ``) or follows `with`
+(`` `M(r.randomize() with { a == 1; }) ``) are the block's own and do not count.
 
 ```systemverilog
 // column_limit = 40
@@ -203,12 +205,12 @@ line with the `}` on its own line; a block of one constraint stays on its line u
 `)` and `;` after the `}` included, still runs past the limit once the rest of the statement is
 broken. With no limit, it breaks only if you ended a line right after its `{`, after one of its own
 constraints' `;` or before its `}`; a line you broke elsewhere inside it (in the middle of a
-constraint) keeps it on one line. Either way a block that holds a broken block breaks too. A broken
-block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
+constraint) does not break it. Either way a block breaks that holds a broken block, a `//` comment, a
+comment on its own line or a directive. A broken block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
 `(`), its constraints one indent in, laid out as outside parentheses. A block written inside a
 macro argument that holds statements (`` `DV_CHECK_RANDOMIZE_WITH_FATAL(x, a < 1; if (c) { b < 2; }) ``)
 is text of that argument and stays on its line with it; a block that is the whole argument
-(`` `uvm_do_with(req, { a < 1; b < 2; }) ``) is laid out as above.
+(`` `uvm_do_with(req, { a < 1; b < 2; }) ``), or follows `with` in one, is laid out as above.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
 [`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and

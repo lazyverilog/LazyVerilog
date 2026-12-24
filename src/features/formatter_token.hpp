@@ -573,14 +573,20 @@ struct SyntaxFacts {
     // (`with { if (a) x < 1; else y < 2; }`), which the item walk crosses
     // whole, so no item there owns a body: the first code token of the
     // brace-less body it owns -- after an `if`'s, a `for`'s or a loop's
-    // header, after an `else` (not an `else if`'s `if`, nor a block's `{`);
+    // header, after an `else` (not an `else if`'s `if` with no
+    // comment between, nor a block's `{`);
     // npos on every other token.
     size_t nested_body{npos};
     // A brace body the item walk crosses whole -- a struct or union body, a
     // statement block inside parentheses (`if (x.randomize() with {...})`)
     // -- holds members that are no items.  On a member's first token: its
     // kind, as an item starting there would have; None on every other token.
+    // A nested_body is a member too, as a brace-less body outside is an item.
     ItemKind member_kind{ItemKind::None};
+    // How many of those nested_body bodies the token is in, each from the
+    // own-line comments above it to its statement's end: the levels it
+    // stands deeper than its block's.
+    uint16_t nested_level{0};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes

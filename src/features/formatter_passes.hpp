@@ -2301,6 +2301,7 @@ public:
             t.immutable.syntax.item_kind = ItemKind::None;
             t.immutable.syntax.starts_item = false;
             t.immutable.syntax.item_level = 0;
+            t.immutable.syntax.nested_level = 0;
             t.immutable.syntax.item_body = ItemBody::None;
             t.immutable.syntax.member_kind = ItemKind::None;
         }
@@ -2772,7 +2773,7 @@ public:
         // DeclarationStart, PackedDimensionOpen, TrailingDimensionOpen, a
         // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
-        // and a brace-body member's member_kind.
+        // and a brace-body member's member_kind and nested_level.
         if (items == Items::Parse)
             StructureParser(tokens).run();
     }
@@ -2790,7 +2791,12 @@ private:
             size_t body = npos;
             if (kind_is(t, TK::ElseKeyword)) {
                 body = next_code(tokens, h + 1, tokens.size());
-                if (body != npos && kind_is(tokens[body], TK::IfKeyword))
+                // `else if (c)` is one header; with a comment between them
+                // the `if` is the else's body, as the item parser reads it.
+                bool commented = false;
+                for (size_t c = h + 1; body != npos && c < body; ++c)
+                    commented = commented || tokens[c].lex.comment_kind != CommentLexemeKind::None;
+                if (body != npos && !commented && kind_is(tokens[body], TK::IfKeyword))
                     continue;
             } else if (is_single_stmt_control(t)) {
                 const size_t open = next_code(tokens, h + 1, tokens.size());
@@ -3795,20 +3801,6 @@ private:
             return last;
         };
         const Search search{tokens, geo, measure, lists, list_of};
-        // The brace-less bodies in broken statement blocks (nested_body),
-        // with the own-line comments above them: each is a statement of its
-        // own, as one outside parentheses is, whatever comment ends the line
-        // before it (`if (a) // c` / `b < 1;`).
-        std::vector<bool> body_line(tokens.size(), false);
-        for (size_t h = 0; h < tokens.size(); ++h) {
-            const size_t body = tokens[h].immutable.syntax.nested_body;
-            if (body == npos || !in_broken_block(tokens, h))
-                continue;
-            body_line[body] = true;
-            for (size_t k = body; k > h + 1 && tokens[k - 1].lex.comment_kind != CommentLexemeKind::None &&
-                                  tokens[k - 1].immutable.comment.role == CommentRole::OwnLine;)
-                body_line[--k] = true;
-        }
         // The statements of [begin, end) in source order; the body of a
         // broken statement block inside parentheses after the statement
         // that holds it (its lines are the body's own statements).
@@ -3873,7 +3865,7 @@ private:
                 // A kept break is inside its statement by its kind (after an
                 // operator or `=`, before `?`/`:`), whatever line it leaves:
                 // one before a list's opener too.
-                if (open_lists.empty() && (body_line[k] || (!kept && !(fixed && line_continues(tokens, opts_, k)))))
+                if (open_lists.empty() && !kept && !(fixed && line_continues(tokens, opts_, k)))
                     break;
                 skipped.insert(skipped.end(), directive_lines.begin(), directive_lines.end());
                 directive_lines.clear();
@@ -4929,7 +4921,8 @@ public:
         // Every brace-less body the items give -- of `always`/`initial`/
         // `final`, `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever`,
         // `do`, a case item -- is one level deeper than its header until
-        // its last item ends.  Bodies nest (`for (...) if (...) return i;`),
+        // its last item ends (one inside parentheses: nested_level).
+        // Bodies nest (`for (...) if (...) return i;`),
         // so the levels are a stack: a single flag here once let the outer
         // body's level leak for the rest of the file.
         const auto body_extents = brace_less_bodies(tokens);
@@ -5011,7 +5004,7 @@ public:
                 open_bodies.push_back(it->second);
             }
 
-            t.mutable_.indent.base_indent = level * opts_.indent_size;
+            t.mutable_.indent.base_indent = (level + t.immutable.syntax.nested_level) * opts_.indent_size;
             // A header `import` indents one level from its header keyword; the
             // `#` of the header's parameter ports sits with it.
             if (const size_t hdr = t.immutable.topology.header_keyword;
