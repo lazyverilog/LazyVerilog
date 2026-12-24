@@ -475,16 +475,25 @@ function M.setup(user_config)
 		if type(uri) ~= "string" or type(expected) ~= "string" then return end
 		local bufnr = vim.uri_to_bufnr(uri)
 		if not vim.api.nvim_buf_is_loaded(bufnr) or not vim.bo[bufnr].modified then return end
-		local text = table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n")
-		if vim.bo[bufnr].eol or vim.bo[bufnr].fixeol then
-			text = text .. "\n"
+		local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+		local text = table.concat(lines, "\n")
+		expected = expected:gsub("\r\n", "\n")
+		-- Compared without trailing newlines: how a buffer ends depends on
+		-- 'eol'/'fixeol' and on where the edit landed (an empty toml, or one
+		-- without a final newline, keeps an extra empty last line).
+		local function trimmed(t)
+			return (t:gsub("\n+$", ""))
 		end
-		if text == expected:gsub("\r\n", "\n") then
+		if trimmed(text) == trimmed(expected) then
+			-- That extra empty line would be written as a blank line.
+			if #lines > 1 and lines[#lines] == "" and text == expected and vim.bo[bufnr].fixeol then
+				vim.api.nvim_buf_set_lines(bufnr, #lines - 1, #lines, false, {})
+			end
 			vim.api.nvim_buf_call(bufnr, function()
 				vim.cmd("silent update")
 			end)
 		else
-			vim.notify("[LazyVerilog] Save lazyverilog.toml to apply the new macro role.",
+			vim.notify("[LazyVerilog] Check and save lazyverilog.toml to apply the new macro role.",
 				vim.log.levels.WARN)
 		end
 	end
