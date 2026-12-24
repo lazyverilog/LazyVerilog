@@ -47,3 +47,9 @@ So the API has two slots, both in one place:
    API. Add a guard test beside "consumers do not classify tokens": `CommentRole::` and
    `CommentLexemeKind::Line` appear in no consumer pass outside the API (list the sanctioned
    exceptions with a reason each). Update `docs/dev/formatter-contracts.md` (comment-role).
+5. **A break may come before an inline `/* */`, as in clang** (owner addition, 2026-12-24; the
+   first commit here that changes output besides the modport site). A block comment with code after
+   it on its line describes that code: at a limit the search may break before it, and a list or
+   label break after a comma leads the next line with it (`A, /* c */ B,` -> `A,` / `/* c */ B,`).
+   Decided once, by the comment's role or the API, for every list kind; no consumer looks at
+   the comment itself. Failing tests first; every changed corpus shape listed.
