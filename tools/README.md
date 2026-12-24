@@ -286,6 +286,7 @@ python3 -I tools/lsp_fuzz.py --server build/lazyverilog-lsp --replay fuzz-out/fa
 - Other options: `--src DIR`, `--seed N`, `--out DIR` (default `fuzz-out`),
   `--reply-timeout`, `--command-timeout`.
 - Write `--server` paths with forward slashes.
+- A failure prints the command that replays it (also in the `.txt` report).
 - CTest: `lsp-fuzz-smoke`, `lsp-fuzz-replay`. See `docs/dev/fuzzing.md`.
 
 ### `test_lsp_fuzz.py`

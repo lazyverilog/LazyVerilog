@@ -5,7 +5,8 @@ Drives the real server over stdio with a random mix of opens, incremental and
 full edits, closes, cancels and every request type the server advertises, and
 fails on a crash, a sanitizer report, or a request left unanswered for longer
 than --reply-timeout seconds.  Every message sent is recorded; a failing run
-writes the session to <out>/fail-<seed>.jsonl, which --replay sends again.
+writes the session to <out>/fail-<seed>.jsonl and prints the command that
+replays it (a failing replay writes <out>/replay-<session>.jsonl instead).
 
 The request mix comes from the server's capabilities: an advertised provider
 with no generator here fails the run, so a new feature cannot go unfuzzed.
@@ -24,6 +25,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shlex
 import shutil
 import string
@@ -465,10 +467,39 @@ class SessionFile:
         return self.count
 
 
-def write_failure(out: Path, header: dict, record: list[dict] | SessionFile, failure: Failure,
-                  client: Client):
+def replay_command(args, session: Path, out: Path) -> str:
+    """The command that replays `session`, quoted for a POSIX shell."""
+    argv = [Path(sys.executable).as_posix(), "-I", Path(__file__).resolve().as_posix(),
+            "--server", server_command(args.server),
+            "--replay", session.resolve().as_posix(),
+            "--reply-timeout", f"{args.reply_timeout:g}"]
+    if args.command_timeout is not None:
+        argv += ["--command-timeout", f"{args.command_timeout:g}"]
+    return shlex.join(argv + ["--out", out.resolve().as_posix()])
+
+
+def unused_name(out: Path, stem: str) -> str:
+    """`stem`, or `stem-2`, `stem-3`, ...: the first with no report in `out`."""
+    name, n = stem, 1
+    while any((out / (name + suffix)).exists() for suffix in (".jsonl", ".txt")):
+        n += 1
+        name = f"{stem}-{n}"
+    return name
+
+
+def write_failure(args, header: dict, record: list[dict] | SessionFile, failure: Failure,
+                  client: Client, replayed: Path | None = None):
+    """`replayed` is the session file when the failing run was a replay."""
+    out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    name = f"fail-{header.get('seed', 'replay')}"
+    if replayed is None:
+        name = f"fail-{header['seed']}"
+        command = replay_command(args, out / f"{name}.jsonl", out / "replay")
+    else:
+        # The new record stops at the failure, so replay what was given, and
+        # never write over it.
+        name = unused_name(out, f"replay-{replayed.stem}")
+        command = replay_command(args, replayed, out)
     if isinstance(record, SessionFile):
         record.file.close()
         os.replace(record.path, out / f"{name}.jsonl")
@@ -488,9 +519,10 @@ def write_failure(out: Path, header: dict, record: list[dict] | SessionFile, fai
     tail = client.stderr_tail.decode("utf-8", errors="replace")
     (out / f"{name}.txt").write_text(
         f"{failure.kind}: {failure.detail}\nmessages sent: {len(record)}\n"
+        f"replay: {command}\n"
         f"--- server stderr (tail) ---\n{tail}", encoding="utf-8")
-    print(f"FAIL {failure.kind}: {failure.detail}\n  session: {out / (name + '.jsonl')}",
-          file=sys.stderr)
+    print(f"FAIL {failure.kind}: {failure.detail}\n  session: {out / (name + '.jsonl')}\n"
+          f"  replay: {command}", file=sys.stderr)
 
 
 def _proc_fields(path: str) -> dict:
@@ -516,11 +548,27 @@ def resource_usage(pid: int) -> str:
             f"machine available {meminfo.get('MemAvailable', '?')}, disk free {free_gb:.1f} GB")
 
 
-def start(server: str, root: Path) -> Client:
+def server_argv(server: str) -> list[str]:
     argv = shlex.split(server)
     # The server runs in `root`, so a relative binary path is resolved here first.
-    if Path(argv[0]).exists():
-        argv[0] = str(Path(argv[0]).resolve())
+    path = Path(argv[0])
+    # Windows runs bin/srv.exe for ./bin/srv; a bare name is looked up on PATH.
+    if (os.name == "nt" and not path.exists() and not path.suffix
+            and ("/" in argv[0] or "\\" in argv[0])):
+        path = path.with_name(path.name + ".exe")
+    if path.exists():
+        argv[0] = path.resolve().as_posix()
+    return argv
+
+
+def server_command(server: str) -> str:
+    """`server` as recorded: shlex.split reads it back.  Backslash escapes, not
+    quotes, so quoting the whole value again stays readable to PowerShell."""
+    return " ".join(re.sub(r"""([\s\\'"])""", r"\\\1", a) or '""' for a in server_argv(server))
+
+
+def start(server: str, root: Path) -> Client:
+    argv = server_argv(server)
     # An hour of publishDiagnostics nobody reads grew the fuzzer to 1.5 GB.
     return Client(argv, str(root), capture_stderr=True, keep_notifications=False)
 
@@ -528,7 +576,9 @@ def start(server: str, root: Path) -> Client:
 def fuzz(args) -> int:
     root = Path(args.root).resolve()
     srcs = [Path(s).resolve() for s in (args.src or [root])]
-    header = {"seed": args.seed, "root": str(root), "src": [str(s) for s in srcs]}
+    header = {"seed": args.seed, "root": str(root), "src": [str(s) for s in srcs],
+              "server": server_command(args.server), "seconds": args.seconds,
+              "reply_timeout": args.reply_timeout, "command_timeout": args.command_timeout}
     client = start(args.server, root)
     record = SessionFile(Path(args.out) / f"session-{args.seed}.jsonl.part", header)
     runner = Runner(client, record, args.reply_timeout, args.command_timeout)
@@ -564,7 +614,7 @@ def fuzz(args) -> int:
         runner.shutdown(gen.next_id)
     except (Failure, MissingGenerator) as e:
         failure = e if isinstance(e, Failure) else Failure("coverage", f"no generator for {e}")
-        write_failure(Path(args.out), header, record, failure, client)
+        write_failure(args, header, record, failure, client)
         client.proc.kill()
         return 1
     record.file.close()
@@ -600,7 +650,10 @@ def replay(args) -> int:
             runner.shutdown(max(ids, default=0) + 1)
             print(f"ok: {session}")
         except Failure as e:
-            write_failure(Path(args.out), {**header, "replay_of": str(session)}, record, e, client)
+            settings = {"server": server_command(args.server),
+                        "reply_timeout": args.reply_timeout,
+                        "command_timeout": args.command_timeout, "replay_of": str(session)}
+            write_failure(args, {**header, **settings}, record, e, client, Path(session))
             client.proc.kill()
             worst = 1
     return worst
