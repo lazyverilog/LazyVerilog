@@ -543,8 +543,9 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
     const auto& fc = c.opts.function_call;
     if (fc.break_policy != "auto")
         return;
-    // A call inside another call's arguments or a bracket is an operand and
-    // is never broken on its own.
+    // A call inside another call's arguments or a bracket is not held to
+    // its own width: the cost search breaks its statement as a whole, at the
+    // enclosing list or an operator as readily as inside the call.
     std::vector<bool> nested(r.tokens.size(), false);
     std::vector<size_t> lists;
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -621,10 +622,11 @@ void check_call_length(const Rendered& r, const CorpusFile& f, const RunConfig& 
 }
 
 // The cost search (WrapPass) keeps or breaks a line by the columns
-// LineGeometry predicts.  For every call left on one line, the predicted
-// column of its `)` must be the rendered one, or a line that fit breaks or
-// one that did not stays whole.  Alignment padding is left out: WrapPass
-// runs before AlignPass and does not count it.
+// LineGeometry predicts.  For every call left on one line, the predicted end
+// of that line -- the column after its last token, the `;` and a trailing
+// comment included, which the search counts -- must be the rendered one, or
+// a line that fit breaks or one that did not stays whole.  Alignment padding
+// is left out: WrapPass runs before AlignPass and does not count it.
 void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     std::vector<int> lists_open(r.tokens.size(), 0);
     int depth = 0;
@@ -655,8 +657,17 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
             continue;
         if (close == svfmt::npos || close >= r.tokens.size() || !visible(r, close) || r.trace.line[close] != line)
             continue;
+        // The line's last token, after the `)`.
+        size_t last = close;
+        for (size_t k = close + 1; k < r.tokens.size(); ++k) {
+            if (r.trace.line[k] < 0)
+                continue;
+            if (r.trace.line[k] != line || !svfmt::prints_inline(r.tokens[k]))
+                break;
+            last = k;
+        }
         int padding = 0;
-        for (size_t k = close + 1; k-- > 0 && r.trace.line[k] == line;)
+        for (size_t k = last + 1; k-- > 0 && r.trace.line[k] == line;)
             if (r.tokens[k].mutable_.align.enabled && visible(r, k) && !at_line_start(r, k))
                 padding += std::max(0, gap_before(r, k) - svfmt::compose(r.tokens[k]).spaces_before);
         // A line whose indent alignment moved (a hanging list's later line
@@ -666,8 +677,9 @@ void check_call_estimate(const Rendered& r, const CorpusFile& f, const RunConfig
                 padding += r.tokens[k].mutable_.align.indent_shift;
                 break;
             }
-        const int rendered = r.trace.column[close] - padding;
-        const int estimate = svfmt::LineGeometry(r.tokens, c.opts).column(close);
+        const int width = static_cast<int>(svfmt::token_width(r.tokens[last]));
+        const int rendered = r.trace.column[last] + width - padding;
+        const int estimate = svfmt::LineGeometry(r.tokens, c.opts).column(last) + width;
         if (estimate != rendered)
             rep.add("call-estimate", f, c, line,
                     "estimated " + std::to_string(estimate) + ", rendered " + std::to_string(rendered) + ": " +
