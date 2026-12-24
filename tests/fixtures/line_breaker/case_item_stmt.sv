@@ -2,7 +2,8 @@
 // A case item whose `label: statement` line runs past the limit puts the
 // statement on its own line at the item's indent + indent_size (clang-format
 // with AllowShortCaseLabelsOnASingleLine: true unmerges the short case); a
-// `begin` stays after its labels.  Labels wider than the limit alone too.
+// `begin` stays after its labels.  Labels that do not fit on the line take
+// one line each (case_labels).
 module m;
   always_comb begin
     unique case (csr_addr)

@@ -1721,6 +1721,7 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"finish_greedily", "++k", 1},           // the nodes just pushed
             {"solve", "++p", 1},                     // every position once, for a fixed start
             {"mark_candidates", "++p", 1},           // every position once
+            {"mark_case_labels", "++p", 1},          // every position once, up to the labels' `:`
             {"can_break_before", "p - 1", 2},        // canBreakBefore(Left, Right): a comment on the left
             {"on_new_line", "++k", 1},               // the stack's levels, no position
             {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
