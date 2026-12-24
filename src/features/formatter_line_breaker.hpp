@@ -367,6 +367,7 @@ struct BreakPlan {
     std::vector<std::pair<size_t, int>> indents;    // line-start token -> its column
     std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
     long long cost{0};
+    bool state_limit{false}; // the search reached BreakCost::kMaxStates and finished greedily
 };
 
 namespace line_breaker_detail {
@@ -824,6 +825,7 @@ public:
 
         std::set<LineState> seen;
         size_t done = npos;
+        bool limited = false;
         int expanded = 0;
         while (!queue.empty()) {
             const size_t id = std::get<2>(queue.top());
@@ -837,6 +839,7 @@ public:
             if (expanded == BreakCost::kMaxStates) {
                 // The state limit: finish the cheapest open layout greedily.
                 done = finish_greedily(nodes, id, push);
+                limited = true;
                 break;
             }
             ++expanded;
@@ -851,6 +854,7 @@ public:
         if (done == npos)
             return plan; // no layout honours the rules: leave the line as it is
         plan.cost = nodes[done].penalty;
+        plan.state_limit = limited;
         std::vector<int> line_column(s_.size(), -1);
         for (size_t id = done; id != npos; id = nodes[id].parent) {
             if (nodes[id].expanded_list >= 0) {

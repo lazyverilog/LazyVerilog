@@ -900,6 +900,26 @@ TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling
                 CHECK(line.size() <= 80);
             }
         }
-        WARN(shape.name << ": small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
     }
+
+    // The 500-operand chain is past the state limit (the greedy finish is
+    // what keeps it linear); 5 operands are not.
+    auto limited = [&](int operands) {
+        const std::string src = chain(operands);
+        const svfmt::TokenStream toks = lex_tokens(src);
+        size_t first = 0, last = 0;
+        for (size_t i = 0; i < toks.size(); ++i) {
+            if (toks[i].lex.kind == svfmt::TK::AssignKeyword)
+                first = i;
+            if (toks[i].lex.kind == svfmt::TK::Semicolon && first != 0 && last == 0)
+                last = i;
+        }
+        REQUIRE(last > first);
+        const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_width(toks[i]); },
+                                   [&](size_t i) { return i == first ? 0 : 1; }};
+        const svfmt::BreakPlan plan = svfmt::solve_segment(toks, opts, m, svfmt::Segment{first, last, 2}, {});
+        return plan.state_limit;
+    };
+    CHECK(limited(500));
+    CHECK_FALSE(limited(5));
 }
