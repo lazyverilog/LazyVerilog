@@ -1,0 +1,281 @@
+# Every open item from the Dec 16-25 session (sweep 2026-12-25)
+
+The owner wants nothing lost: "하나도 빠짐없이 완료되지 않은 항목은 handoff되길 원해". This file
+lists every item that one long local session (ORCA_TASK_aligner_merge) agreed, planned, deferred,
+parked, put on a backlog, or noted as "later", and that is not proven finished. It was built
+from five sweeps (both transcripts in full, PR bodies #226-#304, specs/plans on main, the handoff
+branches, the cost-line-breaker ledger, scratchpad notes). The raw sweep tables are in `sweep/`
+beside this file (`items1..5.md`, with sources and quotes): if a line here is unclear, look there.
+
+## How to work this list
+
+- Owner rule for all of it: "리뷰에서 나온 작은문제도 전부 포함 전부다 진행해" (release excluded).
+- Every item is a claim from an older build. **Reproduce on current main first.** If it no longer
+  reproduces, record "done by <PR/commit>, checked with <input>" in `sweep/DONE.md` and move on.
+  If it reproduces, fix it with a test that fails first, under the usual rules (clang-format
+  decides layout; no case-by-case exceptions; CLAUDE.md architecture rules; drift; independent
+  review; CI green on all platforms; squash merge with the head-sha check).
+- Group small fixes of one area into one PR; do not open one PR per line.
+- Items marked **OWNER** need an owner answer: ask once, in Korean, with a short RTL example and
+  your recommendation, and keep working on other items meanwhile.
+- Items marked **local** can only be done on the owner's PC: skip them, list them in your report.
+- Section owners: sections 1-5 the formatter session (`handoff/cloud-structure`), sections 6-8 the
+  rename session (`handoff/rename-complete`, after #301 is done). Section 9 is for both to read.
+- Keep `sweep/DONE.md` and this file current: when the work moves again, the next session reads them.
+
+## 1. Formatter: planned work in order (already in README/STATUS; listed so nothing drops)
+
+1. #303 macro-role code action: darwin-arm64 green, squash merge.
+2. #304 line-breaker backlog: verify round-3 findings C1, I1-I5, M1-M3 one by one (`round3/findings.md`);
+   triage the fuzz "half" hits and the over-limit lines at 40; independent re-review of 60fad0b..HEAD;
+   reword commit 72231f2's message at squash (it claims an experiment that was not run); CI; merge.
+3. Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
+   past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
+   "break before an inline `/* */` like clang" if it fits.
+4. Part C, block indent from items (C1, C2).
+5. Part A, one alignment engine (A1, A2, A3; remove the second ANSI port column writer; resolve
+   `classify_named()` vs `declares_variable()` (`my_if.mp ifp;`); AlignPass's copies of the parser's
+   declaration walks `var_decl_semicolon`, `previous_decl_name`, `first_top_level_delim`).
+   Note: the A draft says "blank lines break nothing"; owner decision A2 overrides it (a group ends at a
+   comment line and at a blank line).
+6. `case (s) inside`: parser role for `inside`.
+7. Then sections 2-5 below.
+
+## 2. Formatter: structure leftovers (owner: "응 5개도 넣어")
+
+- Lexer scope walk (`formatter_lexer.hpp`, checklist G6) keeps its own closer table, opener rules
+  and generic-closer list; make it a fact the lexer and SyntaxPass share.
+- G1: kind/trait reads of a neighbour through a variable escape the consumer guard (95 in consumer
+  code, 39 on a walked variable). Move them onto roles/items; tighten the guard if possible.
+  Guard limits too: trailing-return-type functions, function pointers, explicit template args and
+  free functions in other headers escape; CLAUDE.md "every free function they reach" overclaims.
+- Option B: replace SyntaxPass's merged-stream `` `ifdef `` machine (`mark_pattern_key_colons()`,
+  `continuation_context()`'s `` `endif `` rule) now that facts are copied from runs.
+- `case_frame()` in `formatter_items.hpp` is O(n*depth); `[scaling]` "item parser is linear" flaked
+  (3.27 vs 3.0). **Do this one first.** Also: `macro_in_expression` is O(N^2) for N macro calls on
+  separate broken lines; own-line comments inside one statement are quadratic (3.5x main at 20k+
+  comment lines); 200 nested blocks in calls take 1.1 s vs main 0.06 s (#304); linearity guard misses a
+  depth cost below ~1/3 of parse time; `lists_within` scaling guard has only ~2x headroom.
+- A DV macro argument holding `;`: its comments sit 2 columns right of the code.
+- Item parser minors (ledger T5/T9, final wave unclear): `decide()` recurses through runs of
+  undecided macros though its header says no recursion; macros decided on demand get no
+  case-position flags and the cached answer sticks; `macro_ends()` overwrites the last token's role
+  unchecked; member_start/member_kind comments describe checks not made; comma pass sets roles with no
+  None guard; a configured macro inside an expression row never probed; M5 (cheap checks last), M6
+  (a characterization-only test).
+- Format-off: the join hands `else` to the innermost opened block (~formatter_items.hpp 1530), wrong
+  when two `begin`s open inside a format-off region; a format-off region hiding an `` `else `` whose
+  later branch opens a block indents the code after it one level too deep (#279); IndentPass never
+  pushes a body whose first item is a format-off region.
+- SVA `always` inside parentheses gets the Process role.
+- Role facts giving one `(` both a kind and a role (MacroArguments, ArrayNewInit, RandJoin,
+  TaggedMember): check they are documented and consistent; the three brace-block helpers
+  (`opens_statement_block()`, `opens_brace_body()`, ...) were to be consolidated.
+- Delay `#(` keeps a reader-side `opens_delay()` branch (spec intended plain Grouping): drop it.
+- Role step still runs on the merged stream (wasted work).
+- `new[n](` has no argument-list kind; the first `.` after `(` has no NamedItemDot role.
+- `is_relational_less_equal` / var-decl helpers walk back across `` `ifdef `` branches.
+- Trailing-dimension role walks backward; declarator look-back is quadratic with many declarators.
+- A bracket pair split across `` `ifdef `` branches can show different depths at its two ends.
+- Keyword lists: endtable/endpackage/endprimitive/endconfig not in ItemBoundary; checker/config/primitive
+  not in DeclarationScope (check invalid-input behaviour).
+- Struct body holding only macros is not indented; 12 sites read `opens_indent_scope` instead of the
+  bracket kind. **OWNER**: should a macro-only struct body indent? (recommend: yes, like any body).
+- Test names citing deleted functions; dated docs still describe the removed M3 machine as kept;
+  `tools/mutate_formatter.py` docstring; 17-file blank-line drift shape missing from the plan's list.
+- Two dated design docs still mention `arg_count` / `always` (leave as history, or add a note).
+
+## 3. Formatter: line breaker and layout leftovers
+
+- Pending fixture `foreach_subscript` (no break before a `foreach` subscript `[`; clang offers one).
+- Search scope limits: one list item per level; a condition bracket opened before the segment. Try
+  lifting each; several connections on one line (`.a(x), .b(y)`) stay long where main broke them.
+- `inside {` / `dist {` items after a break sit 4 columns right of clang (#304 goal 4 not done).
+- #304 known differences: a broken block followed by more arguments breaks the whole list; depth-0
+  `x = std::randomize(y) with {` body indented from the statement; one-constraint over-limit block
+  breaks the call before `with`; inline `/* c */` before a label/argument moves to the line above;
+  the one-statement block decision takes two steps. Not tested: blocks with tabs, `begin_newline`
+  and other layout options.
+- Cost breaker carries (ledger, no closing record): `for` header break gives `0;` / `i < 4;` /
+  `i++)` (clang keeps `i < 4; i++)`); `else if (` + unbreakable `{...}` at 60; include fragment widest
+  97->99; lone line after a broken list `)` at col 4; with no limit `while (g({a, b}))` expands the
+  enclosing `(`; split penalty 150 before `.a(x)` after `(` never revisited; 54 lone `|` lines when the
+  search breaks after a leading `|` to save 2 columns of an overflowing comment (clang or defect?);
+  a ~409-column joined port line in riscv_isa_formal/verif/io.sv.
+- Line-breaker test/guard minors: guard walk regex misses `p - n`; exceptions keyed by function+text;
+  `p = table[p]` walks pass; raw-kind `;` reset at formatter_line_breaker.hpp:60;
+  `binary_precedence` allocates a TokenStream per call; over-long line formatter_token.hpp:386-390;
+  weak/removed nested-ternary and scan-stop assertions; spec cases (`{}`, `'{}`, trailing comments,
+  `;`/`,` after `)` at limit +-1) not all covered; `header_broke()` widening without a stated reason;
+  OperatorIndex clang citation has no line; Task 3 minors (RF1 split cases, `BreakPlan.indents`,
+  `?`/`:` as must_break_after); Task 2 clang rules not ported (NextOperator cap) are named only.
+- Macro arguments: a statement argument with no `;` breaks as call arguments; empty arguments pack
+  `, ,`; no extra indent after a `|->` break; a #296 unit test pins a known-bad layout (`}` and `)` on
+  separate lines); `uvm_do_with(req, {...})` with `;` statements not broken inside (recheck after #304);
+  a zero-argument inner macro followed by `(x)` may be read as its arguments.
+- Case items: labels spanning several lines before `:`; `begin` after a label past the limit (recheck
+  after #304); `A: assert (x)` / `else` stays on the label line; with no limit `A: if (c)` stays on
+  the label line (clang moves it).
+- Older macro/layout minors (#260-#279, recheck each after #287/#295): `(* y *) `CONN` before `.b(b)`
+  loses a space; macros after labels/cross/coverpoint braces join; a bare macro eats a following
+  attribute; wand/specify/extern join after `` `M(x) ``; `verilog_format: off` block-comment markers
+  ignored by default; format-off `` `else `` scope; `` `ifdef `` ternary pattern-key colon; `LBL :@(e)`;
+  lone `)`/`;` after a macro; a kept break doesn't break a param/port list; `#(delay);` after a
+  statement macro read as a parameter list; `.field` after a macro is a new item; a macro as the first
+  port pushes the next port +1 and unaligned; `` `PORTS `` then `output logic bb, cc,` splits `cc,`;
+  instance aligner has the macro-row gap; cross bodies / nested constraint braces holding only macros,
+  coverpoint with braces, `` coverpoint ~{`A} ``, two macros on a body's first line; in a macro row an
+  earlier call splits inside `(` at limit 40; a call moved into `{ }` indents from the statement;
+  `wire a, `M` / `b;` placed like a new declaration; `, /* a */` after a directive becomes a lone `,`.
+- Older alignment/instance minors (#230-#257, recheck): multi-dim instance arrays `u[3:0][1:0]`,
+  `` `ifdef ``-chosen module name, `bind` with an expression index, `` `NOP foo(.x(1)) `` read as an
+  instance; hanging list whose first value is a comment-split `{...}`; two block comments after `#(`
+  need a second format; struct bodies (hanging one-parameter list keeps scope indent, members not
+  var-aligned, function header with a struct argument, long member initializer); a declaration after
+  a brace-less generate `for` body gets wide padding; give-way tie picks the wrong line; narrow
+  `column_limit` leaves most lines unaligned (min widths ~30); `(* k *) a = 1` lists do not align `=`;
+  ports spanning lines (comment-split `input logic // c` / `[1:0] a,`) left out of port alignment;
+  long `+`/`-` expressions in `assign`/struct member initializers (recheck after #295); a macro call
+  ending at column 101-102 with limit 100 (compare_helper.sv); checker call-too-long gap
+  (fpnew_fma_multi.sv, nested casts); `align-loose` in te_priority.sv; `{a, b} -> [$]=` in a template.
+- Old label quirks kept by test: `l :` after `@e`/`@*`/`##1`, after an assertion header, first item in
+  a statement block; a label after `@e` joins the `=` group while after `@(e)` it does not.
+- `statement_terminator_like` indent table recheck (`logic y;` after `` `FOO ``: 6 vs 4 columns).
+- Streaming/attribute/directive: a directive inside `(* ... *)` stays on one line (documented
+  exception); other directives' columns (`` `timescale ``, `` `default_nettype ``, `` `pragma ``) never
+  checked under owner decision A (only conditional directives at column 0).
+- Branch runs: run limit counted before dedup; 16 runs on 8.3k lines 655->2597 ms; the timing guard
+  cannot catch extra runs; `--log` writes one log per run, not per pass; no time/memory budget (owner:
+  no cap); drift checked only under 3 configs (not `begin_newline`/hanging); new unbalanced-`ifdef` and
+  #278 paths verified only by unit tests.
+- Width table covers common Unicode 15 wide ranges only.
+- The repo's own .sv files (26 of 284) format differently since `arg_count = 3` left
+  lazyverilog.toml: reformat them or say why not.
+- 7 problems in the Round X report's "Not reported" section (same on main as on #226) were never
+  triaged; report: https://claude.ai/artifact/Me8BMbKDnVCRxvML2LUYEF (owner can open it; if you cannot,
+  run the formatter-bug-hunt skill on var_declaration alignment instead).
+
+## 4. Formatter: owner questions (OWNER; ask once, recommend)
+
+- #304 controller rulings (reversible): a block of 2+ constraints in parentheses breaks even when it
+  fits (clang lambda rule); M1 the block breaks. Recommend: keep (clang).
+- Statement label splits a statement alignment group; the A draft keeps it. Recommend: under A, a
+  label is not a group boundary unless clang's rule says so; ask.
+- Packed-dimension column: after the widest type vs ibex style (#242 "owner decision").
+- Alignment groups break at directive lines (ragged columns around `` `ifdef ``): keep or align across?
+- Struct body holding only macros: indent? (section 2).
+- Release timing and notes are excluded ("릴리즈제외"), but keep the list in section 9.
+
+## 5. Formatter-side LSP and tools
+
+- AutoFunc: second `;` on a nested call; `x = y + f(a) + 1;` gives `...); + 1;`; a call inside an `if`
+  condition gives invalid SV (output does not compile: fix all three); the edit pulls in preceding
+  comment lines ending in `= - * ? : ,`; statement start found late with leading operators (not a
+  fixed point); every codeAction request on a call formats the whole file (measure); fallback path has
+  no test; limit lowered by UTF-16 column, not display column; with `break_policy = "never"` block
+  layout still breaks (check: `break_policy = "always"` was removed by #299).
+- AutoFunc mixes byte and UTF-16 columns (`lsPosition(extent.start_col)`, incoming `col`): corrupts
+  lines with non-ASCII text. Test with a CJK comment before the call.
+- #303 macro role: **OWNER** sign-off on M1 (refuses only macros in `whitespace_sensitive`, not
+  multi-line defines as the spec said); VS Code handler never run (run it in a VS Code test host if
+  the cloud has one, else list as local); Neovim 0.11 handling of a toml ending in a newline; per
+  request linear scan over macro entries (cache a per-name "bodies agree" fact); implicit-project check
+  differs from `config_for` (cached resolver timing); auto-save edge cases rest on unrun TS.
+- Flaky test `definition: unresolvable identifier stays fast on a large project`
+  (tests/test_definition.cpp ~899, absolute `mean_us < 160.0`): make it a ratio guard (CLAUDE.md).
+- `implicit-project-smoke` flaked once (wall-clock deadlines); `lsp-fuzz-unit`/`lsp-fuzz-smoke` fail
+  under parallel ctest load; `nvim-client-smoke` fails 3 of 12 also on main: find causes.
+- Tools Python tests (#291/#297) are not in CTest or CI; run them on Linux; `release.sh` only
+  syntax-checked; #292 llvm-mingw build of the whole project never run.
+- Test gaps: #250 alignment matrix lacks `tab_align` with fixed widths; #249 "84/88" oracle files vs
+  86 tracked; #252/#253/#254 post-review fixes never re-reviewed; mutation/oracle cover only files that
+  parse alone; drift corpus is three RISC-V cores only; 249 external syntax shapes not in fixtures.
+- CI: macOS runners cancel jobs before start (darwin-x64 / darwin-arm64); main CI after #287/#295/
+  #299/#300/#302 shows failures from cancelled macOS jobs: rerun and confirm macOS green on main.
+- Codecov: **OWNER** install the Codecov GitHub App on the org (owner action) and decide a coverage
+  target; check the nightly upload works.
+
+## 6. Rename / references (#301) (already in owner-decisions + STATUS; listed so nothing drops)
+
+- Owner decisions 1-4 (size fine; fix all slowness; fix all lost renames incl. "still being read";
+  fresh independent review; merge only with owner OK, squash).
+- WIP on `kjoonha/rename-complete-wip`: 837f223 and a later 5b34d95 (17:50 UTC, not in STATUS) —
+  build tests, full suite, time the second half; its genvar-local miss (`top.g[0].i` from another
+  file, silent); IncluderWalk changes the header open path (`make_state()`), walk-cache invalidation.
+- `i` partial rename in uvma_cvxif_assert.sv:101 on both builds: bug or checker?
+- Merge origin/main without force push; keep cache format above main's; resample with a NEW seed,
+  elaborate, compare go-to-definition; darwin-x64 rerun.
+- `origin/kjoonha/review-301` holds a temporary CI job and `.review/` scripts for the next reviewer
+  (97acc08): use the scripts, never merge the branch.
+- rename-scripts (defcmp.py, horacle.py, wrong.py, undo_switches.py) untried on Linux; undo_switches'
+  build step needs a rewrite.
+- Known refusals needing real expression types (`slices[0].size`, `vif.commit_req.id`, `n.next.next`,
+  `find(x) with (x.id)`, `f().m()`, covergroup argument by name, macro-only receiver, unlisted-target
+  settings like RV32A); files outside the filelist / missing include path miss uses silently; a
+  same-named non-virtual subclass method joins the override chain; six parts with no test that needs
+  them (`subroutine_lines()`, second parse attempt race, local variable in other files, macro-call
+  use, comment rule, bare `name:` guard).
+- Bug on main: after a >64 KB included file is opened and closed, the next package edit shows 3 false
+  syntax errors (`header_directives_only()` keeps only the first line of a multi-line macro call);
+  seen with riscv_asm_program_gen.sv / riscv_instr_pkg.sv.
+
+## 7. Other LSP features: known limits recorded in merged PRs (rename session, after #301)
+
+Recorded as known limits, not owner-scheduled one by one; the owner's "전부" covers them. Recheck each
+on main; fix what reproduces, grouped per feature, one PR per feature.
+- #281 signature help / rename: same-named class field from the wrong package; formal inheriting a type
+  / old-style task ports take a class field; handles of one name in two generate blocks; stale field
+  type from an unsaved file; reference counts vary run to run; rename edits the wrong variable for
+  `cfg.get().active`, `lib::gcfg.active`, `reg_c::inst.active`, `?:` and `` `CFG `` receivers; one header
+  layout also edits `cfg.active`; warm-cache enum member lookups empty; two-projects folder loses macro
+  constructors; highlight/rename slow with thousands of one field name. (Check which #301 covers.)
+- #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
+  import + same-name file class offers both; nested class base; array/queue handle without index offers
+  element members; `super.` offers own members after a same-named base; two projects declaring the
+  same class (ClassFinder, OverrideClassView, `find_class`, scan order, tie order, `h.` completion) —
+  suggested as its own PR; not checked on OpenTitan; a header outside every project loses macro-made names.
+- #285 inlay hints / signature: virtual interface tasks in an open file; covergroup `sample`; typedef
+  written by a macro between two classes; nested generic base can show WRONG names (fix first); macro
+  header in two packages; deep typedef chains; inherited-member origin, macro-generated members and
+  parameterisation hints left out; uvm_full_example.sv missing.
+- #293 index cache warm start: warm-start-only references gone (core-v-verif 7, OpenTitan 3 places);
+  an include only a fragment parse reaches is not watched; a missing listed file handled last; a newly
+  listed file's facts twice; burst header-shard config depends on worker order; open/close without an
+  edit drops uses (uvm_reg_map 350->183); extra references for uvm_report_object 5->720 and rename
+  does nothing; warm start 17-30% slower.
+- #282 AutoInst positional: VS Code command never clicked; Neovim smokes skipped in CI; translate_off
+  refusal not run through synthesis; `` `ifdef `` choosing between includes unseen.
+- #284/#289/#290 diagram: compare-with-parameter reset level unknown; case-generate not evaluated
+  (false "may be one element"); "in 2 loops" wording for generate blocks; lines over 120 characters
+  silently dropped; framebuf marked FIFO; partly undriven bus; deep expression stack overflow.
+- #232 implicit project: if the client's answer to "Index anyway?" cannot be parsed, the promise is
+  never set and the folder waits all session (`ask_to_index_past_limit`, src/server.cpp): add a
+  timeout/fallback and a test.
+- GitHub issue #18 `max_length_per_line`: covered by `column_limit` (#233)? If so, comment and close
+  (**OWNER** OK before commenting).
+
+## 8. Housekeeping for the cloud sessions
+
+- Delete carrier/temporary branches when their work is merged: `handoff/cloud-structure`,
+  `handoff/rename-complete`, `kjoonha/rename-complete-wip`, `kjoonha/review-301`, merged feature
+  branches. The cloud proxy refuses branch deletion (403): list them in your final report for the
+  owner instead.
+- The old to-do that lived only in an untracked ledger is this file now.
+
+## 9. Not for the cloud (local or owner only; listed so nothing drops)
+
+- Release (excluded by the owner): when it happens, notes must list every default-output change since
+  v2.3.2 — merged var_declaration aligner, `space_inside_paren` no longer for instances,
+  `instance.align` splits 2+ named parameters, `instance.parameter_layout`, `line_length` options
+  replaced by `column_limit` (default 0 = no limit), `'{default: 0}`, statement aligner skips
+  const/automatic/static/var/rand/local/protected, unknown macro keeps its line break, #265 #268 #269
+  #271 #273-#280 #287 #295 #296 #299 (arg_count / "always" removed; its text is in the #299 PR body)
+  #300 (`CSR_X: if (we)` split) #302 #303 #304.
+- local: Windows Defender exclusions added on m8 (lv-wt, orca workspaces, Temp\claude, llvm-mingw,
+  compiler/cmake/ninja/fmt processes): review or remove.
+- local: m8 git turned 32 LF fixtures CRLF after a rebase: check `core.autocrlf`.
+- local: an implementer once killed every python.exe on m8; other sessions' jobs may have stopped.
+- local: m8 nvim MCP server disconnected.
+- local/owner: explain-easy skill upload to claude.ai; fired one-off routines in the routines list.
+- Owner promise not delivered: real examples of default-config list drift and cva6 pattern shapes
+  (#295 era); the cloud session can produce them from drift on request.
