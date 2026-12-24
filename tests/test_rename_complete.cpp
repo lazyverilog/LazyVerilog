@@ -239,6 +239,28 @@ void check_refused(const Project& project, const std::string& why) {
         }
 }
 
+/// From every marked name: changed everywhere or refused, never the one without
+/// the other.
+void check_complete_or_refused(const Project& project) {
+    REQUIRE(project.errors(project.expected("renamed_one")) == "");
+    for (const bool all_open : {false, true})
+        for (const auto& file : project.files)
+            for (const auto offset : file.marks) {
+                Analyzer analyzer;
+                project.load(analyzer, file.name, all_open);
+                const auto at = Project::position(file.text, offset);
+                CAPTURE(all_open, file.name, at.line);
+                try {
+                    const auto edit =
+                        provide_rename(analyzer, rename_params(project.uri(file.name), at));
+                    for (const auto& [name, text] : project.apply(edit))
+                        CHECK(text == project.expected("renamed_one").at(name));
+                } catch (const RenameRefused& refused) {
+                    CHECK(std::string(refused.what()).find(project.symbol) != std::string::npos);
+                }
+            }
+}
+
 } // namespace
 
 TEST_CASE("rename complete: a static method through every way to write its class",
@@ -1024,6 +1046,16 @@ TEST_CASE("rename complete: a use after a comment that ends in a period",
                              "    /* or cfg. */ <val> += 2;\n    return <val>;\n  endfunction\n"
                              "endclass\nendpackage\n"}}));
     }
+    SECTION("of a local a macro nothing expands is given") {
+        check_complete(Project(
+            "val", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                    {"m.svh", "`define CHECK(V, C) if (!(V inside {[0:9]}) || !(C)) $error(\"no\");\n"},
+                    {"c.svh", "class c;\n  int cfg;\n  function void f();\n    int <val>;\n"
+                              "    `CHECK(<val>, <val> == 1)\n    if (cfg > 1) begin\n"
+                              "      // As in cfg.\n      <val> = 1;\n    end\n  endfunction\n"
+                              "  function void g();\n    int val;\n    `CHECK(val, val == 2)\n"
+                              "    // Another cfg.\n    val = 1;\n  endfunction\nendclass\n"}}));
+    }
     SECTION("of a field and a method") {
         for (const std::string name : {"cnt", "run"}) {
             const auto mark = [&](const std::string& n) { return n == name ? "<" + n + ">" : n; };
@@ -1066,6 +1098,32 @@ TEST_CASE("rename complete: a struct field named like a method of an enum",
                            "  `INFO($sformatf(\"%s\", path.name))\nendtask\n"}}));
 }
 
+TEST_CASE("rename: an argument of a covergroup named like a field",
+          "[rename][rename-complete]") {
+    for (const std::string which : {"argument", "field"}) {
+        CAPTURE(which);
+        const std::string argument = which == "argument" ? "<cfg>" : "cfg";
+        const std::string field = which == "field" ? "<cfg>" : "cfg";
+        check_complete_or_refused(Project(
+            "cfg", {{"p.sv", "package p;\n`include \"m.svh\"\nendpackage\n"},
+                    {"m.svh", "class model;\n  int n;\n  int " + field + ";\n  covergroup cg(int " + argument +
+                                  ");\n    coverpoint n { bins b = {" + argument +
+                                  "}; }\n  endgroup\n  function new();\n    cg = new(." +
+                                  argument + "(" + field + "));\n  endfunction\nendclass\n"}}));
+    }
+}
+
+TEST_CASE("rename complete: a signal named like a method of an enum",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name", {{"bus.sv", "interface bus;\n  string <name>;\nendinterface\n"},
+                 {"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                 {"m.svh", "`define INFO(M) $display(M);\ntypedef enum {FRONT, BACK} door_e;\n"},
+                 {"c.svh", "class c;\n  virtual bus vif;\n  function void f(door_e path);\n"
+                           "    vif.<name> = \"a\";\n    `INFO($sformatf(\"%s\", path.name))\n"
+                           "  endfunction\nendclass\n"}}));
+}
+
 TEST_CASE("rename: an argument of a covergroup", "[rename][rename-complete]") {
     const Project project(
         "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},
@@ -1073,24 +1131,7 @@ TEST_CASE("rename: an argument of a covergroup", "[rename][rename-complete]") {
                              "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || <wide>); }\nendgroup\n"},
                  {"model.svh", "class model;\n  cg_a a;\n  bit wide[2];\n  function new();\n"
                                "    a = new(\"a\", .<wide>(wide[1]));\n  endfunction\nendclass\n"}});
-    REQUIRE(project.errors(project.expected("renamed_one")) == "");
-    // Changed everywhere or refused; never the one without the other.
-    for (const bool all_open : {false, true})
-        for (const auto& file : project.files)
-            for (const auto offset : file.marks) {
-                Analyzer analyzer;
-                project.load(analyzer, file.name, all_open);
-                const auto at = Project::position(file.text, offset);
-                CAPTURE(all_open, file.name, at.line);
-                try {
-                    const auto edit =
-                        provide_rename(analyzer, rename_params(project.uri(file.name), at));
-                    for (const auto& [name, text] : project.apply(edit))
-                        CHECK(text == project.expected("renamed_one").at(name));
-                } catch (const RenameRefused& refused) {
-                    CHECK(std::string(refused.what()).find("wide") != std::string::npos);
-                }
-            }
+    check_complete_or_refused(project);
 }
 
 TEST_CASE("rename complete: a port of an interface through its clocking block",

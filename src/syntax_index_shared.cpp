@@ -1825,6 +1825,20 @@ void collect_combined_occurrences(const slang::syntax::SyntaxTree& tree,
             in_out_of_block_ = previously_out_of_block;
         }
 
+        // Its arguments, and those of its `with function sample(...)`, are no
+        // members of the class around it: a field may have the same name.
+        void handle(const CovergroupDeclarationSyntax& node) {
+            auto previous_locals = subroutine_locals;
+            auto previous_value_types = subroutine_value_types;
+            const bool previously_in_subroutine = std::exchange(in_subroutine_, true);
+            push_declaring_scope(node.name.valueText());
+            visitDefault(node);
+            generate_scopes.pop_back();
+            in_subroutine_ = previously_in_subroutine;
+            subroutine_locals = std::move(previous_locals);
+            subroutine_value_types = std::move(previous_value_types);
+        }
+
         /// Stable label for a subroutine's lexical scope.
         std::string subroutine_scope_label(const FunctionDeclarationSyntax& node) const {
             if (node.prototype && node.prototype->name) {
