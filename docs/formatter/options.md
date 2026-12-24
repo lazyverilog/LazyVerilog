@@ -1300,7 +1300,7 @@ Controls formatting of function/task calls.
 
 Whether a call's arguments may break onto separate lines.
 
-- `"never"` — the call stays on one line; only a `//` comment or a conditional directive inside it still ends a line there
+- `"never"` — the call stays on one line; only what cannot share a line still ends one there: a `//` comment, a comment on its own line, a preprocessor directive, and (with `column_limit = 0`) a `{...}` / `'{...}` argument you broke
 - `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
   you broke [stays broken](#without-a-limit)
 
