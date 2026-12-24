@@ -2570,26 +2570,42 @@ TEST_CASE("index cache: a fragment's shard goes stale when its package's macro h
     // Two packages include one fragment, each defining what it uses in a
     // header of its own.  The fragment's shard, built from one package's
     // tree, was keyed on that package's text but not on its other headers:
-    // editing ma.svh between launches kept the old `T_T` for good.
-    CacheProject project("stale-includer-header");
-    project.write("ma.svh", "`define T_T int\n`define FN(n) function void n(); endfunction\n");
-    project.write("mb.svh", "`define T_T byte\n`define FN(n) function void n(); endfunction\n");
-    project.write("frag.svh", "typedef `T_T val_t;\ntypedef enum {F_A, F_B} fe_t;\n`FN(paint)\n");
-    project.write("pa.sv", "`include \"ma.svh\"\npackage pa;\n`include \"frag.svh\"\n"
-                           "localparam int PAD_TO_BE_LARGEST_AND_FIRST = 1;\nendpackage\n");
-    project.write("pb.sv", "`include \"mb.svh\"\npackage pb;\n`include \"frag.svh\"\nendpackage\n");
-    const auto root_uri = uri_from_path(project.root().string()) + "/";
-    const auto launch = [&] {
-        Analyzer analyzer;
-        return snapshot_facts(project.index(analyzer, {"pa.sv", "pb.sv"}), root_uri);
-    };
-    launch();
-    launch();
-    project.write("ma.svh", "`define T_T shortint\n`define FN(n) function void n(); endfunction\n");
-    const auto warm = launch();
-    std::error_code ec;
-    std::filesystem::remove_all(IndexCache::directory_for(project.root()), ec);
-    const auto cold = launch();
-    INFO(first_difference(cold, warm));
-    CHECK(warm == cold);
+    // editing ma.svh between launches kept the old `T_T` for good.  With the
+    // fragment listed too, as in the review, and without.
+    for (const bool listed : {false, true}) {
+        CAPTURE(listed);
+        CacheProject project(listed ? "stale-includer-header-listed" : "stale-includer-header");
+        project.write("ma.svh", "`define T_T int\n`define FN(n) function void n(); endfunction\n");
+        project.write("mb.svh", "`define T_T byte\n`define FN(n) function void n(); endfunction\n");
+        project.write("frag.svh", "typedef `T_T val_t;\ntypedef enum {F_A, F_B} fe_t;\n`FN(paint)\n");
+        project.write("pa.sv", "`include \"ma.svh\"\npackage pa;\n`include \"frag.svh\"\n"
+                               "localparam int PAD_TO_BE_LARGEST_AND_FIRST = 1;\nendpackage\n");
+        project.write("pb.sv", "`include \"mb.svh\"\npackage pb;\n`include \"frag.svh\"\nendpackage\n");
+        std::vector<std::string> files{"pa.sv", "pb.sv"};
+        if (listed)
+            files.push_back("frag.svh");
+        const auto root_uri = uri_from_path(project.root().string()) + "/";
+        const auto launch = [&] {
+            Analyzer analyzer;
+            return snapshot_facts(project.index(analyzer, files), root_uri);
+        };
+        launch();
+        launch();
+        project.write("ma.svh",
+                      "`define T_T longint\n`define FN(n) function int n(int q); return 1; endfunction\n");
+        for (int warm_launch = 0; warm_launch < 2; ++warm_launch) {
+            CAPTURE(warm_launch);
+            const auto warm = launch();
+            const auto cache = IndexCache::directory_for(project.root());
+            const auto kept = project.root() / "kept-cache";
+            std::error_code ec;
+            std::filesystem::remove_all(kept, ec);
+            std::filesystem::rename(cache, kept, ec);
+            const auto cold = launch();
+            std::filesystem::remove_all(cache, ec);
+            std::filesystem::rename(kept, cache, ec);
+            INFO(first_difference(cold, warm));
+            CHECK(warm == cold);
+        }
+    }
 }
