@@ -258,7 +258,7 @@ trigger_release_workflow() {
             --jq '.[] | select(.event == "workflow_dispatch" and .headBranch == "'"$branch"'" and .status != "completed") | .databaseId' \
             2>/dev/null | head -n 1 || true)"
         [[ -n "$run_id" ]] && break
-        ((attempts++))
+        attempts=$((attempts + 1))
     done
     printf '\n'
 
