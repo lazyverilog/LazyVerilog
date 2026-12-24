@@ -357,6 +357,23 @@ if(MINGW)
     endforeach()
 endif()
 
+# Patch: LspCpp's vendored network/uri/uri.hpp calls std::strtoul without including
+# <cstdlib>.  Other standard libraries pull it in through the headers it does include;
+# the libc++ of llvm-mingw does not, so the build stops there.  Idempotent.
+set(_uri_h "${lspcpp_SOURCE_DIR}/third_party/uri/include/network/uri/uri.hpp")
+file(READ "${_uri_h}" _uri_content)
+string(FIND "${_uri_content}" "#include <cstdlib>" _uri_done)
+if(_uri_done EQUAL -1)
+    string(REPLACE "#include <iterator>" "#include <cstdlib>\n#include <iterator>" _uri_content "${_uri_content}")
+    string(FIND "${_uri_content}" "#include <cstdlib>" _uri_ok)
+    if(_uri_ok EQUAL -1)
+        message(FATAL_ERROR
+            "Could not add <cstdlib> to LspCpp's network/uri/uri.hpp. The pinned LspCpp revision has "
+            "probably moved. Re-derive the anchor above before bumping GIT_TAG.")
+    endif()
+    file(WRITE "${_uri_h}" "${_uri_content}")
+endif()
+
 # Patch: LspCpp's lsServerCapabilities MAKE_REFLECT_STRUCT omits inlayHintProvider,
 # so the field is never serialized in the initialize response and clients never see
 # the capability. Apply an idempotent string replacement after every cmake run.
