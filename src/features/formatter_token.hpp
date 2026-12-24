@@ -687,6 +687,10 @@ struct WrapMetadata {
     // with { a; b; })`): the block is laid out one statement per line, as
     // one outside parentheses is, not kept on its line.
     bool breaks_block{false};
+    // On a statement block's `{` in a macro argument kept as text (one
+    // holding statements, kept_macro_arguments()), not the argument itself:
+    // the block is text of the argument and stays on its line with it.
+    bool block_as_text{false};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).
