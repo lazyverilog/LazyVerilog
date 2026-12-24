@@ -10562,8 +10562,10 @@ static bool fits_paste(std::span<const std::string_view> parts, std::string_view
 /// Whether @p macro's text spells @p name, or pastes something together that
 /// may (`` write``SFX `` for `write_x`).
 /// @p qualifier_may_mean_target answers for the `C` of a `C::name` it spells.
+/// @p pasted_calls gets the macros it calls by a name put together.
 static bool macro_may_write(const MacroEntry& macro, std::string_view name,
-                            const std::function<bool(const std::string&)>& qualifier_may_mean_target) {
+                            const std::function<bool(const std::string&)>& qualifier_may_mean_target,
+                            std::vector<std::vector<std::string_view>>& pasted_calls) {
     // Not the word test of the index, for which a backtick is part of a word.
     const auto is_identifier_char = [](char c) {
         return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
@@ -10580,7 +10582,9 @@ static bool macro_may_write(const MacroEntry& macro, std::string_view name,
         const auto word = body.substr(at, end - at);
         const bool formal =
             std::find(macro.params.begin(), macro.params.end(), word) != macro.params.end();
-        if (!formal && word == name) {
+        // `` `name `` is a macro's.
+        const bool called = at > 0 && body[at - 1] == '`' && !(at > 1 && body[at - 2] == '`');
+        if (!formal && !called && word == name) {
             const auto before = body.substr(0, at);
             size_t start = before.size() - std::min<size_t>(before.size(), 2);
             while (start > 0 && is_identifier_char(before[start - 1]))
@@ -10612,7 +10616,10 @@ static bool macro_may_write(const MacroEntry& macro, std::string_view name,
                     break;
                 start = stop + 2;
             }
-            if (fits_paste(parts, name))
+            // `` VAR``[i] `` pastes nothing to the argument.
+            if (called)
+                pasted_calls.push_back(std::move(parts));
+            else if (parts.size() > 1 && fits_paste(parts, name))
                 return true;
         }
         at = end;
@@ -15320,13 +15327,26 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             if (!open_uris.contains(extra.uri))
                 indexes.emplace_back(extra.uri, &extra.index_ref());
         std::unordered_set<std::string> writers;
+        std::vector<std::pair<const MacroEntry*, std::vector<std::vector<std::string_view>>>> pasting;
         for (const auto& [file, index] : indexes)
-            for (const auto& macro : index->macros)
-                if (macro_may_write(macro, target->name, qualifier_may_mean_target))
+            for (const auto& macro : index->macros) {
+                std::vector<std::vector<std::string_view>> calls;
+                if (macro_may_write(macro, target->name, qualifier_may_mean_target, calls))
                     writers.insert(macro.name);
+                else if (!calls.empty())
+                    pasting.emplace_back(&macro, std::move(calls));
+            }
         // And the macros that use one of those.
         for (bool grown = !writers.empty(); grown;) {
             grown = false;
+            for (const auto& [macro, calls] : pasting)
+                if (!writers.contains(macro->name) &&
+                    std::ranges::any_of(calls, [&](const auto& parts) {
+                        return std::ranges::any_of(writers, [&](const std::string& name) {
+                            return fits_paste(parts, name);
+                        });
+                    }))
+                    grown = writers.insert(macro->name).second;
             for (const auto& [file, index] : indexes)
                 for (const auto& macro : index->macros)
                     if (!writers.contains(macro.name) &&

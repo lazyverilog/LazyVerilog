@@ -684,6 +684,25 @@ TEST_CASE("rename complete: it does not wait for more edits", "[rename][rename-c
     CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
 }
 
+TEST_CASE("rename complete: a macro called by a name put together writes the name",
+          "[rename][rename-complete]") {
+    // `` `uvm_pack_``TYPE``(ARG) ``
+    check_refused(Project("total", {{"m.svh", "`define add_int(V) total += V;\n"
+                                              "`define add(T, V) `add_``T(V)\n"},
+                                    {"p.sv", "`include \"m.svh\"\npackage p;\nclass c;\n  int <total>;\n"
+                                             "  function void f(int n); `add(int, n) endfunction\n"
+                                             "endclass\nendpackage\n"}}),
+                  "macro");
+}
+
+TEST_CASE("rename complete: a macro that selects from its argument", "[rename][rename-complete]") {
+    // `` VAR``[i] `` writes no name of its own.
+    check_complete(Project("total", {{"m.svh", "`define sum(V) V``[0] + V``[1]\n"},
+                                     {"p.sv", "`include \"m.svh\"\npackage p;\nclass c;\n  int <total>[2];\n"
+                                              "  function int f(); return `sum(<total>); endfunction\n"
+                                              "endclass\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a member of what a function returns", "[rename][rename-complete]") {
     // axi_superset_monitor_c.svh: `m_agent_config.get_txn_config().get_data_width()`
     check_complete(Project(
