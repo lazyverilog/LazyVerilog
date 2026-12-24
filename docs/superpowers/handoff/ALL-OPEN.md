@@ -26,10 +26,8 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 ## 1. Formatter: planned work in order (already in README/STATUS; listed so nothing drops)
 
 1. ~~#303 macro-role code action~~ done: merged as 96ed77f, all platforms green (2026-12-24).
-2. #304 line-breaker backlog (PR open at 0d0f54b, findings checked, re-review READY, waiting for CI): verify round-3 findings C1, I1-I5, M1-M3 one by one (`round3/findings.md`);
-   triage the fuzz "half" hits and the over-limit lines at 40; independent re-review of 60fad0b..HEAD;
-   reword commit 72231f2's message at squash (it claims an experiment that was not run); CI; merge.
-3. Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
+2. ~~#304 line-breaker backlog~~ done: merged as b957237, all platforms green, independent re-review READY (2026-12-24).
+3. (in progress, local branch part-b; task 1 of 5 reviewed) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
    past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
    "break before an inline `/* */` like clang" if it fits.
 4. Part C, block indent from items (C1, C2).
