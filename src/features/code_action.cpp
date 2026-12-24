@@ -36,14 +36,22 @@ static lsWorkspaceEdit make_range_edit(const std::string& uri, int start_line, i
     return we;
 }
 
+/// @p text formatted as if it started at @p column, every line after the first
+/// indented by that much.  The snippet is formatted from column 0, so a set
+/// column limit is lowered by @p column: the lines then end where they will
+/// once shifted, and formatting the file again leaves them as they are.
 static std::string format_replacement_at_column(
     const std::string& text,
     int column,
     const FormatOptions& options)
 {
-    std::string formatted = format_emit_text(text, options);
     if (column <= 0)
-        return formatted;
+        return format_emit_text(text, options);
+
+    FormatOptions at_column = options;
+    if (options.column_limit > 0)
+        at_column.column_limit = std::max(1, options.column_limit - column);
+    std::string formatted = format_emit_text(text, at_column);
 
     std::string prefix(column, ' ');
     std::string out;
