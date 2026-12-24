@@ -1,0 +1,3 @@
+Ruling (controller): goal 1 follows clang (with a limit, a block of 2+ statements inside parentheses breaks even when it fits; a 1-statement block that fits is joined) — owner rule "follow clang" outranks the spec's wording — cost if wrong: one condition in mark_broken_blocks().
+Ruling (controller): goal 4 left as is and recorded — spec premise wrong (clang Verilog misreads `inside` as a name); change would be default-config only — cost if wrong: a later small PR.
+Ruling (controller): goal 5 nothing to change (penalty already uses the raw previous token); breaking before an inline /* */ like clang needs a comment-role change — backlog.

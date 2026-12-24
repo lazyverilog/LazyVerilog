@@ -66,9 +66,12 @@ Release-note text for #299 lives in its PR body; move it to
 
 1. **Line breaker backlog PR** — branch `fix/line-breaker-backlog` (pushed
    from m8). Spec `docs/superpowers/specs/2026-12-24-line-breaker-backlog-design.md`.
-   Status: implemented; review rounds found issues; fix round 2 (N1-N4, see the
-   branch's last commits and the review notes below) was the last step on m8.
-   Next: scoped re-review of the latest fix round → PR → CI → merge.
+   Status: implemented; two review rounds; fix round 2 (N1-N4) done on m8
+   (commits 9f252ec, 6644851; ctest 1927/1927; drift vs main d63b323: default
+   35 files, all_align 26, limit60 39; 0 refused, 0 non-idempotent).
+   Implementer report, both reviews and rulings: `backlog/` here.
+   Next: scoped re-review of 9f252ec..6644851 (N1-N4 and the extra fix: a
+   body line after `//` took the list's column) → PR → CI → merge.
    Controller rulings: goal 1 follows clang's lambda rule (with a limit a block
    of 2+ statements in parentheses breaks even when it fits; 1-statement block
    joined if it fits); goal 4 (`inside {` column) left as is; goal 5 nothing to
@@ -76,7 +79,7 @@ Release-note text for #299 lives in its PR body; move it to
    followed by more arguments breaks the whole list one item per line; the
    body of `x = std::randomize(y) with {` at depth 0 on a continuation line is
    indented from the statement, not the opening line.
-   Re-review findings fixed in round 2 (verify): N1 constraint lines inside a
+   Round 2 fixed (verify): N1 constraint lines inside a
    broken block in an if/while condition or a whole call never broke at a
    limit; N2 an `if (...) {}` block written in a macro argument was half
    broken in the default config (riscv-dv/cva6/ibex files); N3 last-argument
