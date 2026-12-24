@@ -847,7 +847,8 @@ TEST_CASE("rename complete: a package function, not the method of its name",
         "size", "function int <size>(); return 1; endfunction\n",
         "class base; function int size(); return 2; endfunction endclass\n"
         "class kid extends base;\n  function int f(); return size(); endfunction\nendclass\n"
-        "class user;\n  function int f(); return <size>(); endfunction\nendclass\n"),
+        "class user;\n  base b;\n  function base get(); return b; endfunction\n"
+        "  function int f(); return <size>() + get().size(); endfunction\nendclass\n"),
                    "a.svh");
 }
 
@@ -878,6 +879,78 @@ TEST_CASE("rename complete: a field, not the argument of its name", "[rename][re
                          "class kid extends env;\n"
                          "  function void g(); o.set(.cfg(<cfg>)); endfunction\nendclass\n"
                          "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused for a member of a type parameter's default",
+          "[rename][rename-complete]") {
+    // `T` may be another class with a `kind`.
+    check_refused(Project("kind", {{"a.sv", "package a;\nclass item; int <kind>; endclass\nendpackage\n"},
+                                   {"b.sv", "package b;\nimport a::*;\n"
+                                            "class box #(type T = item);\n  T held;\n"
+                                            "  function int f(); return held.kind; endfunction\n"
+                                            "endclass\nendpackage\n"}}),
+                  "b.sv:5");
+}
+
+TEST_CASE("rename complete: a method, not the field of its name in another class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "next", {{"a.sv", "package a;\nclass iter; function int <next>(); return 1; endfunction endclass\n"
+                          "class node; node next; int v; endclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass user;\n  node n;\n  iter i;\n"
+                          "  function int f(); return n.next.v + i.<next>(); endfunction\n"
+                          "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused at a member of an object nothing declares",
+          "[rename][rename-complete]") {
+    // `configuration` comes from a base class whose library is not in the filelist.
+    Project project("vif", {{"a.sv", "package a;\nclass drv extends lib_drv;\n  int vif;\n"
+                                     "  function void f(); vif = configuration.<vif>; endfunction\n"
+                                     "endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("a.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("cannot tell whose `vif`"));
+}
+
+TEST_CASE("rename complete: a package's parameter where another class has a field of its name",
+          "[rename][rename-complete]") {
+    // `kid` extends a class whose library is not in the filelist.
+    Project project("INCR", {{"a.sv", "package a;\nparameter int <INCR> = 1;\nendpackage\n"},
+                             {"b.sv", "package b;\nimport a::*;\nclass other; int INCR; endclass\n"
+                                      "class kid extends lib_base;\n"
+                                      "  function int f(); return INCR; endfunction\nendclass\n"
+                                      "endpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+    REQUIRE(edit.changes->contains(project.uri("b.sv")));
+    CHECK(edit.changes->at(project.uri("b.sv")).size() == 1);
+}
+
+TEST_CASE("rename complete: names in the arguments of a macro nothing expands",
+          "[rename][rename-complete]") {
+    // A loop's variable is no other file's, and `cfg` there is no field of `mon`.
+    const std::string other = "package b;\nclass gen;\n  int cfg;\n  function void f();\n"
+                              "    foreach (list[i])\n      `log_it($sformatf(\"%0d %0d\", i, cfg))\n"
+                              "  endfunction\nendclass\nendpackage\n";
+    for (const auto& [name, text] : std::vector<std::pair<std::string, std::string>>{
+             {"i", "package a;\nfunction void g();\n  for (int <i> = 0; <i> < 4; <i>++) $display(<i>);\n"
+                   "endfunction\nendpackage\n"},
+             {"cfg", "package a;\nclass mon;\n  int <cfg>;\n  function int f(); return <cfg>; endfunction\n"
+                     "endclass\nendpackage\n"}}) {
+        CAPTURE(name);
+        Project project(name, {{"a.sv", text}, {"b.sv", other}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+        CHECK(edit.changes->size() == 1);
+        CHECK(edit.changes->at(project.uri("a.sv")).size() == project.files[0].marks.size());
+    }
 }
 
 TEST_CASE("rename complete: a net named like a field elsewhere", "[rename][rename-complete]") {

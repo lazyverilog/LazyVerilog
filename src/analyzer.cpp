@@ -10344,6 +10344,55 @@ static bool declares_covergroup(std::string_view text, std::string_view name) {
     return false;
 }
 
+/// Whether @p def is a variable of a block, a loop or a subroutine's body, which
+/// no other file can name.  A formal is not: `f(.a(1))`.
+static bool is_local_variable(const slang::syntax::SyntaxTree& tree, const Location& def) {
+    struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        const Location& def;
+        int bodies = 0;
+        bool found = false;
+        Visitor(const slang::SourceManager& sm, const Location& def) : sm(sm), def(def) {}
+
+        void check(const slang::parsing::Token& name) {
+            if (bodies == 0 || found || !name)
+                return;
+            const auto at = location_from_token_actual_uri(sm, def.uri, name);
+            found = at.line == def.line && at.col == def.col && at.uri == def.uri;
+        }
+        void handle(const slang::syntax::FunctionDeclarationSyntax& node) {
+            ++bodies;
+            visitDefault(node);
+            --bodies;
+        }
+        void handle(const slang::syntax::BlockStatementSyntax& node) {
+            ++bodies;
+            visitDefault(node);
+            --bodies;
+        }
+        void handle(const slang::syntax::ForLoopStatementSyntax& node) {
+            ++bodies;
+            visitDefault(node);
+            --bodies;
+        }
+        void handle(const slang::syntax::ForeachLoopStatementSyntax& node) {
+            ++bodies;
+            for (const auto* name : node.loopList->loopVariables)
+                if (const auto* variable =
+                        name ? name->as_if<slang::syntax::IdentifierNameSyntax>() : nullptr)
+                    check(variable->identifier);
+            visitDefault(node);
+            --bodies;
+        }
+        void handle(const slang::syntax::FunctionPortSyntax&) {}
+        void handle(const slang::syntax::PortDeclarationSyntax&) {}
+        void handle(const slang::syntax::DeclaratorSyntax& node) { check(node.name); }
+    };
+    Visitor visitor(tree.sourceManager(), def);
+    tree.root().visit(visitor);
+    return visitor.found;
+}
+
 /// What is written right before byte @p at: a `.`, and whether something that it
 /// selects from (`x.`, `x[i].`, `x().`) stands before that.
 struct DotBefore {
@@ -12546,7 +12595,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     };
     const bool names_package_item = [&] {
         for (const std::string_view kind : {"class::", "typedef::", "enum_member::",
-                                            "package_value::", "package_subroutine::"})
+                                            "package_value::", "package_subroutine::",
+                                            "unit_subroutine::"})
             if (target_symbol_debug.starts_with(kind))
                 return true;
         return false;
@@ -12580,7 +12630,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 id && id->starts_with("class_field::")) {
                 const auto owner = std::string_view(*id).substr(13, id->rfind("::") - 13);
                 if (base_class_lookup_name(owner) != use.scope_class)
-                    return Meaning::Unresolved;
+                    return imports_target_package(get_dynamic_index(doc).imports) ||
+                                   included_where_visible(queries.uri)
+                               ? Meaning::Target
+                               : Meaning::Unresolved;
             }
         if (def && !member && !target_package.empty() && !is_target(*def) &&
             def->uri != queries.uri && use.kind == DefinitionTargetKind::Generic &&
@@ -12950,6 +13003,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             return has_member(around->name) ? Meaning::Other : Meaning::Unknown;
         };
 
+        // A loop's `i` is no other file's.
+        if (target_symbol_debug.empty() || target_symbol_debug.starts_with("module_signal::"))
+            if (const auto declaring = tree_of(target_def->uri);
+                declaring && declaring->tree && is_local_variable(*declaring->tree, *target_def))
+                std::erase_if(open_questions, [&](const auto& questions) {
+                    return questions.first != target_def->uri;
+                });
         std::vector<std::string> to_read;
         for (const auto& [file, positions] : open_questions)
             if (std::any_of(positions.begin(), positions.end(),
@@ -13112,13 +13172,15 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                          lsp_position_to_byte_offset(doc->text, at.first, at.second)))
                         continue;
                     read_as_calls();
-                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front())
+                    if (call_queries && identifier_tokens_at(*as_calls->tree, file, {at}).front()) {
                         meaning = meaning_of(*as_calls, *call_queries, at);
-                    else if (class_target && !method_target && !after_dot(*doc, at))
-                        // `uvm_field_int(data, UVM_ALL_ON) between the members.
-                        meaning = field_of_class_around(*doc, file, at);
-                    if (meaning == Meaning::Unresolved)
-                        meaning = Meaning::Unknown;
+                    } else {
+                        if (class_target && !method_target && !after_dot(*doc, at))
+                            // `uvm_field_int(data, UVM_ALL_ON) between the members.
+                            meaning = field_of_class_around(*doc, file, at);
+                        if (meaning == Meaning::Unresolved)
+                            meaning = Meaning::Unknown;
+                    }
                 }
                 if (meaning == Meaning::Target ||
                     (meaning == Meaning::Unresolved && !target_package.empty() && !class_target &&
