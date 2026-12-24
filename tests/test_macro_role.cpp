@@ -66,6 +66,18 @@ TEST_CASE("macro role: a body that is another macro's call takes that macro's ro
     CHECK_FALSE(macro_role_for_body("`RAW(a  b)", true, macros));
 }
 
+TEST_CASE("macro role: strings, block labels and assignment patterns", "[macro-role]") {
+    // A `;` inside a string is no statement end.
+    CHECK(macro_role_for_body("$sformatf(\"a;b\")", false) == "object_like_expr");
+    CHECK(macro_role_for_body("$display(\"a;b\");", false) == "statement_terminator_like");
+    // A block's end label.
+    CHECK(macro_role_for_body("begin : blk a = 1; end : blk", false) == "statement_like");
+    CHECK(macro_role_for_body("fork a(); join_none : f", false) == "statement_like");
+    // `default` in an assignment pattern is no statement keyword.
+    CHECK(macro_role_for_body("'{default: 0}", false) == "object_like_expr");
+    CHECK_FALSE(macro_role_for_body("default: 0", false));
+}
+
 TEST_CASE("macro role: a macro listed in any role, or as whitespace_sensitive, is configured",
           "[macro-role]") {
     MacroOptions macros;
@@ -147,6 +159,25 @@ TEST_CASE("macro role toml: the section without the role gets the key", "[macro-
     CHECK(after == "[format]\nindent_size = 4\n\n[format.macros] # roles\n"
                    "statement_terminator_like = [\"FOO\"]\n"
                    "statement_like = [\"A\"]\n\n[lint]\n");
+}
+
+TEST_CASE("macro role toml: a CRLF file keeps its line endings", "[macro-role]") {
+    const std::string fresh = "[design]\r\nvcode = \"x.f\"\r\n";
+    auto ins = macro_role_toml_insertion(fresh, "statement_like", "FOO");
+    REQUIRE(ins);
+    CHECK(applied(fresh, *ins) == "[design]\r\nvcode = \"x.f\"\r\n"
+                                  "\r\n[format.macros]\r\nstatement_like = [\"FOO\"]\r\n");
+
+    const std::string section = "[format.macros]\r\nstatement_like = [\"A\"]\r\n";
+    auto ins2 = macro_role_toml_insertion(section, "object_like_expr", "W");
+    REQUIRE(ins2);
+    CHECK(applied(section, *ins2) ==
+          "[format.macros]\r\nobject_like_expr = [\"W\"]\r\nstatement_like = [\"A\"]\r\n");
+
+    const std::string multi = "[format.macros]\r\nstatement_like = [\r\n  \"A\",\r\n]\r\n";
+    auto ins3 = macro_role_toml_insertion(multi, "statement_like", "FOO");
+    REQUIRE(ins3);
+    CHECK(applied(multi, *ins3) == "[format.macros]\r\nstatement_like = [\r\n  \"A\", \"FOO\",\r\n]\r\n");
 }
 
 TEST_CASE("macro role toml: a file it cannot edit cleanly gets no edit", "[macro-role]") {
@@ -406,4 +437,19 @@ TEST_CASE("macro role action: an implicit project is not offered one, as config_
     CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
     tree.write("lazyverilog.toml", "[design]\n");
     CHECK_FALSE(find_register(actions_at(analyzer, Config{}, uri, text, "x = `")));
+}
+
+TEST_CASE("macro role action: a macro name inside a comment is not a usage", "[macro-role]") {
+    ScratchTree tree("lazyverilog-macro-role-comment");
+    tree.write("lazyverilog.toml", "[design]\n");
+    const std::string text = "`define FOO 1;\nmodule m;\n  // x = `FOO\n  /* y = `FOO */\n"
+                             "  initial z = `FOO\nendmodule\n";
+    const auto uri = uri_from_path(tree.write("m.sv", text));
+    Analyzer analyzer;
+    index_project(analyzer, {});
+    analyzer.open(uri, text);
+    const Config config = load_config(tree.root);
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "x = `")));
+    CHECK_FALSE(find_register(actions_at(analyzer, config, uri, text, "y = `")));
+    CHECK(find_register(actions_at(analyzer, config, uri, text, "z = `")));
 }

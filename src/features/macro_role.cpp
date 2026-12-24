@@ -60,6 +60,7 @@ std::string code_of_body(std::string_view body) {
 
 struct Word {
     std::string_view text;
+    size_t offset;
     bool keyword;
 };
 
@@ -68,6 +69,7 @@ struct Word {
 struct Scan {
     std::vector<Word> words;
     bool balanced{true};
+    bool semicolon{false}; // outside a string
 };
 
 Scan scan_code(std::string_view code) {
@@ -75,6 +77,10 @@ Scan scan_code(std::string_view code) {
         slang::parsing::LexerFacts::getKeywordTable(slang::parsing::KeywordVersion::v1800_2023);
     Scan scan;
     std::vector<char> stack;
+    // Open assignment patterns (`'{`): a `default:` inside one is a key, not
+    // the statement keyword.
+    int patterns = 0;
+    std::vector<bool> stack_pattern;
     for (size_t i = 0; i < code.size(); ++i) {
         const char c = code[i];
         if (c == '"') {
@@ -86,15 +92,23 @@ Scan scan_code(std::string_view code) {
             }
             continue;
         }
+        if (c == ';')
+            scan.semicolon = true;
         if (c == '(' || c == '[' || c == '{') {
             stack.push_back(c == '(' ? ')' : c == '[' ? ']' : '}');
+            const bool pattern = c == '{' && i > 0 && code[i - 1] == '\'';
+            stack_pattern.push_back(pattern);
+            patterns += pattern;
             continue;
         }
         if (c == ')' || c == ']' || c == '}') {
-            if (stack.empty() || stack.back() != c)
+            if (stack.empty() || stack.back() != c) {
                 scan.balanced = false;
-            else
+            } else {
                 stack.pop_back();
+                patterns -= stack_pattern.back();
+                stack_pattern.pop_back();
+            }
             continue;
         }
         if (is_ident_start(c)) {
@@ -107,7 +121,9 @@ Scan scan_code(std::string_view code) {
                 std::isdigit((unsigned char)before))
                 continue;
             const auto word = code.substr(start, i + 1 - start);
-            scan.words.push_back({word, keywords && keywords->contains(word)});
+            const bool keyword = keywords && keywords->contains(word) &&
+                                 !(patterns > 0 && word == "default");
+            scan.words.push_back({word, start, keyword});
         }
     }
     if (!stack.empty())
@@ -167,9 +183,24 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
     const bool starts_with_word = is_ident_start(code.front());
     const std::string_view first =
         starts_with_word && !scan.words.empty() ? scan.words.front().text : std::string_view{};
-    const std::string_view last = scan.words.empty() ? std::string_view{} : scan.words.back().text;
+    // The last word, or for a block's end label (`end : blk`) the word before
+    // the label.
+    std::string_view last;
+    bool ends_with_word = false;
+    if (!scan.words.empty()) {
+        const Word& w = scan.words.back();
+        ends_with_word = w.offset + w.text.size() == code.size();
+        last = w.text;
+        if (ends_with_word && scan.words.size() >= 2) {
+            const auto before = trim_copy(std::string(code.substr(0, w.offset)));
+            const Word& prev = scan.words[scan.words.size() - 2];
+            if (before.ends_with(':') &&
+                trim_copy(before.substr(0, before.size() - 1)).size() ==
+                    prev.offset + prev.text.size())
+                last = prev.text;
+        }
+    }
     const bool ends_with_semicolon = code.back() == ';';
-    const bool ends_with_word = !last.empty() && std::string_view(code).ends_with(last);
 
     // A complete statement or block: docs/formatter/macros.md, statement_like.
     if (is_one_of(first, {"begin", "if", "for", "foreach", "while", "do", "repeat", "forever",
@@ -186,7 +217,7 @@ std::optional<std::string_view> macro_role_for_body(std::string_view body, bool 
 
     // An expression: no `;`, no keyword but the few an operand may hold, and
     // not cut short after an operator.
-    if (code.find(';') != std::string::npos)
+    if (scan.semicolon)
         return std::nullopt;
     for (const auto& w : scan.words)
         if (w.keyword && !is_one_of(w.text, {"null", "this", "super", "signed", "unsigned"}))
@@ -318,7 +349,9 @@ bool lists_name(std::string_view toml, std::string_view role, std::string_view n
 std::optional<MacroTomlInsertion> find_insertion(std::string_view t, std::string_view role,
                                                  std::string_view name) {
     const std::string quoted = "\"" + std::string(name) + "\"";
-    const std::string entry = std::string(role) + " = [" + quoted + "]\n";
+    // The file's own line ending.
+    const std::string nl = t.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
+    const std::string entry = std::string(role) + " = [" + quoted + "]" + nl;
 
     // Line starts, walking values that span lines (an array) as one line.
     size_t header_end = std::string_view::npos; // the line after [format.macros]
@@ -367,15 +400,15 @@ std::optional<MacroTomlInsertion> find_insertion(std::string_view t, std::string
     }
     if (header_end != std::string_view::npos) {
         if (header_end > t.size() || (header_end == t.size() && !t.ends_with('\n')))
-            return MacroTomlInsertion{t.size(), "\n" + entry};
+            return MacroTomlInsertion{t.size(), nl + entry};
         return MacroTomlInsertion{header_end, entry};
     }
     std::string text;
     if (!t.empty() && !t.ends_with('\n'))
-        text += '\n';
+        text += nl;
     if (!t.empty())
-        text += '\n';
-    text += "[format.macros]\n" + entry;
+        text += nl;
+    text += "[format.macros]" + nl + entry;
     return MacroTomlInsertion{t.size(), text};
 }
 
@@ -404,6 +437,32 @@ std::optional<MacroTomlInsertion> macro_role_toml_insertion(std::string_view tom
 
 // ── The code action ───────────────────────────────────────────────────────────
 
+namespace {
+
+/// Whether @p offset of SystemVerilog @p text is inside a comment.
+bool in_comment(std::string_view text, size_t offset) {
+    for (size_t i = 0; i < offset && i < text.size(); ++i) {
+        if (text[i] == '"') {
+            for (++i; i < text.size() && text[i] != '"' && text[i] != '\n'; ++i)
+                if (text[i] == '\\')
+                    ++i;
+        } else if (text.substr(i, 2) == "//") {
+            const size_t eol = text.find('\n', i);
+            if (eol == std::string_view::npos || eol >= offset)
+                return true;
+            i = eol;
+        } else if (text.substr(i, 2) == "/*") {
+            const size_t close = text.find("*/", i + 2);
+            if (close == std::string_view::npos || close + 2 > offset)
+                return true;
+            i = close + 1;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const Config& config,
                                                  const DocumentState& state,
                                                  const std::string& uri, int line, int col) {
@@ -422,6 +481,8 @@ std::optional<CodeAction> macro_role_code_action(const Analyzer& analyzer, const
     if (begin == end || begin == 0 || text[begin - 1] != '`' || !is_ident_start(text[begin]))
         return std::nullopt;
     const std::string name = text.substr(begin, end - begin);
+    if (in_comment(text, begin))
+        return std::nullopt;
 
     // Listed in a role already, built-in or the user's, or whitespace-sensitive:
     // that flag says the user decided how the formatter must treat it, so
