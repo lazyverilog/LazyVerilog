@@ -901,6 +901,26 @@ TEST_CASE("formatter regression: port alignment leaves a struct-typed port's bod
                    "  output logic       valid_o\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: a stream's operand braces follow its slice size", "[formatter][regression]") {
+    // `{<<8{x}}` prints no space before the operand's `{`; neither does a
+    // slice size of any other shape: parenthesized, a type, a scoped name.
+    const std::string out = format_stable("module m;\n"
+                                          "assign a = {<<8 {x}};\n"
+                                          "assign b = {<<(W+1) {x}};\n"
+                                          "assign c = {>>byte {x, y}};\n"
+                                          "assign d = {<<p::N {x}};\n"
+                                          "assign e = {<<{x}};\n"
+                                          "assign f = {<<W[1] {x}};\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("assign a = {<<8{x}};") != std::string::npos);
+    CHECK(out.find("assign b = {<<(W + 1){x}};") != std::string::npos);
+    CHECK(out.find("assign c = {>>byte{x, y}};") != std::string::npos);
+    CHECK(out.find("assign d = {<<p::N{x}};") != std::string::npos);
+    CHECK(out.find("assign e = {<<{x}};") != std::string::npos);
+    CHECK(out.find("assign f = {<<W[1]{x}};") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
     // cva6: `{{CVA6Cfg.XLEN - 32 {r[31]}}, r}`.  The multiplier binds to its
     // braces whatever it is -- an operator, a member select, a call, a
