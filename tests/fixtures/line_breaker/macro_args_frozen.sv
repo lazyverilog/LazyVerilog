@@ -1,6 +1,6 @@
 // lb: column_limit=40 hand-edited
-// A multi-line `define makes its macro whitespace-sensitive: its
-// arguments are substituted as written, so no break goes inside one.
+// A multi-line `define makes its macro whitespace-sensitive: no break
+// goes inside its arguments.
 `define WS(a) \
   a
 module m;
