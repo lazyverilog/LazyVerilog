@@ -2418,3 +2418,93 @@ TEST_CASE("index cache: a header of one project included by another keeps both i
         CHECK(warm == cold);
     }
 }
+
+TEST_CASE("index cache: a header two projects include with other defines stays warm for both",
+          "[index-cache][cold-warm]") {
+    // axi4_avip and core-v-verif, each with its own lazyverilog.toml, both
+    // including one UVM copy: the header's shard is built for an includer,
+    // keyed on that includer's inputs, and two configs are two shards.  Kept
+    // in one file, each project's write replaced the other's, so every warm
+    // launch parsed the other project's includers again and never saved it.
+    for (const bool same_defines : {false, true}) {
+        CAPTURE(same_defines);
+        CacheProject project(same_defines ? "two-configs-same" : "two-configs-other");
+        project.write("a/lazyverilog.toml", "[design]\n");
+        project.write("b/lazyverilog.toml", "[design]\n");
+        project.write("a/lib.svh", "`ifdef SIM\n`define LIBM(n) int n;\n`else\n"
+                                   "`define LIBM(n) byte n;\n`endif\n"
+                                   "typedef enum {L0, L1} lib_t;\n");
+        const auto root = project.root();
+        std::vector<std::string> files;
+        for (int i = 0; i < 6; ++i) {
+            for (const char* d : {"a", "b"}) {
+                const auto name = std::string(d) + "/m" + std::to_string(i) + ".sv";
+                project.write(name, "`include \"lib.svh\"\nmodule " + std::string(d) +
+                                        std::to_string(i) + "; `LIBM(q) endmodule\n");
+                files.push_back((root / name).string());
+            }
+        }
+        const auto launch = [&](std::vector<std::string>* facts) {
+            Analyzer analyzer;
+            std::atomic<int> parses{0};
+            analyzer.set_background_index_hook_for_testing(
+                [&](const std::string&, bool built) { parses += built ? 0 : 1; });
+            auto resolver = std::make_shared<ProjectRootResolver>();
+            analyzer.set_project_index_publish_debounce_ms(0);
+            analyzer.set_project_root_resolver(resolver);
+            const std::vector<std::string> incdirs{(root / "a").string()};
+            analyzer.set_parse_inputs_for_root(root / "a", {"SIM"}, incdirs,
+                                               Analyzer::Reindex::Deferred);
+            analyzer.set_parse_inputs_for_root(
+                root / "b", same_defines ? std::vector<std::string>{"SIM"}
+                                         : std::vector<std::string>{"SYN"},
+                incdirs, Analyzer::Reindex::Deferred);
+            analyzer.set_project_config({}, {}, files,
+                                        std::make_shared<IndexCacheStorage>(resolver));
+            analyzer.wait_for_background_index_idle();
+            analyzer.wait_for_index_cache_writes_idle();
+            if (facts)
+                *facts = snapshot_facts(analyzer.project_index_snapshot(),
+                                        uri_from_path(root.string()) + "/");
+            return parses.load();
+        };
+        std::vector<std::string> cold;
+        CHECK(launch(&cold) > 0);
+        for (int warm_launch = 0; warm_launch < 3; ++warm_launch) {
+            CAPTURE(warm_launch);
+            std::vector<std::string> warm;
+            CHECK(launch(&warm) == 0);
+            INFO(first_difference(cold, warm));
+            CHECK(warm == cold);
+        }
+    }
+}
+
+TEST_CASE("index cache: a fragment's shard goes stale when its package's macro header changes",
+          "[index-cache][cold-warm]") {
+    // Two packages include one fragment, each defining what it uses in a
+    // header of its own.  The fragment's shard, built from one package's
+    // tree, was keyed on that package's text but not on its other headers:
+    // editing ma.svh between launches kept the old `T_T` for good.
+    CacheProject project("stale-includer-header");
+    project.write("ma.svh", "`define T_T int\n`define FN(n) function void n(); endfunction\n");
+    project.write("mb.svh", "`define T_T byte\n`define FN(n) function void n(); endfunction\n");
+    project.write("frag.svh", "typedef `T_T val_t;\ntypedef enum {F_A, F_B} fe_t;\n`FN(paint)\n");
+    project.write("pa.sv", "`include \"ma.svh\"\npackage pa;\n`include \"frag.svh\"\n"
+                           "localparam int PAD_TO_BE_LARGEST_AND_FIRST = 1;\nendpackage\n");
+    project.write("pb.sv", "`include \"mb.svh\"\npackage pb;\n`include \"frag.svh\"\nendpackage\n");
+    const auto root_uri = uri_from_path(project.root().string()) + "/";
+    const auto launch = [&] {
+        Analyzer analyzer;
+        return snapshot_facts(project.index(analyzer, {"pa.sv", "pb.sv"}), root_uri);
+    };
+    launch();
+    launch();
+    project.write("ma.svh", "`define T_T shortint\n`define FN(n) function void n(); endfunction\n");
+    const auto warm = launch();
+    std::error_code ec;
+    std::filesystem::remove_all(IndexCache::directory_for(project.root()), ec);
+    const auto cold = launch();
+    INFO(first_difference(cold, warm));
+    CHECK(warm == cold);
+}

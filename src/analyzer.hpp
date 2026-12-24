@@ -977,7 +977,7 @@ class Analyzer {
     ///        whose defines and include directories the parse read.
     void store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
                               const std::vector<IncludeResolution>& include_resolutions,
-                              const std::string& extra_dependency_uri = {},
+                              const std::vector<std::string>& extra_dependency_uris = {},
                               bool stands_alone = false,
                               IndexCache::ShardRole role = IndexCache::ShardRole::Own,
                               const std::string& config_uri = {}) const;
@@ -1026,13 +1026,12 @@ class Analyzer {
     /// Whether anything make_state() looks through includes @p uri.  Requires
     /// map_mutex_.
     bool has_includer_locked(const std::string& uri, const std::string& normalized_path) const;
-    /// Whether @p outer `include`s @p inner, by its shard or its open buffer.
+    /// Whether a file other than @p header_uri now `include`s @p from, the
+    /// includer @p header_uri's macros came from when nothing included it:
+    /// @p from is then a step on that file's way to the header, and the
+    /// header is to be asked through it.  By its shard or its open buffer.
     /// Requires map_mutex_.
-    bool includes_locked(const std::string& outer, const std::string& inner) const;
-    /// Whether another file that includes @p header_uri also includes @p from,
-    /// the includer its macros came from: @p from was then a step on that
-    /// file's way to the header, not where it is included.  Requires map_mutex_.
-    bool includer_now_inner_locked(const std::string& header_uri, const std::string& from) const;
+    bool includer_gained_outer_locked(const std::string& from, const std::string& header_uri) const;
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
@@ -1311,7 +1310,10 @@ class Analyzer {
         std::string uri;
         std::shared_ptr<const SyntaxIndex> index;
         std::vector<IncludeResolution> include_resolutions;
-        std::string extra_dependency_uri;
+        /// Files the shard was built from besides the ones it includes: for a
+        /// header derived from its includer's tree, the includer and every
+        /// file that tree read.
+        std::vector<std::string> extra_dependency_uris;
         bool stands_alone{false};
         /// A header shard is stored apart from the file's own; see ShardRole.
         IndexCache::ShardRole role{IndexCache::ShardRole::Own};

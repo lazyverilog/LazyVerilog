@@ -58,7 +58,10 @@ public:
         /// The shard a file gets as an `include`d header, built for an
         /// includer with that includer's inputs -- parsed on its own when it
         /// stands alone, derived from the includer's tree when it does not.
-        /// Keyed on the includer's config, which is what the parse read.
+        /// Keyed on the includer's config, which is what the parse read, and
+        /// one file per config: two projects that include one header with
+        /// other defines each keep theirs, where one file let each launch
+        /// replace the other's and parse its includers again.
         Header,
     };
 
@@ -171,13 +174,20 @@ public:
     /// truncated or corrupt.  Validating the returned key against the working
     /// tree is the caller's job: it can memoize digests across shards, and a
     /// header shared by hundreds of files must not be hashed once per shard.
-    std::optional<Loaded> load(std::string_view uri, ShardRole role = ShardRole::Own) const;
+    ///
+    /// A Header shard is found by the config it was parsed with (@p config,
+    /// the includer's); an Own shard ignores it.
+    std::optional<Loaded> load(std::string_view uri, ShardRole role,
+                               const Digest& config) const;
+    std::optional<Loaded> load(std::string_view uri) const {
+        return load(uri, ShardRole::Own, Digest{});
+    }
 
     /// Write @p index for @p uri.  Written to a temporary and renamed, so a
     /// reader either sees the previous shard or this one, never a half-written
     /// file, and two workers racing on the same shard cannot interleave.
     /// Failures are silent by design; a cache that cannot be written is a
-    /// cache that misses.
+    /// cache that misses.  A Header shard is named from @p key's config.
     void store(std::string_view uri, const Key& key, const SyntaxIndex& index,
                bool stands_alone = false, ShardRole role = ShardRole::Own) const;
 
@@ -196,6 +206,11 @@ public:
     ///        URI it was in a position to derive.  Passing a URI that is *not*
     ///        live only keeps a shard that could have gone.
     ///
+    /// A live file's Header shards of other configs are kept too -- another
+    /// project may be the one that reads them -- but only the
+    /// kHeaderConfigsKept most recently written, so a define that keeps
+    /// changing does not grow the directory without bound.
+    ///
     /// Reads only the header of the shards it does look at, not the body.
     size_t prune_missing_sources(const std::unordered_set<std::string>& live_uris = {}) const;
 
@@ -203,7 +218,10 @@ public:
 
 private:
     explicit IndexCache(std::filesystem::path directory) : directory_(std::move(directory)) {}
-    std::filesystem::path shard_path(std::string_view uri, ShardRole role = ShardRole::Own) const;
+    std::filesystem::path shard_path(std::string_view uri, ShardRole role,
+                                     const Digest& config) const;
+    /// A Header shard's name up to its config: the same for every config.
+    std::string header_shard_prefix(std::string_view uri) const;
 
     std::filesystem::path directory_;
 };

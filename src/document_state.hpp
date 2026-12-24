@@ -275,9 +275,9 @@ struct DocumentState {
     // Carried across edits so a keystroke does not re-preprocess the includer.
     std::shared_ptr<const IncluderMacros> includer_macros;
     uint64_t includer_graph_generation{0};
-    // The includer they came from, when no other candidate included it then.
-    // Once another includer of this file is found to include it -- its shard
-    // arrived later -- they are looked for again (includer_now_inner_locked()).
+    // The includer they came from, when no file included it then.  Once one
+    // is found to -- its shard arrived later -- they are looked for again
+    // (includer_gained_outer_locked()).
     std::string includer_macros_outer_from;
     // The ones this text uses, by name, and the predefine slang got for them.
     // Rebuilt only when the names change.  The extras are names the files this

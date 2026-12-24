@@ -46,7 +46,7 @@ ctest --test-dir build                     # all
 - Shards in `<file's own project root>/.cache/lazyverilog/index`; no project ⇒ `user_cache_directory()/lazyverilog/index`. Header shard lives in the header's project. No on/off switch (`[index].cache` removed).
 - Key = content digests (file, includes, defines/incdirs) + how each `include` resolved; never mtime. Digest the bytes the parse read (`DocumentState::parsed_digests`, `IndexCache::digest_source_buffer()`).
 - `read_file_text_optional()`: single open (`O_NONBLOCK`) + `fstat`, read `st_size + 1`.
-- A file has two shards: its own (filelist parse) and its header shard (built for an includer, keyed on the includer's config); `IndexCache::ShardRole` keeps them in separate files. Never store one role under the other's name. Guard: `[cold-warm]` (warm launch == cold launch).
+- A file has two shards: its own (filelist parse) and its header shard (built for an includer, keyed on and named by the includer's config, one file per config); `IndexCache::ShardRole` keeps them in separate files. Never store one role under the other's name. A derived header shard is keyed on every file its includer's tree read. Guard: `[cold-warm]` (warm launch == cold launch).
 - Validate `file_id`s at read via `Reader::file_id()`, not `r.u32()`.
 - Adding a field in `src/syntax_index.hpp` ⇒ update codec in `src/index_cache.cpp` + bump `kFormatVersion` (also for `shard_path()` renames).
 - `prune_missing_sources()` runs once per full reindex only (`background_full_reindex_generation_`).

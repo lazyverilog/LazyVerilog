@@ -179,11 +179,25 @@ different index) or the two inputs differ (a file of one project `include`d from
 another).  The published index keeps both, and lookups find either.
 
 The shard cache (`IndexCache::ShardRole`) stores them as two files, `name.<hash>.idx`
-and `name.h.<hash>.idx`; a header shard is keyed on the includer's config.  A
-warm start reads each role from its own file, with the parse path's one
-exception: a filelist entry with the includer's inputs that stands alone is its
-own header shard, and the parse path never builds another, so the warm start
-reads the own file for it too.
+and `name.h.<hash>.<config>.idx`; a header shard is keyed on the includer's
+config and named by it, so two projects that include one header with other
+defines each keep their own file.  A warm start reads each role from its own
+file, with the parse path's one exception: a filelist entry with the includer's
+inputs that stands alone is its own header shard, and the parse path never
+builds another, so the warm start reads the own file for it too.
+
+A burst still builds one header shard per header, for the includer that claims
+it first.  So an includer of another config has no header shard of its own, on
+disk or in memory; on a warm start it is a hit when another hit of that start
+brings the header, as another parse did on the cold one.  Otherwise each launch
+parsed every includer of the second project again (axi4_avip and core-v-verif
+sharing a UVM: 415-438 files instead of 36-68).  The sweep keeps a live file's
+header shards of other configs, at most `kHeaderConfigsKept`, newest first.
+
+A header shard derived from its includer's tree is keyed on every file that tree
+read, not only on the includer: the macros it used may come from the includer's
+other headers (`pa.sv`'s `` `include "ma.svh" ``), and an edit there left the old
+reading in the cache.
 
 They used to share one file.  The second write replaced the first, and a warm
 start served what was left in both roles, so a restart lost answers a cold
