@@ -13,7 +13,9 @@ module m;
     );
     foo(
       g(a, b) // c
-      , en ? b : c,
+      , en
+            ? b
+            : c,
       s.randomize() with {
         x < 1;
       }
