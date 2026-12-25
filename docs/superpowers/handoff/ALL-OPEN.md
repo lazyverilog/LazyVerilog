@@ -102,6 +102,8 @@ reject a patch that only hides the symptom, even when its output is right.
 - From part C's oracle (main prints the same): `initial ##1 x = 1;` breaks before `##1`, `initial #1 x = 1;` does not (the parser's
   Process branch tests `@` and `#`, not `##`); the `;` after a nested property `case` (`endcase // c` / `;`) is an item of its own,
   one level too shallow. Add both to "block levels agree with slang's nesting: rare constructs".
+- Seen in part C, main too: a conditional directive inside `(* ... *)` makes the formatter refuse the file; `(* k *)` / `/* b */ module` is
+  not idempotent.
 - From part C's review: a plain `class c // c` / `#(` puts `#(` at the class's column; clang's continuation is +4, which
   `virtual class c // c` / `#(` already has. Make the plain non-module headers follow clang (own PR).
 - Search scope limits: one list item per level; a condition bracket opened before the segment. Try
