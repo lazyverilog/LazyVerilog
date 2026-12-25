@@ -3219,22 +3219,13 @@ public:
             size_t next_i = layout_next(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
                 next_i != npos && tokens[next_i].immutable.syntax.role == TokenRole::BlockNameColon;
-            // `} name;`, and `} [1:0] name;` -- a packed dimension after a
-            // struct, union or enum body belongs to the declaration the `}`
-            // is in the middle of.  A statement block's `}` is in the middle
-            // of nothing: `foreach (a[i]) { ... } b == 1;` in a constraint, or
-            // `cx: cross a, b { ... } cy: cross a, b;`, starts a new item.
-            const size_t close_opener = kind_is(t, TK::CloseBrace) ? t.immutable.syntax.matching_token : npos;
-            const bool closes_statement_block =
-                close_opener != npos && opens_statement_block(tokens[close_opener]);
-            bool close_brace_before_decl_name =
-                kind_is(t, TK::CloseBrace) && !closes_statement_block && next_i != npos &&
-                (kind_is(tokens[next_i], TK::Identifier) || kind_is(tokens[next_i], TK::SystemIdentifier) ||
-                 kind_is(tokens[next_i], TK::OpenBracket));
-            // The closer's own `;` (`};`, a property's `endcase;`) follows it on
-            // its line; one that is an item, a null statement, does not.
-            bool closer_before_own_semicolon = next_i != npos && kind_is(tokens[next_i], TK::Semicolon) &&
-                                               !tokens[next_i].immutable.syntax.starts_item;
+            // What follows a closer inside its item follows it on its line: a
+            // body's declarator (`} name;`, `} [1:0] name;`, `` } `T; ``), the
+            // closer's own `;` (`};`, a property's `endcase;`).  Else the
+            // closer ends its line: `foreach (a[i]) { ... } b == 1;` in a
+            // constraint, `end` before a null statement's `;`.
+            const bool item_goes_on = next_i != npos && !tokens[next_i].immutable.syntax.starts_item &&
+                                      tokens[next_i].immutable.syntax.member_kind == ItemKind::None;
             // `end else begin` / `} else {` -- with wrap_end_else_clauses off the
             // `else` shares the line of the block it follows, whichever kind of
             // block that is.
@@ -3252,8 +3243,7 @@ public:
                 (is_outer_close(t.lex.kind) && !followed_by_label_colon) ||
                 (is_close_block(t.lex.kind) && !followed_by_label_colon && !property_keyword &&
                  !end_before_do_while &&
-                 !close_brace_before_decl_name &&
-                 !closer_before_own_semicolon &&
+                 !item_goes_on &&
                  !close_before_inline_else &&
                  !(kind_is(t, TK::CloseBrace) &&
                    (!at_statement_level(tokens, i) ||
