@@ -877,7 +877,8 @@ TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") 
 TEST_CASE("block levels agree with slang's nesting: rare constructs", "[formatter][cst-oracle]") {
     const std::pair<const char*, const char*> inputs[] = {
         {"a property's case", "module m;\nproperty p;\n@(posedge clk) case (s)\n1, 2: a;\n3: a |-> b;\n"
-                              "default: if (a) b else c;\nendcase\nendproperty\nendmodule\n"},
+                              "4: case (t) 1: a |-> b; default: c; endcase;\n5: case (t) 1: a; endcase // c\n;\n"
+                              "default: if (a) b else c;\nendcase // c\n;\nendproperty\nendmodule\n"},
         {"a property's case in parentheses",
          "module m;\na1: assert property (@(posedge clk) case (s) 1: a; default: b; endcase);\nendmodule\n"},
         {"randsequence code blocks",
