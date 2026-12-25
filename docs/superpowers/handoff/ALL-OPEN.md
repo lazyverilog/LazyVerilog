@@ -251,6 +251,9 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - #232 implicit project: if the client's answer to "Index anyway?" cannot be parsed, the promise is
   never set and the folder waits all session (`ask_to_index_past_limit`, src/server.cpp): add a
   timeout/fallback and a test.
+- Found 2026-12-25 (review of #301), on main as well: indexing one file with many modules takes quadratic
+  time in `index_build` (5,000 / 10,000 / 20,000 small modules: 1.0 / 3.9 / 15.5 s; `index-bench <dir> 1
+  --cache off`): `process_module()` scans the text of the whole file once per module. A netlist can look like that; a rename asked for meanwhile waits for it.
 - GitHub issue #18 `max_length_per_line`: covered by `column_limit` (#233)? If so, comment and close
   (**OWNER** OK before commenting).
 
