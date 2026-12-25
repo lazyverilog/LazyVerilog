@@ -24,10 +24,10 @@ Each is its own commit after the refactor, with a test that fails before it.
 - **Label** A statement label ends no group and keeps no line out:
 
   ```systemverilog
-  a          = 1;
-  bbbb       = 2;
-  s1: cc     = 3;
-  dddddd     = 4;
+  a      = 1;
+  bbbb   = 2;
+  s1: cc = 3;
+  dddddd = 4;
   ```
 
   Rule: the label is the row's lead, exactly as `assign ` and a case item's label are today. Its width counts in the
