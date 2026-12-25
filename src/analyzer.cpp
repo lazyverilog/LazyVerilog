@@ -1036,25 +1036,26 @@ void Analyzer::stop() {
     if (index_cache_writer_.joinable())
         index_cache_writer_.join();
 
-    if (parse_worker_.joinable()) {
-        {
-            std::lock_guard<std::mutex> lock(parse_mutex_);
-            parse_stop_.store(true);
-        }
-        parse_cv_.notify_all();
+    // Both flags before either join, and whether or not a thread is there to
+    // stop: each closes, under the mutex its threads are started under, the
+    // door the other threads could still start one through (an indexer's
+    // publish asks an open header to parse again).  From here on neither
+    // parse_worker_ nor background_indexers_ changes.
+    {
+        std::lock_guard<std::mutex> lock(parse_mutex_);
+        parse_stop_.store(true);
+    }
+    parse_cv_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        background_stop_.store(true);
+    }
+    background_cv_.notify_all();
+
+    if (parse_worker_.joinable())
         parse_worker_.join();
-    }
-    if (!background_indexers_.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            background_stop_.store(true);
-        }
-        background_cv_.notify_all();
-        for (auto& worker : background_indexers_) {
-            if (worker.joinable())
-                worker.join();
-        }
-    }
+    for (auto& worker : background_indexers_)
+        worker.join();
 }
 
 /// A file that `include`s the buffer being parsed, or one of those.
@@ -1893,9 +1894,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
     {
         std::lock_guard<std::mutex> lock(parse_mutex_);
         parse_pending_[uri] = ParseJob{uri, std::move(state), version};
-        // Not once stop() has joined it: an indexer stop() is still joining
-        // can get here (a publish asks an open header to parse again), and a
-        // worker started then is still joinable when the destructor runs.
+        // Not once stop() began: nothing would join it.
         if (!parse_worker_.joinable() && !parse_stop_.load())
             parse_worker_ = std::thread([this] { parse_worker_loop(); });
     }
@@ -12188,8 +12187,10 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
 void Analyzer::wait_for_background_index_idle() const {
     std::unique_lock<std::mutex> lock(map_mutex_);
     background_cv_.wait(lock, [&] {
-        return background_pending_files_.empty() && background_index_active_ == 0 &&
-               !background_publish_requested_ && background_publish_building_ == 0;
+        // Once stopped, nobody takes what is queued.
+        return background_stop_.load() ||
+               (background_pending_files_.empty() && background_index_active_ == 0 &&
+                !background_publish_requested_ && background_publish_building_ == 0);
     });
 }
 
@@ -13114,6 +13115,10 @@ void Analyzer::queue_background_file_locked(std::string path, bool front) const 
 }
 
 void Analyzer::start_background_indexer_locked() const {
+    // Not once stop() began: nothing would join it.
+    if (background_stop_.load())
+        return;
+
     // Project indexing is CPU-bound and embarrassingly parallel: every
     // configured file is parsed and indexed from its own SourceManager, and an
     // include-heavy design re-preprocesses the same headers once per file.  A
