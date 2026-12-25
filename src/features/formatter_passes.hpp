@@ -3626,10 +3626,10 @@ private:
     // already (a MustBreak list's items and `)`), and each line after it
     // that continues its expression (line_continues()) after a fixed break
     // -- a trailing `//` comment's, a kept macro break, the break before or
-    // after an own-line comment, a conditional directive's lines, which it
-    // steps over -- the fixed breaks as breaks every layout takes, so a line
-    // after one takes the column a break there would -- the first
-    // operand's, as clang-format places it.  The lists of the statement are
+    // after an own-line comment, a blank line's, a conditional directive's
+    // lines, which it steps over -- the fixed breaks as breaks every layout
+    // takes, so a line after one takes the column a break there would -- the
+    // first operand's, as clang-format places it.  The lists of the statement are
     // the search's to break or keep (ListCandidate): each one it breaks is
     // laid out here (apply_list), one item per line in its layout.  A
     // statement the search cannot take whole (text the formatter does not
@@ -3715,11 +3715,12 @@ private:
                 // the user ended the line after (MacroLineBreak) or one a
                 // row of calls broke after (ExpressionMacroEnd -- read
                 // again, the same break is a MacroLineBreak, so the two take
-                // one column), a directive -- or it is a line of a broken
-                // list the statement opened.
+                // one column), a directive, a blank line BlankLinePass keeps
+                // -- or it is a line of a broken list the statement opened.
                 const Tok& before = tokens[k - 1];
                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
-                const bool fixed = !directive_lines.empty() || is_own_line_comment(tokens[k]) ||
+                const bool blank = opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, k);
+                const bool fixed = !directive_lines.empty() || blank || is_own_line_comment(tokens[k]) ||
                                    is_comment(before) || starts_table_line(tokens, k) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;

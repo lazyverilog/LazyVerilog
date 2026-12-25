@@ -1988,7 +1988,9 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"mark_candidates", "++p", 1},           // every position once
             {"mark_case_labels", "++p", 1},          // every position once, up to the labels' `:`
             {"can_break_before", "p - 1", 1},        // canBreakBefore(Left, Right): a comment on the left
-            {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
+            {"new_line_column", "p - 1", 1},         // a comment's line before this one
+            {"trailing_comment", "p + 1", 2},        // whether the line ends after a comment
+            {"on_current_line", "p - 1", 2},         // the position just placed opened a bracket; is code
             {"advance", "p + 1", 1},                 // the next position to place
             {"past_fake_lparens", "++level", 1},     // the fake parens' levels, no position
             {"past_fake_rparens", "--k", 1},         // a fake paren count
