@@ -82,8 +82,9 @@ declaration, and `` `CHECK(x) assign a = b; `` is two items.
 
 A role always wins: an `object_like_expr` or `function_like_expr` macro joins what follows even if
 you broke the line after it, and a `statement_like` or `declaration_like` macro ends its line even
-if you did not. Only before `,`, `;` or a closing `)`, `]` or `}` does no macro end its line: it is
-an argument there, as in `` `CHECK(`uvm_error("a", "b"), c) ``, or its own `;` follows.
+if you did not. Only before `,`, `;`, a closing `)`, `]` or `}`, or the `?` or `:` of a conditional does
+no macro end its line: it is an argument or an operand there, as in
+`` `CHECK(`uvm_error("a", "b"), c) ``, or its own `;` follows.
 
 ## Roles
 
@@ -91,8 +92,8 @@ an argument there, as in `` `CHECK(`uvm_error("a", "b"), c) ``, or its own `;` f
 |------|---------|--------|
 | `object_like_expr` | A macro with no arguments that stands for a value: `` `MY_WIDTH `` | Formatted like an ordinary operand |
 | `function_like_expr` | A macro call that yields a value: `` `MIN(a, b) `` | An expression item that can sit in argument lists |
-| `statement_like` | A complete statement: `` `uvm_info(...) `` | Line break after it, except before `,` `;` `)` `]` `}` |
-| `declaration_like` | Declaration-level macros: `` `uvm_object_utils(T) `` | Line break after it, except before `,` `;` `)` `]` `}` |
+| `statement_like` | A complete statement: `` `uvm_info(...) `` | Line break after it, except before `,` `;` `)` `]` `}` or a conditional's `?` `:` |
+| `declaration_like` | Declaration-level macros: `` `uvm_object_utils(T) `` | Line break after it, except before `,` `;` `)` `]` `}` or a conditional's `?` `:` |
 | `control_flow_like` | A macro used like `if`: `` `MY_IF(en) `` | No alignment inside; no forced break. Use `statement_like` if it should end the line |
 | `statement_terminator_like` | A macro that expands to a statement's `;`: `` `define SEMI ; `` | Ends the statement it closes: line break after it, and the next statement is formatted as a new one |
 | `block_begin_like` | Opens a block: `` `uvm_object_utils_begin `` | Line break, then indents what follows |
