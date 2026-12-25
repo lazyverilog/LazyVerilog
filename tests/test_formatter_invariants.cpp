@@ -1781,6 +1781,9 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"advance", "cur_ = s_.code_after(cur_)", 1},    // the parser's cursor, one code token on
             // SegmentSearch: the state counters and the positions it places.
             {"solve", "++count", 1},                 // clang's tie break counter
+            {"broken", "++l", 1},                    // the stack's levels, no position
+            {"add", "++count", 1},                   // the states examined at a token
+            {"cut_off", "for (const Key& k : ", 1},  // the states examined
             {"solve", "++expanded", 1},              // the state limit
             {"solve", "placed - 1", 1},              // the token the chosen break ends the line after
             {"solve", "next - 1", 1},                // the position just placed (a list's opener?)
@@ -1796,19 +1799,13 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"solve", "for (Node& other : ", 1},                    // ... enqueued after the first
             {"read_lists", "for (const size_t k : ", 1}, // ListCandidate::line_starts
             {"read_lists", "for (const size_t p : ", 1}, // the starts kept
-            {"list_state", "++s", 1},                // the stack, from the top
-            {"finish_greedily", "++k", 1},           // the nodes just pushed
             {"solve", "++p", 1},                     // every position once, for a fixed start
             {"mark_candidates", "++p", 1},           // every position once
             {"mark_case_labels", "++p", 1},          // every position once, up to the labels' `:`
             {"can_break_before", "p - 1", 1},        // canBreakBefore(Left, Right): a comment on the left
-            {"on_new_line", "++k", 1},               // the stack's levels, no position
-            {"past_scope_opener", "for (const ParenState& s : ", 1}, // the stack's levels, no position
             {"on_current_line", "p - 1", 1},         // the position just placed opened a bracket
             {"advance", "p + 1", 1},                 // the next position to place
             {"past_fake_lparens", "++level", 1},     // the fake parens' levels, no position
-            {"past_scope_closer", "--k", 1},         // the stack, from the top
-            {"past_scope_closer", "k - 1", 3},       // the stack, from the top
             {"past_fake_rparens", "--k", 1},         // a fake paren count
             // alignChainedConditionals: over the plan's lines, by position.
             {"align_chained_conditionals", "++p", 1},

@@ -10,10 +10,12 @@
 #include "features/formatter_line_breaker.hpp"
 #include "features/formatter_passes.hpp"
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -992,8 +994,8 @@ TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling
         }
     }
 
-    // The 500-operand chain is past the state limit (the greedy finish is
-    // what keeps it linear); 5 operands are not.
+    // The 500-operand chain is past the state limit (the bound on the states
+    // of each token is what keeps it linear); 5 operands are not.
     auto limited = [&](int operands) {
         const std::string src = chain(operands);
         const svfmt::TokenStream toks = lex_tokens(src);
@@ -1012,4 +1014,110 @@ TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling
     };
     CHECK(limited(500));
     CHECK_FALSE(limited(5));
+}
+
+namespace {
+size_t longest_line(const std::string& text) {
+    size_t longest = 0;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);)
+        longest = std::max(longest, line.size());
+    return longest;
+}
+} // namespace
+
+TEST_CASE("line breaker: a list's last item is laid out alike however many come before it", "[formatter][line-breaker]") {
+    // 3000 items take the search past its state limit, 10 do not.
+    auto items = [](int n, bool named) {
+        std::string s;
+        for (int i = 0; i < n; ++i)
+            s += (named ? ".p" + std::to_string(i) + "(a + b * c + d + e)" : std::string("a + b * c + d + e")) + ", ";
+        const std::string last = "last(aaaaaaaaaaa ? bbbbbbbbb + ccccccc * ddddddddd + e"
+                                 " : fffffffff && ggggggggg || hhhhhh, z)";
+        return s + (named ? ".last(" + last + ")" : last);
+    };
+    FormatOptions opts;
+    opts.column_limit = 40;
+    struct Shape {
+        const char* before;
+        const char* after;
+        bool named;
+    };
+    // What stands around the 10 or 3000 items: the lines before the first and
+    // from the last on.
+    for (const Shape& shape : {Shape{"assign x = foo(", ");\n", false}, Shape{"sub u(", ");\n", true},
+                               Shape{"initial foo(a, // c\n", ");\n", false}}) {
+        CAPTURE(shape.before);
+        auto around_items = [&](int n) {
+            const std::string out =
+                format_source("module m;\n" + (shape.before + items(n, shape.named)) + shape.after + "endmodule\n", opts);
+            CHECK(format_source(out, opts) == out);
+            const size_t first = out.find("a + b"), last = out.rfind("last(");
+            REQUIRE(first != std::string::npos);
+            REQUIRE(last != std::string::npos);
+            return out.substr(0, first) + "..." + out.substr(last);
+        };
+        CHECK(around_items(10) == around_items(3000));
+    }
+}
+
+TEST_CASE("line breaker: a large nested expression keeps to the limit", "[formatter][line-breaker]") {
+    // A layout within the limit exists.  Past the state limit a cheap state
+    // that can break nowhere does not stand for one that can.
+    std::function<std::string(int, int)> nested = [&](int depth, int i) -> std::string {
+        if (depth == 0)
+            return std::array<const char*, 3>{"aaaa", "bbbbbbbb", "cc"}[static_cast<size_t>(i % 3)];
+        const std::string left = nested(depth - 1, i * 2), right = nested(depth - 1, i * 2 + 1);
+        switch (depth % 3) {
+        case 0: return "g(" + left + ", " + right + ")";
+        case 1: return "(" + left + " + " + right + ")";
+        default: return "{" + left + ", " + right + "}";
+        }
+    };
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::string out = format_source("module m;\nassign x = " + nested(9, 0) + ";\nendmodule\n", opts);
+    CHECK(longest_line(out) <= 40);
+    CHECK(format_source(out, opts) == out);
+}
+
+TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-breaker][scaling]") {
+    // The levels a state is nested in are shared between the states, not
+    // copied into each.  Ten times as deep: a ratio of 14 to 26 here (the
+    // indentation alone is quadratic), 70 to 90 with the copies.
+    auto parentheses = [](int depth) {
+        std::string s = std::string(static_cast<size_t>(depth), '(') + "seed";
+        for (int i = 0; i < depth; ++i)
+            s += " + op_" + std::to_string(i) + ")";
+        return "module m;\n  assign x = " + s + ";\nendmodule\n";
+    };
+    auto calls = [](int depth) {
+        std::string s;
+        for (int i = 0; i < depth; ++i)
+            s += "f(";
+        s += "a";
+        for (int i = 0; i < depth; ++i)
+            s += ", b)";
+        return "module m;\n  assign x = " + s + ";\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 40;
+    struct Shape {
+        const char* name;
+        std::string small;
+        std::string large;
+    };
+    for (const Shape& shape : {Shape{"parentheses", parentheses(50), parentheses(500)}, Shape{"calls", calls(50), calls(500)}}) {
+        double best[2] = {1e9, 1e9};
+        for (int run = 0; run < 10; ++run)
+            for (int side = 0; side < 2; ++side) {
+                const auto start = std::chrono::steady_clock::now();
+                const std::string out = format_source(side ? shape.large : shape.small, opts);
+                const auto stop = std::chrono::steady_clock::now();
+                CHECK(!out.empty());
+                best[side] = std::min(best[side], std::chrono::duration<double>(stop - start).count());
+            }
+        INFO(shape.name << ": small " << best[0] << " s, large " << best[1] << " s, ratio " << best[1] / best[0]);
+        CHECK(best[1] / best[0] < 50.0);
+    }
 }
