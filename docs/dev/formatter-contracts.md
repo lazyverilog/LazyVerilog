@@ -286,14 +286,23 @@ SyntaxPass drops a `(` or `[` still open at a keyword that can never stand
 inside one (`endmodule`, `always_ff`, `assign`, `begin`, ...) or at a `;`
 outside a `for` header, a macro argument and an assertion's property; a
 unit-level keyword drops unclosed braces too. The item parser closes blocks by
-kind (`StructureParser::closed_block()`): `endfunction` also closes a `begin`
-left open inside the function, an extra `end` with no `begin` to close closes
-nothing. Where a `[format.macros]` block macro opened the innermost block, any
-closer closes that block (the macro's opener is not written), but a unit's end
-keyword looks for its own unit first. One that names no open unit (`endclass`
-in a module) closes that macro's block, else the innermost unit, and with no
-unit open nothing, standing at column 0. The levels it leaves are
-`block_level`; `IndentPass` recovers nothing of its own. Guard: "broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.
+kind (`StructureParser::closed_block()`, whose comment has the table):
+`endfunction` also closes a `begin` left open inside the function, an extra
+`end` with no `begin` to close closes nothing. What a `[format.macros]` block
+macro opens or closes is not written, so its end closes the innermost block
+whatever opened it, and any closer closes a block it opened; a design unit is
+the exception: only its own kind of keyword ends it, and that looks for its own
+unit first. One that names no open unit (`endclass` in a module) closes a
+macro's innermost block, else the innermost unit, and with no unit open
+nothing, standing at column 0. The levels it leaves are `block_level`;
+`IndentPass` recovers nothing of its own. Guard: "broken code damages only its
+own lines" in `tests/test_formatter_regressions.cpp`.
+
+A keyword or block macro opens or closes its block wherever it stands
+(`StructureParser::mark_block_level()`, the one place): at an item's edge, in a
+macro's argument (`` `W(begin) ``) or hidden in a format-off region. Guard: "a
+macro in place of a block's keyword moves no other line" in
+`tests/test_formatter_invariants.cpp`.
 
 Merge conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>` at
 column 0, then a space or the end of the line) are lexed as one token per

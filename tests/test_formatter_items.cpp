@@ -943,9 +943,10 @@ TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]
     CHECK(tok(v, "int").in_unit);
     CHECK(tok(v, "endclass").block == 0);
     CHECK_FALSE(tok(v, "endclass").in_unit);
-    // One left open there ends with the item.
-    v = items(in_module("`M(begin)\nwire w;"));
-    CHECK(tok(v, "wire").block == 1);
+    // One left open there is a block for the items after it.
+    v = items(in_module("`M(begin)\nwire w;\n`M(end)\nwire x;"));
+    CHECK(tok(v, "wire").block == 2);
+    CHECK(tok(v, "wire", 1).block == 1);
 }
 
 TEST_CASE("items: block_level after a format-off region that opens a block", "[formatter][items][block-level]") {
@@ -1132,9 +1133,40 @@ TEST_CASE("items: a written end keyword closes the block a macro opened", "[form
     // nobody closed takes no unit's end.
     CHECK(format_source("module m;\n`PKG(x)\nwire a;\nendmodule\nmodule n;\nwire b;\nendmodule\n", FormatOptions(opts)) ==
           "module m;\n  `PKG(x)\n    wire a;\nendmodule\nmodule n;\n  wire b;\nendmodule\n");
-    // On a line of its own after a header, its end stands in its column.
+    // A written end stands in the statement's column, as after `begin`.
     CHECK(format_source("module m;\ninitial begin\nif (a) `PKG(f)\nx = 1;\nend\ny = 1;\nend\nendmodule\n", opts) ==
-          "module m;\n  initial begin\n    if (a)\n      `PKG(f)\n        x = 1;\n      end\n    y = 1;\n  end\nendmodule\n");
+          "module m;\n  initial begin\n    if (a)\n      `PKG(f)\n        x = 1;\n    end\n    y = 1;\n  end\nendmodule\n");
+}
+
+TEST_CASE("items: a macro opens or closes a block wherever its keyword would", "[formatter][items][block-level]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.macros.block_begin_like = {"PKG"};
+    opts.macros.block_end_like = {"EE"};
+    const auto stays = [&](const std::string& text) {
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // A block macro's end closes any block but a design unit's.
+    stays("class c;\n  function void f();\n    x = 1;\n  `EE\n  int k;\n  `EE\n  int l;\nendclass\n");
+    // Case items inside a block macro's block.
+    stays("module m;\n  always_comb\n    case (s)\n      `PKG(f)\n        1: x = 1;\n        2: x = 2;\n      `EE\n"
+          "      3: x = 3;\n    endcase\nendmodule\n");
+    // In a case item's statement, no labels.
+    stays("module m;\n  always_comb\n    case (s)\n      1: `PKG(f)\n          x = 1;\n          y = 2;\n        `EE\n"
+          "      2: `PKG(f)\n          x = 1;\n      end\n      3: x = 3;\n    endcase\nendmodule\n");
+    // A keyword in a macro's argument, matched outside it.
+    stays("module m;\n  initial begin\n    `W(begin)\n      x = 1;\n    end\n    if (a) begin\n      x = 1;\n"
+          "      `W(end)\n    y = 1;\n    `W(if (a) begin)\n      x = 1;\n      `W(end else begin)\n      x = 2;\n"
+          "      `W(end)\n  end\n  `W(function f();)\n    x = 1;\n"
+          "  endfunction\n  wire w;\nendmodule\n");
+    // The header's own block: its `else` follows.
+    stays("module m;\n  initial begin\n    if (a)\n      `W(begin)\n      x = 1;\n    end\n    else\n      y = 1;\n"
+          "    assert (c) `W(begin)\n        x = 1;\n    end\n    y = 1;\n  end\nendmodule\n");
+    // Whole blocks in an argument, and a typo in other brackets, open none.
+    stays("module m;\n  `W(begin x = 1; end)\n  wire w;\nendmodule\n");
+    auto v = items(in_module("for (fork genvar i = 0; i < 3; i++) begin\nend\nwire w;"));
+    CHECK(tok(v, "wire").block == 1);
 }
 
 TEST_CASE("items: an end keyword ends a block macro only as the innermost open block", "[formatter][items][block-level]") {

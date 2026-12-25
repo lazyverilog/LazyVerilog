@@ -61,10 +61,15 @@ every item's level, footer and brace-less body. Two owners of one fact.
 Recovery on broken code is the parser's alone. Where the two owners disagree
 today, the parser's answer wins only if the guard "broken code damages only
 its own lines" holds; else the parser learns the missing recovery rule.
-Where a `[format.macros]` block macro opened the innermost block, any closer
-closes that block: the opener is not written, so it may be any. Only a design
-unit's end keyword looks for its own written opener first, then takes the
-macro's block, then the innermost unit. With no unit open its opener was
+A token opens or closes a block in one place (`mark_block_level()`) and
+wherever it stands: a written keyword, a `[format.macros]` block macro, a
+keyword a format-off region hides, one in a macro's argument that its item
+leaves unmatched. What a block macro stands for is not written, so its end
+closes the innermost block of any opener but a design unit's, and any closer
+closes a block it opened. Only a design unit's end keyword looks for its own
+written opener first, then takes the macro's block, then the innermost unit. An
+`end` or a `join` after `` if (c) `MY_BEGIN `` stands in the `if`'s column, the
+macro's own end in the macro's. With no unit open its opener was
 not read as one (an unknown macro, a typo): it closes nothing and stands at the
 file's level.
 

@@ -1108,6 +1108,76 @@ TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]"
     CHECK(rep.items.empty());
 }
 
+TEST_CASE("a macro in place of a block's keyword moves no other line", "[formatter][invariants][block-level]") {
+    // One opener or closer at a time is replaced by a configured block macro,
+    // and wrapped in a macro with no role (`` `W(begin) ``).  Not replaced: a
+    // case's or a property's header, which says how its body reads, and a
+    // design unit's end, whose block a block macro cannot close.  A line is
+    // its column and its text without spaces: whether `a [4]` is a coverpoint's
+    // bin or a declaration's dimension is not this test's question.
+    const std::string words = "(begin|fork|generate)( : \\w+)?|((static|automatic|virtual|local|protected) )*"
+                              "(function|task) .*;|covergroup .*;";
+    const std::regex opener(words), wrapped_only("((unique|priority) )?case[xz]? \\([^()]*\\)|(virtual )?class .*;");
+    const std::regex closer("(end|join|join_any|join_none|endcase|endfunction|endtask|endgenerate|endgroup|"
+                            "endproperty|endsequence|endclocking)(: \\w+)?");
+    const std::regex unit_end("(endclass|endpackage|endmodule|endinterface)(: \\w+)?");
+    const std::regex joined("(if|for|foreach|while|repeat|always|always_ff|always_comb|initial|final|else|\\w+:)\\b.* begin");
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"PKG"};
+    opts.macros.block_end_like = {"EE"};
+    const auto where = [](const std::string& text) {
+        std::string out;
+        bool start = true;
+        for (const char c : text) {
+            if (c != ' ' || start)
+                out += c;
+            start = c == '\n' || (start && c == ' ');
+        }
+        return out;
+    };
+    int replaced = 0;
+    std::string wrong;
+    for (const CorpusFile& f : corpus()) {
+        if (f.external || f.text.size() >= 64 * 1024)
+            continue;
+        std::vector<std::string> lines;
+        std::istringstream in(format_source(f.text, opts));
+        for (std::string line; std::getline(in, line);)
+            lines.push_back(line);
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const size_t indent = lines[i].find_first_not_of(' ');
+            if (indent == std::string::npos)
+                continue;
+            const std::string at(indent, ' '), word = lines[i].substr(indent), wrap = "`W(" + word + ")";
+            std::vector<std::string> instead;
+            if (std::regex_match(word, opener))
+                instead = {"`PKG(f)", wrap};
+            else if (std::regex_match(word, closer))
+                instead = {"`EE", wrap};
+            else if (std::regex_match(word, unit_end) || std::regex_match(word, wrapped_only))
+                instead = {wrap};
+            else if (std::regex_match(word, joined))
+                instead = {word.substr(0, word.size() - 5) + "`W(begin)"};
+            for (const std::string& text : instead) {
+                std::string before, after;
+                for (size_t l = 0; l < lines.size(); ++l)
+                    if (l != i)
+                        (l < i ? before : after) += lines[l] + "\n";
+                const std::string out = where(format_source(before + at + text + "\n" + after, opts));
+                before = where(before);
+                after = where(after);
+                ++replaced;
+                if (out.size() < before.size() + after.size() || out.compare(0, before.size(), before) != 0 ||
+                    out.compare(out.size() - after.size(), after.size(), after) != 0)
+                    wrong += f.name + ":" + std::to_string(i + 1) + " " + text + "\n";
+            }
+        }
+    }
+    INFO(wrong);
+    CHECK(wrong.empty());
+    CHECK(replaced > 800);
+}
+
 TEST_CASE("formatter invariants hold for each aligner in each mode", "[formatter][invariants][matrix]") {
     Report rep;
     const std::vector<MatrixConfig> all = matrix_configs();
