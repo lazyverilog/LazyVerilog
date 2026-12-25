@@ -788,13 +788,12 @@ TEST_CASE("items: block_level in nested units and headers", "[formatter][items][
     CHECK(tok(v, "endclass").in_unit);
     CHECK(tok(v, "endpackage").block == 0);
     CHECK_FALSE(tok(v, "endpackage").in_unit);
-    // A header's `import`, `#` and port list stand with its keyword, the
-    // rest of it past the block it opened.
-    for (const char* t : {"import", "#"}) {
-        INFO(t);
-        CHECK(tok(v, t).block == 0);
-        CHECK_FALSE(tok(v, t).in_unit);
-    }
+    // A header's `#` and port list stand with its keyword, its `import` one
+    // level in, the rest of it past the block it opened.
+    CHECK(tok(v, "import").block == 1);
+    CHECK_FALSE(tok(v, "import").in_unit);
+    CHECK(tok(v, "#").block == 0);
+    CHECK_FALSE(tok(v, "#").in_unit);
     CHECK(tok(v, "(").block == 1);
     CHECK(tok(v, "(", 1).block == 0);
     CHECK(tok(v, "m").block == 1);
@@ -840,10 +839,35 @@ TEST_CASE("items: what stands before a header's keyword moves none of its lines"
           "(* k *)\nmodule e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\nendmodule\n");
     CHECK(format_source("extern " + header, opts) ==
           "extern module e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\n");
-    // Any header: its own block's level is the continuation's.
+    // The keyword on a line of its own: they go where that line goes.
+    const std::string ports = "      input a\n";
+    CHECK(format_source("extern // c\nmodule m // d\n(input a);\n", opts) ==
+          "extern // c\n    module m // d\n    (\n" + ports + "    );\n");
+    CHECK(format_source("extern // c\nmodule m import p::*; // d\nimport q::*; (input a);\n", opts) ==
+          "extern // c\n    module m\n      import p::*; // d\n      import q::*;\n    (\n" + ports + "    );\n");
+    CHECK(format_source("extern // c\nmodule m // d\n#(int A = 1) (input a);\n", opts) ==
+          "extern // c\n    module m // d\n    #(\n      int A = 1\n    )(\n" + ports + "    );\n");
+    // An attribute's line is no line of the item's layout.
+    CHECK(format_source("(* k *) // c\nmodule m // d\n(input a);\nendmodule\n", opts) ==
+          "(* k *)\n// c\nmodule m // d\n(\n  input a\n);\nendmodule\n");
+    // Any other header past a prefix has the one continuation indent.
     CHECK(format_source("virtual class c // c\n#(int A = 1);\nstatic function int // r\nf();\nendfunction\nendclass\n",
                         opts) ==
-          "virtual class c // c\n  #(\n    int A = 1\n  );\n  static function int // r\n    f();\n  endfunction\nendclass\n");
+          "virtual class c // c\n    #(\n      int A = 1\n    );\n  static function int // r\n      f();\n"
+          "  endfunction\nendclass\n");
+    CHECK(format_source("module m;\ninitial if (a) begin // c\n: b\nunique case // c\n(s)\ndefault: x = 1;\nendcase\nend\nendmodule\n",
+                        opts) ==
+          "module m;\n  initial\n    if (a) begin // c\n        : b\n      unique case // c\n          (s)\n"
+          "        default: x = 1;\n      endcase\n    end\nendmodule\n");
+}
+
+TEST_CASE("items: an extern module's header is one item", "[formatter][items]") {
+    const auto v = items("extern module m import p::*; import q::b; #(int A = 1) (input a);\nextern interface i;\n");
+    CHECK(tok(v, "import").role == svfmt::TokenRole::HeaderImport);
+    CHECK_FALSE(tok(v, "import", 1).starts);
+    CHECK_FALSE(tok(v, "#").starts);
+    CHECK_FALSE(tok(v, "(").starts);
+    CHECK(tok(v, "extern", 1).starts);
 }
 
 TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]") {

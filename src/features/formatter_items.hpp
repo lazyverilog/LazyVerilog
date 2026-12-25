@@ -1687,19 +1687,20 @@ private:
             s.item_level = level_;
             s.item_kind = kind;
             s.starts_item = marked_to_ == first_;
-            if (header_import(marked_to_))
+            if (this->kind(marked_to_) == TK::ImportKeyword && header_line(marked_to_))
                 s.role = TokenRole::HeaderImport;
             mark_block_level(marked_to_);
             if (!is_comment(t_[marked_to_]))
                 last_noncomment_ = marked_to_;
         }
     }
-    // The `import` of a module header's own import; one inside the port list
-    // (broken code) is a line of that list.
-    bool header_import(size_t i) const {
+    // A module header's own `import`, `#` or port list `(`; one inside a list
+    // of the header (`input foo#(8) x`) is a line of that list.
+    bool header_line(size_t i) const {
         const size_t header = t_[i].immutable.topology.header_keyword;
-        return kind(i) == TK::ImportKeyword && header != npos &&
-               t_[i].immutable.syntax.enclosing_open == t_[header].immutable.syntax.enclosing_open;
+        return header != npos &&
+               t_[i].immutable.syntax.enclosing_open == t_[header].immutable.syntax.enclosing_open &&
+               (kind(i) == TK::ImportKeyword || kind(i) == TK::Hash || bracket(i) == BracketKind::PortList);
     }
     // block_level and in_outer_unit of token `i` of the item being written,
     // from the blocks the item opened before it.
@@ -1710,13 +1711,12 @@ private:
             close_item_block(k);
         s.block_level = static_cast<uint16_t>(std::min<size_t>(level_ + item_blocks_.size(), UINT16_MAX));
         s.in_outer_unit = in_unit();
-        // A module header's own `import`, `#` and port list `(` stand with
-        // its keyword.
-        if (const size_t header = t_[i].immutable.topology.header_keyword;
-            header != npos &&
-            (s.role == TokenRole::HeaderImport || k == TK::Hash || s.bracket == BracketKind::PortList)) {
-            s.block_level = t_[header].immutable.syntax.block_level;
-            s.in_outer_unit = t_[header].immutable.syntax.in_outer_unit;
+        // At the header's keyword, whatever level its block is at, but for an
+        // `import`, a clause one level in.
+        if (header_line(i)) {
+            const SyntaxFacts& header = t_[t_[i].immutable.topology.header_keyword].immutable.syntax;
+            s.block_level = static_cast<uint16_t>(header.block_level + (s.role == TokenRole::HeaderImport ? 1 : 0));
+            s.in_outer_unit = header.in_outer_unit;
         }
         if (opens_scope(s.role) || s.role == TokenRole::DesignUnitOpen ||
             (k == TK::MacroUsage && t_[i].lex.macro_role == MacroRole::BlockBeginLike))
@@ -2106,6 +2106,10 @@ private:
             return block_keyword(k);
         if (has_trait(kk, Assertion))
             return assertion(k);
+        // `extern module m import p::*; (input a);`: a header without a body.
+        const size_t before = prev_code(k);
+        if (has_trait(kk, ModuleLikeHeader) && before != npos && kind(before) == TK::ExternKeyword)
+            return finish(header_semicolon(k), ItemKind::Declaration);
         return statement(k);
     }
 

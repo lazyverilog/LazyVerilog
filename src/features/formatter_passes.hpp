@@ -1456,11 +1456,6 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     const Tok& t = tokens[i];
     if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
         return false;
-    // A module header's `import` starts a line of its own, a clause of the
-    // header: one level past the header's keyword (`module m` /
-    // `  import p::*;` / `#(`), whatever ended the line before it.
-    if (t.immutable.syntax.role == TokenRole::HeaderImport)
-        return true;
     // After a format-off region (`a = b` / `// verilog_format: off` / ... /
     // `// verilog_format: on` / `z = 1;`): the region's text is no code the
     // parser read, so whether it ended the item is unknown; the line starts
@@ -1469,12 +1464,9 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
         return false;
     // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
     // belongs with the line it sits above, and continues as that line does.
-    // In a header, above an `import` as above `#(`, it is a line of the
-    // header's block (block_level) and continues nothing.
     if (is_comment(t)) {
         const size_t nx = layout_next(tokens, i + 1, tokens.size());
-        return !t.immutable.syntax.starts_item && nx != npos &&
-               tokens[nx].immutable.syntax.role != TokenRole::HeaderImport && line_continues(tokens, opts, nx);
+        return !t.immutable.syntax.starts_item && nx != npos && line_continues(tokens, opts, nx);
     }
     // A directive is a line of its own (`` logic [ `` / `` `ifdef W `` / `63`),
     // and a whitespace-sensitive macro's arguments keep the user's lines.
@@ -1498,18 +1490,22 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     // `struct packed` / `{`), as clang-format puts a brace it breaks before.
     if (opens_scope(t) || (kind_is(t, TK::OpenBrace) && opens_brace_body(t)))
         return false;
-    const size_t depth = tokens[s.item_first].immutable.syntax.enclosing_open;  // the item's own
+    const Tok& f = tokens[s.item_first];
+    const size_t depth = f.immutable.syntax.enclosing_open;  // the item's own
     const size_t enclosing = s.enclosing_open;
     if (enclosing == depth) {
-        // Past the keyword that opens its block a header's lines stand one
-        // level deeper already (`function int // ret` / `f();`), or with the
-        // keyword (`module m` / `#(` / `)(`): see block_level.
-        if (t.immutable.topology.header_keyword != npos || s.block_level > s.item_level)
+        // A module header's own `import`, `#` and port list `(`: placed from
+        // the line the header's keyword stands on (block_level, and
+        // WrapPass::place_header_line() when that line is a continuation).
+        if (t.immutable.topology.header_keyword != npos)
             return false;
-        // Items whose own lines something else lays out: an instance, whose
-        // lists own its layout (`sub // s` / `u_sub (`), and a case item's
-        // labels, a list of their own (`A, // c` / `B:`).
-        if (s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
+        // Items whose own lines something else lays out: the header of a
+        // scope that opens at its first token, whose lines stand in its block
+        // (`function int // ret` / `f();`); an instance, whose lists own its
+        // layout (`sub // s` / `u_sub (`); and a case item's labels, a list
+        // of their own (`A, // c` / `B:`).
+        if (f.immutable.syntax.role == TokenRole::DesignUnitOpen || opens_scope(f) ||
+            s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
             return false;
         // The `;` that ends the item, on a line of its own, closes it at its
         // first line's column (`` `endif `` / `;`), as a closer does its
@@ -3654,6 +3650,7 @@ private:
         // that holds it (its lines are the body's own statements).
         std::function<void(size_t, size_t)> statements = [&](size_t begin, size_t end_of_range) {
         for (size_t first = begin; first < end_of_range;) {
+            place_header_line(tokens, geo, first);
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<size_t> skipped;
             std::vector<size_t> directive_lines;
@@ -3710,10 +3707,6 @@ private:
                                    is_comment(before) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
-                // A header's `import` is a clause with a line of its own, not
-                // the rest of the line above it.
-                if (tokens[k].immutable.syntax.role == TokenRole::HeaderImport)
-                    break;
                 // A kept break is inside its statement by its kind (after an
                 // operator or `=`, before `?`/`:`), whatever line it leaves:
                 // one before a list's opener too.
@@ -3779,6 +3772,32 @@ private:
         }
         };
         statements(0, tokens.size());
+    }
+
+    // The line `first` starts is a module header's own `import`, `#` or port
+    // list `(`, or a comment above one, and the header's keyword stands on a
+    // line that continues the prefix before it (`extern // c` / `module m //
+    // d` / `(`): it keeps its place beside the keyword, block_level's, from
+    // the column that line took.
+    void place_header_line(TokenStream& tokens, LineGeometry& geo, size_t first) const {
+        const size_t code = is_comment(tokens[first]) ? layout_next(tokens, first + 1, tokens.size()) : first;
+        if (code == npos || tokens[code].immutable.syntax.starts_item)
+            return;
+        const size_t header = tokens[code].immutable.topology.header_keyword;
+        const size_t item = tokens[code].immutable.syntax.item_first;
+        if (header == npos || item == npos || header <= item ||
+            tokens[code].immutable.syntax.enclosing_open != tokens[header].immutable.syntax.enclosing_open)
+            return;
+        size_t line = header;
+        while (line > item && !wrap_starts_line(tokens, opts_, line))
+            --line;
+        if (tokens[line].mutable_.wrap.line_indent < 0 && !line_continues(tokens, opts_, line))
+            return;
+        WrapMetadata& w = tokens[first].mutable_.wrap;
+        w.line_indent = geo.line_indent(line) + tokens[first].mutable_.indent.base_indent -
+                        tokens[header].mutable_.indent.base_indent;
+        w.indent_anchor = tokens[line].mutable_.wrap.indent_anchor;
+        geo.invalidate(first, first);
     }
 
     // With no column limit (clang-format's ColumnLimit: 0, which keeps the

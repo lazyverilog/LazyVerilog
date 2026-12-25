@@ -594,18 +594,23 @@ TEST_CASE("items agree with slang statement and member starts", "[formatter][cst
 namespace {
 
 // How deep the grammar puts each source token: the blocks open around it,
-// and the brace-less bodies it is in.  What SyntaxFacts::block_level is on
-// code that parses.
+// and the brace-less bodies it is in; and whether a design unit is open
+// there.  What SyntaxFacts::block_level and in_outer_unit are on code that
+// parses.
+struct Level {
+    int depth;
+    bool in_unit;
+};
 class Levels {
 public:
-    Levels(const slang::SourceManager& sm, slang::BufferID buffer, std::map<size_t, int>& out)
+    Levels(const slang::SourceManager& sm, slang::BufferID buffer, std::map<size_t, Level>& out)
         : sm_(sm), buffer_(buffer), out_(out) {}
 
     void walk(const SyntaxNode& node) {
         const int around = level_;
         const bool block = opens_block(node);
         if (block)
-            blocks_.push_back({&node, around, false});
+            blocks_.push_back({&node, around, false, false});
         for (size_t i = 0; i < node.getChildCount(); ++i) {
             if (const SyntaxNode* child = node.childNode(i)) {
                 const int before = level_;
@@ -633,7 +638,8 @@ private:
     struct Block {
         const SyntaxNode* node;
         int level;  // around it
-        bool open;  // past its opening keyword
+        bool open;  // past its opening keyword, before its closer
+        bool closed;
     };
 
     static bool is_unit_header(SyntaxKind k) {
@@ -656,6 +662,12 @@ private:
     static bool is_brace_block(SyntaxKind k) {
         return k == SyntaxKind::StructType || k == SyntaxKind::UnionType || k == SyntaxKind::ConstraintBlock ||
                k == SyntaxKind::Coverpoint || k == SyntaxKind::CoverCross;
+    }
+    static bool is_unit(SyntaxKind k) {
+        return k == SyntaxKind::ModuleDeclaration || k == SyntaxKind::InterfaceDeclaration ||
+               k == SyntaxKind::ProgramDeclaration || k == SyntaxKind::PackageDeclaration ||
+               k == SyntaxKind::ClassDeclaration || k == SyntaxKind::CheckerDeclaration ||
+               k == SyntaxKind::ConfigDeclaration || k == SyntaxKind::UdpDeclaration;
     }
     static bool opens_block(const SyntaxNode& n) {
         switch (n.kind) {
@@ -720,19 +732,30 @@ private:
             return;
         Block* b = blocks_.empty() ? nullptr : &blocks_.back();
         // A block's closer, and its `: name`, stand with its opener.
-        if (b && b->open && b->node == &owner && !is_opener(tok.kind, owner) && closes(tok.kind))
+        if (b && b->open && b->node == &owner && !is_opener(tok.kind, owner) && closes(tok.kind)) {
             level_ = b->level;
-        int level = level_;
-        // A header's own `import`, `#` and port list `(` stand with its
-        // keyword (docs: SyntaxFacts::block_level).
-        if (b && b->open && owner.parent && is_unit_header(owner.parent->kind) &&
-            (tok.kind == TokenKind::ImportKeyword || tok.kind == TokenKind::Hash ||
-             (tok.kind == TokenKind::OpenParenthesis && owner.kind != SyntaxKind::ParameterPortList)))
-            level = b->level;
+            b->open = false;
+            b->closed = true;
+        }
+        Level level{level_, false};
+        for (const Block& u : blocks_)
+            level.in_unit = level.in_unit || (u.open && is_unit(u.node->kind));
+        // A header's own `#` and port list `(` stand with its keyword, its
+        // `import` one level in (SyntaxFacts::block_level).
+        const SyntaxNode* header = owner.parent && is_unit_header(owner.parent->kind) ? owner.parent : nullptr;
+        if (header && (tok.kind == TokenKind::ImportKeyword || tok.kind == TokenKind::Hash ||
+                       (tok.kind == TokenKind::OpenParenthesis && owner.kind != SyntaxKind::ParameterPortList))) {
+            // An `extern module`'s header opens no block.
+            const bool unit = b && b->open && is_unit(b->node->kind) && header->parent == b->node;
+            level.depth = (unit ? b->level : level_) + (tok.kind == TokenKind::ImportKeyword ? 1 : 0);
+            level.in_unit = false;
+            for (const Block& u : blocks_)
+                level.in_unit = level.in_unit || (u.open && is_unit(u.node->kind) && u.node != header->parent);
+        }
         const slang::SourceLocation loc = tok.location();
         if (!tok.isMissing() && !sm_.isMacroLoc(loc) && sm_.isFileLoc(loc) && loc.buffer() == buffer_)
             out_[loc.offset()] = level;
-        if (b && !b->open && is_opener(tok.kind, *b->node)) {
+        if (b && !b->open && !b->closed && is_opener(tok.kind, *b->node)) {
             b->open = true;
             ++level_;
         }
@@ -744,7 +767,7 @@ private:
 
     const slang::SourceManager& sm_;
     slang::BufferID buffer_;
-    std::map<size_t, int>& out_;
+    std::map<size_t, Level>& out_;
     int level_ = 0;
     std::vector<Block> blocks_;
 };
@@ -763,14 +786,20 @@ TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") 
         const auto& tree = parsed.tree;
         std::map<size_t, Owner> owners;
         collect(tree->root(), tree->sourceManager(), parsed.buffer, owners);
-        std::map<size_t, int> levels;
+        std::map<size_t, Level> levels;
         Levels(tree->sourceManager(), parsed.buffer, levels).walk(tree->root());
 
         svfmt::TokenStream full = svfmt::TokenCollector(f.text, FormatOptions{}).collect();
         svfmt::SyntaxPass{}.run(full);
         svfmt::TokenStream tokens = active_stream(full, owners);
         svfmt::SyntaxPass{}.run(tokens);
-        for (const svfmt::Tok& t : tokens) {
+        svfmt::TokenStream flat = tokens;
+        FormatOptions flat_opts;
+        flat_opts.default_indent_level_inside_outmost_block = 0;
+        const int flat_indent = flat_opts.indent_size;
+        svfmt::IndentPass(flat_opts).run_blocks(flat);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const svfmt::Tok& t = tokens[i];
             if (!svfmt::is_code_token(t) || !t.lex.range.start().valid() || t.lex.kind == TokenKind::MacroUsage)
                 continue;
             const size_t off = t.lex.range.start().offset();
@@ -778,8 +807,11 @@ TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") 
             if (it == levels.end() || owners.at(off).kind != t.lex.kind)
                 continue;
             ++compared;
-            const int ours = t.immutable.syntax.block_level;
-            if (ours == it->second)
+            // Both facts, as the indent reads them: at the option's two
+            // values (IndentPass::run_blocks()).
+            const int ours[] = {t.immutable.syntax.block_level, flat[i].mutable_.indent.base_indent / flat_indent};
+            const int theirs[] = {it->second.depth, it->second.depth - (it->second.in_unit ? 1 : 0)};
+            if (ours[0] == theirs[0] && ours[1] == theirs[1])
                 continue;
             ++mismatches;
             const Owner& o = owners.at(off);
@@ -788,8 +820,9 @@ TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") 
             if (++kinds[kind] <= 2)
                 text += f.name + ":" +
                         std::to_string(1 + std::count(f.text.begin(), f.text.begin() + static_cast<long>(off), '\n')) +
-                        " `" + t.lex.text + "` " + kind + ": block_level " + std::to_string(ours) + ", slang " +
-                        std::to_string(it->second) + "\n";
+                        " `" + t.lex.text + "` " + kind + ": block_level " + std::to_string(ours[0]) + ", at option 0 " +
+                        std::to_string(ours[1]) + "; slang " + std::to_string(theirs[0]) + ", " +
+                        std::to_string(theirs[1]) + "\n";
         }
     }
     for (const auto& [kind, n] : kinds)

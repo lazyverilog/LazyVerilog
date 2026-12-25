@@ -590,8 +590,8 @@ struct SyntaxFacts {
     // there (a struct body, `with {` in parentheses, a `begin` in a macro
     // argument, the block its own header opens: `begin` / `: name`), and
     // one more for each nested_body it is in.  A block's opener and its
-    // closer stand at the level around it; a module header's own `import`,
-    // `#` and port list `(` at its keyword's.
+    // closer stand at the level around it; a module header's own `#` and port
+    // list `(` at its keyword's, and its `import` one deeper.
     uint16_t block_level{0};
     // In the body of an outermost design unit, past its opening keyword: the
     // level default_indent_level_inside_outmost_block = 0 takes away.
