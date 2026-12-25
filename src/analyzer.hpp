@@ -647,7 +647,7 @@ class Analyzer {
 
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
-                                                bool this_file_only) const;
+                                                bool include_declaration, bool this_file_only) const;
 
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a

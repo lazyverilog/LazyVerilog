@@ -13,6 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <set>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -125,6 +126,7 @@ class ProjectFilter {
 
 std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
                                                       const std::string& name,
+                                                      bool include_declaration,
                                                       bool this_file_only) const {
     std::vector<Location> result;
     std::unordered_set<std::string> open;
@@ -135,8 +137,12 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
             auto at = index.source_uri(ref.file_id);
             if (at.empty())
                 at = file;
-            if (wanted(at))
-                result.push_back({at, ref.line, ref.col, ref.line, ref.end_col});
+            const auto defines = [&](const MacroEntry& each) {
+                return each.name == name && each.file_id == ref.file_id &&
+                       each.line == ref.line && each.col == ref.col;
+            };
+            if (wanted(at) && (include_declaration || std::ranges::none_of(index.macros, defines)))
+                result.push_back({at, ref.line - 1, ref.col, ref.line - 1, ref.end_col});
         }
     };
     std::vector<std::shared_ptr<const DocumentState>> states;
@@ -172,9 +178,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         return {};
     const auto& name = target->name;
     for (const auto& ref : get_dynamic_index(*state).references)
-        if (ref.name == name && ref.line == target->line && ref.col == target->col &&
+        if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col &&
             ref.symbol_debug.starts_with("macro::"))
-            return find_macro_references(uri, name, this_file_only);
+            return find_macro_references(uri, name, include_declaration, this_file_only);
 
     // A buffer being parsed again has no tree yet.
     if (rename_refusal) {
@@ -245,10 +251,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     std::vector<Unread> unread;
     const auto own_uri = uri_from_path(state->normalized_path);
     bool too_many = false;
+    std::unordered_map<std::string_view, const SyntaxIndex*> indexes;
+    for (const auto& each : *extra)
+        indexes.emplace(each.uri, each.index.get());
     {
-        std::unordered_map<std::string_view, const SyntaxIndex*> indexes;
-        for (const auto& each : *extra)
-            indexes.emplace(each.uri, each.index.get());
         for (const auto& file : files) {
             if (this_file_only && file.uri != own_uri)
                 continue;
@@ -369,7 +375,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                         continue;
                     written = true;
                     const auto answer = resolver.resolve(shard, *use);
-                    if (answer.kind == names::Meaning::Unknown)
+                    if (answer.kind == names::Meaning::Unknown || answer.undeclared)
                         cannot_tell(own_uri, use->line);
                     meant.insert(meant.end(), answer.decls.begin(), answer.decls.end());
                 }
@@ -381,17 +387,46 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     if (meant.empty())
         return {};
 
+    ProjectFilter filter(inputs);
+    const auto path_of = [&](names::DeclRef decl) {
+        return path_from_file_uri(std::string(project.uri(decl)));
+    };
+    // A design unit the project declares twice is one name: which of the two a
+    // use means is a matter of what is compiled.
+    for (size_t i = 0, count = meant.size(); i < count; ++i)
+        if (project.decl(meant[i]).scope == 0 && project.whole({meant[i].shard, 0}).scope == 0)
+            for (const auto& twin : project.unit(name))
+                if (project.decl(twin).kind == project.decl(meant[i]).kind &&
+                    filter.project_of(path_of(twin)) == filter.project_of(path_of(meant[i])))
+                    meant.push_back(twin);
+
     const auto found = resolver.references(meant, this_file_only ? own_uri : std::string_view{});
 
-    ProjectFilter filter(inputs);
     std::unordered_set<std::string> projects{filter.project_of(state->normalized_path)};
     for (const auto& decl : meant)
-        projects.insert(filter.project_of(path_from_file_uri(std::string(project.uri(decl)))));
+        projects.insert(filter.project_of(path_of(decl)));
     std::vector<Location> result;
     const auto refuse = [&](const std::string& why) {
         if (rename_refusal && rename_refusal->empty())
             *rename_refusal = why + "; not renaming it";
     };
+    // An override chain goes on in a library, or in another project.
+    const auto asking = filter.project_of(state->normalized_path);
+    std::set<std::string> owners; // the classes and design units `name` is of
+    for (const auto& ref : found.family) {
+        const auto& decl = project.decl(ref);
+        const auto scope = project.whole({ref.shard, decl.scope});
+        const auto owner = project.graph(scope.shard).text(project.scope(scope).name);
+        if (!owner.empty())
+            owners.emplace(owner);
+        if (project.scope(scope).kind == names::ScopeKind::Class && !asking.empty() &&
+            (decl.kind == names::DeclKind::Subroutine ||
+             decl.kind == names::DeclKind::Prototype) &&
+            filter.project_of(path_of(ref)) != asking)
+            refuse("`" + name + "` is one link of an override chain that includes `" +
+                   std::string(owner) + "::" + name + "`, declared outside this project at " +
+                   place(project.uri(ref), decl.line));
+    }
     for (const auto& each : found.places) {
         const auto& file = project.file(each.shard);
         const std::string at(each.use ? file.uri : (*file.files)[each.decl->file]);
@@ -414,11 +449,27 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                           each.use ? ref_form(each.use->form) : RefForm::Plain});
     }
     if (rename_refusal && rename_refusal->empty()) {
+        // `x.name` where nothing declares `x`: a macro that was not expanded can
+        // have, and one that is given the class has declared one of it.
+        for (const auto& each : found.undeclared) {
+            const auto& file = project.file(each.shard);
+            const auto names_owner = [&](const std::string& owner) {
+                if (const auto it = open.find(file.uri); it != open.end())
+                    return !names::unread_names(it->second->text, *file.graph, owner).empty();
+                const auto it = indexes.find(file.uri);
+                return it != indexes.end() && it->second &&
+                       std::ranges::binary_search(it->second->unlisted_names, owner);
+            };
+            if (filter.admits(file.path, projects) && std::ranges::any_of(owners, names_owner))
+                cannot_tell(file.uri, each.use->line);
+        }
         for (const auto& each : found.doubts) {
             const auto& file = project.file(each.shard);
             if (!filter.admits(file.path, projects))
                 continue;
-            if (each.use->role == names::Role::Wildcard)
+            if (each.stated)
+                refuse(each.why);
+            else if (each.use->role == names::Role::Wildcard)
                 refuse("`.*` at " + place(file.uri, each.use->line) + " connects `" + name +
                        "` by its name");
             else

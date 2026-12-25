@@ -92,6 +92,8 @@ struct Meaning {
     } kind{Foreign};
     std::vector<DeclRef> decls;
     std::string why;
+    /// Foreign: a member of something that no file declares, `x` of `x.name`.
+    bool undeclared{false};
 };
 
 class Resolver {
@@ -114,11 +116,14 @@ class Resolver {
         uint32_t shard{0};
         const Use* use{nullptr};
         std::string why;
+        bool stated{false}; ///< `why` is all there is to say
     };
     struct References {
         std::set<DeclRef> family;
         std::vector<Reference> places;
         std::vector<Doubt> doubts; ///< uses of the name that could mean it
+        /// Uses that mean nothing the project declares; see Meaning::undeclared.
+        std::vector<Reference> undeclared;
     };
     /// @p only: the uses in this file.
     References references(const std::vector<DeclRef>& target, std::string_view only = {});
@@ -214,6 +219,10 @@ class Resolver {
     /// @p name in the types the project gives @p parameter.
     Found open_member(DeclRef parameter, std::string_view name, bool type_only);
     std::vector<Type> possible(DeclRef parameter);
+    /// Whether the first name of @p expr is declared nowhere.
+    bool undeclared(const Context& at, Id expr);
+    /// Why @p family cannot be told to be all that has to change.
+    void incomplete(References& result, std::string_view name);
     bool derives(const Type& cls, const std::set<ScopeRef>& from);
 
     const Project& project_;

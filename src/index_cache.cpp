@@ -1408,7 +1408,8 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(d.inner);
         w.u8(d.dims);
         w.small(d.keys);
-        w.u8(uint8_t((d.is_virtual ? 1 : 0) | (d.is_static ? 2 : 0)));
+        w.u8(uint8_t((d.is_virtual ? 1 : 0) | (d.is_static ? 2 : 0) |
+                     (d.is_extern ? 4 : 0)));
         w.u8(d.place);
         w.small(d.macro);
         w.u32(d.file);
@@ -1510,6 +1511,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         const auto flags = r.u8();
         d.is_virtual = flags & 1;
         d.is_static = flags & 2;
+        d.is_extern = flags & 4;
         d.place = r.u8();
         d.macro = text(true);
         d.file = file();

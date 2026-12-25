@@ -127,6 +127,7 @@ struct Decl {
     Id keys{kNone};
     bool is_virtual{false};
     bool is_static{false};
+    bool is_extern{false}; ///< its body is elsewhere
     uint8_t place{0}; ///< of a parameter, among those of its class
     Id macro{kNone};  ///< the macro whose own text writes the name
     uint32_t file{0}; ///< of the position; of the macro's text when `macro`

@@ -823,17 +823,20 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     const auto& graph = project_.graph(shard);
     const auto name = graph.text(use.name);
     const Context at{shard, use.scope, {}, use.line, use.col};
+    Meaning result;
     switch (use.role) {
     case Role::Plain:
         return meaning(lookup(at, name, false));
     case Role::Type:
         return meaning(lookup(at, name, true));
     case Role::Member:
-        return meaning(member(value(at, use.qualifier), name));
+        result = meaning(member(value(at, use.qualifier), name));
+        break;
     case Role::Scoped:
         return meaning(scoped(at, use.qualifier, name, false));
     case Role::Argument:
-        return argument(at, use, name);
+        result = argument(at, use, name);
+        break;
     case Role::Port:
     case Role::Parameter: {
         const auto of = type(at, use.qualifier);
@@ -875,9 +878,10 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     case Role::Wildcard:
         return {};
     case Role::Unhandled:
-        break;
+        return {Meaning::Unknown, {}, "this way of writing it is not known"};
     }
-    return {Meaning::Unknown, {}, "this way of writing it is not known"};
+    result.undeclared = result.kind == Meaning::Foreign && undeclared(at, use.qualifier);
+    return result;
 }
 
 // ── what changes together ───────────────────────────────────────────────────
@@ -920,7 +924,10 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls) {
             const auto& graph = project_.graph(shard);
             const auto [first, last] = graph.declared(graph.find(name));
             for (const auto* each = first; each != last; ++each)
-                if (each->line == decl.line && each->col == decl.col && each->file == decl.file)
+                // What a macro declares at each of its expansions is not one.
+                if (each->line == decl.line && each->col == decl.col && each->file == decl.file &&
+                    (decl.macro == kNone ||
+                     each - graph.decls.data() == ptrdiff_t(ref.decl)))
                     todo.push_back({shard, uint32_t(each - graph.decls.data())});
         }
         // `input a; wire a;`, `typedef class c; class c;`, one label in two branches.
@@ -1043,6 +1050,86 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     return types;
 }
 
+bool Resolver::undeclared(const Context& at, Id expr) {
+    while (expr != kNone) {
+        const auto& each = project_.graph(at.shard).exprs[expr];
+        switch (each.kind) {
+        case ExprKind::Name:
+        case ExprKind::TypeName:
+            return lookup(at, project_.graph(at.shard).text(each.name), false).kind == Meaning::Foreign;
+        case ExprKind::Member:
+        case ExprKind::Select:
+        case ExprKind::Call:
+            expr = each.base;
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+void Resolver::incomplete(References& result, std::string_view name) {
+    std::set<ScopeRef> classes;
+    for (const auto& ref : result.family) {
+        const auto& decl = project_.decl(ref);
+        const auto scope = opening({ref.shard, decl.scope});
+        const auto& around = project_.scope(scope);
+        if (decl.kind == DeclKind::Subroutine || decl.kind == DeclKind::Prototype)
+            if (around.kind == ScopeKind::Class)
+                classes.insert(scope);
+        // `extern function int f(int name);` whose body is not in the project.
+        if (decl.kind != DeclKind::Formal || around.kind != ScopeKind::Subroutine)
+            continue;
+        const auto outer = parent(scope);
+        if (!outer || around.base != kNone)
+            continue;
+        const auto method = project_.graph(scope.shard).text(around.name);
+        const auto protos = declared(outer, method, false, nullptr).decls;
+        const bool is_extern = std::ranges::any_of(protos, [&](DeclRef proto) {
+            return project_.decl(proto).is_extern && project_.decl(proto).inner == scope.scope &&
+                   proto.shard == scope.shard;
+        });
+        const bool has_body = std::ranges::any_of(result.family, [&](DeclRef each) {
+            return project_.graph(each.shard).scopes[project_.decl(each).scope].base != kNone;
+        });
+        if (is_extern && !has_body)
+            result.doubts.push_back(
+                {ref.shard, nullptr,
+                 "cannot tell where the body of `" +
+                     std::string(project_.graph(outer.shard).text(project_.scope(outer).name)) +
+                     "::" + std::string(method) + "` is, whose argument `" + std::string(name) +
+                     "` has to have the same name",
+                 true});
+    }
+    // `super.f()` where the class above is not in the project: f overrides it.
+    for (uint32_t i = 0; i < project_.shards().size() && !classes.empty(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.used(graph.find(name));
+        for (const auto* use = first; use != last; ++use) {
+            if (use->role != Role::Member || use->qualifier == kNone ||
+                graph.exprs[use->qualifier].kind != ExprKind::Super)
+                continue;
+            const auto cls = this_type({i, use->scope, {}, 0, 0});
+            if (cls.kind != Type::Class || !classes.contains(cls.scope) ||
+                resolve(i, *use).kind != Meaning::Foreign)
+                continue;
+            const auto& owner = project_.graph(cls.scope.shard);
+            const auto text = [&](Id id) { return "`" + std::string(owner.text(id)) + "`"; };
+            auto base = project_.scope(cls.scope).base;
+            while (base != kNone && owner.exprs[base].name == kNone)
+                base = owner.exprs[base].base;
+            result.doubts.push_back(
+                {i, use,
+                 text(project_.scope(cls.scope).name) + " extends " +
+                     (base == kNone ? "a class" : text(owner.exprs[base].name)) +
+                     ", which is not indexed, and `super." + std::string(name) +
+                     "` shows that it declares `" + std::string(name) + "` too",
+                 true});
+        }
+    }
+}
+
 Resolver::References Resolver::references(const std::vector<DeclRef>& target,
                                          std::string_view only) {
     References result;
@@ -1084,7 +1171,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     struct Place {
         const Use* use{nullptr};
         uint32_t shard{0};
-        bool again{false}, ours{false}, other{false};
+        bool again{false}, ours{false}, other{false}, undeclared{false};
         std::string why;
     };
     std::map<std::tuple<std::string_view, int, int, Form>, Place> places;
@@ -1111,6 +1198,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
             place.again = file.again;
             if (answer.kind == Meaning::Unknown)
                 place.why = answer.why;
+            place.undeclared |= answer.undeclared;
             for (const auto& decl : answer.decls) {
                 const bool is_ours = ours(decl);
                 if (is_ours && use->macro != kNone) { // the one that cannot change
@@ -1128,7 +1216,11 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
             result.doubts.push_back({place.shard, place.use, std::move(place.why)});
         else if (place.ours)
             result.places.push_back({place.shard, place.use, nullptr});
+        else if (place.undeclared)
+            result.undeclared.push_back({place.shard, place.use, nullptr});
     }
+    if (only.empty())
+        incomplete(result, name);
     // `.*` connects by name what is not connected otherwise.
     for (uint32_t i = 0; i < project_.shards().size(); ++i) {
         const auto& graph = project_.graph(i);

@@ -384,7 +384,7 @@ endmodule
     CHECK(edits[1].newText == "zzz_clk");
 }
 
-TEST_CASE("rename: a wildcard port connection is left alone", "[rename][implicit-port]") {
+TEST_CASE("rename: a port a wildcard connects is refused", "[rename][implicit-port]") {
     Analyzer analyzer;
     const std::string uri = "file:///tmp/rename_wildcard_port_fixture.sv";
     analyzer.open(uri, R"(module leaf(
@@ -405,13 +405,13 @@ endmodule
     rename_params.position = lsPosition(1, 16);
     rename_params.newName = "zzz_clk";
 
-    auto edit = provide_rename(analyzer, rename_params);
-    REQUIRE(edit.changes.has_value());
-    const auto& edits = edit.changes->at(uri);
-    // Only the declaration; `.*` is not a NamedPortConnectionSyntax and must
-    // never be rewritten.
-    REQUIRE(edits.size() == 1);
-    CHECK(edits[0].range.start.line == 1);
+    // `.*` connects by name: with one of the two renamed, neither is connected.
+    for (const int line : {1, 6}) {
+        rename_params.position = lsPosition(line, line == 1 ? 16 : 11);
+        CHECK_THROWS_WITH(provide_rename(analyzer, rename_params),
+                          Catch::Matchers::ContainsSubstring("`.*`") &&
+                              Catch::Matchers::ContainsSubstring("fixture.sv:9"));
+    }
 }
 
 namespace {

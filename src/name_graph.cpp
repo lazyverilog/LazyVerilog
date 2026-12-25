@@ -1199,7 +1199,8 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const ClassMethodPrototypeSyntax& node) {
         prototype(*node.prototype, DeclKind::Prototype, has(node.qualifiers, TokenKind::VirtualKeyword),
-                  has(node.qualifiers, TokenKind::StaticKeyword));
+                  has(node.qualifiers, TokenKind::StaticKeyword),
+                  has(node.qualifiers, TokenKind::ExternKeyword));
     }
     void constraint(const NameSyntax& name) {
         if (const auto* plain = name.as_if<IdentifierNameSyntax>())
@@ -1228,10 +1229,10 @@ struct Builder : SyntaxVisitor<Builder> {
     void subroutine(const FunctionDeclarationSyntax& node, bool is_virtual, bool is_static) {
         const auto& proto = *node.prototype;
         const auto* outside = proto.name->as_if<ScopedNameSyntax>();
-        const auto inner = open(ScopeKind::Subroutine, subroutine_name_token(proto), node,
-                                outside && outside->separator.kind == TokenKind::DoubleColon
-                                    ? value(outside->left)
-                                    : kNone);
+        const auto inner = open_subroutine(proto, node,
+                                           outside && outside->separator.kind == TokenKind::DoubleColon
+                                               ? value(outside->left)
+                                               : kNone);
         for (const auto* each : proto.specifiers)
             is_virtual |= each->keyword.kind == TokenKind::ExtendsKeyword;
         if (!outside) {
@@ -1251,6 +1252,19 @@ struct Builder : SyntaxVisitor<Builder> {
             end_label(node.endBlockName);
         });
     }
+    /// The scope has the method's name, `C::` left out: a prototype and its body
+    /// find each other by it.
+    Id open_subroutine(const FunctionPrototypeSyntax& proto, const SyntaxNode& node, Id base = kNone) {
+        const NameSyntax* name = proto.name;
+        if (const auto* outside = name->as_if<ScopedNameSyntax>())
+            name = outside->right;
+        const auto inner = open(ScopeKind::Subroutine, subroutine_name_token(proto), node, base);
+        if (const auto* plain = name->as_if<IdentifierNameSyntax>(); plain && is_name(plain->identifier))
+            graph.scopes[inner].name = string(plain->identifier.valueText());
+        else if (name->kind == SyntaxKind::ConstructorName)
+            graph.scopes[inner].name = string("new");
+        return inner;
+    }
     /// A constructor has a declaration of its own: its arguments have names.
     Decl* declare_subroutine(const FunctionPrototypeSyntax& proto, DeclKind kind, Id returned, Id inner) {
         const auto name = subroutine_name_token(proto);
@@ -1262,14 +1276,16 @@ struct Builder : SyntaxVisitor<Builder> {
         decl.inner = inner;
         return &decl;
     }
-    void prototype(const FunctionPrototypeSyntax& proto, DeclKind kind, bool is_virtual, bool is_static) {
-        const auto inner = open(ScopeKind::Subroutine, subroutine_name_token(proto), proto);
+    void prototype(const FunctionPrototypeSyntax& proto, DeclKind kind, bool is_virtual, bool is_static,
+                   bool is_extern = false) {
+        const auto inner = open_subroutine(proto, proto);
         const auto returned = typed(proto.returnType);
         if (proto.name->as_if<ScopedNameSyntax>())
             walk(proto.name.get());
         else if (auto* decl = declare_subroutine(proto, kind, returned, inner)) {
             decl->is_virtual = is_virtual;
             decl->is_static = is_static;
+            decl->is_extern = is_extern;
         }
         inside(inner, [&] { formals(proto.portList); });
     }

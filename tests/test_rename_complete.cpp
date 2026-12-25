@@ -369,15 +369,14 @@ TEST_CASE("rename complete: refused when a macro's body writes the name",
                   "SEND");
 }
 
-TEST_CASE("rename complete: refused when an interface class declares the method",
+TEST_CASE("rename complete: a method an interface class declares",
           "[rename][rename-complete]") {
-    check_refused(Project("put",
+    check_complete(Project("put",
                           {{"i_pkg.sv", "package i_pkg;\ninterface class putter;\n"
                                         "  pure virtual function void <put>(int n);\nendclass\nendpackage\n"},
                            {"c_pkg.sv", "package c_pkg;\nimport i_pkg::*;\n"
                                         "class fifo implements putter;\n"
-                                        "  virtual function void <put>(int n); endfunction\nendclass\nendpackage\n"}}),
-                  "implements");
+                                        "  virtual function void <put>(int n); endfunction\nendclass\nendpackage\n"}}));
 }
 
 TEST_CASE("rename complete: refused when the owner of a use is unknown",
@@ -560,15 +559,15 @@ TEST_CASE("rename complete: an interface's signal that a clocking block lists",
                           "  task run(); c.h.cb.<valid> <= 1; endtask\nendclass\nendpackage\n"},
                  {"top.sv", "module top; bit clk; bus b(clk); bus2 b2(clk); endmodule\n"}}),
         "bus.sv");
-    // An interface in the interface: whose `valid` that is, is not followed.
-    check_refused(
+    // An interface in the interface.
+    check_complete(
         Project("valid",
                 {{"bus.sv", "interface sub;\n  logic valid;\nendinterface\n"
                             "interface bus;\n  logic <valid>;\n  sub s();\nendinterface\n"},
                  {"p.sv", "package p;\nclass drv;\n  virtual bus h;\n"
                           "  task run(); h.s.valid = 1; endtask\nendclass\nendpackage\n"},
                  {"top.sv", "module top; bus b(); endmodule\n"}}),
-        "p.sv:4");
+        "bus.sv");
 }
 
 TEST_CASE("rename complete: a field through a typedef of its class", "[rename][rename-complete]") {
@@ -1006,13 +1005,10 @@ TEST_CASE("rename complete: a type parameter that is never given the target's cl
     };
     check_complete(project("sb", "write"), "mem.sv");
     check_complete(project("sb", "write"), "env.sv");
-    // It is the target's there: main would leave the call behind.
-    Project bound = project("mem", "write");
-    Analyzer analyzer;
-    bound.load(analyzer, "mem.sv", false);
-    const auto at = Project::position(bound.files[1].text, bound.files[1].marks[0]);
-    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(bound.uri("mem.sv"), at)),
-                      Catch::Matchers::ContainsSubstring("imp.sv"));
+    // It is the target's there.
+    check_complete(project("mem", "<write>"));
+    // And another's: `m_imp.write()` cannot be both.
+    check_refused(project("mem) i2; imp #(int, sb", "write"), "imp.sv:4");
 }
 
 TEST_CASE("rename complete: a class that extends a type parameter", "[rename][rename-complete]") {
@@ -1330,15 +1326,14 @@ TEST_CASE("rename complete: a field, not the argument of its name", "[rename][re
                          "endpackage\n"}}));
 }
 
-TEST_CASE("rename complete: refused for a member of a type parameter's default",
+TEST_CASE("rename complete: a member of a type parameter's default",
           "[rename][rename-complete]") {
-    // `T` may be another class with a `kind`.
-    check_refused(Project("kind", {{"a.sv", "package a;\nclass item; int <kind>; endclass\nendpackage\n"},
+    // Nothing gives `T` another class.
+    check_complete(Project("kind", {{"a.sv", "package a;\nclass item; int <kind>; endclass\nendpackage\n"},
                                    {"b.sv", "package b;\nimport a::*;\n"
                                             "class box #(type T = item);\n  T held;\n"
-                                            "  function int f(); return held.kind; endfunction\n"
-                                            "endclass\nendpackage\n"}}),
-                  "b.sv:5");
+                                            "  function int f(); return held.<kind>; endfunction\n"
+                                            "endclass\nendpackage\n"}}));
 }
 
 TEST_CASE("rename complete: a method, not the field of its name in another class",
@@ -1445,10 +1440,10 @@ TEST_CASE("rename refused: a macro of an included file writes the package's name
                   "the macro `IF_ISA`");
 }
 
-TEST_CASE("rename refused: a method a macro calls through an object of its own",
+TEST_CASE("rename complete: a method a macro calls through an object of its own",
           "[rename][rename-complete]") {
     // `DO_CB(cbs, post(1))` calls `cb.post(1)`, not the `post` of the class around.
-    const auto project = [](const std::string& cbs, const std::string& own) {
+    const auto project = [](const std::string& cbs, const std::string& call, const std::string& own) {
         return Project("post",
                        {{"p.sv", "package p;\n`include \"macros.svh\"\n`include \"cbs.svh\"\n"
                                  "`include \"door.svh\"\nendpackage\n"},
@@ -1456,12 +1451,12 @@ TEST_CASE("rename refused: a method a macro calls through an object of its own",
                                        "if (OBJ != null) cb.METHOD; end\n"
                                        "`define DO_CB(CB, METHOD) `DO_OBJ(CB, this, METHOD)\n"},
                         {"cbs.svh", "class cbs;\n  virtual task " + cbs + "(int n); endtask\nendclass\n"},
-                        {"door.svh", "class door;\n  task run();\n    `DO_CB(cbs, post(1))\n"
+                        {"door.svh", "class door;\n  task run();\n    `DO_CB(cbs, " + call + "(1))\n"
                                      "    " + own + "(2);\n  endtask\n"
                                      "  virtual task " + own + "(int n); endtask\nendclass\n"}});
     };
-    SECTION("of the callback class") { check_refused(project("<post>", "post"), "post"); }
-    SECTION("of the class around") { check_refused(project("post", "<post>"), "post"); }
+    SECTION("of the callback class") { check_complete(project("<post>", "<post>", "post")); }
+    SECTION("of the class around") { check_complete(project("post", "post", "<post>")); }
 }
 
 TEST_CASE("rename complete: a use after a comment that ends in a period",
