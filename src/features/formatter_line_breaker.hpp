@@ -1592,7 +1592,7 @@ private:
             return {seg_.indent + indent_size_, s_.index(0)};
         if (label_start_[p])
             return {seg_.indent, s_.index(0)};
-        // The `}` of a broken statement block (its body is laid out on its
+        // The `}` of a broken body (which is laid out on its
         // own): at the column of the line the block opens on.
         if (s_.closes(p) && top.bracket && top.close == p && top.close_column >= 0 && top.list < 0)
             return {top.close_column, top.anchor};
@@ -1811,7 +1811,7 @@ private:
         // list as its layout says (lay_out_list(): kept whole unless a fixed
         // break inside forces it broken, the other layout added in solve()).
         next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand || !breaks_inside(s_.tok(p));
-        // A broken statement block (WrapMetadata::breaks_block): its `}`
+        // A broken body (WrapMetadata::breaks_block): its `}`
         // stands at the column of the line it opens on -- clang's
         // NestedBlockIndent, which inside an `if`'s or a `for`'s condition
         // is at least the column after its `(` (the condition is laid out
@@ -1846,7 +1846,7 @@ private:
         return o != npos && t_[o].immutable.syntax.enclosing_open == s_.index(open);
     }
 
-    // Position p is the `}` of a broken statement block.
+    // Position p is the `}` of a broken body (WrapMetadata::breaks_block).
     bool closes_broken_block(size_t p) const {
         const Tok& t = s_.tok(p);
         const size_t open = t.immutable.syntax.matching_token;

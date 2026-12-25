@@ -1126,6 +1126,136 @@ TEST_CASE("line breaker: a fixed break is laid out as one of the search",
     }
 }
 
+TEST_CASE("line breaker: the search steps over a struct body in parentheses",
+          "[formatter][line-breaker]") {
+    // As clang-format lays a lambda's body out inside a call: the body stands
+    // one indent in from the line its `{` is on, the statement around it is
+    // searched as one.
+    struct Case {
+        int limit;
+        std::string text;
+    };
+    const std::vector<Case> cases = {
+        {40, R"(module m #(
+  parameter type encoded_data_t =
+      struct packed {
+        logic parity; // c
+        union packed {
+          logic [WIDTHHHHHHHHHHHHHHHHHHHHHHH-
+                     1:0] a;
+          logic b;
+        } u;
+`ifdef X
+        logic c;
+`endif
+      },
+  // own
+  parameter int P = 1
+)();
+endmodule
+)"},
+        {40, R"(module m;
+  sub #(
+    .T(struct packed {
+      logic a;
+      logic b;
+    }),
+    .N(3)
+  ) u(
+    .a(a)
+  );
+endmodule
+)"},
+        // A break the user wrote is kept in a list with a struct in it.
+        {0, R"(module m #(
+  parameter type a_t = struct packed {
+    logic a;
+  },
+  parameter type b_t =
+      `TYPE(a_t, x),
+  parameter int P = 1
+)();
+endmodule
+)"},
+        // Members have their lines in a macro's statements too.
+        {0, R"(module m;
+  `M(typedef struct packed {
+    logic a;
+    logic b;
+  } t;)
+endmodule
+)"},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.text);
+        FormatOptions opts;
+        opts.column_limit = c.limit;
+        CHECK(format_source(c.text, opts) == c.text);
+    }
+}
+
+TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
+          "[formatter][line-breaker]") {
+    // An enum body, a comment of several lines or a plain directive in the
+    // list: the statement is not searched, and the list's lines are placed by
+    // its layout.  A body is one indent in from where its `}` goes.
+    const std::string body = "parameter type a_t = struct packed {\n"
+                             "             logic a;\n"
+                             "             struct packed {\n"
+                             "               logic b;\n"
+                             "             } c;\n"
+                             "           },\n"
+                             "           ";
+    const std::vector<std::string> cases = {
+        "module m #(" + body +
+            "parameter type b_t = enum {\n             A,\n             B\n           "
+            "})();\nendmodule\n",
+        "module m #(" + body + "/* x\n y */ parameter int P = 1)();\nendmodule\n",
+        "module m #(" + body +
+            "`include \"x.svh\"\n           parameter int P = 1)();\nendmodule\n",
+        R"(function void f(input struct packed {
+                  logic a;
+                } x,
+                enum {
+                  A,
+                  B
+                } e);
+endfunction
+)",
+        // In a block layout, and a `with` block: as the line it opens on.
+        R"(module m;
+  sub #(
+    .T(struct packed {
+      logic a;
+    }), // d
+    /* x
+ y */ .N(3)
+  ) u();
+  initial
+    foo(
+      r.randomize() with { // c
+        a < 1;
+        b < 2;
+      }, // d
+      /* x
+ y */ c
+    );
+endmodule
+)",
+    };
+    for (const std::string& text : cases) {
+        CAPTURE(text);
+        for (const int limit : {0, 40, 80}) {
+            CAPTURE(limit);
+            FormatOptions opts;
+            opts.column_limit = limit;
+            opts.module.parameter_layout = "hanging";
+            opts.function_declaration.layout = "hanging";
+            CHECK(format_source(text, opts) == text);
+        }
+    }
+}
+
 TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
     // The search is bounded by its state limit, so ten times the operands (or
     // ten times the nesting) costs about ten times the time, not the square or
