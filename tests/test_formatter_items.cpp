@@ -1067,3 +1067,24 @@ TEST_CASE("items: a unit in a file-level block stands in the block", "[formatter
     opts.default_indent_level_inside_outmost_block = 0;
     CHECK(format_source(src, opts) == "if (A) begin\n  class c;\n  int i;\n  endclass\n  wire w;\nend\n");
 }
+
+// No `;` in the body: the keyword says it is one.
+TEST_CASE("items: a struct body holding only macros is a block", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    CHECK(format_source("module m;\ntypedef struct packed {\n`FOO(a)\n`BAR(b)\n} t;\nunion {\n`X\n} u;\nendmodule\n", opts) ==
+          "module m;\n  typedef struct packed {\n    `FOO(a)\n    `BAR(b)\n  } t;\n  union {\n    `X\n  } u;\nendmodule\n");
+    // In a port list, nested, and beside a body with fields.
+    CHECK(format_source("module m #(parameter type t = struct packed {\n`F(a)\n}) ();\nendmodule\n", opts) ==
+          "module m #(\n  parameter type t = struct packed {\n    `F(a)\n  }\n)();\nendmodule\n");
+    CHECK(format_source("struct {\nunion {\n`X\n} u;\nint a;\n} s;\n", opts) ==
+          "struct {\n  union {\n    `X\n  } u;\n  int a;\n} s;\n");
+    CHECK(format_source("struct {\n// c\n`X\n// d\n} s;\n", opts) == "struct {\n  // c\n  `X\n  // d\n} s;\n");
+    // Spaced as any body's braces.
+    CHECK(format_source("struct packed { `X } [3:0] a, b;\nstruct {} c;\n", opts) ==
+          "struct packed {\n  `X\n} [3:0] a, b;\nstruct {} c;\n");
+    const auto v = items("struct {\n`X\n`Y\n} s;\nint i;\n");
+    CHECK(tok(v, "`X").block == 1);
+    CHECK(tok(v, "`Y").block == 1);
+    CHECK(tok(v, "}").block == 0);
+    CHECK(tok(v, "int").block == 0);
+}

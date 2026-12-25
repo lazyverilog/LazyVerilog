@@ -421,8 +421,8 @@ enum class TokenRole : uint8_t {
     ScopeOpen,           // any other token that indents what follows until its closer:
                          // `begin`, `case`, a non-prototype `function`, a declaring
                          // `clocking`, a statement-block `{` (a BraceBlock, a constraint
-                         // or coverpoint body, or a struct body holding a `;`).  A
-                         // ForkBlock opens one too.
+                         // or coverpoint body, or a struct body).  A ForkBlock
+                         // opens one too.
     ScopeClose,          // a closer of the block keywords (ClosesBlock): `end`,
                          // `endcase`, `endfunction`, ...; `join`/`join_any`/`join_none`,
                          // which close a ForkBlock; `endclass`, `endchecker`,

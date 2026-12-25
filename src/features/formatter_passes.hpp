@@ -2161,24 +2161,25 @@ class SyntaxPass final {
     }
 
     // The role of a keyword, or ScopeOpen/ScopeClose on a brace; run()
-    // writes it once, after the walk.  A `{` is a ScopeOpen when the walk
-    // made it a BraceBlock (before mark_struct_bodies() turns a struct body
-    // holding a `;` into a StructBody), its `}` a ScopeClose.
+    // writes it once, after the walk.  A `{` is a ScopeOpen when it is a
+    // BraceBlock or a StructBody, its `}` a ScopeClose.
     static TokenRole keyword_role(const TokenStream& tokens, size_t i) {
         const Tok& t = tokens[i];
         const TK k = t.lex.kind;
         if (is_property_operator_keyword(t))
             return TokenRole::PropertyOperator;
+        const auto opens_block = [&](size_t open) {
+            const BracketKind b = tokens[open].immutable.syntax.bracket;
+            return b == BracketKind::BraceBlock || b == BracketKind::StructBody;
+        };
         if (k == TK::OpenBrace)
-            return t.immutable.syntax.bracket == BracketKind::BraceBlock ? TokenRole::ScopeOpen : TokenRole::None;
+            return opens_block(i) ? TokenRole::ScopeOpen : TokenRole::None;
         if (k == TK::CloseBrace) {
             // Pairing through matching_token is what stops an expression
             // brace's `}` from dropping a level it never added.
             const size_t open = t.immutable.syntax.matching_token;
-            return open != npos && kind_is(tokens[open], TK::OpenBrace) &&
-                           tokens[open].immutable.syntax.bracket == BracketKind::BraceBlock
-                       ? TokenRole::ScopeClose
-                       : TokenRole::None;
+            return open != npos && kind_is(tokens[open], TK::OpenBrace) && opens_block(open) ? TokenRole::ScopeClose
+                                                                                             : TokenRole::None;
         }
         // Nothing closes a prototype, so it opens no scope.
         if (is_prototype_at(tokens, i))
@@ -2593,6 +2594,12 @@ public:
             }
         }
 
+        // A struct or union body is a StructBody by its keyword, whatever it
+        // holds (`` { `FIELDS } `` has no `;`).  From here on a `{` opens a
+        // block -- a BraceBlock or a StructBody -- exactly when it is a
+        // ScopeOpen.
+        mark_struct_bodies(tokens);
+
         // Keyword roles and the scopes of braces.  A brace's scope can only be
         // settled once every brace has been classified and matched, and a
         // property operator once the property expressions are marked, which
@@ -2602,11 +2609,6 @@ public:
         for (size_t i = 0; i < tokens.size(); ++i)
             if (const TokenRole r = keyword_role(tokens, i); r != TokenRole::None)
                 tokens[i].immutable.syntax.role = r;
-        // A struct or union body is a block when a `;` says so (above);
-        // mark_struct_bodies() then makes it a StructBody.  From here on a
-        // `{` opens a statement block -- a BraceBlock, or a StructBody that
-        // holds a `;` -- exactly when it is a ScopeOpen.
-        mark_struct_bodies(tokens);
 
         // `end : blk`, `begin : blk`, `endmodule : m` -- a colon that names
         // the block its keyword opens or closes.  Only keywords take a label;

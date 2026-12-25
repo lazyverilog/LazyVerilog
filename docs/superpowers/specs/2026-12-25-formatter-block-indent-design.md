@@ -70,6 +70,11 @@ body stood one level too deep, and with
 `default_indent_level_inside_outmost_block = 0` a unit inside a file-level
 block (`if (A) begin class c; ...`, an include fragment) stood at column 0.
 
+One output change is decided apart from the refactor (owner, 2026-12-24): a
+struct or union body holding only macros (no `;`) is a block like any body, so
+its lines are one level in. `mark_struct_bodies()` runs before the brace roles
+are set, and every `StructBody` `{` is a ScopeOpen.
+
 ## Deleted
 
 `IndentScope`, `closer_matches()`, `is_declaration_scope()`,
