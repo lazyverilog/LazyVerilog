@@ -31,6 +31,8 @@ namespace svfmt {
 
 using TK = slang::parsing::TokenKind;
 
+inline size_t layout_prev(const TokenStream& tokens, size_t i); // formatter_passes.hpp
+
 // The penalties the breaker adds to a layout, as clang-format's LLVM style.
 struct BreakCost {
     // Format.cpp:2113 LLVMStyle.PenaltyExcessCharacter
@@ -579,6 +581,7 @@ private:
         code_after_.assign(n_, npos);
         offset_.assign(n_, 0);
         size_t last_code = npos;
+        size_t before = layout_prev(t_, first_); // the code token before p, the segment's or not
         size_t comments = npos; // the first of the block comments on p's line since that code
         for (size_t p = 0; p < n_; ++p) {
             const Tok& x = tok(p);
@@ -589,13 +592,14 @@ private:
             }
             code_before_[p] = last_code;
             if (!is_comment(x)) {
-                const bool led = comments != npos && !fixed_[p] && last_code != npos &&
-                                 line_may_end_after(t_, index(last_code), index(p));
+                const bool led = comments != npos && !fixed_[p] && before != npos &&
+                                 line_may_end_after(t_, before, index(p));
                 line_first_[p] = led ? comments : p;
                 line_code_[line_first_[p]] = p;
                 comments = npos;
                 level_[p] = operator_level(p);
                 last_code = p;
+                before = index(p);
             } else if (!is_block_comment(x)) {
                 comments = npos;
             } else if (comments == npos || fixed_[p]) {
@@ -1266,6 +1270,8 @@ private:
     // the CaseItemColon, or `default` with none (`default x = 0;`), whose
     // statement is the first token past the item's CaseItem part.
     bool ends_case_labels(size_t prev, size_t p) const {
+        if (prev == npos)
+            return false; // the segment's first code
         return s_.role(prev) == TokenRole::CaseItemColon ||
                (s_.tok(prev).immutable.syntax.item_kind == ItemKind::CaseItem &&
                 s_.tok(p).immutable.syntax.item_kind != ItemKind::CaseItem);
@@ -1293,13 +1299,14 @@ private:
     // `//`, which ends its line already; after a block comment at clang's
     // cost for it (split_penalty(): 1000).  A comment that leads code is
     // where that code's line starts: the break is before it.  Where that one
-    // may be, the line may also end after the comment, at that cost.
+    // may be, or the segment starts there, the line may also end after the
+    // comment, at that cost.
     bool can_break_before(size_t p) const {
         if (p == 0 || (s_.comment(p) && s_.line_code(p) == npos) || s_.line_comment(p - 1))
             return false;
         if (s_.line_code(p) == npos) {
             const size_t start = s_.line_first(p);
-            return s_.fixed_start(start) || label_start_[start] || can_break_before(start) ||
+            return start == 0 || s_.fixed_start(start) || label_start_[start] || can_break_before(start) ||
                    (structural_[start] >= 0 && brackets_allow_break(p));
         }
         const size_t prev = s_.code_before(p);
@@ -1527,10 +1534,14 @@ private:
         // directive's line, an item of a broken list) has its own first
         // operand there: its lines line up with it.
         const size_t prev = s_.code_before(p);
+        // The segment's first code, after the comments that lead it: its
+        // line starts where theirs does.
+        if (prev == npos)
+            return {seg_.indent, s_.index(0)};
         // (Not after a comment that leads the value: the value's level starts
         // at the comment.)
         const bool in_value = s_.line_code(p) == npos && top.precedence != kAssignment;
-        if (prev != npos && s_.level(prev) == kAssignment && !in_value)
+        if (s_.level(prev) == kAssignment && !in_value)
             return {top.indent + step, top.anchor};
         // An operand with no operator of its own (`` y = `X(a) `` /
         // `` `X(b) ``) has no level of its own: its line takes the
@@ -1544,7 +1555,7 @@ private:
         // clang's ContinuationIndent from the item, a list item's too; one
         // at an operator lines up with the first operand, except where that
         // operand starts the item itself.
-        const bool operand_break = s_.binary(p) || (prev != npos && s_.binary(prev)) || s_.conditional(p);
+        const bool operand_break = s_.binary(p) || s_.binary(prev) || s_.conditional(p);
         if (top.indent == seg_.indent && (starts_item_ || !operand_break))
             return {top.indent + step, top.anchor};
         return {top.indent, top.anchor};

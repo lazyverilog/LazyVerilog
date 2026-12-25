@@ -5009,7 +5009,8 @@ TEST_CASE("formatter regression: a statement searched again starts from its own 
                                           ", obj.m( longer_name_x /* k9k */ ) );\nendmodule\n",
                                           opts);
     INFO(out);
-    CHECK(out.find("/* k3k */ /* k4k */ c ? d") != std::string::npos);
+    CHECK(out.find("/* k3k */ /* k4k */ c\n" + std::string(23, ' ') + "? d\n" +
+                   std::string(23, ' ') + ": e,\n") != std::string::npos);
     CHECK(format_source(out, opts) == out);
 }
 
@@ -8968,21 +8969,27 @@ TEST_CASE("formatter: a comma after any comment that ends its line leads the nex
     }
 }
 
-TEST_CASE("formatter: a line that starts with a leading comment continues its statement", "[formatter][comment]") {
-    // The own-line comment ends a line of the statement; the next one starts
-    // with a comment that leads its operand.
+TEST_CASE("formatter: a line may end after the comment that starts it", "[formatter][comment]") {
+    // An enum's item and a parameter are searched on their own, from the
+    // comment on: the comma or `(` before it says that it leads the item.
     FormatOptions opts;
     opts.column_limit = 60;
-    const std::string out = format_source(
-        "module m;\nassign y = (seed_done_q &\n// Clear\n/* b */ ~xx) | seed_done_seed_state_partial_with_a_long_name;\n"
-        "endmodule\n", opts);
-    CHECK(out == "module m;\n"
-                 "  assign y = (seed_done_q &\n"
-                 "              // Clear\n"
-                 "              /* b */ ~xx) |\n"
-                 "             seed_done_seed_state_partial_with_a_long_name;\n"
-                 "endmodule\n");
-    CHECK(format_source(out, opts) == out);
+    const std::string item = format_source(
+        "module m;\ntypedef enum {\nIDLE = 0,\n"
+        "/* wait until the fifo has room */ WAIT_FOR_ROOM_IN_FIFO = 1\n} e_t;\nendmodule\n", opts);
+    CHECK(item == "module m;\n"
+                  "  typedef enum {\n"
+                  "    IDLE = 0,\n"
+                  "    /* wait until the fifo has room */\n"
+                  "    WAIT_FOR_ROOM_IN_FIFO = 1\n"
+                  "  } e_t;\n"
+                  "endmodule\n");
+    CHECK(format_source(item, opts) == item);
+    opts.column_limit = 40;
+    const std::string first = format_source(
+        "module m #(\n/* the depth of it */ parameter DEPTH = 16, B = 1\n)(\ninput a);\nendmodule\n", opts);
+    CHECK(first.find("  /* the depth of it */\n  parameter DEPTH = 16,\n") != std::string::npos);
+    CHECK(format_source(first, opts) == first);
 }
 
 TEST_CASE("formatter: an operand on the line of its leading comment does not break inside", "[formatter][comment]") {
@@ -9001,6 +9008,23 @@ TEST_CASE("formatter: an operand on the line of its leading comment does not bre
                  "      rst_niiiiiiiiiiiiiiiiiiiii(rst_sync_n),\n"
                  "      data_in(d)\n"
                  "    );\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
+TEST_CASE("formatter: a line that starts with a leading comment continues its statement", "[formatter][comment]") {
+    // The own-line comment ends a line of the statement; the next one starts
+    // with a comment that leads its operand.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string out = format_source(
+        "module m;\nassign y = (seed_done_q &\n// Clear\n/* b */ ~xx) | seed_done_seed_state_partial_with_a_long_name;\n"
+        "endmodule\n", opts);
+    CHECK(out == "module m;\n"
+                 "  assign y = (seed_done_q &\n"
+                 "              // Clear\n"
+                 "              /* b */ ~xx) |\n"
+                 "             seed_done_seed_state_partial_with_a_long_name;\n"
                  "endmodule\n");
     CHECK(format_source(out, opts) == out);
 }
