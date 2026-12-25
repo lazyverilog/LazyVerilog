@@ -861,6 +861,23 @@ TEST_CASE("items: what stands before a header's keyword moves none of its lines"
           "        default: x = 1;\n      endcase\n    end\nendmodule\n");
 }
 
+TEST_CASE("items: an extern module's header lines stand as a module's do", "[formatter][items][block-level]") {
+    // Comments and all, at both values of the option.
+    const std::string header = "module m // t\n// own\nimport p::*;\n// two\nimport q::*;\n// three\n#(int A = 1)\n"
+                               "// four\n(input a) // five\n;\n";
+    for (const int level : {0, 1}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = level;
+        const std::string plain = format_source(header + "endmodule\n", opts);
+        INFO(plain);
+        CHECK("extern " + plain == format_source("extern " + header, opts) + "endmodule\n");
+    }
+    CHECK(format_source("extern module m\n// own\nimport p::*;\n(input a);\n", FormatOptions{}) ==
+          "extern module m\n  // own\n  import p::*;\n(\n  input a\n);\n");
+    CHECK(format_source("extern // c\nmodule m\n// own\nimport p::*;\n(input a);\n", FormatOptions{}) ==
+          "extern // c\n    module m\n      // own\n      import p::*;\n    (\n      input a\n    );\n");
+}
+
 TEST_CASE("items: an extern module's header is one item", "[formatter][items]") {
     const auto v = items("extern module m import p::*; import q::b; #(int A = 1) (input a);\nextern interface i;\n");
     CHECK(tok(v, "import").role == svfmt::TokenRole::HeaderImport);

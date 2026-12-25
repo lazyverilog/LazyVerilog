@@ -678,7 +678,8 @@ private:
         return k == SyntaxKind::ModuleDeclaration || k == SyntaxKind::InterfaceDeclaration ||
                k == SyntaxKind::ProgramDeclaration || k == SyntaxKind::PackageDeclaration ||
                k == SyntaxKind::ClassDeclaration || k == SyntaxKind::CheckerDeclaration ||
-               k == SyntaxKind::ConfigDeclaration || k == SyntaxKind::UdpDeclaration;
+               k == SyntaxKind::ConfigDeclaration || k == SyntaxKind::UdpDeclaration ||
+               k == SyntaxKind::ExternModuleDecl;
     }
     static bool opens_block(const SyntaxNode& n) {
         switch (n.kind) {
@@ -691,7 +692,9 @@ private:
         case SyntaxKind::CaseGenerate: case SyntaxKind::CasePropertyExpr: case SyntaxKind::RandCaseStatement:
         case SyntaxKind::RandSequenceStatement: case SyntaxKind::CovergroupDeclaration:
         case SyntaxKind::PropertyDeclaration: case SyntaxKind::SequenceDeclaration:
-        case SyntaxKind::ClockingDeclaration: case SyntaxKind::SpecifyBlock: return true;
+        case SyntaxKind::ClockingDeclaration: case SyntaxKind::SpecifyBlock:
+        // No body, but its header's lines stand as a module's do.
+        case SyntaxKind::ExternModuleDecl: return true;
         default: return is_brace_block(n.kind);
         }
     }
@@ -769,7 +772,6 @@ private:
         const SyntaxNode* header = owner.parent && is_unit_header(owner.parent->kind) ? owner.parent : nullptr;
         if (header && (tok.kind == TokenKind::ImportKeyword || tok.kind == TokenKind::Hash ||
                        (tok.kind == TokenKind::OpenParenthesis && owner.kind != SyntaxKind::ParameterPortList))) {
-            // An `extern module`'s header opens no block.
             const bool unit = b && b->open && is_unit(b->node->kind) && header->parent == b->node;
             level.depth = (unit ? b->level : level_) + (tok.kind == TokenKind::ImportKeyword ? 1 : 0);
             level.in_unit = false;
@@ -884,6 +886,8 @@ TEST_CASE("block levels agree with slang's nesting: rare constructs", "[formatte
          "endsequence\nend\nendmodule\n"},
         {"delays", "module m;\ninitial #1 x = 1;\nalways @(e) #1 x = 1;\ninitial begin\n##1 x = 1;\n#1 y = 1;\n"
                    "if (a) ##1 x = 1;\nend\nendmodule\n"},
+        {"extern module", "extern module m import p::*; #(int A = 1) (input a);\nextern interface i;\nmodule n;\n"
+                          "endmodule\n"},
         {"interface class", "interface class c;\npure virtual function void f();\nendclass\n"
                             "package p;\ninterface class d extends c;\nendclass\nendpackage\n"},
     };

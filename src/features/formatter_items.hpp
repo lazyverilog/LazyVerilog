@@ -1694,6 +1694,11 @@ private:
                 last_noncomment_ = marked_to_;
         }
     }
+    // The keyword of a header without a body: `extern module m (input a);`.
+    bool extern_header(size_t k) const {
+        const size_t before = has_trait(kind(k), ModuleLikeHeader) ? prev_code(k) : npos;
+        return before != npos && kind(before) == TK::ExternKeyword;
+    }
     // A module header's own `import`, `#` or port list `(`; one inside a list
     // of the header (`input foo#(8) x`) is a line of that list.
     bool header_line(size_t i) const {
@@ -1718,7 +1723,10 @@ private:
             s.block_level = static_cast<uint16_t>(header.block_level + (s.role == TokenRole::HeaderImport ? 1 : 0));
             s.in_outer_unit = header.in_outer_unit;
         }
+        // An `extern module`'s header has no body, but its lines stand as a
+        // module's do.
         if (opens_scope(s.role) || s.role == TokenRole::DesignUnitOpen ||
+            extern_header(i) ||
             (k == TK::MacroUsage && t_[i].lex.macro_role == MacroRole::BlockBeginLike))
             open_item_block(opener_kind(i));
         // The block keywords a format-off region leaves unmatched count as
@@ -2106,8 +2114,7 @@ private:
         if (has_trait(kk, Assertion))
             return assertion(k);
         // `extern module m import p::*; (input a);`: a header without a body.
-        const size_t before = prev_code(k);
-        if (has_trait(kk, ModuleLikeHeader) && before != npos && kind(before) == TK::ExternKeyword)
+        if (extern_header(k))
             return finish(header_semicolon(k), ItemKind::Declaration);
         return statement(k);
     }
