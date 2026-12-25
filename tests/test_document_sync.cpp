@@ -608,24 +608,51 @@ TEST_CASE("a file that includes a header bare and then its package gives the pac
     CHECK(unknown_macro_count(*state) == 0);
 }
 
+// stop() closes every way to start a thread, also one no thread has used yet:
+// a worker started behind it is still joinable when the destructor runs, and
+// std::terminate() ends the process.
+TEST_CASE("a stopped analyzer starts no parse worker", "[sync][lifecycle]") {
+    Analyzer a;
+    a.stop();
+    a.enqueue_parse("file:///stopped.sv", "module m; endmodule\n");
+    SUCCEED();
+}
+
+TEST_CASE("a stopped analyzer starts no indexer", "[sync][lifecycle]") {
+    HeaderTree tree("stopped");
+    tree.write("src/m.sv", "module m; endmodule\n");
+    std::atomic<int> parsed{0};
+    Analyzer a;
+    a.set_background_index_hook_for_testing([&](const std::string&, bool) { ++parsed; });
+    a.stop();
+    a.set_extra_files({(tree.root / "src" / "m.sv").string()});
+    // Nobody will do the work, so nobody waits for it.
+    a.wait_for_background_index_idle();
+    CHECK(parsed == 0);
+}
+
 TEST_CASE("stopping while a publish finds an open header its includer does not start a parse",
           "[sync][includer-context]") {
     // The publish that installs the package's shard asks the open header to
     // parse again.  If that ran while stop() was joining the indexers, after
     // the parse worker was joined, it started a new one, and the destructor
-    // found it still joinable: std::terminate.
+    // found it still joinable: std::terminate.  With the header opened and not
+    // edited yet, that worker is the first one.
     HeaderTree tree("stop-race");
     tree.write("inc/m.svh", "`define T int\n");
     tree.write("inc/h.svh", "`T x;\n");
     tree.write("src/pkg.sv", "`include \"m.svh\"\npackage p;\n`include \"h.svh\"\nendpackage\n");
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 6; ++i) {
         std::atomic<bool> installing{false};
         auto a = std::make_unique<Analyzer>();
         a->set_project_index_install_hook_for_testing([&] {
             installing = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
         });
-        a->enqueue_parse(tree.uri("inc/h.svh"), "`T x;\n");
+        if (i % 2 == 0)
+            a->open(tree.uri("inc/h.svh"), "`T x;\n");
+        else
+            a->enqueue_parse(tree.uri("inc/h.svh"), "`T x;\n");
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         a->set_project_index_publish_debounce_ms(0);
         a->set_include_dirs({(tree.root / "inc").string()});
