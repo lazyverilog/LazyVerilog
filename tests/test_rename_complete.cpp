@@ -883,6 +883,35 @@ TEST_CASE("rename complete: the size of a list whose type is a typedef",
                           "    return types.size() + q.<size>();\n  endfunction\nendclass\nendpackage\n"}}));
 }
 
+TEST_CASE("rename complete: a member of what an interface holds", "[rename][rename-complete]") {
+    // `vif.proxy.write()`, the usual way into a BFM, and a struct signal's member.
+    const std::string ifc = "interface ifc(input clk);\n  import p::*;\n  proxy px;\n  req_t req;\n"
+                            "  logic id, put;\n  clocking cb @(posedge clk);\n    input id, put;\n"
+                            "  endclocking\nendinterface\n";
+    const auto use = [](const std::string& method, const std::string& field, const std::string& member) {
+        return "package u;\nclass c;\n  virtual ifc vif;\n  task g();\n    vif.px." + method +
+               "();\n    $display(vif.px." + field + ", vif.req." + member +
+               ", vif.cb.id, vif.cb.put, vif.id, vif.put);\n  endtask\nendclass\nendpackage\n";
+    };
+    const auto pkg = [](const std::string& method, const std::string& field, const std::string& member) {
+        return "package p;\nclass proxy;\n  int " + field + ";\n  function void " + method +
+               "(); endfunction\nendclass\ntypedef struct { int " + member + "; } req_t;\nendpackage\n";
+    };
+    check_complete(Project("put", {{"a.sv", pkg("<put>", "id", "id")}, {"b.sv", ifc},
+                                   {"c.sv", use("<put>", "id", "id")}}));
+    check_complete(Project("id", {{"a.sv", pkg("put", "<id>", "id")}, {"b.sv", ifc},
+                                  {"c.sv", use("put", "<id>", "id")}}));
+    check_complete(Project("id", {{"a.sv", pkg("put", "id", "<id>")}, {"b.sv", ifc},
+                                  {"c.sv", use("put", "id", "<id>")}}));
+    // The interface's own signal, and not what its proxy or struct has.
+    check_complete(Project(
+        "id", {{"a.sv", pkg("put", "id", "id")},
+               {"b.sv", "interface ifc(input clk);\n  import p::*;\n  proxy px;\n  req_t req;\n"
+                        "  logic <id>;\nendinterface\n"},
+               {"c.sv", "package u;\nclass c;\n  virtual ifc vif;\n  task g();\n"
+                        "    $display(vif.px.id, vif.req.id, vif.<id>);\n  endtask\nendclass\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a signal next to a file that does not parse",
           "[rename][rename-complete]") {
     // `ref` names an instance: Verilog, but no SystemVerilog.

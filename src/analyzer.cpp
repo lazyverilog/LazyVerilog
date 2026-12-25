@@ -9991,6 +9991,18 @@ Analyzer::definition_of_state(const DocumentState& state, const std::string& uri
                     if (!hints)
                         break;
                 }
+            // `vif.proxy.write()`: what the interface declares.
+            if (!field && !hints)
+                for (const auto& shard : lookup_shards()) {
+                    if (!shard.index->interface_names.contains(type->name))
+                        continue;
+                    for (const auto& value : shard.index->values)
+                        if (value.name == path[next] && value.parent_scope == type->name &&
+                            value.kind == "variable")
+                            field = object_type_from_text(value.type);
+                    if (field)
+                        break;
+                }
             type = resolve_alias_chain(std::move(field));
         }
         return type;
@@ -14365,7 +14377,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 // does is spelled with the class.
                 if (!class_target && target_package.empty())
                     return Known::SaysNothing;
-                return known(ref.form == RefForm::ViaInterface && class_target);
+                // `vif.cb.item` as well as `vif.proxy.item`: the path tells.
+                return Known::No;
             }
             if (id.starts_with("scoped_member::")) {
                 auto scope = id.substr(15);
