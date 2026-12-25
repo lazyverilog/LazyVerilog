@@ -35,9 +35,10 @@ Additional rules:
 - request handlers should not walk closed project-file ASTs; the one exception
   is find-references and rename, which parse a closed file for that request when
   it writes the name in a way its shard cannot attribute (`C::m` of another
-  file, `a.b.m`), up to `kMaxReferenceParses` files. Find-references takes
-  longer for it (tenths of a second in UVM-sized projects, seconds for a name
-  like `cfg` or `read`); document highlight stays in its own file and does not;
+  file, `a.b.m`), up to `kMaxReferenceParses` files. Most such uses are settled
+  from the file's text and the shards first (`settle_by_text`), which costs no
+  parse; add a rule there when a common way to write a use still needs one.
+  Document highlight stays in its own file and parses nothing;
 - a rename is complete or refused: a use whose owner stays unknown after that,
   or a name a macro's text writes, is a refusal that names the place
   (`Analyzer::rename_locations()`). A new way to write a use needs a case in
