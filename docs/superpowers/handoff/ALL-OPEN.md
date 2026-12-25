@@ -42,7 +42,7 @@ reject a patch that only hides the symptom, even when its output is right.
 3. (in progress, local branch part-b; refactor merged as #305; #306-#309 and #311 merged; #312 LastSpace and #313 blank line open; next: a macro before `:` in a chained ternary, comment runs, the line-end fact, the break after a leading comment, then the held multi-line comment search (16c6047), and the dist fix (6ae50c4, held until a list in a macro argument kept as text can break at the limit); the rest follows specs/2026-12-25-formatter-comment-layout-design.md and its review) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
    past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
    "break before an inline `/* */` like clang" if it fits.
-4. (PR #314 open, reviewed READY; six small parser fixes follow, one PR each) Part C, block indent from items (C1, C2).
+4. (merged as #314, 2019789, all platforms green, 2026-12-25; six small parser fixes follow, one PR each) Part C, block indent from items (C1, C2).
 5. Part A, one alignment engine (A1, A2, A3; remove the second ANSI port column writer; resolve
    `classify_named()` vs `declares_variable()` (`my_if.mp ifp;`); AlignPass's copies of the parser's
    declaration walks `var_decl_semicolon`, `previous_decl_name`, `first_top_level_delim`).
