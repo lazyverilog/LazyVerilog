@@ -99,9 +99,11 @@ reject a patch that only hides the symptom, even when its output is right.
 - From part B's review: at a limit, `x dist {...}; // c` breaks the inner braces and `/* c */` does not; clang keeps them for both
   (`breaks_for_comment`, `holds_line_comment()`; changes main's `//` output, own PR). In `if (foo(r.randomize() with {...} && ...`
   with a format-off region the `}` stands at `if` (main too).
-- From part C's oracle (main prints the same): `initial ##1 x = 1;` breaks before `##1`, `initial #1 x = 1;` does not (the parser's
+- (fixed on fix/parser-small-items, PR after part C) From part C's oracle (main prints the same): `initial ##1 x = 1;` breaks before `##1`, `initial #1 x = 1;` does not (the parser's
   Process branch tests `@` and `#`, not `##`); the `;` after a nested property `case` (`endcase // c` / `;`) is an item of its own,
   one level too shallow. Add both to "block levels agree with slang's nesting: rare constructs".
+- Main too: an operator after a timing control or a control header is read as binary or postfix (`@(e)++ i`, `@(posedge clk) | gnt` should be
+  `|gnt`); own PR, corpus output changes. Labels after an assertion header or first in a statement block are not recognised.
 - Seen in part C, main too: a conditional directive inside `(* ... *)` makes the formatter refuse the file; `(* k *)` / `/* b */ module` is
   not idempotent.
 - From part C's review: a plain `class c // c` / `#(` puts `#(` at the class's column; clang's continuation is +4, which
