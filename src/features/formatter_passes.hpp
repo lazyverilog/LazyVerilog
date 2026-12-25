@@ -3791,6 +3791,16 @@ private:
             }
             Again again;
             std::vector<size_t>& overflow = again.blocks;
+            // The statement's lists around the comments, in opener order.
+            auto lists_around = [&](const std::vector<size_t>& comments) {
+                std::set<size_t> around;
+                for (const size_t c : comments)
+                    for (size_t o = tokens[c].immutable.syntax.enclosing_open; o != npos && o >= first;
+                         o = tokens[o].immutable.syntax.enclosing_open)
+                        if (list_of[o] >= 0)
+                            around.insert(static_cast<size_t>(list_of[o]));
+                return std::vector<size_t>(around.begin(), around.end());
+            };
             const bool searched =
                 lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list, again);
             // A statement the search refuses with the user's breaks in it (a
@@ -3813,20 +3823,46 @@ private:
                     continue;
                 }
             }
-            if (!searched && opts_.has_line_limit() && overflow.empty())
-                for (const auto& [a, z] : lines)
-                    break_long_line(tokens, search, a, z, apply_list, again);
+            if (!searched && opts_.has_line_limit() && overflow.empty()) {
+                std::vector<WrapMetadata> before;
+                for (size_t k = first; k <= lines.back().second; ++k)
+                    before.push_back(tokens[k].mutable_.wrap);
+                for (const auto& [begin, end] : lines) {
+                    for (size_t a = begin; a <= end && again.comments.empty();) {
+                        const size_t z = std::min(line_end(a), end);
+                        break_long_line(tokens, search, a, z, apply_list, again);
+                        if (again.comments.empty()) {
+                            a = z + 1;
+                            continue;
+                        }
+                        // The line ends after a comment now.  Only it is
+                        // searched again, unless a list that goes on past it
+                        // is to be decided again, or it is the statement's one
+                        // line, which the search takes whole from here on.
+                        const std::vector<size_t> around = lists_around(again.comments);
+                        if (lines.size() == 1 || std::any_of(around.begin(), around.end(), [&](size_t c) {
+                                return lists[c].close > z && changes_with_comments(tokens, lists[c].open, again.comments);
+                            }))
+                            break;
+                        for (const size_t c : around)
+                            if (lists[c].close <= z)
+                                redecide(lists[c]);
+                        again.comments.clear();
+                        geo.invalidate(a, z);
+                    }
+                    if (!again.comments.empty())
+                        break;
+                }
+                // Searched again: from the breaks it had, not from the ones
+                // its first lines took, which the next pass will not read.
+                if (!again.comments.empty())
+                    restore_breaks(tokens, first, before, again.comments);
+            }
             if (!again.comments.empty()) {
                 // The lists around them are decided again, outer ones first,
                 // and the statement is searched as the next pass reads it.
-                std::set<int> around;
-                for (const size_t c : again.comments)
-                    for (size_t o = tokens[c].immutable.syntax.enclosing_open; o != npos && o >= first;
-                         o = tokens[o].immutable.syntax.enclosing_open)
-                        if (list_of[o] >= 0)
-                            around.insert(list_of[o]);
-                for (const int c : around)
-                    redecide(lists[static_cast<size_t>(c)]);
+                for (const size_t c : lists_around(again.comments))
+                    redecide(lists[c]);
                 geo.invalidate(first, lines.back().second);
                 continue;
             }
@@ -4036,6 +4072,14 @@ private:
                 run = n;
         }
         return changed;
+    }
+
+    // Whether the list `open` opens is laid out differently now that a line ends
+    // after each of `comments`, which it holds: it was not broken, or one of
+    // them stands right after the opener.
+    static bool changes_with_comments(const TokenStream& tokens, size_t open, const std::vector<size_t>& comments) {
+        return tokens[open].mutable_.wrap.list_kind == WrapListKind::None ||
+               std::find(comments.begin(), comments.end(), open + 1) != comments.end();
     }
 
     // Whether the search can lay out [first, last] (`skipped` aside), whose

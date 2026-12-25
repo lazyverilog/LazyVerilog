@@ -82,6 +82,12 @@ inline void write_comment_breaks(TokenStream& tokens) {
         write_comment_breaks(tokens, i);
 }
 
+// Gives the comment `i` the role `role`, and the breaks of it.
+inline void set_comment_role(TokenStream& tokens, size_t i, CommentRole role) {
+    tokens[i].mutable_.wrap.comment_role = role;
+    write_comment_breaks(tokens, i);
+}
+
 // The search ends the line after the run of block comments `i` is in, which
 // starts that line or not; `last`: `i` is the last of them.  The comment is laid
 // out from here on as the output reads back.  Returns whether that changed.
@@ -91,9 +97,21 @@ inline bool end_line_after_comment(TokenStream& tokens, size_t i, bool starts_li
                                          : CommentRole::Trailing;
     if (comment_role(tokens[i]) == role)
         return false;
-    tokens[i].mutable_.wrap.comment_role = role;
-    write_comment_breaks(tokens, i);
+    set_comment_role(tokens, i, role);
     return true;
+}
+
+// Gives the tokens from `first` on the breaks in `before` again, but keeps the
+// roles `comments` took since (end_line_after_comment()).
+inline void restore_breaks(TokenStream& tokens, size_t first, const std::vector<WrapMetadata>& before,
+                           const std::vector<size_t>& comments) {
+    std::vector<CommentRole> roles;
+    for (const size_t c : comments)
+        roles.push_back(comment_role(tokens[c]));
+    for (size_t n = 0; n < before.size(); ++n)
+        tokens[first + n].mutable_.wrap = before[n];
+    for (size_t n = 0; n < comments.size(); ++n)
+        set_comment_role(tokens, comments[n], roles[n]);
 }
 
 // Takes back a break after / before one token, but not one the token has for

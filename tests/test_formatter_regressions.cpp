@@ -4997,6 +4997,22 @@ TEST_CASE("formatter regression: a line may end after a block comment that leads
     }
 }
 
+// In a statement the search takes line by line (a format-off region in it), a
+// line that ends after a comment restarts the search from the breaks it had: a
+// line the first try broke is not broken again.
+TEST_CASE("formatter regression: a statement searched again starts from its own breaks", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::string out = format_source("module m;\n  assign w = `U( f( /* k2k */\n"
+                                          "'{ a + b, /* k3k */ /* k4k */ c ? d : e,\n`ifdef X\n`endif\nf })\n`ifdef X\n"
+                                          "// verilog_format: off\n// verilog_format: on\n`endif\n"
+                                          ", obj.m( longer_name_x /* k9k */ ) );\nendmodule\n",
+                                          opts);
+    INFO(out);
+    CHECK(out.find("/* k3k */ /* k4k */ c ? d") != std::string::npos);
+    CHECK(format_source(out, opts) == out);
+}
+
 // An own-line comment of several lines stands between two breaks: the
 // statement around it is laid out as with a comment of one line.
 TEST_CASE("formatter regression: a statement holding a multi-line own-line comment breaks for length",
@@ -8892,6 +8908,40 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
         // [formatter] processes; the quadratic code 51 to 70 alone.
         CHECK(ratio < 25.0);
     }
+}
+
+TEST_CASE("formatter: lines that end after a comment do not search the whole statement again",
+          "[formatter][scaling]") {
+    // A call a format-off region keeps from the search, each item's line ending
+    // after a comment: 1 call of 1600 items against 40 of 40, the same tokens.
+    // Linear measures about 1; a restart per line 10 and more.
+    auto calls = [](int copies, int items) {
+        std::string s = "module m;\ninitial begin\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "x = foo(\n// verilog_format: off\n raw,\n// verilog_format: on\n";
+            for (int i = 0; i < items; ++i)
+                s += std::string(i ? ", " : "") + "aaaaaaa + /* a long comment */ bbbbbbbbbbbbbbbbbbbbbbbb";
+            s += ");\n";
+        }
+        return s + "end\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 40;
+    auto seconds = [&](const std::string& src) {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string out = format_source(src, opts);
+        const auto stop = std::chrono::steady_clock::now();
+        CHECK(out.find("/* a long comment */\n") != std::string::npos);
+        return std::chrono::duration<double>(stop - start).count();
+    };
+    const std::string many = calls(40, 40), one = calls(1, 1600);
+    double many_best = 1e9, one_best = 1e9;
+    for (int run = 0; run < 5; ++run) {
+        many_best = std::min(many_best, seconds(many));
+        one_best = std::min(one_best, seconds(one));
+    }
+    INFO("40 calls " << many_best << " s, one call " << one_best << " s");
+    CHECK(one_best / many_best < 4.0);
 }
 
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
