@@ -411,6 +411,9 @@ private:
     size_t cursor_{0};
     bool disabled_{false};
     bool in_table_{false};
+    // in_table_row(): where its last scan stopped, and what it said.
+    size_t table_scan_end_{0};
+    bool table_scan_row_{false};
     bool just_entered_disabled_region_{false};
     size_t passthrough_end_{0}; // end of a frozen multiline define block
     int line_{0};
@@ -800,10 +803,12 @@ private:
         return p;
     }
 
-    // Inside a UDP `table`, fold each row into one token (see
+    // Inside a UDP `table`, fold the symbols of each row into one token (see
     // LexemeFacts::is_table_row).  A row ends at its `;`, which stays a token
     // of its own so every "where does this item end" question still sees it.
-    // Returns false when the token is not the start of a row.
+    // A comment and a directive are tokens as anywhere else, so the token ends
+    // before one, and with its source line: a row may have several.  Returns
+    // false when the token is no symbol of a row.
     bool add_table_row(const slang::parsing::Token& token) {
         using TKind = slang::parsing::TokenKind;
         if (token.kind == TKind::TableKeyword) {
@@ -816,16 +821,17 @@ private:
             in_table_ = false;
             return false;
         }
-        if (token.kind == TKind::Semicolon)
-            return false;
         const size_t pos = token.location().offset();
-        size_t semi = source_.find(';', pos);
-        const size_t endtable = source_.find("endtable", pos);
-        if (semi == std::string::npos || (endtable != std::string::npos && endtable < semi))
+        const bool directive = token.kind == TKind::Directive &&
+                               token.directiveKind() != slang::syntax::SyntaxKind::MacroUsage;
+        if (token.kind == TKind::Semicolon || directive ||
+            conflict_marker_kind(pos) != slang::syntax::SyntaxKind::Unknown || !in_table_row(pos))
             return false;
-        size_t end = semi;
-        while (end > pos && std::isspace(static_cast<unsigned char>(source_[end - 1])))
-            --end;
+        size_t end = pos; // past the last symbol
+        for (size_t p = pos; p < source_.size() && source_[p] != ';' && source_[p] != '\n' &&
+                             comment_end_at(p) == npos; ++p)
+            if (!std::isspace(static_cast<unsigned char>(source_[p])))
+                end = p + 1;
         consume_gap_to(pos);
         std::string_view row(source_.data() + pos, end - pos);
         add_token(TKind::Unknown, row, pos, false, false);
@@ -833,6 +839,27 @@ private:
         consume_text(row, false);
         passthrough_end_ = end;
         return true;
+    }
+    // Is `pos` in a row: does a `;` follow it before the table's end, not
+    // counting what comments hold?  The answer is that of every position up
+    // to the one that gave it.
+    bool in_table_row(size_t pos) {
+        if (pos < table_scan_end_)
+            return table_scan_row_;
+        size_t p = pos;
+        while (p < source_.size() && source_[p] != ';' && source_.compare(p, 8, "endtable") != 0) {
+            const size_t comment = comment_end_at(p);
+            p = comment == npos ? p + 1 : comment;
+        }
+        table_scan_end_ = p;
+        table_scan_row_ = p < source_.size() && source_[p] == ';';
+        return table_scan_row_;
+    }
+    // The end of the comment that starts at `p`, or npos when none does.
+    size_t comment_end_at(size_t p) const {
+        if (source_.compare(p, 2, "//") == 0)
+            return line_end_after(p);
+        return source_.compare(p, 2, "/*") == 0 ? block_comment_end_after(p + 2) : npos;
     }
 
     void add_raw_until_token(const slang::parsing::Token& token) {
