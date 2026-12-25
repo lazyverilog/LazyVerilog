@@ -27,7 +27,7 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 
 1. ~~#303 macro-role code action~~ done: merged as 96ed77f, all platforms green (2026-12-24).
 2. ~~#304 line-breaker backlog~~ done: merged as b957237, all platforms green, independent re-review READY (2026-12-24).
-3. (in progress, local branch part-b; tasks 1-3 of 5 done) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
+3. (in progress, local branch part-b; all 5 tasks done, final review running) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
    past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
    "break before an inline `/* */` like clang" if it fits.
 4. Part C, block indent from items (C1, C2).
@@ -86,6 +86,11 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 ## 3. Formatter: line breaker and layout leftovers
 
 - Pending fixture `foreach_subscript` (no break before a `foreach` subscript `[`; clang offers one).
+- From part B's review: `a, /* c */` at the end of a source line is joined to the next item under a limit and then reads back as
+  leading it (not idempotent on 4 fuzz files; clang never joins it; clang's rule tried: 0 corpus drift, but 20 other fuzz results
+  stop settling: find why first). A list holding a format-off region and a `with { }` block does not indent the block's body.
+- From part C: 5 generated files the formatter refuses ("token stream changed"); repros in part C's report (add them here
+  when reduced).
 - Search scope limits: one list item per level; a condition bracket opened before the segment. Try
   lifting each; several connections on one line (`.a(x), .b(y)`) stay long where main broke them.
 - `inside {` / `dist {` items after a break sit 4 columns right of clang (#304 goal 4 not done).
