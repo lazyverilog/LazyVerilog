@@ -1296,6 +1296,36 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+TEST_CASE("formatter regression: a macro as a body's declarator stays on its line",
+          "[formatter][regression]") {
+    // As a name does there.
+    const std::string sources[] = {
+        "typedef struct packed {\n  logic a;\n} NAME;\n",
+        "typedef union {\n  int b;\n} NAME;\n",
+        "module m;\n  struct {\n    int a;\n  } NAME;\n  union tagged {\n    int a;\n  } NAME, w;\n"
+        "  struct {\n    int a;\n  } NAME = 3;\n  enum {\n    A,\n    B\n  } NAME;\nendmodule\n",
+        "module m;\n  struct {\n    struct {\n      int a;\n    } NAME;\n    int b;\n  } "
+        "NAME;\nendmodule\n",
+        "typedef struct packed {\n  int a;\n} // c\n    NAME;\n",
+    };
+    for (const std::string& source : sources)
+        for (const std::string name : {"t", "`T", "`T(a)", "`T `U", "`T t"}) {
+            std::string text = source;
+            for (size_t at = 0; (at = text.find("NAME", at)) != std::string::npos;
+                 at += name.size())
+                text.replace(at, 4, name);
+            CHECK(format_source(text, FormatOptions{}) == text);
+        }
+    CHECK(format_source("typedef struct packed { `X } `T;\n", FormatOptions{}) ==
+          "typedef struct packed {\n  `X\n} `T;\n");
+    CHECK(format_source("typedef struct {\n  int a;\n}\n`T;\n", FormatOptions{}) ==
+          "typedef struct {\n  int a;\n} `T;\n");
+    // A macro after a statement block is an item.
+    CHECK(format_source("class c;\n  constraint x {\n    a < 1;\n  } `M(a)\nendclass\n",
+                        FormatOptions{}) ==
+          "class c;\n  constraint x {\n    a < 1;\n  }\n  `M(a)\nendclass\n");
+}
+
 TEST_CASE("formatter regression: UDP table rows keep their columns and endtable its level", "[formatter][regression]") {
     const std::string input = R"SV(primitive udp_dff (q, d, clk);
   output q; reg q;

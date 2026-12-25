@@ -676,7 +676,8 @@ private:
         if (k == TK::ForkKeyword)
             return r == TokenRole::ForkBlock;
         if (has_trait(k, ClosesBlock))
-            return k != TK::CloseBrace || r == TokenRole::ScopeClose;
+            return k != TK::CloseBrace ||
+                   (r == TokenRole::ScopeClose && bracket(p) != BracketKind::StructBody);
         if (r == TokenRole::CaseItemColon)
             return true;
         if (const size_t m = invocation_of(p); m != npos) {
