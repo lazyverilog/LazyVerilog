@@ -707,7 +707,6 @@ struct IndentMetadata { int base_indent{0}; int continuation_indent{0}; size_t a
 // moves it by the padding that lands before its IndentMetadata::anchor_token.
 struct AlignMetadata { bool enabled{false}; int target_column{-1}; int indent_shift{0}; };
 struct SpaceMetadata { int spaces_before{1}; };
-struct CommentMetadata { bool force_own_line{false}; };
 struct BlankLineMetadata { int before{0}; };
 // Where a macro ends its item is a role (TokenRole::MacroItemEnd, the item
 // parser's), and a macro's configured role a lexeme fact
@@ -719,7 +718,6 @@ struct MutableData {
     IndentMetadata indent;
     AlignMetadata align;
     SpaceMetadata space;
-    CommentMetadata comment;
     BlankLineMetadata blank;
     MacroMetadata macro;
 };
@@ -766,6 +764,22 @@ inline bool opens_brace_body(const Tok& t) {
 }
 
 using TokenStream = std::vector<Tok>;
+
+// Token k sits directly inside the list `open` opens: at its depth.
+inline bool at_list_depth(const TokenStream& tokens, size_t open, size_t k) {
+    const SyntaxFacts& o = tokens[open].immutable.syntax;
+    const SyntaxFacts& s = tokens[k].immutable.syntax;
+    const bool paren = tokens[open].lex.kind == slang::parsing::TokenKind::OpenParenthesis;
+    return s.paren_depth == o.paren_depth + (paren ? 1 : 0) && s.bracket_depth == o.bracket_depth &&
+           s.brace_depth == o.brace_depth + (paren ? 0 : 1);
+}
+
+// Text the formatter emits as written.
+inline bool is_passthrough(const Tok& t) { return t.lex.is_whitespace_sensitive; }
+// Not a comment, a directive or text emitted as written.
+inline bool is_code_token(const Tok& t) {
+    return t.lex.comment_kind == CommentLexemeKind::None && !t.lex.is_directive && !is_passthrough(t);
+}
 
 using TK = slang::parsing::TokenKind;
 

@@ -19,7 +19,7 @@ struct RenderDecision {
 // whitespace intent.  Individual passes never append spaces or newlines.
 inline RenderDecision compose(const Tok& tok) {
     RenderDecision out;
-    out.newline_before = tok.mutable_.wrap.must_break_before || tok.mutable_.comment.force_own_line;
+    out.newline_before = tok.mutable_.wrap.must_break_before;
     out.indent = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent +
                  tok.mutable_.align.indent_shift;
     out.spaces_before = tok.mutable_.space.spaces_before;
@@ -225,7 +225,7 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
     // does.
     for (size_t i = 0; i < tokens.size(); ++i) {
         const size_t line = on_line(i);
-        if (tokens[i].lex.comment_kind != CommentLexemeKind::Line || line == lines || trace.column[i] >= width[line])
+        if (!is_line_comment(tokens[i]) || line == lines || trace.column[i] >= width[line])
             continue;
         const size_t next = line + 1 < lines ? line_pos[line + 1] : text.size() + 1;
         const std::string_view whole = std::string_view(text).substr(line_pos[line], next - 1 - line_pos[line]);
@@ -247,7 +247,7 @@ inline std::vector<size_t> lines_to_give_way(const TokenStream& tokens, const Fo
         if (!a.enabled || on_line(k - 1) != line || is_passthrough(tokens[k - 1]))
             continue;
         // A trailing `//` comment's width does not count, nor its padding.
-        if (tokens[k].lex.comment_kind == CommentLexemeKind::Line)
+        if (is_line_comment(tokens[k]))
             continue;
         const int gap = trace.column[k] - (trace.column[k - 1] + token_width(tokens[k - 1]));
         padding[line] += std::max(0, gap - compose(tokens[k]).spaces_before);
@@ -319,7 +319,6 @@ inline void run_layout_passes(TokenStream& tokens, const FormatOptions& opts) {
     MacroPass macro(opts); macro.run(tokens);
     IndentPass indent(opts); indent.run_blocks(tokens);
     WrapPass wrap(opts); wrap.run(tokens);
-    CommentPass comment; comment.run(tokens);
     SpacingPass spacing(opts); spacing.run(tokens);
     indent.run_lines(tokens);
 }
