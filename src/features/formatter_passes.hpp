@@ -64,6 +64,23 @@ inline int token_width(const Tok& t) {
     return t.lex.columns;
 }
 
+// The columns `t` takes right of the one it starts at: of a comment spanning
+// lines, whose later lines move with its first, its widest line's.
+inline int token_extent(const Tok& t) {
+    if (!is_comment(t) || last_newline_offset(t.lex.text) == std::string_view::npos)
+        return token_width(t);
+    const int source = std::max(0, t.immutable.comment.source_column);
+    int widest = 0;
+    std::string_view rest(t.lex.text);
+    for (int before = 0;; before = source) {
+        const size_t nl = rest.find('\n');
+        widest = std::max(widest, text_columns(rest.substr(0, nl)) - before);
+        if (nl == std::string_view::npos)
+            return widest;
+        rest.remove_prefix(nl + 1);
+    }
+}
+
 inline bool is_control_keyword(TK k) { return has_trait(k, ControlWithHeader); }
 inline bool is_open_block(TK k) { return has_trait(k, OpensBlock); }
 inline bool is_outer_open(TK k) { return has_trait(k, OuterOpen); }
@@ -3688,7 +3705,7 @@ private:
         for (size_t c = 0; c < lists.size(); ++c)
             list_of[lists[c].open] = static_cast<int>(c);
         LineGeometry geo(tokens, opts_, true, LineGeometry::Continuation::ByRule);
-        const LineMeasure measure{[&](size_t i) { return token_width(tokens[i]); },
+        const LineMeasure measure{[&](size_t i) { return token_extent(tokens[i]); },
                                   [&](size_t i) { return geo.gap(i); }};
         auto line_end = [&](size_t first) {
             size_t last = first;
@@ -4013,7 +4030,7 @@ private:
     // Whether the search can lay out [first, last] (`skipped` aside), whose
     // lines start at `line_starts`: no text the formatter does not lay out
     // (a verbatim region, a directive, a whitespace-sensitive macro), no
-    // comment spanning lines, no bracket with lines inside it that its own
+    // comment spanning lines that code shares a line with, no bracket with lines inside it that its own
     // rules lay out (a port list, an enum, struct or statement body: only a
     // list the search lays out, a bracket it breaks inside, or a statement
     // block kept on its line, `if (randomize(x) with { x < f(` / `a); })`,
@@ -4046,7 +4063,7 @@ private:
             // suppress_wrapping) stay: the search breaks their list only at
             // its own lines, never inside an argument (can_break_before()).
             if (is_passthrough(t) || t.lex.is_directive || t.lex.is_whitespace_sensitive ||
-                (is_comment(t) &&
+                (is_comment(t) && !is_own_line_comment(t) &&
                  last_newline_offset(t.lex.text) != std::string_view::npos))
                 return false;
             const size_t match = t.immutable.syntax.matching_token;

@@ -4997,6 +4997,31 @@ TEST_CASE("formatter regression: a line may end after a block comment that leads
     }
 }
 
+// An own-line comment of several lines stands between two breaks: the
+// statement around it is laid out as with a comment of one line.
+TEST_CASE("formatter regression: a statement holding a multi-line own-line comment breaks for length",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::string input = "module m;\n  assign y = foo(aaaaaaaa,\n    /* one\n       two */\n"
+                              "    bbb, {ccccccccccccccc, dddddddddddddddd, e});\nendmodule\n";
+    const std::string expected = R"SV(module m;
+  assign y = foo(
+               aaaaaaaa,
+               /* one
+                  two */
+               bbb,
+               {ccccccccccccccc,
+                dddddddddddddddd,
+                e}
+             );
+endmodule
+)SV";
+    const std::string out = format_source(input, opts);
+    CHECK(out == expected);
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.
