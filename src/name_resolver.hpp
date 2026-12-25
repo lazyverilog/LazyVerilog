@@ -197,6 +197,8 @@ class Resolver {
         std::string why;
         /// Of a type parameter: some type it is given has no such member.
         bool maybe{false};
+        /// Foreign, though all that could declare it is in the project.
+        bool missing{false};
     };
 
     Found lookup(const Context& at, std::string_view name, bool type_only, bool skip_with = false);
@@ -228,6 +230,9 @@ class Resolver {
     ScopeRef parent(ScopeRef scope) const;
     ScopeRef opening(ScopeRef scope) const { return project_.whole(scope); }
     Meaning meaning(Found&& found) const;
+    /// @p found, of the member @p name of something.  A legal name that nothing
+    /// declares is one this resolver has no rule for: not known, instead of foreign.
+    static Found settled(Found&& found, std::string_view name);
     /// What a call of the expression @p callee calls.
     Found called(const Context& at, uint32_t callee);
     Meaning argument(const Context& at, const Use& use, std::string_view name);

@@ -173,6 +173,30 @@ bool is_array_method(std::string_view name) {
     return std::ranges::find(methods, name) != methods.end();
 }
 
+/// Methods and members every object, covergroup or coverpoint has.
+bool is_object_method(std::string_view name) {
+    static constexpr std::array methods{"new",
+                                        "randomize",
+                                        "pre_randomize",
+                                        "post_randomize",
+                                        "srandom",
+                                        "get_randstate",
+                                        "set_randstate",
+                                        "rand_mode",
+                                        "constraint_mode",
+                                        "option",
+                                        "type_option",
+                                        "sample",
+                                        "get_coverage",
+                                        "get_inst_coverage",
+                                        "set_inst_name",
+                                        "start",
+                                        "stop",
+                                        "triggered",
+                                        "matched"};
+    return std::ranges::find(methods, name) != methods.end();
+}
+
 struct Deeper {
     int& depth;
     explicit Deeper(int& depth) : depth(depth) { ++depth; }
@@ -467,6 +491,19 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
         auto found = declared(of.scope, name, type_only, nullptr);
         if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Modport)
             found = declared(parent(of.scope), name, type_only, nullptr);
+        // `.low(data[1:0])` of a modport that is chosen where the interface is
+        // connected, which can be any of its own.
+        if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Interface)
+            for (const auto& part : project_.parts(of.scope)) {
+                const auto& graph = project_.graph(part.shard);
+                const auto [first, last] = graph.declared(graph.find(name));
+                for (const auto* decl = first; decl != last; ++decl)
+                    if (decl->kind == DeclKind::ModportPort &&
+                        graph.scopes[decl->scope].parent == part.scope) {
+                        found.kind = Meaning::Found;
+                        found.decls.push_back({part.shard, uint32_t(decl - graph.decls.data())});
+                    }
+            }
         // `g[0].i` of `for (genvar i = 0; ...) begin : g`.
         if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Generate)
             if (const auto loop = parent(of.scope);
@@ -477,6 +514,7 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
                     found = lookup({loop.shard, loop.scope, {}, 0, 0}, name, type_only);
             }
         found.env = of.env;
+        found.missing = found.kind != Meaning::Found;
         return found;
     }
     const std::tuple key{of.scope, of.env, name, type_only};
@@ -553,8 +591,10 @@ Resolver::Found Resolver::class_member(const Type& of, std::string_view name, bo
                     inherited.kind == Meaning::Found)
                     return inherited;
         }
-        if (scope.base == kNone)
-            return {};
+        if (scope.base == kNone) {
+            found.missing = true;
+            return found;
+        }
         cls = base_of(cls);
         if (cls.kind == Type::Unknown || cls.kind == Type::Open)
             return member(cls, name, type_only);
@@ -695,9 +735,9 @@ Resolver::Found Resolver::named(const Context& at, Id id) {
     case ExprKind::TypeName:
         return lookup(at, graph.text(expr.name), true);
     case ExprKind::Member:
-        return member(value(at, expr.base), graph.text(expr.name));
+        return settled(member(value(at, expr.base), graph.text(expr.name)), graph.text(expr.name));
     case ExprKind::Scoped:
-        return scoped(at, expr.base, graph.text(expr.name), false);
+        return settled(scoped(at, expr.base, graph.text(expr.name), false), graph.text(expr.name));
     case ExprKind::Select:
     case ExprKind::Specialize:
         return named(at, expr.base);
@@ -756,7 +796,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
         const auto of = value(at, expr.base);
         if (graph.text(expr.name) == "new")
             return of;
-        auto found = member(of, graph.text(expr.name));
+        auto found = settled(member(of, graph.text(expr.name)), graph.text(expr.name));
         if (found.kind == Meaning::Foreign)
             return member_call(of, graph.text(expr.name));
         return type_of(found, at);
@@ -901,6 +941,12 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
 
 // ── one use ─────────────────────────────────────────────────────────────────
 
+Resolver::Found Resolver::settled(Found&& found, std::string_view name) {
+    if (found.kind == Meaning::Foreign && found.missing && !is_object_method(name))
+        return {Meaning::Unknown, {}, {}, "no declaration of it was found where it has to be"};
+    return std::move(found);
+}
+
 Meaning Resolver::meaning(Found&& found) const {
     return {found.kind, std::move(found.decls), std::move(found.why)};
 }
@@ -951,10 +997,10 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     case Role::Type:
         return meaning(lookup(at, name, true));
     case Role::Member:
-        result = meaning(member(value(at, use.qualifier), name));
+        result = meaning(settled(member(value(at, use.qualifier), name), name));
         break;
     case Role::Scoped:
-        return meaning(scoped(at, use.qualifier, name, false));
+        return meaning(settled(scoped(at, use.qualifier, name, false), name));
     case Role::Argument:
         result = argument(at, use, name);
         break;
@@ -967,7 +1013,9 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
             return {Meaning::Unknown, {}, of.why};
         if (of.kind == Type::Foreign)
             return {};
-        return meaning(declared(of.scope, name, false, nullptr));
+        auto found = declared(of.scope, name, false, nullptr);
+        found.missing = found.kind != Meaning::Found;
+        return meaning(settled(std::move(found), name));
     }
     case Role::EndLabel: {
         const auto scope = opening({shard, use.scope});
@@ -989,7 +1037,7 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
                 ? Type{Type::Unknown, {}, 0, {}, "what the pattern fills is not known", {}}
                 : value(at, use.qualifier);
         if (of.dims == 0 && (of.kind == Type::Space || of.kind == Type::Class))
-            return meaning(member(of, name));
+            return meaning(settled(member(of, name), name));
         auto index = lookup(at, name, false);
         if (of.kind == Type::Unknown || of.kind == Type::Open) {
             index.kind = Meaning::Unknown;

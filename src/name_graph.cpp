@@ -511,9 +511,10 @@ struct Builder : SyntaxVisitor<Builder> {
         }
         if (const auto* virtual_type = node->as_if<VirtualInterfaceTypeSyntax>()) {
             const auto of = expr(ExprKind::TypeName, string(virtual_type->name.valueText()));
-            return virtual_type->parameters
-                       ? expr(ExprKind::Specialize, kNone, of, arguments(virtual_type->parameters))
-                       : of;
+            return through(virtual_type->modport, virtual_type->parameters
+                                                      ? expr(ExprKind::Specialize, kNone, of,
+                                                             arguments(virtual_type->parameters))
+                                                      : of);
         }
         if (const auto* aggregate = node->as_if<StructUnionTypeSyntax>()) {
             const auto it = structs.find(aggregate);
@@ -625,6 +626,14 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const MemberAccessExpressionSyntax& node) {
         walk(node.left.get());
         use(node.name, Role::Member, value(node.left));
+    }
+    /// The type of an interface @p of seen through @p modport.
+    Id through(const DotMemberClauseSyntax* modport, Id of) {
+        if (!modport || !is_name(modport->member))
+            return of;
+        return expr(ExprKind::TypeOf, kNone,
+                    expr(ExprKind::Member, string(modport->member.valueText()),
+                         expr(ExprKind::Object, kNone, of)));
     }
     void handle(const VirtualInterfaceTypeSyntax& node) {
         use(node.name, Role::Type);
@@ -1014,12 +1023,15 @@ struct Builder : SyntaxVisitor<Builder> {
                 port_type = expr(ExprKind::AnyInterface);
             } else {
                 use(interface->nameOrKeyword, Role::Type);
-                port_type = expr(ExprKind::TypeName, string(interface->nameOrKeyword.valueText()));
+                port_type =
+                    through(interface->modport,
+                            expr(ExprKind::TypeName, string(interface->nameOrKeyword.valueText())));
             }
             port_packed = 0;
             if (interface->modport)
                 use(interface->modport->member, Role::Member,
-                    expr(ExprKind::Object, kNone, port_type));
+                    expr(ExprKind::Object, kNone,
+                         expr(ExprKind::TypeName, string(interface->nameOrKeyword.valueText()))));
             return;
         }
         const auto* variable = header.as_if<VariablePortHeaderSyntax>();
