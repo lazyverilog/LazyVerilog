@@ -244,6 +244,9 @@ struct Builder : SyntaxVisitor<Builder> {
     static uint64_t key(const Token& token) {
         return (uint64_t(token.location().buffer().getId()) << 32) | token.location().offset();
     }
+    /// Of the parts of names that macros put together.
+    std::set<slang::SourceLocation> pasted;
+
     static bool is_name(const Token& token) {
         return token && token.kind == TokenKind::Identifier && token.location().valid() &&
                !token.valueText().empty();
@@ -252,6 +255,8 @@ struct Builder : SyntaxVisitor<Builder> {
     /// on, in `define M `N(a).
     Id macro_writing(const Token& token) {
         auto at = token.location();
+        if (pasted.contains(at)) // `a``_b` of an argument has the place of that
+            return string(sm.getMacroName(at));
         while (sm.isMacroArgLoc(at))
             at = sm.getOriginalLoc(at);
         return sm.isMacroLoc(at) ? string(sm.getMacroName(at)) : kNone;
@@ -1670,6 +1675,8 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
+    for (const auto at : sm.getPasted())
+        builder.pasted.insert(at);
     if (calls)
         builder.calls = *calls;
     auto& index = builder.index;
@@ -1738,6 +1745,18 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         unexpanded[home].insert(macro->substr(1));
     }
 
+    std::vector<std::vector<Place>> pasted(index.source_files.size());
+    for (auto at : builder.pasted) {
+        while (sm.isMacroArgLoc(at))
+            at = sm.getOriginalLoc(at);
+        if (!sm.isFileLoc(at))
+            continue; // the macro's own text
+        const auto home = builder.files.for_location(index, sm, at);
+        if (home >= pasted.size())
+            pasted.resize(home + 1);
+        pasted[home].push_back({int(sm.getFileLineNumber(at)), lsp_column(sm, at)});
+    }
+
     const auto& whole = builder.graph;
     const auto& homes = builder.homes;
     std::vector<Graph> graphs(index.source_files.size()); // each file has been met
@@ -1793,6 +1812,11 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         };
         if (home < unexpanded.size())
             graph.unexpanded.assign(unexpanded[home].begin(), unexpanded[home].end());
+        if (home < pasted.size()) {
+            graph.pasted = std::move(pasted[home]);
+            std::ranges::sort(graph.pasted);
+            graph.pasted.erase(std::ranges::unique(graph.pasted).begin(), graph.pasted.end());
+        }
         for (auto& decl : graph.decls)
             map(decl.file);
         for (auto& include : graph.includes)

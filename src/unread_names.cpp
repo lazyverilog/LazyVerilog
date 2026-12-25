@@ -138,6 +138,9 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
         if (only.empty() || decl.name == wanted)
             read.insert(key(decl.line, decl.col));
 
+    for (const auto& at : graph.pasted)
+        read.insert(key(at.line, at.col));
+
     const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
         slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
     struct Call {

@@ -198,7 +198,7 @@ TEST_CASE("rename: refuses to rewrite a macro-pasted declaration", "[rename]") {
     params.newName = "stat2_reg";
 
     CHECK_THROWS_WITH(provide_rename(analyzer, params),
-                      Catch::Matchers::ContainsSubstring("not written as such"));
+                      Catch::Matchers::ContainsSubstring("writes `status_reg` itself"));
 }
 
 // Renaming a module-level signal used to rewrite a same-named declaration inside

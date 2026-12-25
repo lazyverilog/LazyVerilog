@@ -220,6 +220,11 @@ void read_again(Unread& each, const std::string& name, const Parse& parse) {
                 at.col -= shift;
             };
             std::ranges::for_each(graph->uses, move_back);
+            // Another argument of the call is why it is read as one of a task.
+            std::erase_if(graph->uses, [&](const names::Use& use) {
+                return std::ranges::binary_search(each.graph->pasted,
+                                                  names::Place{use.line, use.col});
+            });
             std::ranges::for_each(graph->decls, move_back);
             std::erase_if(each.left,
                           [&, still = names::unread_names(text, *graph, name)](const auto& at) {
@@ -422,6 +427,8 @@ void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
         use.line -= before.lines;
     for (auto& import : graph.imports)
         import.line -= before.lines;
+    for (auto& place : graph.pasted)
+        place.line -= before.lines;
     for (auto& decl : graph.decls) {
         if (decl.macro == names::kNone || decl.line > before.lines) {
             decl.line -= before.lines;

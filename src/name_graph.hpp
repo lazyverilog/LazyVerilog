@@ -201,6 +201,13 @@ struct Included {
     bool operator==(const Included&) const = default;
 };
 
+/// A place in a file.
+struct Place {
+    int line{0};
+    int col{0};
+    auto operator<=>(const Place&) const = default;
+};
+
 /// One file.  Scope 0 is where its text stands: outside everything, or in the
 /// scope that `include`s it.
 struct Graph {
@@ -216,6 +223,9 @@ struct Graph {
     std::vector<Included> includes;
     /// Macros this file calls that nothing it read defines, sorted.
     std::vector<std::string> unexpanded;
+    /// Arguments that a macro joined into other names (`get_``A`), sorted: what is
+    /// written there is no use, unless there is one as well.
+    std::vector<Place> pasted;
 
     std::string_view text(Id id) const {
         return id == kNone ? std::string_view{} : std::string_view(strings[id]);

@@ -187,6 +187,44 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: tell which tokens a `` joined into another one; see
+# cmake/slang/SourceManagerPasted.cpp.  In `define M(E) int get_``E; the argument
+# of `M(a) is no use of a, and get_a is written by the macro.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_pasted_decl "std::vector<SourceLocation> getPasted() const;")
+file(READ "${slang_SOURCE_DIR}/include/slang/text/SourceManager.h" _sm_header)
+string(FIND "${_sm_header}" "${_pasted_decl}" _pasted_done)
+if(_pasted_done EQUAL -1)
+    set(_line_decl "size_t getLineNumber(SourceLocation location) const;")
+    set(_line_def "size_t SourceManager::getColumnNumber(SourceLocation location) const {")
+    set(_member "    // Stores information specified in a `line directive, which alters the")
+    set(_concat "        targetBuf.pop_back();\n\n        for (auto& newToken : results) {")
+    file(READ "${slang_SOURCE_DIR}/source/text/SourceManager.cpp" _sm_source)
+    file(READ "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" _pm_source)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang/SourceManagerPasted.cpp" _pasted_def)
+    string(FIND "${_sm_header}" "${_line_decl}" _line_decl_at)
+    string(FIND "${_sm_header}" "${_member}" _member_at)
+    string(FIND "${_sm_source}" "${_line_def}" _line_def_at)
+    string(FIND "${_pm_source}" "${_concat}" _concat_at)
+    if(_line_decl_at EQUAL -1 OR _member_at EQUAL -1 OR _line_def_at EQUAL -1 OR _concat_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's macro concat to tell what it joined; re-derive the patch.")
+    endif()
+    string(REPLACE "${_line_decl}"
+           "${_line_decl}\n\n    /// lazyverilog patch: see cmake/slang/SourceManagerPasted.cpp.\n    void addPasted(SourceLocation location);\n    ${_pasted_decl}"
+           _sm_header "${_sm_header}")
+    string(REPLACE "${_member}" "    std::vector<SourceLocation> pasted; // lazyverilog patch\n\n${_member}"
+           _sm_header "${_sm_header}")
+    string(REPLACE "${_line_def}" "${_pasted_def}${_line_def}" _sm_source "${_sm_source}")
+    string(REPLACE "${_concat}"
+           "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            pp.sourceManager.addPasted(targetBuf.back().location());\n            pp.sourceManager.addPasted(right.location());\n        }\n\n${_concat}"
+           _pm_source "${_pm_source}")
+    # The header last: it is what says that all are patched.
+    file(WRITE "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" "${_pm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/text/SourceManager.cpp" "${_sm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/include/slang/text/SourceManager.h" "${_sm_header}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: implicit nets in a port connection.  slang v12.2 searched the whole
 # connection expression for undeclared names and made each an implicit net --
 # also an assignment pattern's member keys (`.ex_i(excp_t'{valid: 1'b0})`),

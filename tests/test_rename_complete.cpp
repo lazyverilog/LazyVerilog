@@ -1066,6 +1066,44 @@ TEST_CASE("rename complete: a macro called by a name put together writes the nam
                   "macro");
 }
 
+TEST_CASE("rename complete: an argument that a macro joins into another name is no use",
+          "[rename][rename-complete]") {
+    // tvip_axi_item.svh: `` `declare_event_api(address) `` beside a member `address`
+    const std::string before = "`define left(E) function bit ``E``_began(); return 1; endfunction\n"
+                               "`define right(E) function bit has_``E(); return 1; endfunction\n"
+                               "`define nested(E) `right(E)\n"
+                               "`define first(A, B) function bit first_``A(); return 1; endfunction\n"
+                               "`define both(A) function int get_``A(); return A; endfunction\n"
+                               "class c;\n  int <address>;\n";
+    const std::string after = "  function void f(); <address> = 1; endfunction\nendclass\n";
+    const auto with = [&](const std::string& call) {
+        return Project("address", {{"m.sv", before + "  " + call + "\n" + after}});
+    };
+    check_complete(with("`left(address)"));
+    check_complete(with("`right(address)"));
+    check_complete(with("`nested(address)"));
+    check_complete(with("`first(address, )"));
+    // What is not used at all may be, where the macro is defined another way.
+    check_complete(with("`first(address, <address>)"));
+    check_complete(with("`both(<address>)"));
+    // In a file whose macros another one defines.
+    Project apart(
+        "address", {{"a.sv", "`define right(E) function bit has_``E(); return 1; endfunction\n"},
+                    {"m.sv", "class c;\n  int <address>;\n  `right(address)\n" + after}});
+    apart.carries_macros = true;
+    check_complete(apart);
+    // The name that is made is the macro's.
+    for (const std::string call : {"`left(address)", "`right(address)", "`nested(address)"}) {
+        const std::string made = call == "`left(address)" ? "address_began" : "has_address";
+        std::string text = before + "  " + call + "\n  function bit g(); return <" + made +
+                           ">(); endfunction\n" + after;
+        for (auto at = text.find("<address>"); at != std::string::npos;
+             at = text.find("<address>"))
+            text.replace(at, 9, "address");
+        check_refused(Project(made, {{"m.sv", text}}), "the macro");
+    }
+}
+
 TEST_CASE("rename complete: a macro that selects from its argument", "[rename][rename-complete]") {
     // `` VAR``[i] `` writes no name of its own.
     check_complete(Project("total", {{"m.svh", "`define sum(V) V``[0] + V``[1]\n"},

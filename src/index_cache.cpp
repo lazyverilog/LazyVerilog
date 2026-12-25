@@ -52,7 +52,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 31: names a file writes that no occurrence lists.
 // 32: the name graph of a file instead of its occurrences; where macros are written.
 // 33: a checksum; `export *::*`.
-constexpr uint32_t kFormatVersion = 33;
+constexpr uint32_t kFormatVersion = 34;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -871,7 +871,7 @@ static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + 
 static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Graph) == 240, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
 static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
@@ -1436,6 +1436,10 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(i.scope);
     });
     w.seq(g.unexpanded, [&](const std::string& s) { w.str(s); });
+    w.seq(g.pasted, [&](const names::Place& p) {
+        w.small(uint32_t(p.line));
+        w.small(uint32_t(p.col));
+    });
 }
 
 static std::shared_ptr<const names::Graph> read_names(Reader& r) {
@@ -1549,6 +1553,12 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         return i;
     });
     g.unexpanded = r.seq<std::string>([&] { return std::string(r.str()); });
+    g.pasted = r.seq<names::Place>([&] {
+        names::Place p;
+        p.line = int(r.small());
+        p.col = int(r.small());
+        return p;
+    });
     return graph;
 }
 

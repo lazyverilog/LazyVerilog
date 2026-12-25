@@ -26,6 +26,7 @@ buffer alike, and stored in the shard:
 | exprs | the types and receivers above as small shared trees: name, member, scoped, select, call, specialization, `this`, `super` |
 | includes, imports | the scope each stands in |
 | unexpanded | macros the file calls that its parse had no definition of |
+| pasted | arguments a macro joins into other names (`` get_``A ``), which are no use of what they spell; slang is patched to tell (`cmake/slang/SourceManagerPasted.cpp`) |
 
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
