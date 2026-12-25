@@ -532,6 +532,8 @@ struct LineCommentSpan {
     /// length when none is.  Text from here on is the beginning of a comment
     /// whose closing `*/` is on a line the projection drops.
     size_t open_start{0};
+    /// The first character that is neither whitespace nor a comment.
+    size_t text_start{0};
 };
 
 /// Whether @p line's first thing that is neither whitespace nor a comment is a
@@ -543,7 +545,7 @@ struct LineCommentSpan {
 /// `define inside it looking like a directive.
 static bool line_starts_directive(std::string_view line, bool& in_block_comment,
                                   LineCommentSpan& span) {
-    span = LineCommentSpan{0, line.size()};
+    span = LineCommentSpan{0, line.size(), 0};
     // Whether the comment currently open was opened on this line, which is what
     // separates a lead-in the caller must blank from a tail it must cut.
     bool opened_here = false;
@@ -589,6 +591,7 @@ static bool line_starts_directive(std::string_view line, bool& in_block_comment,
         }
         if (!decided && std::isspace(static_cast<unsigned char>(line[i])) == 0) {
             starts = line[i] == '`';
+            span.text_start = i;
             decided = true;
         }
         ++i;
@@ -596,7 +599,22 @@ static bool line_starts_directive(std::string_view line, bool& in_block_comment,
     return starts;
 }
 
+/// Whether the backtick at @p tick of @p line is of a directive, and not of a
+/// call of a macro.
+static bool is_real_directive(std::string_view line, size_t tick) {
+    auto end = tick + 1;
+    while (end < line.size() && syntax_fragment_edge_is_wordlike(line[end]))
+        ++end;
+    return slang::parsing::LexerFacts::getDirectiveKind(line.substr(tick + 1, end - tick - 1),
+                                                        true) !=
+           slang::syntax::SyntaxKind::MacroUsage;
+}
+
 /// @p text with everything but its preprocessor directives blanked out.
+///
+/// A call of a macro is not kept: what it stands for is a declaration or a
+/// statement, which the header's own shard has, and kept it stands alone, where
+/// it is a syntax error (or, called over several lines, never ends).
 ///
 /// What an includer needs from a header is what the preprocessor does with it.
 /// A `define is genuinely per-includer — its body means whatever it expands to
@@ -638,7 +656,8 @@ static std::string header_directives_only(std::string_view text) {
         const auto line = text.substr(pos, line_end - pos);
 
         LineCommentSpan span;
-        const bool directive = line_starts_directive(line, in_block_comment, span);
+        const bool directive = line_starts_directive(line, in_block_comment, span) &&
+                               is_real_directive(line, span.text_start);
         const bool keep = continuing || directive;
 
         // Everything the directive needs sits between the comment that ended on

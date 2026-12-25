@@ -204,6 +204,39 @@ TEST_CASE("header projection: a projected header's macros still expand", "[sync]
                        [](const ParseDiagInfo& diag) { return diag.severity == 1; }));
 }
 
+TEST_CASE("header projection: a macro called over several lines is no error",
+          "[sync][index]") {
+    // Only the line the call starts on begins with a backtick.  Kept without the
+    // rest, it is a call that never ends: it swallowed every directive after it,
+    // and the includer got syntax errors for a header that is correct.
+    const std::string extra_header = "`define NOTE(ID, MSG) $display(ID, MSG)\n"
+                                     "`define KIND \"kind\"\n"
+                                     "class noted;\n"
+                                     "    function void f(int a);\n"
+                                     "        `NOTE(\"one line\", a);\n"
+                                     "        `NOTE(\"two (lines\",\n"
+                                     "              a);\n"
+                                     "        $display(\"%s\",\n"
+                                     "            `KIND, `KIND);\n"
+                                     "    endfunction\n"
+                                     "endclass\n"
+                                     "/* like `NOTE */ `define AFTER_CALL 4\n";
+    ProjectedHeaderProject project("macro-call", 4000,
+                                   ProjectedHeaderProject::Shape::StandsAlone, extra_header,
+                                   "    localparam int N = `AFTER_CALL;\n");
+    Analyzer analyzer;
+    project.start(analyzer);
+    analyzer.change(project.opened_uri(), project.opened_text("clk"));
+    REQUIRE_FALSE(buffer_declares_header_package(analyzer, project.opened_uri()));
+
+    const auto state = analyzer.get_state(project.opened_uri());
+    REQUIRE(state);
+    for (const auto& diag : state->parse_diagnostics) {
+        INFO(diag.line << ": " << diag.message);
+        CHECK(diag.severity != 1);
+    }
+}
+
 TEST_CASE("header projection: a block comment crossing a line keeps its macros",
           "[sync][index]") {
     // The projection keeps directive lines and blanks the rest, so both ends of
