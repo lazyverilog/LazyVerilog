@@ -86,11 +86,9 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 ## 3. Formatter: line breaker and layout leftovers
 
 - Pending fixture `foreach_subscript` (no break before a `foreach` subscript `[`; clang offers one).
-- From part B's review: `a, /* c */` at the end of a source line is joined to the next item under a limit and then reads back as
-  leading it (not idempotent on 4 fuzz files; clang never joins it; clang's rule tried: 0 corpus drift, but 20 other fuzz results
-  stop settling: find why first). A list holding a format-off region and a `with { }` block does not indent the block's body.
-- Valid code the formatter REFUSES (found in part C, do early): a `//` comment after a UDP table entry's last symbol, before its
-  `;` (`table` / `0 : 0 // c` / `;` in a `primitive`): "token stream changed". Related: `0 // c` / `: 0;` puts `: 0;` at column 0.
+- From part B's review: at a limit, `x dist {...}; // c` breaks the inner braces and `/* c */` does not; clang keeps them for both
+  (`breaks_for_comment`, `holds_line_comment()`; changes main's `//` output, own PR). In `if (foo(r.randomize() with {...} && ...`
+  with a format-off region the `}` stands at `if` (main too).
 - From part C's oracle (main prints the same): `initial ##1 x = 1;` breaks before `##1`, `initial #1 x = 1;` does not (the parser's
   Process branch tests `@` and `#`, not `##`); the `;` after a nested property `case` (`endcase // c` / `;`) is an item of its own,
   one level too shallow. Add both to "block levels agree with slang's nesting: rare constructs".
