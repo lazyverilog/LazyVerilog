@@ -10,10 +10,13 @@ namespace names {
 // ── the project ─────────────────────────────────────────────────────────────
 
 std::pair<bool, PathProximityScore> File::nearness(const File& other) const {
-    const bool together = std::ranges::any_of(projects, [&](std::string_view project) {
-        return std::ranges::binary_search(other.projects, project);
-    });
+    const bool together = std::ranges::any_of(
+        projects, [&](std::string_view project) { return other.is_of(project); });
     return {together, path_proximity_score(uri, other.uri)};
+}
+
+bool File::is_of(std::string_view project) const {
+    return std::ranges::binary_search(projects, project);
 }
 
 void hand_down_projects(std::vector<File>& files) {
@@ -308,33 +311,52 @@ Resolver::Found Resolver::declared(ScopeRef scope, std::string_view name, bool t
 Resolver::Found Resolver::in_package(std::string_view package, std::string_view name,
                                      bool type_only, const Context& at, std::set<ScopeRef>& seen) {
     const auto unit = in_unit(at, package, true);
+    // Which of several packages it is depends on the project: so does the answer.
+    Found either;
     for (const auto& decl : unit.decls) {
+        if (unit.kind == Meaning::Found && either.kind != Meaning::Foreign)
+            break;
+        const auto take = [&](Found found) {
+            if (unit.kind == Meaning::Found)
+                either = std::move(found);
+            else if (found.kind != Meaning::Foreign) {
+                either.kind = Meaning::Unknown;
+                either.why = unit.why;
+                either.decls.insert(either.decls.end(), found.decls.begin(), found.decls.end());
+            }
+        };
         if (project_.decl(decl).kind != DeclKind::Package)
             continue;
         const auto scope = opening({decl.shard, project_.decl(decl).inner});
         if (!seen.insert(scope).second)
             continue;
-        if (auto found = declared(scope, name, type_only, nullptr); found.kind == Meaning::Found)
-            return found;
-        // `export q::*;`
-        for (const auto& part : project_.parts(scope)) {
-            const auto& graph = project_.graph(part.shard);
-            const auto [first, last] = graph.imported(part.scope);
-            for (const auto* import = first; import != last; ++import)
-                if (const bool all = import->package == kNone;
-                    import->exported &&
-                    (all || import->item == kNone || graph.text(import->item) == name))
-                    for (const auto* from = all ? first : import; from != (all ? last : import + 1);
-                         ++from)
-                        if (from->package != kNone &&
-                            (from->item == kNone || graph.text(from->item) == name))
-                            if (auto found = in_package(graph.text(from->package), name, type_only,
-                                                        at, seen);
-                                found.kind == Meaning::Found)
-                                return found;
+        if (auto found = declared(scope, name, type_only, nullptr); found.kind == Meaning::Found) {
+            take(std::move(found));
+            continue;
         }
+        // `export q::*;`
+        const auto exported = [&]() -> Found {
+            for (const auto& part : project_.parts(scope)) {
+                const auto& graph = project_.graph(part.shard);
+                const auto [first, last] = graph.imported(part.scope);
+                for (const auto* import = first; import != last; ++import)
+                    if (const bool all = import->package == kNone;
+                        import->exported &&
+                        (all || import->item == kNone || graph.text(import->item) == name))
+                        for (const auto* from = all ? first : import;
+                             from != (all ? last : import + 1); ++from)
+                            if (from->package != kNone &&
+                                (from->item == kNone || graph.text(from->item) == name))
+                                if (auto found = in_package(graph.text(from->package), name,
+                                                            type_only, at, seen);
+                                    found.kind != Meaning::Foreign)
+                                    return found;
+            }
+            return {};
+        };
+        take(exported());
     }
-    return {};
+    return either;
 }
 
 Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool type_only,
@@ -352,41 +374,58 @@ Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool t
                     continue;
                 std::set<ScopeRef> seen;
                 if (auto found = in_package(graph.text(import->package), name, type_only, at, seen);
-                    found.kind == Meaning::Found)
+                    found.kind != Meaning::Foreign)
                     return found;
             }
         }
     return {};
 }
 
-/// The nearest file's, as go-to-definition ranks same-named modules.
+/// The nearest file's, as go-to-definition ranks same-named modules, in each
+/// project the file at hand is of: Unknown where they do not agree.
 Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool type_only) const {
     Found found;
-    std::optional<std::pair<bool, PathProximityScore>> best;
-    uint32_t from = 0;
     const auto unit = project_.unit(name);
-    for (const auto& decl : unit) {
-        if (type_only && !is_type(project_.decl(decl).kind))
-            continue;
-        if (!found.decls.empty() && from == decl.shard) {
-            found.decls.push_back(decl);
-            continue;
+    const auto& here = project_.file(project_.whole({at.shard, 0}).shard);
+    // The shard of the nearest one, or kNone.
+    const auto nearest = [&](std::optional<std::string_view> project) {
+        std::optional<std::tuple<bool, bool, PathProximityScore>> best;
+        uint32_t from = kNone;
+        for (const auto& decl : unit) {
+            if (decl.shard == from || (type_only && !is_type(project_.decl(decl).kind)))
+                continue;
+            const auto& there = project_.file(decl.shard);
+            const std::tuple score{decl.shard == at.shard, project && there.is_of(*project),
+                                   path_proximity_score(here.uri, there.uri)};
+            if (!best || score > *best) {
+                best = score;
+                from = decl.shard;
+            }
         }
-        const auto score =
-            decl.shard == at.shard ? std::pair{true, PathProximityScore{~size_t(0), 0}}
-            : unit.size() == 1     ? std::pair{false, PathProximityScore{}}
-                                   : project_.file(at.shard).nearness(project_.file(decl.shard));
-        if (best && !(score > *best))
-            continue;
-        best = score;
-        from = decl.shard;
-        found.decls = {decl};
+        return from;
+    };
+    std::vector<uint32_t> shards;
+    if (here.projects.size() < 2 || unit.size() < 2)
+        shards.push_back(
+            nearest(here.projects.empty() ? std::nullopt : std::optional(here.projects.front())));
+    else
+        for (const auto project : here.projects)
+            if (const auto shard = nearest(project); std::ranges::count(shards, shard) == 0)
+                shards.push_back(shard);
+    for (const auto& decl : unit)
+        if (std::ranges::count(shards, decl.shard) != 0 &&
+            (!type_only || is_type(project_.decl(decl).kind)))
+            found.decls.push_back(decl);
+    if (shards.size() > 1) {
+        found.kind = Meaning::Unknown;
+        found.why = "the projects that have the file have a `" + std::string(name) + "` each";
+        return found;
     }
     // `typedef class c;` here and the class there.
     if (std::ranges::all_of(found.decls, [&](const DeclRef& decl) {
             return project_.decl(decl).kind == DeclKind::ForwardTypedef;
         }))
-        for (const auto& decl : project_.unit(name))
+        for (const auto& decl : unit)
             if (project_.decl(decl).kind != DeclKind::ForwardTypedef)
                 found.decls.push_back(decl);
     if (!found.decls.empty())
@@ -401,8 +440,10 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
         return {Meaning::Unknown, {}, {}, "it is nested too deeply"};
     // What a type parameter's types have, when not each of them has it.
     std::vector<DeclRef> maybe;
-    // An unknown type can have the name; an answer further out is a guess then.
+    // An unknown type can have the name; an answer further out is a guess then,
+    // but one of these if it is known what the type can have.
     std::string doubt;
+    bool any = false;
     // A class outside the project can declare it, and is given these.
     std::vector<Type> given;
     bool in_point = false;
@@ -430,13 +471,13 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
                     member({Type::Class, scope, 0, env_of(scope, at.env), {}, {}}, name, type_only);
         } else if (scope.scope == 0) {
             found = declared(scope, name, type_only, nullptr);
-            if (found.kind != Meaning::Found)
+            if (found.kind == Meaning::Foreign)
                 found = imported(scope, name, type_only, at);
-            if (found.kind != Meaning::Found)
+            if (found.kind == Meaning::Foreign)
                 found = in_unit(at, name, type_only);
             // Files compiled together share what one of them imports.
             for (const auto shard : project_.unit_imports()) {
-                if (found.kind == Meaning::Found)
+                if (found.kind != Meaning::Foreign)
                     break;
                 found = imported({shard, 0}, name, type_only, {shard, 0});
             }
@@ -457,7 +498,7 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
                 found = imported(scope, name, type_only, at);
             if (found.kind != Meaning::Found && here.kind == ScopeKind::Modport)
                 found = {};
-            if (found.kind != Meaning::Found && here.kind == ScopeKind::Subroutine &&
+            if (found.kind == Meaning::Foreign && here.kind == ScopeKind::Subroutine &&
                 here.base != kNone) {
                 // The body `C::f` is in the class, wherever it stands.
                 const auto cls = type(around, here.base);
@@ -471,16 +512,20 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
             }
         }
         given.insert(given.end(), found.given.begin(), found.given.end());
-        if (found.kind == Meaning::Unknown)
+        if (found.kind == Meaning::Unknown) {
             doubt = found.why;
-        else if (found.maybe)
+            any |= found.decls.empty();
+            maybe.insert(maybe.end(), found.decls.begin(), found.decls.end());
+        } else if (found.maybe)
             maybe.insert(maybe.end(), found.decls.begin(), found.decls.end());
         else if (found.kind == Meaning::Found)
             break;
         found = {};
     }
-    if (!doubt.empty())
-        return {Meaning::Unknown, {}, {}, doubt};
+    if (!doubt.empty()) {
+        maybe.insert(maybe.end(), found.decls.begin(), found.decls.end());
+        return {Meaning::Unknown, any ? std::vector<DeclRef>{} : std::move(maybe), {}, doubt};
+    }
     if (!maybe.empty()) {
         found.kind = Meaning::Found;
         found.decls.insert(found.decls.end(), maybe.begin(), maybe.end());
@@ -713,11 +758,12 @@ Resolver::Lineage Resolver::find_lineage(const Type& of) {
         result.classes.push_back(cls);
         return true;
     };
-    // `interface class c extends a, b` and an abstract class's `implements`.
+    // `interface class c extends a, b`.
     const auto add_interfaces = [&](const auto& self, const Type& cls) -> void {
         const auto& scope = project_.scope(cls.scope);
         const auto& graph = project_.graph(cls.scope.shard);
-        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args)
+        for (auto arg = scope.is_interface ? scope.implements : kNone; arg != kNone;
+             arg = graph.exprs[arg].args)
             if (const auto base =
                     type({cls.scope.shard, scope.parent, cls.env, 0, 0}, graph.exprs[arg].base);
                 base.kind == Type::Class && add(base))
@@ -919,7 +965,7 @@ Resolver::Found Resolver::upward(std::string_view name) {
 Resolver::Found Resolver::member_of(const Context& at, Id base, std::string_view name) {
     if (base != kNone && project_.graph(at.shard).exprs[base].kind == ExprKind::Root) {
         auto found = in_unit(at, name, false);
-        found.missing = found.kind != Meaning::Found;
+        found.missing = found.kind == Meaning::Foreign;
         return found;
     }
     return member(receiver(at, base), name);
@@ -960,7 +1006,7 @@ Resolver::Found Resolver::scoped(const Context& at, Id base, std::string_view na
         // `p::x`: a package or a class; what `p` exports as well.
         const auto text = project_.graph(at.shard).text(expr.name);
         const auto holder = lookup(at, text, true);
-        if (holder.kind == Meaning::Found &&
+        if (!holder.decls.empty() &&
             project_.decl(holder.decls.front()).kind == DeclKind::Package) {
             std::set<ScopeRef> seen;
             return in_package(text, name, type_only, at, seen);
@@ -1336,6 +1382,19 @@ const std::map<ScopeRef, std::vector<ScopeRef>>& Resolver::overrides(std::string
             it->second[cls].push_back(above);
             it->second[above].push_back(cls);
         }
+    // `class d extends b implements i`: `b::f` is what `i::f` calls.
+    for (uint32_t i = 0; i < project_.shards().size() && !classes.empty(); ++i) {
+        const auto& scopes = project_.graph(i).scopes;
+        for (Id id = 0; id < scopes.size(); ++id) {
+            if (scopes[id].implements == kNone || scopes[id].is_interface)
+                continue;
+            const auto above = virtual_above(opening({i, id}), name);
+            for (size_t each = 1; each < above.size(); ++each) {
+                it->second[above.front()].push_back(above[each]);
+                it->second[above[each]].push_back(above.front());
+            }
+        }
+    }
     return it->second;
 }
 
@@ -1772,6 +1831,25 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
             result.places.push_back({ref.shard, nullptr, &decl});
     }
     return result;
+}
+
+std::optional<Resolver::Reference> Resolver::relies_on(std::string_view made, std::string_view uri,
+                                                       std::pair<int, int> at) {
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.used(graph.find(made));
+        for (const auto* use = first; use != last; ++use) {
+            if (use->macro != kNone && std::pair{use->line, use->col} == at &&
+                project_.file(i).uri == uri)
+                continue;
+            const auto answer = resolve(i, *use);
+            if ((answer.kind == Meaning::Unknown && answer.decls.empty()) ||
+                std::ranges::any_of(answer.decls,
+                                    [&](DeclRef ref) { return project_.decl(ref).macro != kNone; }))
+                return Reference{i, use, nullptr};
+        }
+    }
+    return std::nullopt;
 }
 
 int Resolver::distance(const Context& at, const std::vector<DeclRef>& decls) {

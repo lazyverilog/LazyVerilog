@@ -186,63 +186,6 @@ struct Unread {
     std::vector<std::string_view> projects;
 };
 
-/// Reads @p each with other branches of its conditionals, and with what else is
-/// skipped put where it is read, until every @p name in it is.
-using Parse = std::function<std::shared_ptr<const DocumentState>(const std::string& uri,
-                                                                 const std::string& text)>;
-void read_again(Unread& each, const std::string& name, const Parse& parse) {
-    std::string disk;
-    if (!each.open) {
-        auto text = read_file_text_optional(path_from_file_uri(each.uri));
-        if (!text)
-            return;
-        disk = std::move(*text);
-    }
-    const std::string& text = each.open ? each.open->text : disk;
-    each.left = names::unread_names(text, *each.graph, name);
-    each.failed = false;
-    if (each.left.empty())
-        return;
-    for (const auto& reading : names::readings(text, each.left)) {
-        const auto parsed = parse(each.open ? each.open->uri : each.uri, reading.text);
-        if (!parsed || !parsed->tree)
-            continue;
-        for (auto& file : read_names(*parsed, &reading.calls)) {
-            if (file.uri != each.uri)
-                continue;
-            auto graph = std::make_shared<names::Graph>(*file.graph);
-            const auto move_back = [&](auto& at) {
-                int shift = 0;
-                for (const auto& put : std::ranges::equal_range(reading.inserted, at.line, {},
-                                                                &names::Rewritten::Inserted::line))
-                    if (put.col < at.col)
-                        shift += put.size;
-                at.col -= shift;
-            };
-            std::ranges::for_each(graph->uses, move_back);
-            // Another argument of the call is why it is read as one of a task.
-            std::erase_if(graph->uses, [&](const names::Use& use) {
-                return std::ranges::binary_search(each.graph->pasted,
-                                                  names::Place{use.line, use.col});
-            });
-            std::ranges::for_each(graph->decls, move_back);
-            std::erase_if(each.left,
-                          [&, still = names::unread_names(text, *graph, name)](const auto& at) {
-                              return !std::ranges::binary_search(still, at.offset, {},
-                                                                 &names::UnreadName::offset);
-                          });
-            file.graph = std::move(graph);
-            file.again = true;
-            file.projects = each.projects;
-            each.again.push_back(std::move(file));
-        }
-        if (each.left.empty())
-            break;
-    }
-    for (auto& at : each.left)
-        at.name = at.macro = {}; // of a text that goes
-}
-
 /// Adds to @p meant what its project declares a second time.
 void add_twins(std::vector<names::DeclRef>& meant, const std::string& name,
                const names::Project& project, ProjectFilter& filter) {
@@ -312,7 +255,8 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
 /// the definition: a tool gives a file what the files before it have defined.
 class MacroDefinitions {
   public:
-    MacroDefinitions(const std::vector<names::File>& files,
+    /// @p files: those of the project; @p lacking: of those that lack a macro.
+    MacroDefinitions(const std::vector<names::File>& files, std::span<const names::File> lacking,
                      const std::vector<std::shared_ptr<const DocumentState>>& states,
                      const std::vector<ExtraIndexInfo>& extra) {
         std::vector<std::string> todo;
@@ -320,7 +264,7 @@ class MacroDefinitions {
             if (by_name_.try_emplace(macro).second)
                 todo.push_back(macro);
         };
-        for (const auto& file : files)
+        for (const auto& file : lacking)
             std::ranges::for_each(file.graph->unexpanded, want);
         if (todo.empty())
             return;
@@ -427,8 +371,10 @@ void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
         use.line -= before.lines;
     for (auto& import : graph.imports)
         import.line -= before.lines;
-    for (auto& place : graph.pasted)
+    for (auto& place : graph.pasted) {
         place.line -= before.lines;
+        place.call_line -= before.lines;
+    }
     for (auto& decl : graph.decls) {
         if (decl.macro == names::kNone || decl.line > before.lines) {
             decl.line -= before.lines;
@@ -444,12 +390,88 @@ void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
     }
 }
 
+/// Reads @p each with other branches of its conditionals, and with what else is
+/// skipped put where it is read, until every @p name in it is.
+using Parse = std::function<std::shared_ptr<const DocumentState>(const std::string& uri,
+                                                                 const std::string& text)>;
+/// @p define: the macros a graph lacks that the project has.
+using Define = std::function<MacroDefinitions::Text(const names::File& file)>;
+void read_again(Unread& each, const std::string& name, const Parse& parse, const Define& define) {
+    std::string disk;
+    if (!each.open) {
+        auto text = read_file_text_optional(path_from_file_uri(each.uri));
+        if (!text)
+            return;
+        disk = std::move(*text);
+    }
+    const std::string& text = each.open ? each.open->text : disk;
+    each.left = names::unread_names(text, *each.graph, name);
+    each.failed = false;
+    if (each.left.empty())
+        return;
+    const auto& uri = each.open ? each.open->uri : each.uri;
+    const auto read = [&](const std::string& what, const std::vector<names::CallText>& calls) {
+        std::shared_ptr<names::Graph> graph;
+        if (const auto parsed = parse(uri, what); parsed && parsed->tree)
+            for (const auto& file : read_names(*parsed, &calls))
+                if (file.uri == each.uri)
+                    graph = std::make_shared<names::Graph>(*file.graph);
+        return graph;
+    };
+    // What the macros that are expanded make a part of other names.
+    std::set<std::pair<int, int>> joined;
+    const auto join = [&](const names::Graph& graph) {
+        for (const auto& at : graph.pasted)
+            joined.insert(at.at());
+    };
+    join(*each.graph);
+    for (const auto& reading : names::readings(text, each.left)) {
+        auto graph = read(reading.text, reading.calls);
+        if (graph && reading.calls.empty() && !graph->unexpanded.empty())
+            if (const auto before = define({each.uri, graph, false, each.projects});
+                !before.text.empty()) {
+                graph = read(before.text + reading.text, {});
+                if (graph)
+                    take_off(*graph, before);
+            }
+        if (graph) {
+            const auto move_back = [&](auto& at) {
+                int shift = 0;
+                for (const auto& put : std::ranges::equal_range(reading.inserted, at.line, {},
+                                                                &names::Rewritten::Inserted::line))
+                    if (put.col < at.col)
+                        shift += put.size;
+                at.col -= shift;
+            };
+            std::ranges::for_each(graph->uses, move_back);
+            // Another argument of the call is why it is read as one of a task.
+            if (reading.calls.empty())
+                join(*graph);
+            else
+                std::erase_if(graph->uses, [&](const names::Use& use) {
+                    return joined.contains({use.line, use.col});
+                });
+            std::ranges::for_each(graph->decls, move_back);
+            std::erase_if(each.left,
+                          [&, still = names::unread_names(text, *graph, name)](const auto& at) {
+                              return !std::ranges::binary_search(still, at.offset, {},
+                                                                 &names::UnreadName::offset);
+                          });
+            each.again.push_back({each.uri, std::move(graph), true, each.projects});
+        }
+        if (each.left.empty())
+            break;
+    }
+    for (auto& at : each.left)
+        at.name = at.macro = {}; // of a text that goes
+}
+
 } // namespace
 
 void Analyzer::expand_macros(std::vector<names::File>& files,
                              const std::vector<std::shared_ptr<const DocumentState>>& states,
                              const std::vector<ExtraIndexInfo>& extra) const {
-    const MacroDefinitions definitions(files, states, extra);
+    const MacroDefinitions definitions(files, files, states, extra);
     std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
     for (const auto& state : states)
         open.emplace(uri_from_path(state->normalized_path), state);
@@ -677,10 +699,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             too_many = true;
         }
     }
+    std::mutex defining;
     in_parallel(unread.size(), [&](size_t i) {
-        read_again(unread[i], name, [&](const std::string& of, const std::string& text) {
-            return make_state(of, text);
-        });
+        read_again(
+            unread[i], name,
+            [&](const std::string& of, const std::string& text) { return make_state(of, text); },
+            [&](const names::File& file) {
+                const std::lock_guard<std::mutex> one_at_a_time(defining);
+                return MacroDefinitions(names_of_all->project.files(), std::span(&file, 1), states,
+                                        *extra)
+                    .of(file);
+            });
     });
     if (std::ranges::any_of(unread, [](const Unread& each) { return !each.again.empty(); })) {
         auto files = names_of_all->project.files();
@@ -822,6 +851,21 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             refuse("the macro `" + std::string(file.graph->text(macro)) + "`, used at " +
                    place(at, at_line) + ", writes `" + name +
                    "` itself, which a rename cannot change");
+        // `M(a)` of `define M(E) int E, get_``E: get_a changes with a.
+        if (macro == names::kNone && at == file.uri && rename_refusal && rename_refusal->empty())
+            for (const auto& made : std::ranges::equal_range(
+                     file.graph->pasted, std::pair{at_line, at_col}, {}, &names::Pasted::at)) {
+                const std::string whole(file.graph->text(made.name));
+                const auto of = "a macro makes " +
+                                (whole.empty() ? "a part of something else" : "`" + whole + "`") +
+                                " of the `" + name + "` at " + place(at, at_line);
+                if (whole.empty())
+                    refuse(of);
+                else if (const auto use =
+                             resolver.relies_on(whole, at, {made.call_line, made.call_col}))
+                    refuse(of + ", which is used at " +
+                           place(project.file(use->shard).uri, use->use->line));
+            }
         if (each.decl && !include_declaration)
             continue;
         result.push_back({opened_as(at), at_line - 1, at_col, at_line - 1,

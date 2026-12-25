@@ -7295,13 +7295,33 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
     const std::string& uri;
     const std::vector<std::pair<int, int>>& cursors;
     std::vector<std::optional<IdentifierAtPosition>> results;
+    /// Names a macro makes of what is typed there (`E``_q`), for want of a use of it.
+    std::vector<std::optional<IdentifierAtPosition>> made;
+    std::optional<std::set<slang::SourceLocation>> wholes;
     size_t unanswered;
     CursorSubtreeFilter filter;
 
     IdentifierTokenVisitor(const slang::SourceManager& sm, const std::string& uri,
                            const std::vector<std::pair<int, int>>& cursors)
-        : sm(sm), uri(uri), cursors(cursors), results(cursors.size()),
+        : sm(sm), uri(uri), cursors(cursors), results(cursors.size()), made(cursors.size()),
           unanswered(cursors.size()), filter(sm, uri) {}
+
+    /// Whether a macro put @p token together, which has the place of its first part.
+    bool is_made(const slang::parsing::Token& token) {
+        if (!sm.isMacroLoc(token.location()))
+            return false;
+        if (!wholes) {
+            wholes.emplace();
+            for (const auto& [part, whole] : sm.getPasted())
+                wholes->insert(whole);
+        }
+        for (auto at = token.location();; at = sm.getOriginalLoc(at)) {
+            if (wholes->contains(at))
+                return true;
+            if (!sm.isMacroArgLoc(at))
+                return false;
+        }
+    }
 
     template <typename T>
     void visit(const T& node) {
@@ -7330,13 +7350,14 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
             const int token_line = to_lsp_line((int)sm.getFileLineNumber(range.start()));
             const int token_col = lsp_column(sm, range.start());
             const std::string name(token.valueText());
-            results[i] = IdentifierAtPosition{
+            const bool put_together = is_made(token);
+            (put_together ? made : results)[i] = IdentifierAtPosition{
                 .name = name,
                 .line = token_line,
                 .col = token_col,
                 .end_col = token_col + lsp_column_width(name),
             };
-            --unanswered;
+            unanswered -= !put_together;
         }
     }
 };
@@ -7349,6 +7370,9 @@ identifier_tokens_at(const slang::syntax::SyntaxTree& tree, const std::string& u
     IdentifierTokenVisitor visitor(tree.sourceManager(), uri, cursors);
     visitor.filter.enabled = !cursors_in_define(tree, cursors);
     tree.root().visit(visitor);
+    for (size_t i = 0; i < cursors.size(); ++i)
+        if (!visitor.results[i])
+            visitor.results[i] = std::move(visitor.made[i]);
     return std::move(visitor.results);
 }
 

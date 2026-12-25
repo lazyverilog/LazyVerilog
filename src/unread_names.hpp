@@ -43,12 +43,15 @@ struct Rewritten {
         int line{0}, col{0}, size{0};
     };
     std::vector<Inserted> inserted;
-    std::vector<CallText> calls; ///< in `text`, for build()
+    /// Calls written as those of a system task, in `text`, for build().  None: the
+    /// macros are expanded, and what they make of an argument is known.
+    std::vector<CallText> calls;
 };
 
-/// Ways to write @p text that together read @p unread: with the calls as calls
-/// of a system task, with every branch of its conditionals, and with a call
-/// between the members of a class in a method.  Ask until all are read.
+/// Ways to write @p text that together read @p unread: with every branch of its
+/// conditionals; with the calls as calls of a system task, for what is still not
+/// read then; and with a call between the members of a class in a method.  Ask
+/// until all are read.
 std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread);
 
 } // namespace names

@@ -26,7 +26,7 @@ buffer alike, and stored in the shard:
 | exprs | the types and receivers above as small shared trees: name, member, scoped, select, call, specialization, `this`, `super` |
 | includes, imports | the scope each stands in |
 | unexpanded | macros the file calls that its parse had no definition of |
-| pasted | arguments a macro joins into other names (`` get_``A ``), which are no use of what they spell; slang is patched to tell (`cmake/slang/SourceManagerPasted.cpp`) |
+| pasted | arguments a macro makes a part of another token (`` get_``A ``, `` 8'h``A ``), with the name that is made: no use of what they spell, unless there is one as well, and then a rename is refused if the made name is used elsewhere; slang is patched to tell (`cmake/slang/SourceManagerPasted.cpp`) |
 
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
@@ -34,6 +34,8 @@ package, and two packages that include one file each have its class. A file also
 says which projects have it by their filelists (`File::projects`, handed down from a
 file to what it `include`s): of several files that
 declare one unit, one of the same filelist comes first, then the nearest by path.
+That is asked for each project the file is of; where the answers differ (a shared
+header, and a package `p` in each project) the use is Unknown.
 
 ## The resolver (`src/name_resolver.hpp`)
 
@@ -71,7 +73,9 @@ arguments of a macro that is not defined. A shard lists the words of its file th
 the graph has no place for (`SyntaxIndex::unlisted_names`), so a request knows
 without reading it whether a file writes the name there. Only then is the file
 parsed again, from its text rewritten line for line so that the parse reads more of
-it (`names::readings()`): the calls as calls of a system task, every branch taken.
+it (`names::readings()`): first every branch taken, with the macros expanded, which
+tells what they do with an argument; then, for what is still unread, the calls as
+calls of a system task.
 The graphs of that go to the resolver as a second reading (`File::again`), and
 what is still unread stays a reason to refuse.
 

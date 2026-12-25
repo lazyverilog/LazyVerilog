@@ -85,6 +85,8 @@ struct Scope {
     /// which that block has as a parameter of the same name.
     Id base{kNone};
     Id implements{kNone}; ///< chain of Arg
+    /// `interface class`: it inherits from what it `implements`.
+    bool is_interface{false};
     bool operator==(const Scope&) const = default;
 };
 
@@ -201,11 +203,14 @@ struct Included {
     bool operator==(const Included&) const = default;
 };
 
-/// A place in a file.
-struct Place {
+/// An argument that a macro makes a part of another token: `get_``A`, `8'h``A`.
+struct Pasted {
     int line{0};
     int col{0};
-    auto operator<=>(const Place&) const = default;
+    Id name{kNone}; ///< the name that is made, or kNone for what is no name
+    int call_line{0}, call_col{0};
+    auto operator<=>(const Pasted&) const = default;
+    std::pair<int, int> at() const { return {line, col}; }
 };
 
 /// One file.  Scope 0 is where its text stands: outside everything, or in the
@@ -223,9 +228,8 @@ struct Graph {
     std::vector<Included> includes;
     /// Macros this file calls that nothing it read defines, sorted.
     std::vector<std::string> unexpanded;
-    /// Arguments that a macro joined into other names (`get_``A`), sorted: what is
-    /// written there is no use, unless there is one as well.
-    std::vector<Place> pasted;
+    /// Sorted.  What is written there is no use, unless there is one as well.
+    std::vector<Pasted> pasted;
 
     std::string_view text(Id id) const {
         return id == kNone ? std::string_view{} : std::string_view(strings[id]);

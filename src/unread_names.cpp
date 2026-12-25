@@ -240,12 +240,13 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
     return found;
 }
 
-std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread) {
+namespace {
+
+/// readings() with the macro calls at @p calls written as those of a system task;
+/// without any, only if a conditional is around one of @p unread.
+std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
+                                     const std::vector<UnreadName>& unread) {
     std::string base(text);
-    std::set<size_t> calls;
-    for (const auto& each : unread)
-        if (each.call != std::string_view::npos)
-            calls.insert(each.call);
     for (const auto tick : calls)
         base[tick] = '$';
     const auto end_of_call = [&](std::string_view in, size_t tick) {
@@ -326,6 +327,13 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
                 in[i] = ' ';
     };
 
+    if (calls.empty() && std::ranges::none_of(unread, [&](const UnreadName& each) {
+            return std::ranges::any_of(chains, [&](const Chain& chain) {
+                return chain.branches.front().first <= each.offset &&
+                       each.offset < chain.branches.back().second;
+            });
+        }))
+        return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
         result.push_back({base, {}, calls_of(base)});
@@ -383,6 +391,19 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
         wrapped.text.append(all, from);
         result.push_back(std::move(wrapped));
     }
+    return result;
+}
+
+} // namespace
+
+std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread) {
+    auto result = readings_with(text, {}, unread);
+    std::set<size_t> calls;
+    for (const auto& each : unread)
+        if (each.call != std::string_view::npos)
+            calls.insert(each.call);
+    if (!calls.empty())
+        std::ranges::move(readings_with(text, calls, unread), std::back_inserter(result));
     return result;
 }
 

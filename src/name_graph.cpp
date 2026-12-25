@@ -244,8 +244,11 @@ struct Builder : SyntaxVisitor<Builder> {
     static uint64_t key(const Token& token) {
         return (uint64_t(token.location().buffer().getId()) << 32) | token.location().offset();
     }
-    /// Of the parts of names that macros put together.
-    std::set<slang::SourceLocation> pasted;
+    /// Of each part of a token that a macro put together, that token; and the
+    /// name such a token is.
+    std::set<std::pair<slang::SourceLocation, slang::SourceLocation>> pasted;
+    std::set<slang::SourceLocation> wholes;
+    std::map<slang::SourceLocation, std::string> whole_names;
 
     static bool is_name(const Token& token) {
         return token && token.kind == TokenKind::Identifier && token.location().valid() &&
@@ -255,10 +258,15 @@ struct Builder : SyntaxVisitor<Builder> {
     /// on, in `define M `N(a).
     Id macro_writing(const Token& token) {
         auto at = token.location();
-        if (pasted.contains(at)) // `a``_b` of an argument has the place of that
-            return string(sm.getMacroName(at));
-        while (sm.isMacroArgLoc(at))
+        while (true) {
+            if (wholes.contains(at)) { // `a``_b` of an argument has the place of that
+                whole_names.try_emplace(at, token.valueText());
+                return string(sm.getMacroName(at));
+            }
+            if (!sm.isMacroArgLoc(at))
+                break;
             at = sm.getOriginalLoc(at);
+        }
         return sm.isMacroLoc(at) ? string(sm.getMacroName(at)) : kNone;
     }
     uint32_t home(const Token& token) { return files.for_token(index, sm, token); }
@@ -1309,6 +1317,8 @@ struct Builder : SyntaxVisitor<Builder> {
                 for (const auto id : std::views::reverse(each))
                     chain = expr(ExprKind::Arg, kNone, id, chain);
                 graph.scopes[inner].implements = chain;
+                graph.scopes[inner].is_interface =
+                    node.implementsClause->keyword.kind == TokenKind::ExtendsKeyword;
             }
             walk_all(node.items);
             end_label(node.endBlockName);
@@ -1675,8 +1685,11 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
-    for (const auto at : sm.getPasted())
-        builder.pasted.insert(at);
+    for (const auto& [part, whole] : sm.getPasted()) {
+        builder.pasted.emplace(part, whole);
+        if (whole.valid())
+            builder.wholes.insert(whole);
+    }
     if (calls)
         builder.calls = *calls;
     auto& index = builder.index;
@@ -1745,8 +1758,9 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         unexpanded[home].insert(macro->substr(1));
     }
 
-    std::vector<std::vector<Place>> pasted(index.source_files.size());
-    for (auto at : builder.pasted) {
+    std::vector<std::vector<std::pair<Pasted, std::string_view>>> pasted(index.source_files.size());
+    for (auto [at, whole] : builder.pasted) {
+        const auto call = sm.getFullyExpandedLoc(at);
         while (sm.isMacroArgLoc(at))
             at = sm.getOriginalLoc(at);
         if (!sm.isFileLoc(at))
@@ -1754,7 +1768,10 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         const auto home = builder.files.for_location(index, sm, at);
         if (home >= pasted.size())
             pasted.resize(home + 1);
-        pasted[home].push_back({int(sm.getFileLineNumber(at)), lsp_column(sm, at)});
+        const auto made = builder.whole_names.find(whole);
+        pasted[home].push_back({{int(sm.getFileLineNumber(at)), lsp_column(sm, at), kNone,
+                                 int(sm.getFileLineNumber(call)), lsp_column(sm, call)},
+                                made == builder.whole_names.end() ? std::string_view{} : made->second});
     }
 
     const auto& whole = builder.graph;
@@ -1813,7 +1830,10 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         if (home < unexpanded.size())
             graph.unexpanded.assign(unexpanded[home].begin(), unexpanded[home].end());
         if (home < pasted.size()) {
-            graph.pasted = std::move(pasted[home]);
+            for (auto& [each, name] : pasted[home]) {
+                each.name = graph.find(name);
+                graph.pasted.push_back(each);
+            }
             std::ranges::sort(graph.pasted);
             graph.pasted.erase(std::ranges::unique(graph.pasted).begin(), graph.pasted.end());
         }

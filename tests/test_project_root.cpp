@@ -8,6 +8,7 @@
 #include "string_utils.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <condition_variable>
@@ -1934,6 +1935,47 @@ TEST_CASE("rename: what a listed file `include`s outside any package is of its p
         CHECK(renamed_from(analyzer, tree, "x/a/a.sv", "other") == Files{"x/a/a.sv"});
         CHECK(renamed_from(analyzer, tree, "x/a/a.sv", "knob") == Files{"x/a/a.sv"});
     }
+}
+
+TEST_CASE("rename: a header two projects share, with a package of one name in each",
+          "[rename][rename-complete]") {
+    const std::string package = "package p;\n int knob;\nendpackage\n";
+    const std::string header = "function int hh(); import p::*; return knob; endfunction\n";
+    const bool deep = GENERATE(false, true), listed = GENERATE(false, true),
+               inside = GENERATE(false, true); // the module, or before it
+    const auto use = [&](const std::string& module) {
+        const std::string include = "`include \"../inc/h.svh\"\n";
+        return (inside ? "" : include) + "module " + module + ";\n int alone;\n" +
+               (inside ? include : "") + " initial p::knob = alone;\nendmodule\n";
+    };
+    TempTree tree("shared-header");
+    tree.write("a/p.sv", package);
+    tree.write("b/p.sv", package);
+    tree.write("a/a.sv", use("a"));
+    tree.write("b/b.sv", use("b"));
+    tree.write("inc/h.svh", deep ? "`include \"h2.svh\"\n" : header);
+    tree.write("inc/h2.svh", header);
+    Analyzer analyzer;
+    std::vector<std::string> a{"a/p.sv", "a/a.sv"}, b{"b/p.sv", "b/b.sv"};
+    if (listed) // and compiled on its own by each
+        for (auto* files : {&a, &b})
+            files->push_back(deep ? "inc/h2.svh" : "inc/h.svh");
+    load_projects(analyzer, tree, {{"a", a}, {"b", b}});
+    const std::string shared = deep ? "inc/h2.svh" : "inc/h.svh";
+    for (const std::string file : {"a/p.sv", "b/p.sv"}) {
+        const auto answer = renamed_from(analyzer, tree, file, "knob");
+        INFO(file << ": " << *answer.begin());
+        REQUIRE(answer.size() == 1);
+        CHECK(answer.begin()->find("cannot tell whose `knob`") != std::string::npos);
+    }
+    // In a module it stands once in each, and means both.
+    const auto answer = renamed_from(analyzer, tree, shared, "knob");
+    if (inside)
+        CHECK(answer == std::set<std::string>{"a/a.sv", "a/p.sv", "b/b.sv", "b/p.sv", shared});
+    else
+        CHECK(answer.begin()->find("have a `p` each") != std::string::npos);
+    // What is not of either package is not in doubt.
+    CHECK(renamed_from(analyzer, tree, "a/a.sv", "alone") == std::set<std::string>{"a/a.sv"});
 }
 
 TEST_CASE("rename: a listed file is of the project around it as well", "[rename][rename-complete]") {

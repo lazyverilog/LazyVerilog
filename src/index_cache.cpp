@@ -52,7 +52,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 31: names a file writes that no occurrence lists.
 // 32: the name graph of a file instead of its occurrences; where macros are written.
 // 33: a checksum; `export *::*`.
-constexpr uint32_t kFormatVersion = 34;
+constexpr uint32_t kFormatVersion = 35;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -867,10 +867,11 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 // catch a layout change, not every field change.
 static_assert(sizeof(MacroReference) == 48, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Pasted) == 20, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
 static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
@@ -1393,6 +1394,7 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(s.parent);
         w.small(s.base);
         w.small(s.implements);
+        w.boolean(s.is_interface);
     });
     w.seq(g.decls, [&](const names::Decl& d) {
         w.u8(uint8_t(d.kind));
@@ -1436,9 +1438,12 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(i.scope);
     });
     w.seq(g.unexpanded, [&](const std::string& s) { w.str(s); });
-    w.seq(g.pasted, [&](const names::Place& p) {
+    w.seq(g.pasted, [&](const names::Pasted& p) {
         w.small(uint32_t(p.line));
         w.small(uint32_t(p.col));
+        w.small(p.name);
+        w.small(uint32_t(p.call_line));
+        w.small(uint32_t(p.call_col));
     });
 }
 
@@ -1489,6 +1494,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         s.parent = below(at++, true);
         s.base = below(exprs, true);
         s.implements = below(exprs, true);
+        s.is_interface = r.boolean();
         return s;
     });
     for (const auto& e : g.exprs)
@@ -1553,10 +1559,13 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         return i;
     });
     g.unexpanded = r.seq<std::string>([&] { return std::string(r.str()); });
-    g.pasted = r.seq<names::Place>([&] {
-        names::Place p;
+    g.pasted = r.seq<names::Pasted>([&] {
+        names::Pasted p;
         p.line = int(r.small());
         p.col = int(r.small());
+        p.name = text(true);
+        p.call_line = int(r.small());
+        p.call_col = int(r.small());
         return p;
     });
     return graph;

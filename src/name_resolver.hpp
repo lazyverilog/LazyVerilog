@@ -31,6 +31,7 @@ struct File {
     /// How near a declaration in @p other is, of several files that have one: a
     /// filelist both are in decides, then the path, as for go-to-definition.
     std::pair<bool, PathProximityScore> nearness(const File& other) const;
+    bool is_of(std::string_view project) const;
 };
 
 /// Gives what each of @p files `include`s the projects of that file as well.
@@ -158,6 +159,10 @@ class Resolver {
         std::string why;
     };
     std::optional<Clash> clash(const References& target, std::string_view name);
+    /// A use of what a macro makes as @p made of the argument of its call at
+    /// @p at in @p uri, that is not of the same call.
+    std::optional<Reference> relies_on(std::string_view made, std::string_view uri,
+                                       std::pair<int, int> at);
     /// @p only: the uses in this file.
     References references(const std::vector<DeclRef>& target, std::string_view only = {});
 
@@ -252,7 +257,8 @@ class Resolver {
     Type this_type(const Context& at, bool skip_with = false);
     /// What a class inherits from.
     struct Lineage {
-        std::vector<Type> classes; ///< itself first, in the order a name is looked for
+        std::vector<Type> classes; ///< itself first, in the order a name is looked for;
+                                   ///< what one `implements` gives it no names
         Type end;                  ///< what the last of them extends that is no class
         bool ends{false};          ///< whether that says there is nothing more
     };

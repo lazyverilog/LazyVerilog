@@ -1104,6 +1104,84 @@ TEST_CASE("rename complete: an argument that a macro joins into another name is 
     }
 }
 
+TEST_CASE("rename complete: a joined argument where the parse did not look",
+          "[rename][rename-complete]") {
+    const std::string define = "`define R(E) function bit has_``E(); return 1; endfunction\n";
+    const std::string after = "  function void f(); <address> = 1; endfunction\nendclass\n";
+    const std::string off = "class c;\n  int <address>;\n`ifdef NOPE\n  `R(address)\n`endif\n" + after;
+    check_complete(Project("address", {{"m.sv", define + off}}));
+    // As it is where it is used too.
+    check_complete(Project("address", {{"m.sv", "`define R(E) function int get(); return E; "
+                                                "endfunction\nclass c;\n  int <address>;\n"
+                                                "`ifdef NOPE\n  `R(<address>)\n`endif\n" +
+                                                    after}}));
+    // Or where another file has the macro.
+    Project apart("address", {{"a.sv", define}, {"m.sv", off}});
+    apart.carries_macros = true;
+    check_complete(apart);
+}
+
+TEST_CASE("rename complete: an argument that is the digits of a number",
+          "[rename][rename-complete]") {
+    for (const std::string number : {"8'h``N", "8'h N", "8'h1``N", "'h``N"}) {
+        INFO(number);
+        check_complete(Project("ff", {{"m.sv", "`define H(N) assign x = " + number +
+                                                   ";\nmodule m;\n  logic [7:0] <ff>, x;\n"
+                                                   "  `H(ff)\n  assign <ff> = 8'h ff;\nendmodule\n"}}));
+    }
+    check_complete(Project("x", {{"m.sv", "`define B(N) assign y = 8'b``N;\nmodule m;\n"
+                                          "  logic [7:0] <x>, y;\n  `B(x)\n  assign <x> = 1;\n"
+                                          "endmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a macro that uses its argument and makes a name of it",
+          "[rename][rename-complete]") {
+    const auto with = [](const std::string& use) {
+        return Project("address",
+                       {{"m.sv", "`define M(E) int E``_q; function int g(); return E; endfunction\n"
+                                 "`define D(E) int E; function int get_``E(); return E; endfunction\n"
+                                 "class c;\n  int <address>;\n  `M(<address>)\n"
+                                 "  function void f(); " +
+                                     use + " endfunction\nendclass\n"}});
+    };
+    check_complete(with("<address> = 1;"));
+    check_refused(with("address = 1; address_q = 2;"), "a macro makes `address_q` of the `address`");
+    const auto declared = [](const std::string& use) {
+        return Project("address",
+                       {{"m.sv", "`define D(E) int E; function int get_``E(); return E; endfunction\n"
+                                 "class c;\n  `D(<address>)\n  function void f(); " +
+                                     use + " endfunction\nendclass\n"}});
+    };
+    check_complete(declared("<address> = 1;"));
+    check_refused(declared("address = get_address();"), "a macro makes `get_address`");
+}
+
+TEST_CASE("rename complete: what a class implements gives it no names",
+          "[rename][rename-complete]") {
+    const std::string text = "typedef bit [3:0] t;\n"
+                             "interface class i;\n  typedef int T1;\n"
+                             "  pure virtual function void F1();\nendclass\n"
+                             "class b;\n  typedef bit T2;\n"
+                             "  virtual function void F2(); endfunction\nendclass\n"
+                             "class d extends b implements i;\n  T3 v;\nendclass\n"
+                             "interface class j extends i;\n  pure virtual function T4 g();\n"
+                             "endclass\n"
+                             "module m;\n  d h = new;\n  initial h.F3();\nendmodule\n";
+    const auto with = [&](const std::string& symbol, const std::set<std::string>& marked) {
+        auto out = text;
+        for (const std::string slot : {"T1", "T2", "T3", "T4", "F1", "F2", "F3"}) {
+            const std::string name = slot[0] == 'T' ? "t" : "f";
+            const auto at = out.find(slot);
+            out.replace(at, 2, marked.contains(slot) ? "<" + name + ">" : name);
+        }
+        return Project(symbol, {{"m.sv", out}});
+    };
+    check_complete(with("t", {"T2", "T3"}));
+    check_complete(with("t", {"T1", "T4"}));
+    // `b::f` is what `i::f` calls, though neither knows of the other.
+    check_complete(with("f", {"F1", "F2", "F3"}));
+}
+
 TEST_CASE("rename complete: a macro that selects from its argument", "[rename][rename-complete]") {
     // `` VAR``[i] `` writes no name of its own.
     check_complete(Project("total", {{"m.svh", "`define sum(V) V``[0] + V``[1]\n"},
