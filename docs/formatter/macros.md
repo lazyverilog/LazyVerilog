@@ -50,7 +50,12 @@ macro is: in a statement block, a port or instance list, a call, an expression, 
 line is placed by what it is:
 
 - Inside an expression that has not ended (after `=`, an operator or an opening delimiter), it
-  continues the expression, one level in.
+  continues the expression, one level in. A line that no expression goes on with ends the statement
+  instead: a statement's keyword, a label, or an assignment or a timing control of its own
+  (`` q <= #1 `V `` then `r <= #1 a;`). In a
+  procedural block, `r <= a;` after an assignment is one too: a comparison you break just there
+  (`` q <= a `AND `` then `b <= c;`) splits, unless it stands in parentheses. Elsewhere `<=` compares and
+  the line continues.
 - Where the macro starts an item, a line that starts with an operator (`+ b`, `= 2`, `|-> b`, `#(`)
   continues it, one level in. Any other line starts a new item in the macro's column: the next
   statement, port or constraint.

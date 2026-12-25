@@ -12490,7 +12490,7 @@ TEST_CASE("align by item: what the aligners take as a declaration", "[formatter]
         "    cc       = 5;\n"
         "    pkg::y   = 6;\n"
         "    dd       = 7;\n"
-        "    @e l : z = 8;\n"
+        "    @e l: z  = 8;\n"
         "    eee      = 9;\n"
         "  end\n"
         "  tri0                               t                             = 1'b0;\n"
@@ -12744,9 +12744,8 @@ TEST_CASE("align by item: a statement label does not split the group", "[formatt
 }
 
 TEST_CASE("align by item: a statement after a timing control and label joins the group", "[formatter][regression][align]") {
-    // `@e l3 : x = 3;` -- no LabelColon (the label follows the event
-    // control): one group with the statements around it (the owner's
-    // decision).
+    // `@e l3: x = 3;` -- one group with the statements around it (the
+    // owner's decision).
     FormatOptions opts;
     opts.statement.align = true;
     opts.var_declaration.align = true;
@@ -12759,15 +12758,14 @@ TEST_CASE("align by item: a statement after a timing control and label joins the
         "dddd = 4;\n"
         "end\n"
         "endmodule\n";
-    const std::string expected =
-        "module m;\n"
-        "  initial begin\n"
-        "    a         = 1;\n"
-        "    bb        = 2;\n"
-        "    @e l3 : x = 3;\n"
-        "    dddd      = 4;\n"
-        "  end\n"
-        "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    a        = 1;\n"
+                                 "    bb       = 2;\n"
+                                 "    @e l3: x = 3;\n"
+                                 "    dddd     = 4;\n"
+                                 "  end\n"
+                                 "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
 }
