@@ -4884,40 +4884,36 @@ public:
                     tokens[list].mutable_.wrap.list_kind == WrapListKind::EnumBody)
                     ln.disabled = true;
             }
-            // Find assignment op at depth 0
-            size_t scan_start = (cur_first != npos ? cur_first : cur_start);
-            if (scan_start < end_idx && kind_is(tokens[scan_start], TK::AssignKeyword)) {
-                size_t after_assign = layout_next(tokens, scan_start + 1, end_idx);
-                if (after_assign != npos) {
-                    // Continuous assignments have a fixed `assign ` prefix.
-                    // Align the net LHS after that prefix to the same
-                    // lhs_min_width rule used by procedural assignments:
-                    //
-                    //   lhs_min_width = 10, spacing = both
-                    //   assign d          = a;
-                    //          ^^^^^^^^^^^ 10-column LHS field + one
-                    //                       pre-operator space
-                    ln.lhs_prefix_width = rendered_width(tokens, scan_start, after_assign) + 1;
-                    scan_start = after_assign;
-                }
-            }
-            // `4'h12: y = 5;` -- the case label is a prefix of the line, like
-            // `assign `, so the assignment's LHS field starts after it.
+            // The line's prefix is no part of the LHS field, which starts
+            // after it: labels, a case item's and a statement's (`4'h12: y =
+            // 5;`, `l1: y = 5;`), then `assign`.  So the target takes the
+            // same lhs_min_width everywhere:
+            //
+            //   lhs_min_width = 10, spacing = both
+            //   assign d          = a;
+            //          ^^^^^^^^^^^ 10-column LHS field + one pre-operator space
+            const size_t line_start = cur_first != npos ? cur_first : cur_start;
+            size_t scan_start = line_start;
+            const auto end_prefix = [&](size_t last) {
+                const size_t after = layout_next(tokens, last + 1, end_idx);
+                if (after == npos)
+                    return;
+                ln.lhs_prefix_width = rendered_width(tokens, line_start, after) + 1;
+                scan_start = after;
+            };
             for (size_t k = scan_start; k < end_idx; ++k) {
                 if (!is_code_token(tokens[k]))
                     continue;
-                if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon) {
-                    const size_t after_label = layout_next(tokens, k + 1, end_idx);
-                    if (after_label != npos) {
-                        ln.lhs_prefix_width = rendered_width(tokens, scan_start, after_label) + 1;
-                        scan_start = after_label;
-                    }
-                    break;
-                }
+                if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon ||
+                    tokens[k].immutable.syntax.role == TokenRole::LabelColon)
+                    end_prefix(k);
                 if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
                     break;
             }
+            if (scan_start < end_idx && kind_is(tokens[scan_start], TK::AssignKeyword))
+                end_prefix(scan_start);
             ln.lhs_first = scan_start;
+            // Find assignment op at depth 0
             for (size_t k = scan_start; k < end_idx; ++k) {
                 auto& tok = tokens[k];
                 if (is_passthrough(tok) || is_comment(tok)) continue;
@@ -4950,13 +4946,6 @@ public:
                 if (ln.assign_idx > scan_start && prints_inline(tokens[ln.assign_idx - 1]))
                     ln.lhs_width += tokens[ln.assign_idx].mutable_.space.spaces_before -
                                     (wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0);
-                // `l1: x = 1;` -- a labelled statement (LabelColon) keeps
-                // out of the group; a statement whose target is scoped or
-                // follows a timing control joins it (`p::x = 1;`, `#5 a =
-                // b;`, `@e l : x = 3;`).
-                for (size_t k = scan_start; k < ln.assign_idx; ++k)
-                    if (tokens[k].immutable.syntax.role == TokenRole::LabelColon)
-                        ln.disabled = true;
             }
             lines.push_back(ln);
             cur_first = npos;

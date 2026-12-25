@@ -12638,6 +12638,37 @@ TEST_CASE("align by item: a scoped target joins the statement group", "[formatte
     CHECK(format_stable(expected, opts) == expected);
 }
 
+TEST_CASE("align by item: a statement label does not split the group", "[formatter][regression][align]") {
+    // The owner's decision.  First, in the middle and last.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string first = "module m;\n  initial begin\n";
+    const std::string last = "  end\nendmodule\n";
+    const std::string aligned = first +
+                                "    s0: a     = 1;\n    bbbb      = 2;\n    s1: cc    = 3;\n"
+                                "    @(e) l: d = 3;\n    dddddd    = 4;\n    s2: e     = 5;\n" + last;
+    std::string plain;
+    for (const char c : aligned)
+        if (c != ' ' || plain.empty() || plain.back() != ' ')
+            plain += c;
+    CHECK(format_stable(plain, opts) == aligned);
+    // The label is a prefix, as a case item's and `assign ` are: the target
+    // after it takes lhs_min_width.
+    const std::string labelled = first + "a = 1;\nl1: b = 2;\ncase (s)\n1: a = 1;\n2: l2: b = 2;\nendcase\n" + last;
+    opts.statement.lhs_min_width = 6;
+    CHECK(format_stable(labelled, opts) ==
+          first + "    a          = 1;\n    l1: b      = 2;\n    case (s)\n      1: a          = 1;\n"
+                  "      2: l2: b      = 2;\n    endcase\n" + last);
+    opts.statement.align_adaptive = true;
+    CHECK(format_stable(labelled, opts) ==
+          first + "    a      = 1;\n    l1: b      = 2;\n    case (s)\n      1: a      = 1;\n"
+                  "      2: l2: b      = 2;\n    endcase\n" + last);
+    opts = {};
+    opts.statement.align = true;
+    CHECK(format_stable(first + "case (s)\n1: a = 1;\n22: l: bbb = 2;\nendcase\n" + last, opts) ==
+          first + "    case (s)\n      1: a       = 1;\n      22: l: bbb = 2;\n    endcase\n" + last);
+}
+
 TEST_CASE("align by item: a statement after a timing control and label joins the group", "[formatter][regression][align]") {
     // `@e l3 : x = 3;` -- no LabelColon (the label follows the event
     // control): one group with the statements around it (the owner's
