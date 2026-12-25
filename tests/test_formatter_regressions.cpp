@@ -1701,6 +1701,29 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+// An attribute above a design unit keeps the comments that trail it, as any
+// line does.
+TEST_CASE("formatter regression: a comment after a design unit's attribute stays on its line",
+          "[formatter][regression]") {
+    struct Case {
+        const char* src;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"(* keep *) // c\nmodule m;\nendmodule\n", "(* keep *) // c\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */\nmodule m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */ module m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n",
+         "(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n"},
+        {"(* keep *)\n// c\nmodule m;\nendmodule\n", "(* keep *)\n// c\nmodule m;\nendmodule\n"},
+    };
+    for (const Case& c : cases) {
+        const std::string out = format_source(c.src, FormatOptions{});
+        CHECK(out == c.expected);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
 TEST_CASE("formatter regression: new, type and dimension spacing after keywords", "[formatter][regression]") {
     const std::string input = R"SV(module misc;
   int da[], q[$];
@@ -4725,6 +4748,84 @@ module m;
 endmodule
 )SV";
     CHECK(format_stable(input, opts) == expected.substr(1));
+}
+
+// The break between two modport items goes after the comments that trail the
+// `),` on its line; a comment with code after it leads the next item.
+TEST_CASE("formatter regression: a comment after a modport item's comma stays on its line",
+          "[formatter][regression]") {
+    struct Case {
+        const char* between;  // after the first item's `)`
+        const char* expected; // ... as formatted, up to the second item's name
+    };
+    const Case cases[] = {
+        {", // c\n", ", // c\n  "},
+        {", /* c */\n", ", /* c */\n  "},
+        {", /* c */ // d\n", ", /* c */ // d\n  "},
+        {", /* c */ ", ",\n  /* c */ "},
+        {", // c\n/* d */ ", ", // c\n  /* d */ "},
+        {",\n// own\n", ",\n  // own\n  "},
+        {" /* c */, ", " /* c */,\n  "},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.between);
+        const std::string src =
+            std::string("interface i;\nmodport m1 (input a)") + c.between + "m2 (input b);\nendinterface\n";
+        const std::string want = std::string("interface i;\n  modport m1 (\n    input a\n  )") + c.expected +
+                                 "m2 (\n    input b\n  );\nendinterface\n";
+        const std::string out = format_source(src, FormatOptions{});
+        CHECK(out == want);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+    // A format-off marker is such a comment; on a line of its own it opened
+    // the region one line later, and the file was refused.
+    const std::string off = "interface i;\n  modport m1 (\n    input a\n  ), // verilog_format: off\n"
+                            "m2 (input b);\n// verilog_format: on\nendinterface\n";
+    CHECK(format_source("interface i;\nmodport m1 (input a), // verilog_format: off\n"
+                        "m2 (input b);\n// verilog_format: on\nendinterface\n",
+                        FormatOptions{}) == off);
+    CHECK(format_source(off, FormatOptions{}) == off);
+}
+
+// A comma after a `//` leads the next item, between two modport items as in
+// any list, and that line starts at the item's column.
+TEST_CASE("formatter regression: a comma that starts a line leads the next modport item", "[formatter][regression]") {
+    struct Case {
+        const char* between;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {" // c\n, ", " // c\n  , "},
+        {"\n// c\n, ", "\n  // c\n  , "},
+        {"\n`ifdef X\n`endif\n, ", "\n`ifdef X\n`endif\n  , "},
+        {" // c\n, // d\n", " // c\n  , // d\n  "},
+        {" /* c */, ", " /* c */,\n  "},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.between);
+        const std::string src = std::string("interface i;\nmodport m1 (input a)") + c.between +
+                                "m2 (input b), m3 (input d);\nendinterface\n";
+        const std::string want = std::string("interface i;\n  modport m1 (\n    input a\n  )") + c.expected +
+                                 "m2 (\n    input b\n  ),\n  m3 (\n    input d\n  );\nendinterface\n";
+        const std::string out = format_source(src, FormatOptions{});
+        CHECK(out == want);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
+// A format-off region ends its lines as a comment does: the `with` block that
+// holds it breaks after its `{`, in a macro argument that holds statements too.
+TEST_CASE("formatter regression: a format-off region breaks the constraint block around it",
+          "[formatter][regression]") {
+    const std::string src = "module m;\ninitial begin\n"
+                            "`CHK(x = 1; assert(r.randomize() with { a < 1;\n"
+                            "// verilog_format: off\n  b  < 2;\n// verilog_format: on\n});, y)\n"
+                            "end\nendmodule\n";
+    const std::string out = format_source(src, FormatOptions{});
+    INFO(out);
+    CHECK(out.find("with {\n") != std::string::npos);
+    CHECK(out.find("\n// verilog_format: off\n  b  < 2;\n// verilog_format: on\n") != std::string::npos);
+    CHECK(format_source(out, FormatOptions{}) == out);
 }
 
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {

@@ -279,7 +279,6 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  mutable.align: enabled=" << bool01(mut.align.enabled)
             << " target_column=" << mut.align.target_column << "\n";
         out << "  mutable.space: spaces_before=" << mut.space.spaces_before << "\n";
-        out << "  mutable.comment: force_own_line=" << bool01(mut.comment.force_own_line) << "\n";
         out << "  mutable.blank: before=" << mut.blank.before << "\n";
         out << "  mutable.macro: suppress_alignment=" << bool01(mut.macro.suppress_alignment)
             << " suppress_wrapping=" << bool01(mut.macro.suppress_wrapping) << "\n";

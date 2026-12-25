@@ -36,6 +36,7 @@
 // closer with nothing open to close is a footer of its own; a file that ends
 // inside a block leaves it open.
 
+#include "formatter_breaks.hpp"
 #include "formatter_token.hpp"
 
 #include <cstdint>
@@ -47,7 +48,7 @@ namespace svfmt {
 
 namespace item_detail {
 inline bool code(const Tok& t) {
-    return t.lex.comment_kind == CommentLexemeKind::None && !t.lex.is_directive && !t.lex.is_whitespace_sensitive;
+    return is_code_token(t);
 }
 } // namespace item_detail
 
@@ -171,7 +172,6 @@ private:
     TK kind(size_t i) const { return t_[i].lex.kind; }
     TokenRole role(size_t i) const { return t_[i].immutable.syntax.role; }
     size_t match(size_t i) const { return t_[i].immutable.syntax.matching_token; }
-    static bool is_comment(const Tok& t) { return t.lex.comment_kind != CommentLexemeKind::None; }
     // A code token: not a comment, a directive, or verbatim text (a
     // format-off region, a whitespace-sensitive macro's frozen arguments).
     static bool code(const Tok& t) {
@@ -896,7 +896,7 @@ private:
             }
             end[body] = last;
             size_t start = body;
-            while (start > h + 1 && t_[start - 1].immutable.comment.role == CommentRole::OwnLine)
+            while (start > h + 1 && is_own_line_comment(t_[start - 1]))
                 --start;
             ++step[start];
             --step[last + 1];
@@ -1698,7 +1698,7 @@ private:
             // A trailing comment belongs to the item it trails; an own-line
             // one between items is a CommentLine item (attached to the next
             // item -- a relation not stored).
-            if (t.immutable.comment.role == CommentRole::Trailing && last_noncomment_ != npos) {
+            if (is_trailing_comment(t) && last_noncomment_ != npos) {
                 SyntaxFacts& s = t_[i].immutable.syntax;
                 const SyntaxFacts& p = t_[last_noncomment_].immutable.syntax;
                 s.item_first = p.item_first;
