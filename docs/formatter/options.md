@@ -39,7 +39,8 @@ endmodule
 
 Number of blank lines kept wherever the source has at least one. `0` removes them. A gap that has no
 blank line is never given one. Blank lines inside parentheses or braces (a port list, a
-concatenation) are always removed, whatever this value is. Range 0 to 100.
+concatenation) are always removed, whatever this value is. After a blank line kept inside a statement
+(`x = a ?`, blank, `b : c;`), the statement goes on as after any other line break. Range 0 to 100.
 
 ```toml
 [format]

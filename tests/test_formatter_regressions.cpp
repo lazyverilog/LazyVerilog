@@ -2485,6 +2485,45 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
+TEST_CASE("formatter regression: a blank line inside a statement continues the statement", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 50;
+    // The lines after the blank line take the columns the search gives them,
+    // as with a comment after the blank line.
+    const std::string before = "module m;\nassign apb_resp = apb_resp_i_sel ?\n\n";
+    const std::string after = "axi_pkg_RESP_SLVERR_aaaaaaaaaaaa + axi_bbbbb : axi_pkg_RESP_OKAY;\nendmodule\n";
+    const std::string head = R"SV(module m;
+  assign apb_resp =
+             apb_resp_i_sel ?
+
+)SV";
+    const std::string rest = R"SV(                 axi_pkg_RESP_SLVERR_aaaaaaaaaaaa +
+                     axi_bbbbb
+                            : axi_pkg_RESP_OKAY;
+endmodule
+)SV";
+    CHECK(format_stable(before + after, opts) == head + rest);
+    CHECK(format_stable(before + "// c\n" + after, opts) == head + "                 // c\n" + rest);
+    // As clang-format has it: `else if` over a blank line is one statement.
+    CHECK(format_stable("module m;\ninitial begin\nif (a) x = 1;\nelse\n\nif (b) begin\nx = 2;\nend\nend\nendmodule\n",
+                        opts) == R"SV(module m;
+  initial begin
+    if (a)
+      x = 1;
+    else
+
+        if (b) begin
+      x = 2;
+    end
+  end
+endmodule
+)SV");
+    // A blank line that is removed leaves no trace.
+    opts.blank_lines_between_items = 0;
+    CHECK(format_stable(before + after, opts) ==
+          format_stable("module m;\nassign apb_resp = apb_resp_i_sel ?\n" + after, opts));
+}
+
 TEST_CASE("formatter regression: hanging arguments after a multi-line block comment start from its last line", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 initial begin
@@ -10954,7 +10993,8 @@ TEST_CASE("item starts: starts_new_statement_keyword case still formats the same
 TEST_CASE("item starts: wrap_starts_line case still formats the same", "[formatter][regression][item-starts]") {
     // A kept blank line and a format-on marker start a line; after a blank line inside a statement the
     // next line continues it.
-    // Expected: the output before consumers read item starts.
+    // Expected: the output before consumers read item starts, but for `+ c`: it
+    // stands under `b`, as after a comment or any other line break.
     FormatOptions opts;
     opts.blank_lines_between_items = 1;
     const std::string input =
@@ -10976,7 +11016,7 @@ TEST_CASE("item starts: wrap_starts_line case still formats the same", "[formatt
         "module m;\n"
         "  assign a = b\n"
         "\n"
-        "    + c;\n"
+        "             + c;\n"
         "  wire w;\n"
         "\n"
         "  wire v;\n"
