@@ -1768,13 +1768,18 @@ private:
     // inside it: the innermost one it answers, up to a frame that bounds it.
     // A design unit's end keyword that names no open unit (`interface c;` /
     // `endclass`) closes the innermost open one, so that a wrong keyword
-    // moves nothing after it.  npos: none.
+    // moves nothing after it.  With no unit open its opener was not read as
+    // one (`modul m;`), and whatever is open was left open inside it: all of
+    // it closes.  npos: none.
     size_t closed_frame(TK c) const {
         const size_t own = open_frames_.innermost([&](TK o) { return closes(c, o); });
         const size_t bound = open_frames_.innermost([&](TK o) { return bounded_by(c, o); });
         if (own != npos && (bound == npos || own >= bound))
             return own;
-        return closes_unit(c) ? open_frames_.innermost(opens_unit) : npos;
+        if (!closes_unit(c))
+            return npos;
+        const size_t unit = open_frames_.innermost(opens_unit);
+        return unit != npos ? unit : frames_.size() > 1 ? 1 : npos;
     }
     void cut_frames(size_t size) {
         frames_.resize(size);

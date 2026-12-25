@@ -986,6 +986,21 @@ TEST_CASE("items: a unit end keyword that names no open unit closes the innermos
     CHECK(tok(v, "module").block == 0);
 }
 
+TEST_CASE("items: a unit end keyword with no unit open closes everything", "[formatter][items][block-level]") {
+    // Its opener was not read as one (a typo; hidden in what broken code
+    // made a table row), so whatever is open was left open inside it.
+    auto v = items("modul m;\nalways_comb begin\nif (a) begin\nx = 1;\nend\nendmodule\nmodule n;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "module").block == 0);
+    CHECK(tok(v, "wire").block == 1);
+    CHECK(tok(v, "endmodule", 1).block == 0);
+    v = items("read the table):\nclass c;\nint i;\nendclass\nclass d;\nint j;\nendclass : d\nmodule n;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    v = items("if (a)\nfor (i = 0; i < 2; i++) begin\nendmodule\nmodule n;\nendmodule\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "module").block == 0);
+}
+
 TEST_CASE("items: a statement where a case item's label belongs is a statement", "[formatter][items][block-level]") {
     // No label starts with a statement or block keyword.
     auto v = items(in_module("initial case (s)\n1: x = 1;\nunique case (t)\ndefault: y = 1;\n2: y = 2;\nendcase\n"
