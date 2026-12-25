@@ -219,7 +219,7 @@ static std::vector<lsInlayHint> port_hints(const Analyzer& analyzer, const std::
                                            int range_start_line, int range_end_line) {
     // By reference: get_structural_index() hands back the index cached on the
     // snapshot, and binding it to a value copied every declaration, instance
-    // and reference occurrence in the file on every request.
+    // and name in the file on every request.
     const auto& current_index = get_structural_index(*state);
     // Every hint made here hangs off an instance, so a file with
     // none has nothing to answer and nothing to look anything up for.  Leaf RTL

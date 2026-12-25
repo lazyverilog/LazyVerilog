@@ -330,6 +330,26 @@ TEST_CASE("rename complete: a virtual method, its overrides and calls through ha
                      "  endfunction\nendclass\n"}}));
 }
 
+TEST_CASE("rename complete: a method that is not virtual, hidden by one of its name",
+          "[rename][rename-complete]") {
+    const auto classes = [](const std::string& above, const std::string& below) {
+        return Project("size", {{"a_pkg.sv", "package a_pkg;\n"
+                                             "class above;\n"
+                                             "  function int " + above + "(); return 1; endfunction\n"
+                                             "endclass\n"
+                                             "class below extends above;\n"
+                                             "  function int " + below + "(); return super." + above +
+                                                 "() + 1; endfunction\n"
+                                             "endclass\nendpackage\n"},
+                                {"b.sv", "module b;\n  import a_pkg::*;\n  above a;\n  below c;\n"
+                                         "  initial begin\n    c = new;\n    a = c;\n"
+                                         "    $display(a." + above + "(), c." + below + "());\n"
+                                         "  end\nendmodule\n"}});
+    };
+    check_complete(classes("<size>", "size"));
+    check_complete(classes("size", "<size>"));
+}
+
 TEST_CASE("rename complete: two packages with a class of the same name",
           "[rename][rename-complete]") {
     check_complete(Project(

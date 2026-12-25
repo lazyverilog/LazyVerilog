@@ -896,8 +896,8 @@ void collect_macros(const slang::syntax::SyntaxTree& tree, SyntaxIndex& index,
 /// @p restrict_to_uri empty keeps every buffer the tree covers, which is what a
 /// whole-file structural view wants.  Non-empty scopes the build to one file the
 /// way SyntaxIndex::build() does for background shards: declarations from an
-/// `include`d header survive only when this file mentions their name, and
-/// occurrence tables cover this file alone.  The header's own shard is what
+/// `include`d header survive only when this file mentions their name.
+/// The header's own shard is what
 /// records the rest, once for the whole project instead of once per includer.
 SyntaxIndex build_structural_index(const DocumentState& state, std::string_view restrict_to_uri) {
     SyntaxIndex index;
@@ -981,7 +981,7 @@ SyntaxIndex build_dynamic_file_index(const DocumentState& state) {
     // Scoped to this file, matching the disk-backed shard the background indexer
     // builds for the same path (Analyzer::make_file_state_with_options passes
     // restrict_index_to_own_file).  Without that, opening a file swapped its lean
-    // shard for one carrying every declaration and every identifier occurrence of
+    // shard for one carrying every declaration of
     // whatever it `include`s — a header shared by N files costing N copies of
     // itself, rebuilt from scratch on each edit.
     //
@@ -999,9 +999,8 @@ SyntaxIndex build_dynamic_file_index(const DocumentState& state) {
     // depth, which skips macros entirely, so this shard is the only place a
     // header's `define reaches macro completion from.
     collect_macros(*state.tree, index, resolver);
-    // The structural walk above already recorded macro reference occurrences for
-    // the open file.  `collect_macros()` only adds completion metadata
-    // (MacroEntry), so do not add references a second time here.
+    // Where macros are written the structural walk above has recorded;
+    // `collect_macros()` only adds completion metadata (MacroEntry).
     return index;
 }
 

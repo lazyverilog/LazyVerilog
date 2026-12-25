@@ -70,13 +70,13 @@ class PortOrderReader;
 /// token belongs to and deciding whether this build wants that file are the same
 /// question asked twice.  An include-heavy design otherwise indexes the same
 /// header once per including file: 60 modules sharing two large headers built
-/// the same declarations and the same reference occurrences 60 times, which
+/// the same declarations 60 times, which
 /// measured 7.9 s and 1.8 GB where the unique work is ~2.0 s.  Restricting a
 /// build to one file lets the analyzer index each header once and reference that
 /// shard from every dependent.
 class SourceFileIdResolver {
 public:
-    /// File of a reference occurrence: the call site, matching token_pos().
+    /// File of a use: the call site.
     SourceFileID for_token(SyntaxIndex& index, const slang::SourceManager& sm,
                            const slang::parsing::Token& token);
     /// File of a declaration's name token: its true origin, matching
@@ -331,13 +331,10 @@ void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
 /// Identifier-shaped words a build scoped to a single file could possibly
 /// resolve.
 ///
-/// A scoped build records occurrences only for tokens in its own file, and
-/// every lookup it makes keys on the text of such a token.  An `include`d
-/// header contributes its declarations to every file that includes it, so one
-/// widely shared header makes the occurrence lookup tables tens of thousands of
-/// entries, almost none of which any token in the scoped file mentions.  Having
-/// the scoped file's words up front lets those entries be skipped before they
-/// are built.
+/// An `include`d header contributes its declarations to every file that includes
+/// it, so one widely shared header is tens of thousands of entries, almost none
+/// of which any token in the scoped file mentions.  Having the scoped file's
+/// words up front lets those entries be skipped before they are built.
 ///
 /// The result is deliberately a superset.  It is scanned out of raw text, so
 /// keywords and words inside comments and string literals are included too;

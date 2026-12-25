@@ -37,7 +37,7 @@ ctest --test-dir build                     # all
 - No registered project ⇒ one empty-root fallback group (per-project `SourceLibrary`, all `isDefault`, sorted root order). Fallback chosen only by "did any project register what it compiles". Buffers under no toml join no group.
 - Folding projects: `fold_project_root()` accumulates (`Reindex::Deferred`), `apply_project_inputs()` schedules once. `reload_all_projects()` rebuilds all projects in deterministic sorted order on any config save.
 - Same-name modules: rank, don't filter. `find_module()` / `by_path_proximity()` share `path_proximity_score()` (shared prefix, then depth; ties by path via `Analyzer::sorted_by_path()`, headers first). Scans iterate an ordered list (`nearest_shard_answer()` etc.) — don't add per-scan ranking.
-- References/rename: `file_can_mean_target()` filters per file; files in no project and the asker's project are always admitted. Never put the project in `SymbolID`.
+- References/rename: `ProjectFilter` (`src/find_references.cpp`) drops places by file; files in no project, the asker's project and the declaration's are always admitted. The name graph and the resolver know no projects.
 - `normalize_filesystem_path()` memo: invalidate only on config invalidation and watcher create/delete, never on change.
 - Implicit projects (`src/implicit_project.cpp`): scan on its own thread, applied under `projects_mutex_` via `reload_all_projects()` (explicit first, implicit sorted after). Over a limit ⇒ never truncate: ask the user once per session (`ImplicitScanConsent`, `window/showMessageRequest`); yes rescans unbounded, no or a client that cannot ask gives up. Filelist entries inside an implicit root keep the defaults.
 - Guards: `[module-proximity]` (assert both directions), `[parse-inputs]`, `[project-root]`, `[implicit-project]`, `implicit-project-smoke`.
@@ -47,7 +47,7 @@ ctest --test-dir build                     # all
 - Key = content digests (file, includes, defines/incdirs) + how each `include` resolved; never mtime. Digest the bytes the parse read (`DocumentState::parsed_digests`, `IndexCache::digest_source_buffer()`).
 - `read_file_text_optional()`: single open (`O_NONBLOCK`) + `fstat`, read `st_size + 1`.
 - A file has two shards: its own (filelist parse) and its header shard (built for an includer, keyed on and named by the includer's config, one file per config); `IndexCache::ShardRole` keeps them in separate files. Never store one role under the other's name. A derived header shard is keyed on every file its includer's tree read. Guard: `[cold-warm]` (warm launch == cold launch).
-- A class file listed and `include`d in its package has two identities (`class::c`, `class::pkg::c`); references search both, and bridge a bare `name:c` in that package's own files.
+- A file `include`d in N places is one graph and N `names::Shard`s (one per including scope); a class file listed and `include`d in its package is in both, and `Resolver::family()` joins them.
 - Validate `file_id`s at read via `Reader::file_id()`, not `r.u32()`.
 - Adding a field in `src/syntax_index.hpp` ⇒ update codec in `src/index_cache.cpp` + bump `kFormatVersion` (also for `shard_path()` renames).
 - `prune_missing_sources()` runs once per full reindex only (`background_full_reindex_generation_`).
@@ -57,6 +57,7 @@ ctest --test-dir build                     # all
 - Open buffer: live slang `SyntaxTree` is authoritative; derive index facts from it, cache per `DocumentState`.
 - Closed/project files: `SyntaxIndex` shards only — no retained ASTs.
 - Header declarations live in the header's own shard; resolve through it (`docs/dev/indexing.md`).
+- What a name means (references, rename, highlight) is the resolver's answer over name graphs (`names::Graph` in every shard, `src/name_graph.*`, `src/name_resolver.*`, `docs/dev/name-resolution.md`). A new way to write a use is a new expression or role in the graph builder, never a text rule in a feature. Unsure is `Unknown` with a reason, and rename refuses: complete or refused, never partial (`[rename-complete]`, `[names]`).
 
 ## Formatter
 - Entry: `src/features/formatter.cpp` → `format_source()`. Token-based, idempotent.

@@ -44,7 +44,7 @@ struct DeclInfo {
 /// `state` keeps alive; a closed project file's shard belongs to the analyzer's
 /// cache, which `index_owner` keeps alive.  Copying either instead -- which is
 /// what this struct did -- duplicated the whole project index on every Connect
-/// request, and a shard carries every reference occurrence in its file.
+/// request, and a shard carries every name written in its file.
 struct FileView {
     std::string uri;
     std::string path;

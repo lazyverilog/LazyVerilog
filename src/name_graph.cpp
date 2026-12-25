@@ -1,6 +1,7 @@
 #include "name_graph.hpp"
 
 #include "lsp_position.hpp"
+#include "perf_trace.hpp"
 #include "syntax_index_shared.hpp"
 
 #include <algorithm>
@@ -1615,6 +1616,7 @@ struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
 
 std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only,
                              const std::vector<CallText>* calls) {
+    const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
     if (calls)

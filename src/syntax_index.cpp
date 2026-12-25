@@ -1282,9 +1282,8 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
     const auto& sm = tree.sourceManager();
     const auto& root = tree.root();
 
-    // The words of the scoped file bound both what its occurrence tables can be
-    // asked for and which of another file's declarations it could ever resolve
-    // against.  An unrestricted build indexes every buffer the tree covers and
+    // The words of the scoped file bound which of another file's declarations it
+    // could ever resolve against.  An unrestricted build indexes every buffer the tree covers and
     // has no such bound, so it keeps everything.
     //
     // The text is looked up by path rather than taken from @p source so the

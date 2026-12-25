@@ -18,6 +18,10 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 | `module_facts.cpp/.hpp` | Clocks, resets, FIFOs and flop chains of a module, read from its syntax; kept in the index for `:Diagram` |
 | `syntax_index.cpp` | Fast symbol lookup index built from parsed AST |
 | `syntax_index.hpp` | Syntax index interface |
+| `name_graph.cpp/.hpp` | What a file writes: scopes, declarations, uses with what stands before them; one walk, stored in the shard |
+| `name_resolver.cpp/.hpp` | What a written name means, over the graphs of the project |
+| `unread_names.cpp/.hpp` | Names in text the parse did not look at, and how to write it so that it does |
+| `find_references.cpp` | References, rename and highlight locations from the resolver's answers |
 | `background_compiler.cpp` | Incremental background parsing service |
 | `background_compiler.hpp` | Background compiler interface |
 | `document_state.hpp` | Header-only document state tracking (no .cpp) |

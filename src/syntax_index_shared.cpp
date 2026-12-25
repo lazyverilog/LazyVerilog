@@ -236,13 +236,13 @@ SourceFileID SourceFileIdResolver::for_declaration_token(SyntaxIndex& index,
     // so the two must share an origin policy:
     //
     //   declarations  token_pos_line1_col0() -> isMacroLoc     -> true origin
-    //   references    token_pos()            -> isMacroArgLoc  -> call site
+    //   uses          names::Builder::add()  -> isMacroArgLoc  -> call site
     //
     // A declaration written as a literal inside a macro body therefore belongs
     // to the file that *defined* the macro, matching where its line/col point.
     // Pairing an invocation-site file with a definition-site line/col names a
-    // position that exists in neither file.  Use for_token() for reference
-    // occurrences, which stay attributed to the call site.
+    // position that exists in neither file.  Use for_token() for uses,
+    // which stay attributed to the call site.
     //
     // Shard scoping is unaffected either way: accepts() classifies raw token
     // locations through for_location() and never consults a stored file_id.

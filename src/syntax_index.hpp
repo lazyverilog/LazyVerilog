@@ -318,7 +318,7 @@ inline std::vector<ImportEntry> imports_in_effect_at(const std::vector<ImportEnt
     return out;
 }
 
-/// Which half of an implicit `.p,` port connection an occurrence stands for.
+/// Which half of an implicit `.p,` port connection a use stands for.
 /// Plain covers every ordinary identifier, including the explicit `.p(expr)`
 /// form, which already spells both halves and needs no expansion.
 enum class RefForm : uint8_t {
@@ -352,9 +352,6 @@ enum class IndexDepth {
 };
 
 /// Key for the package-scoped lookup maps below.
-///
-/// The "package\nsymbol" spelling matches the `package_values` convention
-/// already used by collect_combined_occurrences() in syntax_index_shared.cpp.
 inline std::string package_scoped_key(std::string_view package, std::string_view symbol) {
     std::string key(package);
     key += '\n';
@@ -462,7 +459,7 @@ struct SyntaxIndex {
     /// @param restrict_to_uri  when non-empty, index only entries originating in
     ///        that file.  The project indexer uses this to give each `include`d
     ///        header one shard of its own instead of rebuilding the header's
-    ///        declarations and occurrences inside every file that includes it.
+    ///        declarations inside every file that includes it.
     ///        Empty (the default) indexes every buffer the tree covers, which is
     ///        what live current-file builds want.
     static SyntaxIndex build(const slang::syntax::SyntaxTree& tree, std::string_view source = {},

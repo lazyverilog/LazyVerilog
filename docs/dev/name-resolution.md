@@ -25,8 +25,12 @@ buffer alike, and stored in the shard:
 | uses | name, scope, what stands before it (an expression), its role (plain, named argument, port, parameter, end label), position |
 | exprs | the types and receivers above as small shared trees: name, member, scoped, select, call, specialization, `this`, `super` |
 
-Nothing in it depends on another file. An included file's own shard keeps the
-scopes around its `include`, by name, so a class file knows its package.
+| includes, imports | the scope each stands in |
+| unexpanded | macros the file calls that its parse had no definition of |
+
+Nothing in it depends on another file. `names::Project` puts an included file in
+at each scope that `include`s it (a `Shard` for each), so a class file knows its
+package, and two packages that include one file each have its class.
 
 ## The resolver (`src/name_resolver.hpp`)
 
@@ -44,11 +48,34 @@ and what it overrides, a non-ANSI port and its declarations, a clocking signal a
 the signal). A rename is refused when any use of that name is Unknown and could
 be the target.
 
+## Text the parse did not look at (`src/unread_names.hpp`)
+
+A tree has no names for a branch an `` `ifdef `` switched off, or for the
+arguments of a macro that is not defined. A shard lists the words of its file that
+the graph has no place for (`SyntaxIndex::unlisted_names`), so a request knows
+without reading it whether a file writes the name there. Only then is the file
+parsed again, from its text rewritten line for line so that the parse reads more of
+it (`names::readings()`): the calls as calls of a system task, every branch taken.
+The graphs of that go to the resolver as a second reading (`File::again`), and
+what is still unread stays a reason to refuse.
+
+A tool gives a file the macros of the files before it; the index parses each file
+alone. A file that calls such a macro is parsed again with the project's definition
+of it, the nearest by path, in front of its text (`Analyzer::expand_macros()`).
+That is done at the first request and kept per file until its graph or those
+definitions change: the first request after an edit of such a file costs one more
+parse of it.
+
+## Cost
+
+`names::build()` is a second walk of the tree at index time, in place of the one that
+listed occurrences. `LAZYVERILOG_TRACE_PERF=1` reports it as `names`
+([startup-perf.md](startup-perf.md)). The answers of a request are remembered with the
+project's graphs, which are replaced when a buffer or the index changes.
+
 ## Rules
 
 - A new way to write a use is a new expression or role in the graph builder,
   never a check in a feature.
-- The resolver reads graphs only: no source text, no syntax tree, no request-time
-  parse of a file the project lists. Text the preprocessor skipped is the one
-  exception: it is in no tree, so its file is read with the branches switched.
+- The resolver reads graphs only: no source text and no syntax tree.
 - When the answer is not certain it is Unknown with a reason, never a guess.

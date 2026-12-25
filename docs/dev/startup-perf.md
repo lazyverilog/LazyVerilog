@@ -157,38 +157,33 @@ every worker, alongside the per-file lines:
 
 ```bash
 LAZYVERILOG_TRACE_PERF=1 taskset -c 0 ./build/index-bench <corpus> 1 --cache off
-# [lazyverilog][perf] index_build: 513ms
-# [lazyverilog][perf] occurrences: 435ms
-# [lazyverilog][perf] include_dependency_uris: 4ms
+# [lazyverilog][perf] index_build: 166ms
+# [lazyverilog][perf] names: 915ms
+# [lazyverilog][perf] include_dependency_uris: 34ms
 ```
 
-The phases nest — `occurrences` is inside `index_build` — and both are summed
-across threads, so on a multi-core slice they exceed the wall time.  Add one in
+`index_build` is `SyntaxIndex::build()`, `names` is `names::build()` next to it.
+They are summed across threads, so on a multi-core slice they exceed the wall time.  Add one in
 `src/perf_trace.hpp` (an enum entry, a name, and a `ScopedPhase` where the work
 is); with tracing off a timer reads the clock twice and adds, which does not
 show up against the work it brackets.
 
 ## Where a cold start actually goes
 
-Measured this way on 953 files of CVA6 and Ibex RTL, one core, uncached, so the
-numbers are not divided across workers:
+Measured this way on core-v-verif (491 shards, UVM included), one core, uncached,
+so the numbers are not divided across workers:
 
 | | ms | share |
 |---|---|---|
-| whole cold start | 880 | |
-| `SyntaxIndex::build` | 482 | 55% |
-| — of which the occurrence collector | 410 | 47% |
-| — — traversal and classification | 373 | 42% |
-| — — building and recording the entries | 91 | 10% |
-| slang's parse and preprocess | ~340 | 39% |
+| whole cold start | 2147 | |
+| `names::build` | 915 | 43% |
+| `SyntaxIndex::build` | 166 | 8% |
+| the rest: slang's parse and preprocess, publishing | ~1070 | 49% |
 
-Two things follow.  The index build costs *more than the parse*, which is not
-where the earlier rounds were looking.  And four fifths of it is the classifier
-walking tokens and deciding what each identifier refers to — not the recording,
-and not any single call that can be cached away.  The 417 568 reference entries
-it produces cost about 220 ns each to construct, most of it in the canonical id
-the classifier builds before `add_reference_entry()` ever sees it, so clearing
-the strings at the point of storage recovers only 16 ms of the 91.
+The name graph is the largest part that is ours. Its time is the walk of the tree
+and one small record per name, spread over many functions, so what is left to gain
+is fewer walks, not a faster leaf. A header that does not parse on its own is
+derived from its includer's tree, all of them in one walk.
 
 Splitting those numbers further needs another `ScopedPhase`, not another guess.
 

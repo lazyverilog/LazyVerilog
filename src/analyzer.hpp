@@ -624,7 +624,7 @@ class Analyzer {
 
     /// Find references to the symbol under a position by walking SyntaxTrees and
     /// verifying candidate tokens resolve to the same definition.
-    /// @p this_file_only skips every other file's occurrences (documentHighlight).
+    /// @p this_file_only skips every other file (documentHighlight).
     ///
     /// A class method answers for its whole override chain: the topmost
     /// ancestor declaring it, every same-named method in that class's subclasses,
@@ -1430,7 +1430,7 @@ private:
     /// Shards for `include`d headers, one per header rather than one per
     /// including file.
     ///
-    /// A header's declarations and reference occurrences are identical no matter
+    /// A header's declarations are identical no matter
     /// which file pulled it in, so rebuilding them inside every dependent is pure
     /// duplication: 60 modules sharing two large headers measured 7.9 s and
     /// 1.8 GB where the unique work is ~2.0 s.  The first worker to parse a file

@@ -825,8 +825,8 @@ make_file_state_with_options(const std::filesystem::path& path,
         store_header_texts(*state->source_manager, *state, *header_texts, generation,
                            header_cache_excluded, count_as_burst_parse);
     if (state->tree) {
-        // A restricted build indexes only this file's own declarations and
-        // occurrences; whatever it `include`s becomes one shard per header,
+        // A restricted build indexes only this file's own declarations;
+        // whatever it `include`s becomes one shard per header,
         // built once per indexing burst by background_index_loop().
         state->index = SyntaxIndex::build(
             *state->tree, sm_source, IndexDepth::Declarations,
