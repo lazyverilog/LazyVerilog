@@ -108,5 +108,8 @@ PR 12 must not be split into "comment leads code" and "line may end after it". T
 ## Rulings (coordinator, 2026-12-25)
 1. A run `/* a */ /* b */` on one line follows clang: it stays together. The owner's rule is that clang decides layout. Its own small
    PR before PR 12, not part of it.
-2. `else` / blank line / `if`: the blank line goes, if clang-format joins them too (check by running it).
+2. `else` / blank line / `if`: clang-format keeps the blank line and gives the `if` one continuation indent (run and checked), so
+   that is the layout; no `else if` rule.
 3. PR 11 is separate from PR 12.
+4. The independent review (`2026-12-25-formatter-comment-layout-review.md`) is accepted in full: its PR order replaces the
+   one above, d610480 waits for PR 9, and event lists, port rows and declarators join PR 8 as its last step.
