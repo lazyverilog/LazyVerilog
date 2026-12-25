@@ -307,6 +307,14 @@ even when the break is in its last item (clang-format counts it as a line past t
               y));
 ```
 
+A `/* */` comment with code after it on its line goes with that code: a break after the `,`, operator
+or `(` before it puts the comment on the new line. One at the end of a line stays with the code before it.
+
+```systemverilog
+.a(x), /* next */ .b(y)   // broken: .a(x),
+                          //         /* next */ .b(y)
+```
+
 #### Alignment
 
 Alignment never breaks a line. Lines are broken first, as if nothing were aligned; then a line that

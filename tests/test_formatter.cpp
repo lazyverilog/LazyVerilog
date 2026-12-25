@@ -2835,8 +2835,8 @@ TEST_CASE("formatter: block comments do not block instance port expansion", "[fo
                         opts) == "module top;\n"
                                  "memory u_mem (\n"
                                  "    .address  (addr      ),\n"
-                                 "    .data_in  (zzzry     ), /* test */\n"
-                                 "    .dataut   (          )\n"
+                                 "    .data_in  (zzzry     ),\n"
+                                 "    /* test */ .dataut   (          )\n"
                                  ");\n"
                                  "endmodule\n");
 }

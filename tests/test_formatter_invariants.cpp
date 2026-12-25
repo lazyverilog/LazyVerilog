@@ -722,11 +722,12 @@ void check_align_limit(const Rendered& r, const CorpusFile& f, const RunConfig& 
 }
 
 // Comments are classified once, from the input's layout (CommentFacts): own
-// line or trailing.  The output must give every comment the role it was
+// line, trailing, or leading the code after it.  The output must give every comment the role it was
 // formatted with; read again, one that moved from a line's end to its start
 // formats differently, which is how comment layouts failed to settle in one
 // run.  Whether a break followed (`ends_line`) may change: a list kept on
-// one line joins `/* c */` and the item after it, and reads back the same.
+// one line joins `/* c */` and the item after it, which the comment then
+// leads.
 void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     svfmt::TokenStream again = svfmt::TokenCollector(r.text, c.opts).collect();
     svfmt::SyntaxPass syntax;
@@ -734,14 +735,14 @@ void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig
     // A different token stream is the safety check's to report.
     if (again.size() != r.tokens.size())
         return;
-    auto name = [](svfmt::CommentRole role) { return role == svfmt::CommentRole::OwnLine ? "own-line" : "trailing"; };
+    auto name = [](svfmt::CommentRole role) { return role == svfmt::CommentRole::OwnLine ? "own-line" : "inline"; };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
         const auto& was = r.tokens[i].immutable.comment;
         const auto& now = again[i].immutable.comment;
         if (r.tokens[i].lex.comment_kind == svfmt::CommentLexemeKind::None || svfmt::is_passthrough(r.tokens[i]))
             continue;
         const int line = std::max(0, r.trace.line[i]);
-        if (was.role != now.role)
+        if ((was.role == svfmt::CommentRole::OwnLine) != (now.role == svfmt::CommentRole::OwnLine))
             rep.add("comment-role", f, c, line,
                     "`" + r.tokens[i].lex.text + "` formatted " + name(was.role) + ", reads back " +
                         name(now.role) + ": " + r.lines[line]);
@@ -1422,6 +1423,7 @@ TEST_CASE("invariant: only the break API reads a comment's kind and role", "[for
         {"formatter_log.hpp", "", "prints the facts"},
         {"formatter.cpp", "", "the safety net: the input's and the output's kinds must match"},
         {"formatter_passes.hpp", "SyntaxPass", "sets a comment's role"},
+        {"formatter_branches.hpp", "", "copies the facts of the run that owns a token"},
     };
     // A lexical check over src/features/formatter*, not a proof.  Reading the
     // facts through a reference counts (`const auto& c = t.immutable.comment`);

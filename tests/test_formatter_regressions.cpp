@@ -4874,6 +4874,53 @@ TEST_CASE("formatter regression: a comma that starts a line leads the next modpo
     }
 }
 
+// A block comment with code after it leads that code: a break after the
+// separator, operator or opener before it goes before the comment, in every
+// kind of list, and the comment never gets a line of its own there.
+TEST_CASE("formatter regression: a break goes before a block comment that leads code", "[formatter][regression]") {
+    struct Case {
+        const char* what;
+        const char* src;      // inside a module
+        const char* expected; // a part of the output
+    };
+    const Case cases[] = {
+        {"call", "assign v = foo(aaaaaaaaaaaaaaaaaaaa, /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbbb, d);",
+         "aaaaaaaaaaaaaaaaaaaa,\n               /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbbb,\n"},
+        {"concatenation", "assign v = {aaaaaaaaaaaaaaaaaaaaaaaaa, /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbbb, d};",
+         "= {aaaaaaaaaaaaaaaaaaaaaaaaa,\n              /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbbb,\n"},
+        {"instance ports", "sub u(.a(b), /* c */ .b(c));", "    .a(b),\n    /* c */ .b(c)\n"},
+        {"enum", "typedef enum {A, /* c */ B} e;", "    A,\n    /* c */ B\n"},
+        {"first item", "typedef enum { /* c */ A, B} e;", "enum {\n    /* c */ A,\n"},
+        {"operator", "assign x = aaaaaaaaaaaaaaaaaaaaaaaaa + /* c */ bbbbbbbbbbbbbbbbbbbbbbbbb;",
+         "aaaaaaaaaaaaaaaaaaaaaaaaa +\n             /* c */ bbbbbbbbbbbbbbbbbbbbbbbbb;\n"},
+        {"after an operand", "assign x = aaaaaaaaaaaaaaaaaaaaaaaaa /* c */ + bbbbbbbbbbbbbbbbbbbbbbbbb;",
+         "aaaaaaaaaaaaaaaaaaaaaaaaa /* c */ +\n             bbbbbbbbbbbbbbbbbbbbbbbbb;\n"},
+        {"started a line", "assign x = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa +\n/* c */ bbbbbbbbbbbbbbbbbbbbbbbbb;",
+         "+\n             /* c */ bbbbbbbbbbbbbbbbbbbbbbbbb;\n"},
+        {"for header", "initial for (int i = 0; /* c */ i < aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; i++) x = 1;",
+         "for (int i = 0;\n         /* c */ i < aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;\n"},
+        {"case labels",
+         "initial case (x) aaaaaaaaaaaaaaaaaaaaaaaa, /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbb, d: x = 1; endcase",
+         "aaaaaaaaaaaaaaaaaaaaaaaa,\n      /* c */ bbbbbbbbbbbbbbbbbbbbbbbbbb,\n      d: x = 1;\n"},
+        {"case label after a //", "initial case (x)\n1, // c\n/* x */ 2: x = 1;\nendcase",
+         "      1, // c\n      /* x */ 2: x = 1;\n"},
+        {"two comments", "initial case (x)\n1, // c\n/* a */ /* b */ 2,\n3: x = 1;\nendcase",
+         "      1, // c\n      /* a */ /* b */ 2,\n"},
+        {"fits", "assign v = foo(a, /* c */ b);", "foo(a, /* c */ b);\n"},
+        {"fits, started a line", "assign x = a +\n/* c */ b;", "a + /* c */ b;\n"},
+        {"ends the line", "sub u(.a(b), /* c */\n.b(c));", "    .a(b), /* c */\n    .b(c)\n"},
+        {"before a statement", "initial begin x = 1; /* c */ y = 2; end", "x = 1; /* c */\n    y = 2;\n"},
+    };
+    FormatOptions opts;
+    opts.column_limit = 60;
+    for (const Case& c : cases) {
+        const std::string out = format_source(std::string("module m;\n") + c.src + "\nendmodule\n", opts);
+        INFO(c.what << "\n" << out);
+        CHECK(out.find(c.expected) != std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.
@@ -8785,11 +8832,10 @@ TEST_CASE("formatter regression: a line continuation after an ifdef stays on its
 
 TEST_CASE("formatter regression: comments that trail a list opener or separator stay on its line",
           "[formatter][regression]") {
-    // A comment is trailing or own-line by where the input put it, and the
-    // output must put it there again.  `( /* a */ /* b */` kept only the
-    // first on the opener's line, and `, /* t */ // more` moved `/* t */` to
-    // lead the next item; read again, either was an own-line comment, and
-    // the second format moved it.
+    // A comment is trailing, leading or own-line by where the input put it,
+    // and the output must put it there again.  `( /* a */ /* b */ x` leads
+    // `x`; `, /* t */ // more` moved `/* t */` to lead the next item, and
+    // read again it was an own-line comment.
     const std::string input = R"SV(module m;
   sub u_p (/* a */ /* b */ .clk(clk), .dd(d));
   sub #(.A(1), /* t */ // more
@@ -8799,8 +8845,8 @@ TEST_CASE("formatter regression: comments that trail a list opener or separator 
 endmodule
 )SV";
     const std::string expected = R"SV(module m;
-  sub u_p( /* a */ /* b */
-    .clk(clk),
+  sub u_p(
+    /* a */ /* b */ .clk(clk),
     .dd(d)
   );
   sub #(

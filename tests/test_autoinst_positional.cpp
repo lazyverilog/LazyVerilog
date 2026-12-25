@@ -326,8 +326,7 @@ TEST_CASE("autoinst positional: comments go with their connection",
             "      // end\n"
             "    );",
             "sub u(\n"
-            "      /* clock */\n"
-            "      x,\n"
+            "      /* clock */ x,\n"
             "      rst_n,\n"
             "      // data first\n"
             "      dd, // data\n"

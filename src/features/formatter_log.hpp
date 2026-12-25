@@ -59,6 +59,7 @@ inline const char* comment_role_name(CommentRole role) {
     case CommentRole::None: return "None";
     case CommentRole::Trailing: return "Trailing";
     case CommentRole::OwnLine: return "OwnLine";
+    case CommentRole::Leading: return "Leading";
     }
     return "<unknown-comment-role>";
 }

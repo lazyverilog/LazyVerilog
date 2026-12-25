@@ -625,14 +625,17 @@ enum class CommentRole {
     None,
     Trailing,
     OwnLine,
+    // A block comment on the line of the code after it, where a line may end
+    // before it: after a separator, an operator or an opener (`a, /* c */ b`,
+    // `a + /* c */ b`, `f(/* c */ a)`).  It describes that code, and a break
+    // there goes before it.
+    Leading,
 };
 
 struct CommentFacts {
     CommentRole role{CommentRole::None};
     // Nothing followed the comment on its source line.  With `role` this is
-    // the whole of what comment placement may know about the original layout:
-    // `a, /* x */` at the end of a line describes `a`, while `a, /* x */ b`
-    // leads `b`.
+    // the whole of what comment placement may know about the original layout.
     bool ends_line{false};
     // Where an own-line block comment spanning lines began on its source line, in
     // characters.  Its later lines are laid out relative to that column, so

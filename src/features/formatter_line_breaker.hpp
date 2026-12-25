@@ -231,11 +231,10 @@ inline int binary_precedence(TK kind) {
 
 // Cost of a line break before `tokens[right]`: TokenAnnotator::splitPenalty.
 // `tokens` is a stream SyntaxPass has run on.
-inline int split_penalty(const TokenStream& tokens, size_t right) {
+// `left`: the token before the break, when comments that lead `right` stand
+// between.
+inline int split_penalty(const TokenStream& tokens, size_t left, size_t right) {
     using namespace line_breaker_detail;
-    if (right == 0 || right >= tokens.size())
-        return 0;
-    const size_t left = right - 1;
     const Tok& L = tokens[left];
     const Tok& R = tokens[right];
     const TK lk = L.lex.kind;
@@ -291,6 +290,9 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
     if (level != kUnknown)
         return level;
     return BreakCost::kOther; // 4732
+}
+inline int split_penalty(const TokenStream& tokens, size_t right) {
+    return right == 0 || right >= tokens.size() ? 0 : split_penalty(tokens, right - 1, right);
 }
 
 // ---------------------------------------------------------------------------
@@ -442,6 +444,20 @@ inline bool is_binary_level(const Tok& x, int level) {
     return level >= kAssignment || (level == kComma && x.lex.kind != TK::Comma);
 }
 
+// Whether a line may end after the code token `left` because of what `left`
+// is -- a separator, a binary operator, a ternary's `?`/`:`, an opener, a
+// `for` clause's `;` -- `right` the next code token.  A block comment between
+// the two belongs with `right`; after an operand it belongs with that.
+inline bool line_may_end_after(const TokenStream& t, size_t left, size_t right) {
+    const Tok& l = t[left];
+    const SyntaxFacts& s = l.immutable.syntax;
+    if (opens_bracket(l.lex.kind))
+        return s.matching_token != npos && s.matching_token != right;
+    if (s.role == TokenRole::ForHeaderSemicolon)
+        return s.enclosing_open != npos && role_of(t[s.enclosing_open]) == TokenRole::ForHeaderOpen;
+    return separates(s.role) || is_conditional(l) || is_binary_level(l, operator_level_at(t, left));
+}
+
 // The macro arguments `open` opens, around t[i], are no call's: they hold
 // statements (SyntaxPass's holds_statements: `` `M(case (s) 1: a = 1; ...)
 // ``, a constraint block), which the parser does not split into items, or
@@ -494,6 +510,15 @@ public:
     bool line_comment(size_t p) const { return is_line_comment(tok(p)); }
     int width(size_t p) const { return width_[p]; }
     int gap(size_t p) const { return gap_[p]; }
+    // Where the line that starts with the code at p starts, were it to start
+    // one: at the block comments before it on its line, when the line may end
+    // before them (line_may_end_after()), else at p.  Read from what stands
+    // on the line, not from the comments' role: a comment the input ended a
+    // line after, joined to what follows, reads back as leading it.
+    // line_code() is the inverse: the code of the line p would start, npos
+    // where none starts.
+    size_t line_code(size_t p) const { return line_code_[p]; }
+    size_t line_first(size_t p) const { return line_first_[p]; }
     size_t code_before(size_t p) const { return code_before_[p]; }
     size_t code_after(size_t p) const { return code_after_[p]; }
     // ExpressionParser's getCurrentPrecedence(): a binary operator's level,
@@ -546,10 +571,13 @@ private:
         width_.resize(n_);
         gap_.assign(n_, 0);
         level_.assign(n_, kOperand);
+        line_code_.assign(n_, npos);
+        line_first_.assign(n_, npos);
         code_before_.assign(n_, npos);
         code_after_.assign(n_, npos);
         offset_.assign(n_, 0);
         size_t last_code = npos;
+        size_t comments = npos; // the first of the block comments on p's line since that code
         for (size_t p = 0; p < n_; ++p) {
             const Tok& x = tok(p);
             width_[p] = m.token_width(index(p));
@@ -559,8 +587,17 @@ private:
             }
             code_before_[p] = last_code;
             if (!is_comment(x)) {
+                const bool led = comments != npos && !fixed_[p] && last_code != npos &&
+                                 line_may_end_after(t_, index(last_code), index(p));
+                line_first_[p] = led ? comments : p;
+                line_code_[line_first_[p]] = p;
+                comments = npos;
                 level_[p] = operator_level(p);
                 last_code = p;
+            } else if (!is_block_comment(x)) {
+                comments = npos;
+            } else if (comments == npos || fixed_[p]) {
+                comments = p;
             }
         }
         size_t after = npos;
@@ -583,6 +620,8 @@ private:
     std::vector<int> gap_;
     std::vector<int> offset_; // the column each position starts at, were the segment one line
     std::vector<int> level_;
+    std::vector<size_t> line_code_;
+    std::vector<size_t> line_first_;
     std::vector<size_t> code_before_;
     std::vector<size_t> code_after_;
 };
@@ -624,7 +663,10 @@ public:
     // The token starts a conditional as its outermost expression
     // (`FakeLParens.back() == prec::Conditional`).
     bool starts_conditional(size_t p) const {
-        return p != npos && !lparens[p].empty() && lparens[p].back() == kConditional;
+        if (p == npos)
+            return false;
+        const std::vector<int>& levels = lparens[s_.line_first(p)];
+        return !levels.empty() && levels.back() == kConditional;
     }
 
 private:
@@ -645,7 +687,7 @@ private:
     bool at_end() const { return cur_ >= s_.size(); }
 
     void add_fake_paren(size_t start, int level) {
-        lparens[start].push_back(level);
+        lparens[s_.line_first(start)].push_back(level);
         if (prev_ != npos) {
             ++rparens[prev_];
             if (level > kUnknown)
@@ -1167,7 +1209,7 @@ private:
                     case_stmt_ = p;
             }
             if (candidate_[p] || structural_[p] >= 0)
-                split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
+                split_cost_[p] = line_split_penalty(p) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
         case_overflow_ = case_stmt_ != npos &&
                          (seg_.indent + line_width > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
@@ -1192,7 +1234,8 @@ private:
         for (size_t p = 0; p < n; ++p) {
             width += s_.gap(p) + s_.width(p);
             const size_t prev = s_.code_before(p);
-            if (p > 0 && !s_.comment(p) && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
+            if (p > 0 && prev != npos && s_.index(p) == line_break_slot(t_, s_.index(prev)) + 1 &&
+                separates_case_labels(t_, s_.index(prev)) &&
                 in_segment_item(prev)) {
                 label_start_[p] = true;
                 any = true;
@@ -1245,14 +1288,15 @@ private:
     // Never before a comment (clang's canBreakBefore: only
     // where the input broke, which the formatter does not read), nor after a
     // `//`, which ends its line already; after a block comment at clang's
-    // cost for it (split_penalty(): 1000).
+    // cost for it (split_penalty(): 1000).  A comment that leads code is
+    // where that code's line starts: the break is before it.
     bool can_break_before(size_t p) const {
-        if (p == 0 || s_.comment(p) || s_.line_comment(p - 1))
+        if (p == 0 || s_.line_code(p) == npos || s_.line_comment(p - 1))
             return false;
         const size_t prev = s_.code_before(p);
         if (prev == npos)
             return false; // only a comment before it: `/* c */ x`
-        const Tok& r = s_.tok(p);
+        const Tok& r = s_.tok(s_.line_code(p));
         const Tok& l = s_.tok(prev);
         // An attribute is kept whole (freeze_attribute_instances()), and on
         // the line of what it leads: no break inside it, between stacked
@@ -1288,6 +1332,14 @@ private:
         // (mark_candidates() decides whether it does).
         return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev) ||
                ends_case_labels(prev, p);
+    }
+
+    // The cost of a break at p, where the comments leading its code go with
+    // that code: the break is between it and the code before them.
+    int line_split_penalty(size_t p) const {
+        const size_t code = s_.line_code(p);
+        return code == npos || code == p ? split_penalty(t_, s_.index(p))
+                                         : split_penalty(t_, s_.index(s_.code_before(p)), s_.index(code));
     }
 
     // A control header's `(`: clang may break after it (`while (` / the
@@ -1522,14 +1574,14 @@ private:
         ParenState& top = st.stack.back();
         const int spaces = s_.gap(p);
         // AlignAfterOpenBracket: a bracket's lines line up after it.
-        if (top.bracket && p > 0 && s_.opens(p - 1) && !s_.comment(p)) {
+        if (top.bracket && p > 0 && s_.opens(p - 1) && s_.line_code(p) != npos) {
             top.indent = st.column + spaces;
             top.anchor = s_.index(p);
         }
         // An operand after an operator the line did not break at may not
         // break inside (unless the operator has two operands); after a
         // ternary `:` only if that `:` started its line.
-        if (!s_.comment(p) && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
+        if (s_.line_code(p) != npos && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
             s_.level(prev) != kAssignment && s_.level(prev) != kRelational && s_.level(prev) != kSpaceship) {
             const bool before_operator = s_.ternary_colon(prev);
             const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&
