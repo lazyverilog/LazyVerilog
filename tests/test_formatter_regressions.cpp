@@ -1701,6 +1701,29 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+// An attribute above a design unit keeps the comments that trail it, as any
+// line does.
+TEST_CASE("formatter regression: a comment after a design unit's attribute stays on its line",
+          "[formatter][regression]") {
+    struct Case {
+        const char* src;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"(* keep *) // c\nmodule m;\nendmodule\n", "(* keep *) // c\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */\nmodule m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */ module m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n",
+         "(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n"},
+        {"(* keep *)\n// c\nmodule m;\nendmodule\n", "(* keep *)\n// c\nmodule m;\nendmodule\n"},
+    };
+    for (const Case& c : cases) {
+        const std::string out = format_source(c.src, FormatOptions{});
+        CHECK(out == c.expected);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
 TEST_CASE("formatter regression: new, type and dimension spacing after keywords", "[formatter][regression]") {
     const std::string input = R"SV(module misc;
   int da[], q[$];

@@ -4688,7 +4688,7 @@ private:
             while (n != npos && tokens[n].lex.in_attribute_instance)
                 n = layout_next(tokens, n + 1, tokens.size());
             if (n != npos && tokens[n].immutable.syntax.role == TokenRole::DesignUnitOpen)
-                tokens[end].mutable_.wrap.must_break_after = true;
+                request_break_after(tokens, end);
             i = end;
         }
     }
