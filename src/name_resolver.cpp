@@ -64,10 +64,14 @@ Project::Project(std::vector<File> files) : files_(std::move(files)) {
                     interfaces_.push_back({i, graph.decls[d].inner});
             }
     }
-    // What a second reading declares as well is the first one's.
     for (auto& [name, decls] : unit_)
-        if (std::ranges::any_of(decls, [&](DeclRef ref) { return !file(ref.shard).again; }))
-            std::erase_if(decls, [&](DeclRef ref) { return file(ref.shard).again; });
+        prefer_first_reading(decls);
+}
+
+void Project::prefer_first_reading(std::vector<DeclRef>& decls) const {
+    const auto again = [&](DeclRef ref) { return file(ref.shard).again; };
+    if (!std::ranges::all_of(decls, again))
+        std::erase_if(decls, again);
 }
 
 std::span<const uint32_t> Project::shards_of(std::string_view uri) const {
@@ -180,6 +184,7 @@ Resolver::Found Resolver::declared(ScopeRef scope, std::string_view name, bool t
             found.decls.push_back({part.shard, uint32_t(decl - graph.decls.data())});
         }
     }
+    project_.prefer_first_reading(found.decls);
     if (!found.decls.empty())
         found.kind = Meaning::Found;
     return found;
@@ -969,7 +974,8 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
             const auto [first, last] = graph.declared(graph.find(name));
             for (const auto* each = first; each != last; ++each)
                 // What a macro declares at each of its expansions is not one.
-                if (each->line == decl.line && each->col == decl.col && each->file == decl.file &&
+                if (each->line == decl.line && each->col == decl.col &&
+                    graph.files[each->file] == project_.uri(ref) &&
                     (decl.macro == kNone ||
                      each - graph.decls.data() == ptrdiff_t(ref.decl)))
                     todo.push_back({shard, uint32_t(each - graph.decls.data())});

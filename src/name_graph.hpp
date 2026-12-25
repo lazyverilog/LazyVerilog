@@ -217,7 +217,9 @@ struct FileGraph {
 };
 
 /// The graph of every file @p tree read, or of each of @p only and in its order.
+/// @p guess: a name the parser skipped after a syntax error means what it would
+/// where it stands.
 std::vector<FileGraph> build(const slang::syntax::SyntaxTree& tree,
-                             std::span<const std::string> only = {});
+                             std::span<const std::string> only = {}, bool guess = true);
 
 } // namespace names

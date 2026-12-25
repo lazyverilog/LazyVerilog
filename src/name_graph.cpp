@@ -1506,9 +1506,28 @@ struct Builder : SyntaxVisitor<Builder> {
     }
 };
 
+/// The tokens a syntax error made the parser skip.
+struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
+    std::vector<Token> tokens;
+    bool skipped{false};
+    void visitToken(Token token) {
+        for (const auto& trivia : token.trivia()) {
+            const auto outer = std::exchange(skipped, true);
+            for (const auto& each : trivia.getSkippedTokens())
+                visitToken(each);
+            if (trivia.kind == slang::parsing::TriviaKind::SkippedSyntax && trivia.syntax())
+                trivia.syntax()->visit(*this);
+            skipped = outer;
+        }
+        if (skipped)
+            tokens.push_back(token);
+    }
+};
+
 } // namespace
 
-std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only) {
+std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only,
+                             bool guess) {
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
     auto& index = builder.index;
@@ -1516,7 +1535,19 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         index.intern_source_file(uri);
     tree.root().visit(builder);
 
-    // The innermost scope around each `include, by the text it is written in.
+    // The innermost scope around a place, by the text it is written in.
+    const auto scope_at = [&](slang::SourceLocation at) {
+        size_t best = ~size_t(0);
+        Id scope = 0;
+        for (const auto& extent : builder.extents)
+            if (extent.start.buffer() == at.buffer() && extent.end.buffer() == at.buffer() &&
+                extent.start < at && at < extent.end &&
+                extent.end.offset() - extent.start.offset() < best) {
+                best = extent.end.offset() - extent.start.offset();
+                scope = extent.scope;
+            }
+        return scope;
+    };
     struct Site {
         uint32_t by{0}, file{0};
         Id scope{0};
@@ -1529,15 +1560,24 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         Site site;
         site.by = builder.files.for_location(index, sm, at);
         site.file = builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0));
-        size_t best = ~size_t(0);
-        for (const auto& extent : builder.extents)
-            if (extent.start.buffer() == at.buffer() && extent.end.buffer() == at.buffer() &&
-                extent.start < at && at < extent.end &&
-                extent.end.offset() - extent.start.offset() < best) {
-                best = extent.end.offset() - extent.start.offset();
-                site.scope = extent.scope;
-            }
+        site.scope = scope_at(at);
         sites.push_back(site);
+    }
+
+    // `alu ref (.clk(clk));`: of a name in it is known where it stands.
+    if (guess && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {
+        SkippedTokens skipped;
+        tree.root().visit(skipped);
+        auto before = TokenKind::Unknown;
+        for (const auto& token : skipped.tokens) {
+            if (Builder::is_name(token)) {
+                builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
+                builder.use(token, before == TokenKind::Dot || before == TokenKind::DoubleColon
+                                       ? Role::Unhandled
+                                       : Role::Plain);
+            }
+            before = token.kind;
+        }
     }
 
     const auto& whole = builder.graph;

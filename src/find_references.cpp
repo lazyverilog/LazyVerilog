@@ -26,15 +26,25 @@ constexpr size_t kMaxFilesReadAgain = 256;
 
 /// The name graphs of @p state's text and of the files it `include`s, its own
 /// under its canonical uri.
+std::vector<names::File> read_names(const DocumentState& state, bool guess) {
+    std::vector<names::File> files;
+    const auto own = uri_from_path(state.normalized_path);
+    for (auto& each : names::build(*state.tree, {}, guess)) {
+        const auto uri = each.uri == state.uri ? own : each.uri;
+        if (own != state.uri) { // it is open under a symlinked path
+            auto graph = std::make_shared<names::Graph>(*each.graph);
+            std::ranges::replace(graph->files, state.uri, own);
+            each.graph = std::move(graph);
+        }
+        files.push_back({uri, path_from_file_uri(uri), std::move(each.graph)});
+    }
+    return files;
+}
+
 std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state) {
     std::call_once(state.names_once_, [&] {
-        auto files = std::make_shared<std::vector<names::File>>();
-        const auto own = uri_from_path(state.normalized_path);
-        for (auto& each : names::build(*state.tree)) {
-            const auto uri = each.uri == state.uri ? own : each.uri;
-            files->push_back({uri, path_from_file_uri(uri), std::move(each.graph)});
-        }
-        state.names_cache_ = std::move(files);
+        state.names_cache_ =
+            std::make_shared<const std::vector<names::File>>(read_names(state, true));
     });
     return state.names_cache_;
 }
@@ -329,7 +339,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto parsed = make_state(each.open ? each.open->uri : each.uri, reading.text);
             if (!parsed || !parsed->tree)
                 continue;
-            for (auto file : *document_names(*parsed)) {
+            for (auto& file : read_names(*parsed, false)) {
                 if (file.uri != each.uri)
                     continue;
                 auto graph = std::make_shared<names::Graph>(*file.graph);
@@ -452,6 +462,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             *rename_refusal = why + "; not renaming it";
     };
     // An override chain goes on in a library, or in another project.
+    std::set<names::ScopeRef> classes;
+    for (const auto& ref : found.family)
+        classes.insert(project.whole({ref.shard, project.decl(ref).scope}));
     const auto asking = filter.project_of(state->normalized_path);
     std::set<std::string> owners; // the classes and design units `name` is of
     for (const auto& ref : found.family) {
@@ -461,6 +474,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (!owner.empty())
             owners.emplace(owner);
         if (project.scope(scope).kind == names::ScopeKind::Class && !asking.empty() &&
+            classes.size() > 1 &&
             (decl.kind == names::DeclKind::Subroutine ||
              decl.kind == names::DeclKind::Prototype) &&
             filter.project_of(path_of(ref)) != asking)

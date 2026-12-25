@@ -73,6 +73,8 @@ class Project {
     std::span<const ScopeRef> parts(const ScopeRef& scope) const;
     /// Declarations of @p name outside any design unit, in every file.
     std::span<const DeclRef> unit(std::string_view name) const;
+    /// What a second reading of a file declares as well is the first one's.
+    void prefer_first_reading(std::vector<DeclRef>& decls) const;
     /// Shards with an `import` outside any design unit.
     std::span<const uint32_t> unit_imports() const { return unit_imports_; }
 

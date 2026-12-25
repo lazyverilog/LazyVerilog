@@ -195,7 +195,8 @@ struct DocumentState {
     mutable std::shared_ptr<const struct CalleeFormalsCache> callee_formals_cache_;
 
     // The name graphs of this text and of the files it `include`s, for
-    // find-references; built on first use.  See get_document_names().
+    // find-references; built on first use.  See document_names() in
+    // find_references.cpp.
     mutable std::once_flag names_once_;
     mutable std::shared_ptr<const std::vector<names::File>> names_cache_;
 

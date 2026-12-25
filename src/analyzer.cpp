@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "name_graph.hpp"
+#include "unread_names.hpp"
 #include "parse_inputs.hpp"
 #include "lsp_position.hpp"
 #include "cpu_budget.hpp"
@@ -698,46 +699,13 @@ static void project_standalone_header(HeaderTextCache& header_texts,
 
 /// Fills SyntaxIndex::unlisted_names of @p index, the shard of the file at
 /// @p uri whose whole text is @p text.
-static void list_unlisted_names(SyntaxIndex& index, const std::string& uri, std::string_view text) {
-    std::unordered_set<std::string_view> known;
-    if (index.names) {
-        for (const auto& use : index.names->uses)
-            if (use.macro == names::kNone)
-                known.insert(index.names->text(use.name));
-        for (const auto& decl : index.names->decls)
-            known.insert(index.names->text(decl.name));
-    }
-    const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
-        slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
-    const auto word = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
-    };
+static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     std::vector<std::string> names;
-    for (size_t at = 0; at < text.size();) {
-        const char c = text[at];
-        if (word(c)) {
-            const auto start = at;
-            while (at < text.size() && word(text[at]))
-                ++at;
-            const auto name = text.substr(start, at - start);
-            if (!std::isdigit(static_cast<unsigned char>(c)) && c != '$' &&
-                (start == 0 || (text[start - 1] != '`' && text[start - 1] != '\'')) &&
-                (!keywords || !keywords->contains(name)) && known.insert(name).second)
-                names.emplace_back(name);
-        } else if (c == '"') {
-            for (++at; at < text.size() && text[at] != '"' && text[at] != '\n'; ++at)
-                at += text[at] == '\\' && at + 1 < text.size();
-            ++at;
-        } else if (text.compare(at, 2, "//") == 0) {
-            at = std::min(text.find('\n', at), text.size());
-        } else if (text.compare(at, 2, "/*") == 0) {
-            const auto end = text.find("*/", at + 2);
-            at = end == std::string_view::npos ? text.size() : end + 2;
-        } else {
-            ++at;
-        }
-    }
+    if (index.names)
+        for (const auto& each : names::unread_names(text, *index.names))
+            names.emplace_back(each.name);
     std::ranges::sort(names);
+    names.erase(std::ranges::unique(names).begin(), names.end());
     index.unlisted_names = std::move(names);
     index.lists_unlisted_names = true;
 }
@@ -865,7 +833,7 @@ make_file_state_with_options(const std::filesystem::path& path,
             restrict_index_to_own_file ? std::string_view(uri) : std::string_view{});
         state->index.include_dependencies = state->include_dependencies;
         state->index.names = names::build(*state->tree, std::span(&uri, 1)).front().graph;
-        list_unlisted_names(state->index, uri, sm_source);
+        list_unlisted_names(state->index, sm_source);
     }
     // Formatting a diagnostic renders its message and resolves its line, and the
     // background index path throws the result away: only the shard is committed.
@@ -1080,7 +1048,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
                 collect_include_dependency_uris(*includer.source_manager, shard.uri);
             if (const auto text = header_source_text(*includer.source_manager, shard.uri);
                 !text.empty())
-                list_unlisted_names(index, shard.uri, text);
+                list_unlisted_names(index, text);
             shard.index = std::make_shared<SyntaxIndex>(std::move(index));
         }
     }
