@@ -595,6 +595,46 @@ TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
     CHECK(tok(v, "(", 0).bracket == BracketKind::ParamList);
 }
 
+// A macro that is an argument or an element -- a separator or a closer follows
+// it -- ends no item and no line, whatever its [format.macros] role.
+TEST_CASE("items: a macro before a separator or a closer ends nothing", "[formatter][items]") {
+    const std::vector<std::string> statements = {
+        "initial `CHK(@, c)",      "initial `CHK(c, @)",  "initial foo(@, b);",
+        "initial foo(b, bar(@));", "initial x = {@, b};", "initial x = '{a: @, b: c};",
+        "initial x = b[@];",       "assign y = (@);",     "sub u (.a(@), .b(c));",
+        "sub #(.P(@)) u (.a(b));", "initial @;",          "`CHK(@, c)",
+    };
+    for (auto list : {&MacroOptions::statement_like, &MacroOptions::declaration_like,
+                      &MacroOptions::block_begin_like, &MacroOptions::block_end_like,
+                      &MacroOptions::statement_terminator_like})
+        for (const std::string& statement : statements)
+            for (const char* call : {"", "(q, r)", "()"}) {
+                FormatOptions opts;
+                (opts.macros.*list).push_back("W");
+                const auto formatted = [&](const std::string& name) {
+                    std::string code = statement;
+                    code.replace(code.find('@'), 1, name + call);
+                    return format_source("module m;\n" + code + "\nendmodule\n", opts);
+                };
+                const std::string out = formatted("`W");
+                CAPTURE(statement, call, out);
+                std::string plain = out;
+                plain.replace(plain.find("`W"), 1, "w");
+                CHECK(plain == formatted("wW"));
+                CHECK(format_source(out, opts) == out);
+            }
+    // The built-in UVM macros, with no configuration.
+    CHECK(format_source("module m;\ninitial `CHK(`uvm_error(\"a\", \"b\"), c)\nendmodule\n", {}) ==
+          "module m;\n  initial\n    `CHK(`uvm_error(\"a\", \"b\"), c)\nendmodule\n");
+    // Several statements in one argument still take a line each.
+    CHECK(
+        format_source(
+            "module m;\ninitial begin\n`W(`uvm_info(\"a\", \"b\", UVM_LOW) `uvm_info(\"c\", \"d\", "
+            "UVM_LOW))\nend\nendmodule\n",
+            {}) == "module m;\n  initial begin\n    `W(`uvm_info(\"a\", \"b\", UVM_LOW)\n      "
+                   "`uvm_info(\"c\", \"d\", UVM_LOW))\n  end\nendmodule\n");
+}
+
 // Review Focus 2: an unconfigured macro on its own line keeps the item
 // boundary today's output puts after it (each shape's output checked with the
 // binary before the parser decided macro ends).  The decision is a role on the
@@ -1270,4 +1310,46 @@ TEST_CASE("items: a struct body holding only macros is a block", "[formatter][it
     CHECK(tok(v, "`Y").block == 1);
     CHECK(tok(v, "}").block == 0);
     CHECK(tok(v, "int").block == 0);
+}
+
+// No `;` in the block: the words before its `{` say it is one.
+TEST_CASE("items: a with block or a cross body holding only macros is a block", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    const auto in_initial = [](const std::string& s) { return "module m;\ninitial begin\n" + s + "end\nendmodule\n"; };
+    // Laid out as the same block with a `;` in it.
+    for (const std::string with : {"with", "with (p, q)"}) {
+        INFO(with);
+        CHECK(format_source(in_initial("void'(x.randomize() " + with + " {`W(a)\n`W(b)});\nint i;\n"), opts) ==
+              "module m;\n  initial begin\n    void'(x.randomize() " + with +
+                  " {\n      `W(a)\n      `W(b)\n    });\n    int i;\n  end\nendmodule\n");
+        CHECK(format_source(in_initial("void'(x.randomize() " + with + " {`W(a) `W(b)});\n"), opts) ==
+              "module m;\n  initial begin\n    void'(x.randomize() " + with + " { `W(a) `W(b) });\n  end\nendmodule\n");
+        CHECK(format_source(in_initial("x.randomize() " + with + " {\n`W(a)\nif (b) {`W(c)} else {`W(d)}\n};\n"), opts) ==
+              "module m;\n  initial begin\n    x.randomize() " + with +
+                  " {\n      `W(a)\n      if (b) {\n        `W(c)\n      }\n      else {\n        `W(d)\n      }\n    };\n  end\nendmodule\n");
+    }
+    // A macro that ends a statement does so in a block with a `;` as well.
+    CHECK(format_source(in_initial("void'(x.randomize() with {`W(a)\nb;});\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      `W(a)\n      b;\n    });\n  end\nendmodule\n");
+    CHECK(format_source("covergroup g;\nc1: cross a, b {`W(a)}\nc2: cross a, b iff ({a, b} == 1) {\n`W(a)\n`W(b)\n}\n"
+                        "coverpoint x;\nendgroup\n", opts) ==
+          "covergroup g;\n  c1: cross a, b {\n    `W(a)\n  }\n  c2: cross a, b iff ({a, b} == 1) {\n    `W(a)\n    `W(b)\n  }\n"
+          "  coverpoint x;\nendgroup\n");
+    CHECK(format_source("covergroup g;\ncross a, `CP {`W(a)}\nendgroup\n", opts) ==
+          "covergroup g;\n  cross a, `CP {\n    `W(a)\n  }\nendgroup\n");
+    // A macro that ends its statement ends its line, so the block is no one
+    // line, as the second run reads it.
+    CHECK(format_source(in_initial("void'(x.randomize() with { a == b; `W(a) c -> d; });\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      a == b;\n      `W(a)\n      c -> d;\n    });\n"
+          "  end\nendmodule\n");
+    // A line the user ended after a nested block ends a statement's too.
+    CHECK(format_source(in_initial("void'(x.randomize() with { if (a) { b; }\nc; });\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      if (a) {\n        b;\n      }\n      c;\n    });\n"
+          "  end\nendmodule\n");
+    // No other `{` after these words opens a block.
+    for (const std::string line : {"void'(x.randomize() with {});", "q = {<<8{a with [0 +: 4]}};",
+                                   "z = arr.find(i) with ({i, 1} > 2);", "x = {a, b, N {c}};"}) {
+        INFO(line);
+        CHECK(format_source(in_initial(line + "\n"), opts) == "module m;\n  initial begin\n    " + line + "\n  end\nendmodule\n");
+    }
 }

@@ -136,6 +136,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::PrefixOperator: return "PrefixOperator";
     case TokenRole::TrailingDimensionOpen: return "TrailingDimensionOpen";
     case TokenRole::MacroItemEnd: return "MacroItemEnd";
+    case TokenRole::MacroBlockBegin: return "MacroBlockBegin";
     case TokenRole::MacroLineBreak: return "MacroLineBreak";
     case TokenRole::ExpressionMacroEnd: return "ExpressionMacroEnd";
     case TokenRole::ItemComma: return "ItemComma";
