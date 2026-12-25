@@ -1,9 +1,16 @@
-# Part B2: one layout path for comments (design, version 2, no code)
+# Part B2: one layout path for comments (design, version 3, no code)
 
 Version 1: partB2-design-v1.md. Review: partB2-design-review.md.
 Base: main 7b3cf7f (#305, same tree as c6d3a8f), plus abded6a, 91d328d and the own-line half of 260ac58. "b7" is part-b, 3f385ca.
 [M] measured by me. [RM] measured by the reviewer, not repeated. [R] read in code only. [A] argument, not proved.
 Clang: 23.1.8 run; source read at LLVM main, so lines may differ.
+
+**What changed from version 2**
+- PR S is built. Its numbers and its bound are in section 1 (i).
+- (m) is new: the search had no LastSpace. PR 5b, before PR 6, is built.
+- (n) is new: a macro argument that holds statements is never laid out. PR 7 waits for PR N.
+- 9a keeps overflowing_blocks(), break_block() and their loop until 9b. The line-by-line path obeys PR 10's pins.
+- 8d and 8e come last, as new behaviour.
 
 **What changed from version 1**
 - The state limit is a decision of its own, with its own PR, before any list joins the search. Commit points are not needed for large flat lists [M]; memory at deep nesting is the open problem instead.
@@ -36,6 +43,8 @@ Clang: 23.1.8 run; source read at LLVM main, so lines may differ.
 | f | "Which breaks continue a statement" omits the blank line. | `fixed` in break_long_lines(). | 6 |
 | g | Each branch run decides shared tokens again. | format_tokens(): the first run's decisions hold. | 10 |
 | h | Whether a kept statement block breaks is decided after the search, which then runs again (overflowing_blocks(), break_block()). | The search state, at the block's `{`. | 9a |
+| m | A level's next line was indented from the level's own indent, not from the line the level stands on. | The search state: clang's LastSpace. | 5b |
+| n | A macro argument that holds a `;` is kept as text: no statement in it is an item, and nothing in it breaks for length. | The item parser (SyntaxPass's holds_statements): its statements are items. Then kept_macro_arguments() is left with whitespace-sensitive macros. | N |
 | i | Past 10,000 states the search takes the cheapest next step and never goes back (finish_greedily()). | The search: the comparison of states. | S |
 | k | An operand after a leading comment is kept whole, past the limit. on_current_line() forbids a break inside it, as clang does, but can_break_before() has no break after the comment when a `,` stands before it. Clang has one, cost 1000. Main does this too. | can_break_before(). | 12 |
 | l | `=` / `{` go on two lines at a limit where clang keeps `= {`. Main does this too. | The search's break rules for a brace after `=` (can_break_before()). | L |
@@ -48,25 +57,32 @@ Clang: 23.1.8 run; source read at LLVM main, so lines may differ.
 - This differs from clang, which keeps `{1, 2}` in a lambda. `dist` rows are a rule of ours for constraint bodies.
 - part-b's `breaks_for_comment` was there because a break the search chose broke the block only on the second run. With (h) a chosen break inside a block means the block is Broken in that same state, so the flag has no reader left. [A]
 
-### (i): measured prototype
-fmt-pm4t replaces the greedy finish: past 10,000 states two states are equal if they agree in next token, column, start of line, and the layout of the innermost list. Limit 40. Main is fmt-p1.
+### (i): built, fix/search-state-limit
+- Past 10,000 states two states are equal if they agree in next token, column, start of line, the layout of the innermost list, and where the line may break next. Then 32 states per token, cheapest first. The levels are shared.
+- The last part of the key is new since version 2. Without it a cheap state that can break nowhere stands for a dearer one that can, and 49 of 161 large random expressions cost more than on main. With it, 0 of 854. [M]
+- Sharing the levels was not enough by itself: `f(` 3000 deep and `{` 200 deep still passed 8 GB, because the number of states grows, not their size. Hence the bound per token. [M]
+- Against main at 40: `f(` 1000 deep 0.61 -> 0.17 s and 813 -> 73 MB; depth 11 nest 0.77 -> 0.16 s; depth 13 nest 3.45 -> 1.95 s, 300 -> 382 MB. [M]
+- **Open: the depth 13 nest has more columns past the limit in total, 290,092 -> 365,939.** Its longest line goes from 19,774 to 90 and its cost from 176,773,149 to 760,620. The sum counts a line's columns once, the cost charges them per token, as clang does. The prototype's lower sum, 294,573, came from the missing key: its cost was 198,057,213.
+- Corpus 0 of 1376 at no limit, 60, 40; 2 files with all aligners at 100, both better. [M]
 
-| Input | main: longest line, time | prototype: longest, time, states |
-|---|---|---|
-| review's st/x.sv, 1000 items | 42, 0.10 s | 39, 0.09 s, 28,543 |
-| 500 items | 35, one line more than needed, 0.05 s | 35, 0.04 s, 19,390 |
-| 3000 items | 35, 0.15 s | 35, 0.18 s, 84,390 |
-| sum of 8000 | 42, 0.11 s | 39, 0.10 s |
-| 300 mixed items | columns past the limit 11,777 | 6,813 |
-| random nest, depth 11 | 44,585 past, 1.97 s | 44,099 past, 1.14 s |
-| random nest, depth 13 | 290,092 past, 5.5 s | **294,573 past, 8.4 s** |
-| `f(` 300 deep | 0.17 s | **killed: out of memory** |
-| `{` 200 deep | 0.09 s | **killed: out of memory** |
-
-- Clang's key as it is (no stack at all) gives 99 columns on st/x.sv and 34,849 on the mixed items. Ours tries a list's layouts as separate states at its opener, which clang does not, so the layout must stay in the key. [M]
-- States grow in proportion to the items: about 28 per item. **Commit points are not needed for a flat list**, call or instance. I would leave them out: the condition for an exact commit is narrow (review), and the cut-off already gives what they were for.
-- Open: memory. Each state copies its whole stack. The PR must share the stack between states (a linked list of levels, copied only where changed), and needs a bound for nesting. Clang leaves both deep inputs on 3 lines, 1807 columns long, in 0.15 s.
-- Corpus with the prototype: 0 of 1376 files change at no limit, 60 and 40. [M] So only made-up inputs reach the limit today; after 8a-c real port lists may.
+### (n): a macro argument that holds statements (PR N, design)
+Main today, limit 80. The same constraint in `randomize() with` breaks:
+```
+    `CHECK_RAND(
+      item,
+      if (valid) { x inside {[32'h0000_0000:32'h0000_ffff], [32'h0001_0000:32'h00ff_ffff], ...
+    )
+```
+- **Wrong decision:** finish_roles() marks the argument list holds_statements when it finds a `;`. The parser then splits nothing in it into items, and kept_macro_arguments() forbids every break in it. That also covers the arguments beside it.
+- **clang** formats such an argument: a `{}` in it is a child block, a list in it breaks, and it may break after a `;`. [M, C++ with a macro call]
+- **Measured:** with kept_macro_arguments() true only for whitespace-sensitive macros, `if (c) { ... }` arguments come out right, `dist`, `inside` and calls included. Two statements side by side do not: `rd inside {cfg.gpr}; rd !=` / `gpr;` breaks in the second one, because to the search they are one expression. So the parser has to come first. Corpus: 27 files at no limit, 21 at 60, 25 at 40; columns past the limit 548,280 -> 544,831 at 60. One file is unsettled at no limit (riscv_instr_cover_group.sv), not traced.
+- **Order:**
+  1. StructureParser reads such an argument as a body: each statement an item, its `;` the item's end. No output change alone.
+  2. holds_statements goes. mark_broken_blocks() treats a block in it as any other in parentheses, so block_as_text is left for frozen macros.
+  3. The argument is one item of its list. Its statements break as a statement block's do: one that does not fit, or is followed by a broken one, starts a line.
+- `begin`/`end`, `case` and `else` in an argument have no braces. They need the same item facts as in a body. Not measured.
+- PR 7's `dist` rule then has no case where it makes a line longer: a block in such an argument breaks or fits.
+- **To decide:** `` `M(x, a == 1; b == 2;) `` fits on its line: keep it (clang does, and main), or a line per statement? I recommend keeping it. And at no limit, 27 files change because a list the user broke once is then laid out: accept?
 
 ## 2. Target design
 **2.1 Comment facts are input only.** CommentFacts holds two facts: the comment starts its line, the comment ends its line. No pass writes them after the lexer and parser. WrapMetadata::comment_role goes.
@@ -79,7 +95,7 @@ fmt-pm4t replaces the greedy finish: past 10,000 states two states are equal if 
 - Broken: the body is a child segment, solved on its own at the column the state gives. Its cost is added; the statement goes on at the `}`. Results are cached by block and column.
 - Kept: the body's tokens are the statement's own.
 - A break inside, fixed or chosen, allows only Broken. More than one statement at a limit does too, as today.
-- overflowing_blocks(), break_block() and that loop go.
+- For a searched statement overflowing_blocks(), break_block() and that loop are not used any more. They go with the line-by-line path in 9b, which fills `overflow` too.
 
 **2.5 The other retry.** With no limit, a refused statement has the user's breaks joined and is searched again. With 2.6 nothing is refused, so it goes in PR 9b. The reason it exists is a kept break where no layout has one: such a break must be joined before the search, by the one rule that keeps breaks (read_input_breaks()).
 
@@ -91,7 +107,7 @@ fmt-pm4t replaces the greedy finish: past 10,000 states two states are equal if 
 | Ports, parameters, modports, instances, enum items | ListCandidate (PR 8a-c) |
 | Event lists, gate terminals, non-ANSI port rows, declarators | A list that may break and need not be one item per line (PR 8d, 8e) |
 | Any other bracket with a fixed break inside | The bracket takes the break; its lines stand at the bracket's own level indent, as clang's plain ParenState |
-| Two items of one level on a line (macro arguments that hold statements) | One opaque token per argument kept as text |
+| Macro argument that holds statements | A body in its list's item: each statement an item (PR N) |
 | Format-off region, whitespace-sensitive macro, inline comment of several lines | One opaque token |
 | Conditional directive | None inside a run: branch runs resolve it. A stray one ends the segment. |
 
@@ -121,7 +137,8 @@ A token owned by an earlier run enters a later run with that run's decision.
 2. **Precedence in must_break():** first a line end that cannot be avoided (`//`, directive, end of opaque text that ends its line); then the pin; then every other rule.
 3. can_break() follows the same order: a pinned or unavoidable break is always possible, a pinned no-break never, unless step 1 requires the break.
 4. So each position has exactly one move or two, never none. Assert `must_break() implies can_break()` in every search. Today this is false: a `:` that must break under `no_line_break` is a dead state. [RM]
-5. Price: the later branch's new items may run past the limit, since a pinned Whole list does not open for them.
+5. The line-by-line path, still there until 9b, reads the same pins: no break where one is pinned out, and a pinned break always.
+6. Price: the later branch's new items may run past the limit, since a pinned Whole list does not open for them.
 
 Expected to settle: u1.sv, 444, 571, 966. 2069, 2231 and 209 are not traced. [M: prototype C does not settle 2069 or 2231]
 
@@ -133,6 +150,8 @@ Every PR: corpus drift at no limit / 60 / 40 / all_align; fuzz and generators no
 - code: no token or comment lost or moved;
 - limit: no file has more lines past the limit than with REF;
 - twin: `/* c */` at a line end is laid out as `//` there, and on its own line too.
+
+Also, since the second review: a copy with a comment that starts its line with code after it, and one with two comments together; comment_gate/80/m2.sv as a fixed input, which fails 16c6047; the sum of display columns past the limit, not the count of lines; a twin that fails in a new way counts as new; the plain number of files that differ. It says nothing about blank lines, macros, directives or other options.
 
 It fails if NEW has a failure REF has not. 
 
@@ -149,15 +168,15 @@ PR 12 also: reviewB2/nset.py (1368 small expressions with comments, limit 40). b
 |---|---|---|---|---|
 | 1-3 | abded6a, 91d328d, own-line half of 260ac58 | corpus 0 | their own | low (reviewed, ready) |
 | 5 | dc083ae without its shortcut | none | ratio of one long run of comments to many short ones | low |
+| 5b | m: LastSpace (built) | plain code at a limit; corpus 0 / 1 / 8 files | an `if (` on its own line after a case label; `=` on its own line | medium |
 | 6 | f, no `else if` rule | blank line in a statement; 2 corpus files | same column with and without a comment after the blank line | medium |
-| 7 | b | a `dist` in a macro argument kept as text; corpus 0 | `// c` and `/* c */` give the same `dist` | low |
-| S | i: clang's cut-off, layout in the key, shared stack, bound for nesting | large statements only | last item alike after 10 and 3000 items; `f(` 300 deep stays under a memory bound | medium: time and memory |
+| N | n: the parser reads the argument's statements | macro arguments with a `;`; corpus 20-30 files | `` `CHECK_RAND(item, if (v) { x inside {...}; }) `` past the limit | medium: visible in UVM code |
+| 7 | b (built, on hold until N) | a `dist` in a macro argument kept as text; corpus 0 | `// c` and `/* c */` give the same `dist` | low |
+| S | i: clang's cut-off, layout in the key, shared stack, bound for nesting | large statements only | last item alike after 10 and 3000 items; `f(` 300 deep stays under a memory bound | medium: time and memory (built) |
 | 8a | Instances | items see their comma | a 3-connection instance past the limit | medium |
 | 8b | Parameters, ports, modports | same | one per list | medium |
 | 8c | Enum items | same | same | low |
-| 8d | Event lists, gate terminals | they break for length | `@(posedge a or ...)` past the limit | medium: new breaks in user code |
-| 8e | Declarators, non-ANSI port rows | same | `logic a, b, c;` past the limit | high: every long declaration at a limit, and the aligners read these lines |
-| 9a | h: child segments; the retry over kept blocks goes | none meant | a kept block past the limit is solved in one search | medium |
+| 9a | h: child segments; the retry over kept blocks goes | none meant | a kept block past the limit is solved in one search | medium. break_long_line() also fills `overflow`, so overflowing_blocks(), break_block() and the loop stay until 9b for that path |
 | 10 | g | unbalanced chains only | u1.sv; 444, 571, 966 | high |
 | K | j: own-line comment with code after it, and runs (ruling 1) | `/* a */ x = 1;` stays | that line, and `/* a */ /* b */ x` | medium: main splits them today |
 | 11 | LineEnd from 0ba00fb, the rest of 260ac58, 3f385ca | a `/* c */` that ended its input line ends its output line | `a, /* e */` / `b` stays | medium |
@@ -166,8 +185,10 @@ PR 12 also: reviewB2/nset.py (1368 small expressions with comments, limit 40). b
 | 9c | d610480 | region in a list: one item per line | its 2, and ev/r.sv at 40 | low after 9b |
 | 12b | b412df3 | a statement with an own-line comment of several lines is searched; corpus 1 file at 40 | its own, and pe/t80/m2.sv at 80 | low after 12 |
 | L | l: `= {` stays together at a limit | plain code at a limit | `x = {` past the limit | medium: visible in user code; corpus not measured |
+| 8d | Event lists, gate terminals | they break for length | `@(posedge a or ...)` past the limit | medium: new breaks in user code |
+| 8e | Declarators, non-ANSI port rows | same | `logic a, b, c;` past the limit | high: every long declaration at a limit, and the aligners read these lines |
 
-- **8d and 8e are new behaviour, not repairs.** Today these never break for length. [M: k.sv] I put them after 8c, because PR 9b needs them to have a layout. If you want no new breaks yet, PR 9b can take them as lists that break only at fixed starts, and 8d/8e can come last. That is my preference: it keeps user-visible change out of the refactor.
+- **8d and 8e are new behaviour, not repairs, and come last** (decided). Today these never break for length. [M: k.sv] PR 9b takes them as lists that break only at fixed starts.
 - Clang packs declarators (`int a, b,` / `c;`), and our port lists take one item per line. 8e needs a decision on which one.
 - **b412df3 is on hold until after PR 12.** Alone it puts valid lines past the limit: with a multi-line own-line comment earlier in the call, `/* mode */ make_mode(...)` runs far past 80, where main breaks it (reviewB2/pe/t80/m2.sv). [M] The cause is k in section 1, which main already has for a `//` or no comment; the refusal in searchable() only hid it. No condition goes into searchable() for it.
 - **PR 9 has the same problem**, for every shape the fallback lays out today. So I split it: 9a (the block's layout) stays before PR 10; 9b (opaque tokens, the fallback goes) moves behind PR 12.
@@ -183,18 +204,26 @@ PR 12 also: reviewB2/nset.py (1368 small expressions with comments, limit 40). b
 All other points are taken as written.
 
 ## Decisions for the coordinator
-1. 8d/8e last, as new behaviour of their own? I recommend it.
-2. PR S: is a bound on nesting acceptable (past it, a bracket's contents stay on one line), as clang leaves such input alone?
+1. PR S: is the depth 13 nest's higher sum of columns acceptable, given section 1 (i)?
+2. PR N: the two questions in section 1 (n).
+3. lay_out_list() has a formula of its own for a list that opens at a line's end: from max(start of the line, the level's indent). clang uses LastSpace. Using it there changes 21 files at no limit and 112 at 40, with fewer columns past the limit (1,408,266 -> 1,406,045). One rule in place of two, but visible: `case (` / `{a,` becomes `case ({` / `a,`. A PR of its own? [M]
+
+### Order of (k), measured on a prototype [M]
+The break after a leading comment is one term in can_break_before(). It repairs all 7 cases that hold PR S. It does not settle alone:
+- without PR S under it, 58 of 952 large statements change on a second run (greedy finish); with it, 0;
+- two comments together (`foo(a, /* c1 */ /* c2 */ b, ...)`): the second run splits them (j);
+- `, /* c */` at the end of an input line: 7 of 1958 at 80 (the line end of PR 11).
 
 ## Not checked
 - Nothing in PRs 8-12, K, L or section 4 is built. 2.4's cost of solving child segments per column is not measured.
-- PR S's prototype ran on made-up inputs and the corpus, not on the fuzz sets or [scaling]. Nested lists in the corpus are far smaller than its problem cases.
+- PR N: only step 2 was tried, on a copy.
 - Section 3 is an argument.
 - k and l: seen by the reviewer; I ran only pe/t80/m2.sv.
 - Clang's behaviour marked [RM] was not run again.
 - Range formatting, Windows, macOS.
 
-## Rulings on version 2 (coordinator)
+## Rulings on version 3 (coordinator)
 1. Breaking event lists and declarators for length (8d, 8e) comes last, as new behaviour in PRs of their own.
-2. No nesting bound as a first answer: the search copies each state's stack, so memory grows with states times depth. Share the
-   stack between states (immutable, parent-linked levels) first. A bound only if that measurably fails, and never worse than main.
+2. Order for K: (B). Row j (comment runs), PR 11 (line-end fact) and the part of PR 12 that keeps chosen and fixed breaks equal
+   come first, then K. K is not merged while two comments together stop settling.
+3. No break is offered before `,` `;` `)` `]` after a comment: a comma leads an item only after a line that has to end.
