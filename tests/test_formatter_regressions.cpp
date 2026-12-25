@@ -8372,6 +8372,42 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     }
 }
 
+TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
+    // 1 statement holding a run of 8000 comments against 80 holding 100, the
+    // same tokens but for the statements' own.
+    auto statements = [](const char* before, const char* after, int copies, int comments) {
+        std::string s = "module m;\ninitial begin\n";
+        for (int c = 0; c < copies; ++c) {
+            s += before;
+            for (int i = 0; i < comments; ++i)
+                s += "/* c */ ";
+            s += after;
+        }
+        return s + "end\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 80;
+    auto seconds = [&](const std::string& src) {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string out = format_source(src, opts);
+        const auto stop = std::chrono::steady_clock::now();
+        CHECK(!out.empty());
+        return std::chrono::duration<double>(stop - start).count();
+    };
+    const std::pair<const char*, const char*> shapes[] = {
+        {"x = a + ", "b;\n"}, {"foo(a, ", "b);\n"}, {"foo(", "b);\n"}, {"x = a ", "+ b;\n"}};
+    for (const auto& [before, after] : shapes) {
+        const std::string many = statements(before, after, 80, 100), one = statements(before, after, 1, 8000);
+        double many_best = 1e9, one_best = 1e9;
+        for (int run = 0; run < 5; ++run) {
+            many_best = std::min(many_best, seconds(many));
+            one_best = std::min(one_best, seconds(one));
+        }
+        INFO(before << "...: 80 runs " << many_best << " s, one run " << one_best << " s, ratio " << one_best / many_best);
+        CHECK(one_best / many_best < 3.0);
+    }
+}
+
 TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
     // WrapPass collected each searched statement's lists by scanning every
     // list of the file (lists_within()): O(statements x lists), 10.5 s for
