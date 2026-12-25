@@ -491,9 +491,8 @@ named; copied from `formatter_token.hpp`, `formatter_items.hpp`,
   `` st = en `SEMI `` / `if (!rst_n)`; array instances take the plain-instance
   port layout; `union packed {...} // u` / `u;` continues at 6, not 4; a
   declaration inside another item is not var-aligned; a scoped target
-  (`p::x =`, `pkg::name =`, `local::x =`) and a label without LabelColon join
-  the statement `=` group (a statement label with LabelColon still splits it,
-  as the spec says).
+  (`p::x =`, `pkg::name =`, `local::x =`) and a labelled statement join
+  the statement `=` group (owner, 2026-12-25: a label does not split it).
 - ③ checklist, status:
   - Done: `has_trait` on a bracket owner (none left); roles vs kinds on one
     `(` (both stay: the role says what the token does in its item, the kind
@@ -542,8 +541,8 @@ workflow pins (`.github/workflows/formatter-corpus-nightly.yml`; locally
 | ③ | `l1: // first` then `x = 1;` | `x = 1;` at statement indent | continuation indent, as a case item's body |
 | ③ | ``do `STEP(i) while (i < 4);`` | the `while` is read as a loop with an empty body | read as the `do`'s closing `while` |
 
-Not fixed here, on purpose: a statement label still splits a statement
-alignment group (needs the alignment engine).
+A statement label does not split a statement alignment group (owner,
+2026-12-25).
 
 ## Left to the builder
 

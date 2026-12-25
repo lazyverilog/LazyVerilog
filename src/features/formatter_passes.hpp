@@ -4953,13 +4953,6 @@ public:
                 if (ln.assign_idx > scan_start && prints_inline(tokens[ln.assign_idx - 1]))
                     ln.lhs_width += tokens[ln.assign_idx].mutable_.space.spaces_before -
                                     (wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0);
-                // `l1: x = 1;` -- a labelled statement (LabelColon) keeps
-                // out of the group; a statement whose target is scoped or
-                // follows a timing control joins it (`p::x = 1;`, `#5 a =
-                // b;`, `@e l : x = 3;`).
-                for (size_t k = scan_start; k < ln.assign_idx; ++k)
-                    if (tokens[k].immutable.syntax.role == TokenRole::LabelColon)
-                        ln.disabled = true;
             }
             lines.push_back(ln);
             cur_first = npos;

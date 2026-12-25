@@ -689,10 +689,10 @@ Declarations are not statements: `int a = 1;` and its qualified forms
 lines are aligned here. A `<=` that compares (`size <= 8;` in a constraint) is not
 an assignment and is not aligned.
 
-A labelled statement (`l1: x = 1;`, `@(e) l1: x = 1;`) stays out of the
-group, and the group splits around it. A label after `@e`, `@*` or `##1` is
-not recognised as a label, so that statement joins the group. A scoped target
-(`pkg::x = 1;`, `local::x = 1;`) joins it too. A declaration the formatter
+A statement label (`l1: x = 1;`, `@(e) l1: x = 1;`) is part of the left side:
+its statement joins the group. A case item's label (`1: x = 1;`) is a prefix
+the left side starts after. A scoped target (`pkg::x = 1;`, `local::x = 1;`)
+joins the group too. A declaration the formatter
 reads as the rest of the statement before it is not aligned as a declaration:
 after a macro with no `;` and a line break (`` x = `FOO `` then
 `logic y = 1;`), `logic y = 1;` is not aligned by
