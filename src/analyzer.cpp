@@ -11439,6 +11439,9 @@ static std::optional<std::vector<std::string>> written_types_of(std::string_view
         if (end == 0)
             continue;
         const char last = text[end - 1];
+        const auto next = text.find_first_not_of(" \t\r\n", offset + name.size());
+        if (next != std::string_view::npos && text[next] == '.')
+            continue; // `f(a, name.b)`
         if (last == ',') {
             if (!is_plain_use(text, offset, name.size()))
                 return std::nullopt; // `C a, name;`
@@ -14586,8 +14589,9 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     look(cls->methods);
                     look(cls->fields);
                     if (!declared)
+                        // Nothing leads from it to the target's class.
                         add(cls->base_class.empty()
-                                ? std::nullopt
+                                ? std::optional<bool>(false)
                                 : member_of_type(cls->base_class, {}, depth + 1));
                     if (unsure)
                         break;
@@ -14731,7 +14735,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         // declares @p name with, if every class of that file calls one.
         const auto declared_by_macro = [&](const std::string& name, std::string_view text,
                                            const SyntaxIndex& own) -> std::optional<std::string> {
-            std::set<std::string> types, looked;
+            std::set<std::string> types;
+            std::set<size_t> looked;
             size_t calls = 0;
             for (const auto* macro : all_macros()) {
                 if (!contains_identifier(macro->body, name))
@@ -14739,8 +14744,11 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 const auto written = written_types_of(macro->body, name);
                 if (written && written->empty())
                     continue;
-                for (const auto& use : written_names(text, macro->name)) {
-                    if (use.offset == 0 || text[use.offset - 1] != '`')
+                const auto call = "`" + macro->name;
+                for (auto at = text.find(call); at != std::string_view::npos;
+                     at = text.find(call, at + 1)) {
+                    const auto past = at + call.size();
+                    if (past < text.size() && syntax_fragment_edge_is_wordlike(text[past]))
                         continue;
                     if (!written || written->size() != 1)
                         return std::nullopt;
@@ -14748,7 +14756,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     if (const auto formal = std::ranges::find(macro->params, type);
                         formal != macro->params.end()) {
                         const auto open =
-                            text.find_first_not_of(" \t\r\n", use.offset + macro->name.size());
+                            text.find_first_not_of(" \t\r\n", past);
                         size_t comma = 0;
                         const auto end = open == std::string_view::npos || text[open] != '('
                                              ? std::string_view::npos
@@ -14760,7 +14768,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     }
                     types.insert(type);
                     // Several shards can have the macro.
-                    calls += looked.insert(std::to_string(use.offset)).second;
+                    calls += looked.insert(at).second;
                 }
             }
             return types.size() == 1 && !types.begin()->empty() && calls >= own.classes.size()
@@ -14887,7 +14895,8 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         // The places that a file's text and the index settle: most of them, and
         // what is left is what a parse is worth.
         const auto settle_by_text = [&](const std::string& file, const std::string& text,
-                                       const std::vector<WrittenName>& names) {
+                                       const std::vector<WrittenName>& names,
+                                       const std::string& index_of) {
             const auto questions = open_questions.find(file);
             if (questions == open_questions.end() ||
                 std::all_of(questions->second.begin(), questions->second.end(),
@@ -14900,11 +14909,11 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                       lsp_position_to_byte_offset(text, at.first, at.second),
                                       target->name.size()) != target->name);
             const SyntaxIndex* shard = nullptr;
-            if (const auto open = open_state_by_uri.find(file); open != open_state_by_uri.end())
+            if (const auto open = open_state_by_uri.find(index_of); open != open_state_by_uri.end())
                 shard = &get_dynamic_index(*open->second);
             else if (const auto extra =
                          std::find_if(extra_idx->begin(), extra_idx->end(),
-                                      [&](const auto& each) { return each.uri == file; });
+                                      [&](const auto& each) { return each.uri == index_of; });
                      extra != extra_idx->end())
                 shard = &extra->index_ref();
             // A piece `include`d in a class does not say which.
@@ -14912,7 +14921,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                            shard->package_symbols.empty()))
                 return;
             const auto& own = *shard;
-            asked_about = {&file, shard};
+            asked_about = {&index_of, shard};
             const bool member =
                 !in_class_fragment &&
                 (method_target || target_symbol_debug.starts_with("class_field::"));
@@ -15197,7 +15206,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         open_questions[file].emplace(at, false);
                     }
                 }
-                settle_by_text(file, *text, names);
+                settle_by_text(file, *text, names, file);
             }
         }
 
@@ -15467,6 +15476,132 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     break;
                 }
         }
+        if (rename && rename_refusal->empty() && !unknown_use) {
+            // A macro whose text writes the name: an edit at its use cannot change
+            // that, and other uses of the macro may mean something else.
+            std::vector<std::pair<std::string, const SyntaxIndex*>> indexes;
+            for (const auto& [file, open] : open_states)
+                if (open && open->tree)
+                    indexes.emplace_back(file, &get_dynamic_index(*open));
+            for (const auto& extra : *extra_idx)
+                if (!open_uris.contains(extra.uri))
+                    indexes.emplace_back(extra.uri, &extra.index_ref());
+            std::unordered_set<std::string> writers;
+            std::vector<std::pair<const MacroEntry*, std::vector<std::vector<std::string_view>>>> pasting;
+            for (const auto& [file, index] : indexes)
+                for (const auto& macro : index->macros) {
+                    std::vector<std::vector<std::string_view>> calls;
+                    if (macro_may_write(macro, target->name, qualifier_may_mean_target, calls))
+                        writers.insert(macro.name);
+                    else if (!calls.empty())
+                        pasting.emplace_back(&macro, std::move(calls));
+                }
+            // And the macros that use one of those.
+            for (bool grown = !writers.empty(); grown;) {
+                grown = false;
+                for (const auto& [macro, calls] : pasting)
+                    if (!writers.contains(macro->name) &&
+                        std::ranges::any_of(calls, [&](const auto& parts) {
+                            return std::ranges::any_of(writers, [&](const std::string& name) {
+                                return fits_paste(parts, name);
+                            });
+                        }))
+                        grown = writers.insert(macro->name).second;
+                for (const auto& [file, index] : indexes)
+                    for (const auto& macro : index->macros)
+                        if (!writers.contains(macro.name) &&
+                            std::any_of(writers.begin(), writers.end(), [&](const std::string& name) {
+                                const auto at = macro.body.find("`" + name);
+                                return at != std::string::npos &&
+                                       (at + name.size() + 1 == macro.body.size() ||
+                                        !syntax_fragment_edge_is_wordlike(
+                                            macro.body[at + name.size() + 1]));
+                            }))
+                            grown = writers.insert(macro.name).second;
+            }
+            std::set<std::string> users;
+            const bool elsewhere = class_target || !target_package.empty();
+            if (!writers.empty() && !target_symbol_debug.starts_with("macro::"))
+                for (const auto& [file, index] : indexes) {
+                    if (!file_can_mean_target(path_from_file_uri(file)))
+                        continue;
+                    for (const auto& ref : index->references)
+                        if (ref.symbol_debug.starts_with("macro::") && writers.contains(ref.name)) {
+                            auto actual = index->source_uri(ref.file_id);
+                            if (actual.empty())
+                                actual = file;
+                            if (elsewhere || actual == target_def->uri)
+                                users.insert(std::move(actual));
+                        }
+                }
+            const std::vector<std::string> user_files(users.begin(), users.end());
+            struct SpelledOut {
+                ExpandedMacros expanded;
+                std::shared_ptr<const DocumentState> state;
+            };
+            std::vector<SpelledOut> spelled(user_files.size());
+            for (size_t i = 0; i < user_files.size(); ++i) {
+                const auto& file = user_files[i];
+                if (i % workers == 0) {
+                    const auto batch = std::span<const std::string>(user_files)
+                                           .subspan(i, std::min(workers, user_files.size() - i));
+                    parse_ahead(batch, [](const std::string&) {
+                        return std::vector<std::pair<int, int>>{};
+                    });
+                    std::vector<std::shared_ptr<const DocumentState>> docs;
+                    for (const auto& each : batch)
+                        docs.push_back(tree_of(each));
+                    in_parallel(batch.size(), [&](size_t k) {
+                        if (!docs[k] || !docs[k]->tree)
+                            return;
+                        auto& out = spelled[i + k];
+                        out.expanded = expand_macros_writing(*docs[k], target->name);
+                        if (!out.expanded.names.empty())
+                            out.state = make_state(batch[k], out.expanded.text);
+                    });
+                }
+                const auto& expanded = spelled[i].expanded;
+                const auto spelled_out = std::move(spelled[i].state);
+                if (!spelled_out || !spelled_out->tree)
+                    continue;
+                std::vector<std::pair<int, int>> asked;
+                for (const auto& name : expanded.names)
+                    asked.push_back(name.at);
+                DefinitionTreeQueries queries(*spelled_out, file, method_target);
+                queries.prefetch(asked);
+                std::optional<std::vector<WrittenName>> written;
+                for (const auto& name : expanded.names) {
+                    auto meaning = meaning_of(*spelled_out, queries, name.at);
+                    // `m_imp.get(t)` with the macro's argument for `m_imp`.
+                    if (meaning == Meaning::Unknown) {
+                        if (!written)
+                            written = written_names(expanded.text, target->name);
+                        const auto apart = file + "#expanded";
+                        open_questions[apart] = {{name.at, false}};
+                        settle_by_text(apart, expanded.text, *written, file);
+                        if (seen.erase({apart, name.at.first, name.at.second}) > 0) {
+                            result.pop_back();
+                            meaning = Meaning::Target;
+                        } else if (open_questions[apart].begin()->second) {
+                            meaning = Meaning::Other;
+                        }
+                        open_questions.erase(apart);
+                    }
+                    // `inside {supported_isa}` in a file that does not say which
+                    // package it sees: refused as a use written there would be.
+                    if (meaning != Meaning::Target && !(meaning == Meaning::Unknown && in_class) &&
+                        !(meaning == Meaning::Unresolved && !target_package.empty() && !class_target))
+                        continue;
+                    *rename_refusal = "the macro `" + name.macro + "`, used at " +
+                                      path_from_file_uri(file) + ":" +
+                                      std::to_string(name.use_line + 1) + ", writes `" + target->name +
+                                      "` itself, which a rename cannot change; not renaming it";
+                    break;
+                }
+                if (!rename_refusal->empty())
+                    break;
+            }
+        }
     }
     // The declaration is an occurrence whatever its shard calls it.
     const bool declaration_found = std::any_of(seen.begin(), seen.end(), [&](const auto& at) {
@@ -15496,116 +15631,6 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                           path_from_file_uri(unknown_use->uri) + ":" +
                           std::to_string(unknown_use->line + 1) +
                           "; not renaming it, because that use may have to change too";
-    if (rename && rename_refusal->empty()) {
-        // A macro whose text writes the name: an edit at its use cannot change
-        // that, and other uses of the macro may mean something else.
-        std::vector<std::pair<std::string, const SyntaxIndex*>> indexes;
-        for (const auto& [file, open] : open_states)
-            if (open && open->tree)
-                indexes.emplace_back(file, &get_dynamic_index(*open));
-        for (const auto& extra : *extra_idx)
-            if (!open_uris.contains(extra.uri))
-                indexes.emplace_back(extra.uri, &extra.index_ref());
-        std::unordered_set<std::string> writers;
-        std::vector<std::pair<const MacroEntry*, std::vector<std::vector<std::string_view>>>> pasting;
-        for (const auto& [file, index] : indexes)
-            for (const auto& macro : index->macros) {
-                std::vector<std::vector<std::string_view>> calls;
-                if (macro_may_write(macro, target->name, qualifier_may_mean_target, calls))
-                    writers.insert(macro.name);
-                else if (!calls.empty())
-                    pasting.emplace_back(&macro, std::move(calls));
-            }
-        // And the macros that use one of those.
-        for (bool grown = !writers.empty(); grown;) {
-            grown = false;
-            for (const auto& [macro, calls] : pasting)
-                if (!writers.contains(macro->name) &&
-                    std::ranges::any_of(calls, [&](const auto& parts) {
-                        return std::ranges::any_of(writers, [&](const std::string& name) {
-                            return fits_paste(parts, name);
-                        });
-                    }))
-                    grown = writers.insert(macro->name).second;
-            for (const auto& [file, index] : indexes)
-                for (const auto& macro : index->macros)
-                    if (!writers.contains(macro.name) &&
-                        std::any_of(writers.begin(), writers.end(), [&](const std::string& name) {
-                            const auto at = macro.body.find("`" + name);
-                            return at != std::string::npos &&
-                                   (at + name.size() + 1 == macro.body.size() ||
-                                    !syntax_fragment_edge_is_wordlike(
-                                        macro.body[at + name.size() + 1]));
-                        }))
-                        grown = writers.insert(macro.name).second;
-        }
-        std::set<std::string> users;
-        const bool elsewhere = class_target || !target_package.empty();
-        if (!writers.empty() && !target_symbol_debug.starts_with("macro::"))
-            for (const auto& [file, index] : indexes) {
-                if (!file_can_mean_target(path_from_file_uri(file)))
-                    continue;
-                for (const auto& ref : index->references)
-                    if (ref.symbol_debug.starts_with("macro::") && writers.contains(ref.name)) {
-                        auto actual = index->source_uri(ref.file_id);
-                        if (actual.empty())
-                            actual = file;
-                        if (elsewhere || actual == target_def->uri)
-                            users.insert(std::move(actual));
-                    }
-            }
-        const std::vector<std::string> user_files(users.begin(), users.end());
-        struct SpelledOut {
-            ExpandedMacros expanded;
-            std::shared_ptr<const DocumentState> state;
-        };
-        std::vector<SpelledOut> spelled(user_files.size());
-        for (size_t i = 0; i < user_files.size(); ++i) {
-            const auto& file = user_files[i];
-            if (i % workers == 0) {
-                const auto batch = std::span<const std::string>(user_files)
-                                       .subspan(i, std::min(workers, user_files.size() - i));
-                parse_ahead(batch, [](const std::string&) {
-                    return std::vector<std::pair<int, int>>{};
-                });
-                std::vector<std::shared_ptr<const DocumentState>> docs;
-                for (const auto& each : batch)
-                    docs.push_back(tree_of(each));
-                in_parallel(batch.size(), [&](size_t k) {
-                    if (!docs[k] || !docs[k]->tree)
-                        return;
-                    auto& out = spelled[i + k];
-                    out.expanded = expand_macros_writing(*docs[k], target->name);
-                    if (!out.expanded.names.empty())
-                        out.state = make_state(batch[k], out.expanded.text);
-                });
-            }
-            const auto& expanded = spelled[i].expanded;
-            const auto spelled_out = std::move(spelled[i].state);
-            if (!spelled_out || !spelled_out->tree)
-                continue;
-            std::vector<std::pair<int, int>> asked;
-            for (const auto& name : expanded.names)
-                asked.push_back(name.at);
-            DefinitionTreeQueries queries(*spelled_out, file, method_target);
-            queries.prefetch(asked);
-            for (const auto& name : expanded.names) {
-                const auto meaning = meaning_of(*spelled_out, queries, name.at);
-                // `inside {supported_isa}` in a file that does not say which
-                // package it sees: refused as a use written there would be.
-                if (meaning != Meaning::Target && !(meaning == Meaning::Unknown && in_class) &&
-                    !(meaning == Meaning::Unresolved && !target_package.empty() && !class_target))
-                    continue;
-                *rename_refusal = "the macro `" + name.macro + "`, used at " +
-                                  path_from_file_uri(file) + ":" +
-                                  std::to_string(name.use_line + 1) + ", writes `" + target->name +
-                                  "` itself, which a rename cannot change; not renaming it";
-                break;
-            }
-            if (!rename_refusal->empty())
-                break;
-        }
-    }
     if (rename && rename_refusal->empty() && parse_limit_hit)
         *rename_refusal = "too many files use the name `" + target->name +
                           "` to check them all; not renaming it";

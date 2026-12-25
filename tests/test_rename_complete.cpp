@@ -728,6 +728,38 @@ TEST_CASE("rename complete: a static method through a type parameter", "[rename]
                          "endclass\nendpackage\n"}}), "p.sv");
 }
 
+TEST_CASE("rename complete: a macro that calls a method of its argument's object",
+          "[rename][rename-complete]") {
+    // uvm_imps.svh: `imp.get(arg)`, never of the target's class.
+    const auto project = [](const std::string& given) {
+        return Project(
+            "get",
+            {{"m.svh", "`define GET(IMP, V) V = IMP.get();\n"},
+             {"imp.sv", "`include \"m.svh\"\npackage lib;\nclass imp #(type IMP = int);\n  IMP m_imp;\n"
+                        "  function void f(); int v; `GET(m_imp, v) endfunction\nendclass\nendpackage\n"},
+             {"p.sv", "package p;\nimport lib::*;\nclass a;\n  function int <get>(); return 1; endfunction\nendclass\n"
+                      "class b;\n  function int get(); return 2; endfunction\nendclass\n"
+                      "class env;\n  imp #(" + given + ") i;\n  a x;\n"
+                      "  function int f(); return x.<get>(); endfunction\nendclass\nendpackage\n"}});
+    };
+    check_complete(project("b"));
+    const auto bound = project("a");
+    Analyzer analyzer;
+    bound.load(analyzer, "p.sv", false);
+    const auto at = Project::position(bound.files[2].text, bound.files[2].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(bound.uri("p.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("macro"));
+}
+
+TEST_CASE("rename complete: a handle passed on after a comma", "[rename][rename-complete]") {
+    check_complete(Project(
+        "width", {{"p.sv", "package p;\nclass cfg;\n  function int <width>(); return 1; endfunction\nendclass\n"
+                           "class other;\n  function int width(); return 2; endfunction\nendclass\nendpackage\n"},
+                  {"q.sv", "package q;\nimport p::*;\nclass c;\n  other o;\n  cfg g;\n"
+                           "  function void f(); $display(\"%d %d\", 1,\n    o.width(), g.<width>()); endfunction\n"
+                           "endclass\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a macro called by a name put together writes the name",
           "[rename][rename-complete]") {
     // `` `uvm_pack_``TYPE``(ARG) ``
