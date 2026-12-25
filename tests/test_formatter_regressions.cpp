@@ -589,12 +589,13 @@ TEST_CASE("formatter regression: the lines of a directive inside a list item tak
     // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]` stay
     // inside `.a`, as they do when a comment breaks the bracket; `.a(`
     // stays whole, the lines inside its only item (clang-format breaks a
-    // list for a break inside an item only before a later item).
+    // list for a break inside an item only before a later item).  They stand
+    // 4 after the line's start, as clang-format has them for `aa(x[`.
     const std::string bracket = format_stable("module m;\n"
                                               "  sub u (.a(x[`ifdef A 3 `else 4 `endif]), .b(y));\n"
                                               "endmodule\n");
     INFO("formatted:\n" << bracket);
-    CHECK(bracket.find("    .a(x[\n`ifdef A\n           3\n`else\n           4\n`endif\n           ]),\n"
+    CHECK(bracket.find("    .a(x[\n`ifdef A\n        3\n`else\n        4\n`endif\n        ]),\n"
                        "    .b(y)\n") != std::string::npos);
     const std::string paren = format_stable("module m;\n"
                                             "  sub u (.a(`ifdef A x `else y `endif), .b(y));\n"
