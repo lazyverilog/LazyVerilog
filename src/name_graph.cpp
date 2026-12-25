@@ -1148,7 +1148,10 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const LoopGenerateSyntax& node) {
         // `for (genvar i = 0; i < N; ...) begin localparam N = i;`: the header is
         // outside the block.
-        const auto outer = open(ScopeKind::Generate, {}, node);
+        const auto outer = open(ScopeKind::Generate, {}, node,
+                                is_name(node.identifier)
+                                    ? expr(ExprKind::Name, string(node.identifier.valueText()))
+                                    : kNone);
         inside(outer, [&] {
             if (node.genvar)
                 declare(node.identifier, DeclKind::Genvar, expr(ExprKind::Builtin));

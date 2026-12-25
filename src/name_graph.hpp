@@ -81,9 +81,11 @@ struct Scope {
     Id name{kNone}; ///< of an unnamed one `#line:col`, so that it differs from its siblings
     Id parent{kNone};
     /// Class: what it extends.  Subroutine: `C` of the body `C::f`.  With and
-    /// Bind: see ScopeKind.
+    /// Bind: see ScopeKind.  Generate, around the block of a loop: its genvar,
+    /// which that block has as a parameter of the same name.
     Id base{kNone};
     Id implements{kNone}; ///< chain of Arg
+    bool operator==(const Scope&) const = default;
 };
 
 enum class DeclKind : uint8_t {
@@ -133,6 +135,7 @@ struct Decl {
     uint32_t file{0};      ///< of the position; of the macro's text when `macro`
     int line{0};           ///< 1-based
     int col{0};
+    bool operator==(const Decl&) const = default;
 };
 
 enum class Role : uint8_t {
@@ -170,6 +173,7 @@ struct Use {
     Id macro{kNone}; ///< the macro whose own text writes it; the position is the call's
     int line{0};     ///< 1-based
     int col{0};
+    bool operator==(const Use&) const = default;
 };
 
 struct Import {
@@ -179,18 +183,21 @@ struct Import {
     bool exported{false};
     int line{0};
     int col{0};
+    bool operator==(const Import&) const = default;
 };
 
 /// A specialization and the scope its arguments are looked up from.
 struct Specialized {
     Id expr{kNone};
     Id scope{kNone};
+    bool operator==(const Specialized&) const = default;
 };
 
 /// An `include and the scope its text goes into.
 struct Included {
     uint32_t file{0};
     Id scope{kNone};
+    bool operator==(const Included&) const = default;
 };
 
 /// One file.  Scope 0 is where its text stands: outside everything, or in the
@@ -220,6 +227,7 @@ struct Graph {
     std::pair<const Decl*, const Decl*> declared(Id name) const;
     std::pair<const Use*, const Use*> used(Id name) const;
     std::pair<const Import*, const Import*> imported(Id scope) const;
+    bool operator==(const Graph&) const = default;
 };
 
 struct FileGraph {

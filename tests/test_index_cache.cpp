@@ -10,6 +10,7 @@
 // fields, and they build their input by parsing real source rather than by
 // hand: a hand-built index only ever exercises the fields whoever wrote the
 // test remembered.
+#include "name_graph.hpp"
 #include "index_cache.hpp"
 #include "syntax_index.hpp"
 #include "syntax_index_shared.hpp"
@@ -344,6 +345,10 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(x.end_col == y.end_col);
     }
 
+    REQUIRE((a.names != nullptr) == (b.names != nullptr));
+    if (a.names)
+        CHECK((*a.names == *b.names));
+
     CHECK(a.module_by_name == b.module_by_name);
     CHECK(a.class_by_name == b.class_by_name);
     CHECK(a.typedef_by_name == b.typedef_by_name);
@@ -399,6 +404,53 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     const auto loaded = deserialize_index_shard(bytes);
     REQUIRE(loaded.has_value());
     require_same_index(original, loaded->index);
+}
+
+TEST_CASE("index cache: the name graph round-trips", "[index-cache][names]") {
+    TempDir dir("roundtrip-names");
+    dir.write("part.svh", "int from_part;\n");
+    const auto path = dir.write("design.sv", R"(
+package p;
+`include "part.svh"
+class base #(type T = int, int N = 1);
+    extern virtual function int f(int a, int b[string]);
+    static T held[$];
+endclass
+class child extends base #(logic, 2);
+endclass
+endpackage
+import p::*;
+export p::base;
+`define NET(n) wire n;
+module leaf (input clk, input d);
+endmodule
+module top (input clk);
+    `NET(made)
+    `NOBODY_DEFINES(clk)
+    leaf u (.clk, .d(made));
+    child c;
+    initial void'(c.f(.a(1), .b(c.held[0])));
+endmodule
+)");
+    const auto tree = slang::syntax::SyntaxTree::fromFile(path.string());
+    REQUIRE(tree);
+    auto index = SyntaxIndex::build(**tree);
+    index.names = names::build(**tree).front().graph;
+    const auto& graph = *index.names;
+    REQUIRE_FALSE(graph.files.empty());
+    REQUIRE_FALSE(graph.exprs.empty());
+    REQUIRE_FALSE(graph.scopes.empty());
+    REQUIRE_FALSE(graph.decls.empty());
+    REQUIRE_FALSE(graph.uses.empty());
+    REQUIRE_FALSE(graph.imports.empty());
+    REQUIRE_FALSE(graph.specialized.empty());
+    REQUIRE_FALSE(graph.includes.empty());
+    REQUIRE(graph.unexpanded == std::vector<std::string>{"NOBODY_DEFINES"});
+
+    const auto loaded = deserialize_index_shard(serialize_index_shard(some_key(), index));
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->index.names);
+    require_same_index(index, loaded->index);
 }
 
 // What format 23 and format 24 store differently from 22, in one shard.

@@ -467,6 +467,15 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
         auto found = declared(of.scope, name, type_only, nullptr);
         if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Modport)
             found = declared(parent(of.scope), name, type_only, nullptr);
+        // `g[0].i` of `for (genvar i = 0; ...) begin : g`.
+        if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Generate)
+            if (const auto loop = parent(of.scope);
+                loop && project_.scope(loop).kind == ScopeKind::Generate) {
+                const auto& graph = project_.graph(loop.shard);
+                const auto genvar = project_.scope(loop).base;
+                if (genvar != kNone && graph.text(graph.exprs[genvar].name) == name)
+                    found = lookup({loop.shard, loop.scope, {}, 0, 0}, name, type_only);
+            }
         found.env = of.env;
         return found;
     }

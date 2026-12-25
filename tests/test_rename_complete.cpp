@@ -1895,3 +1895,44 @@ TEST_CASE("rename complete: a macro an earlier file defines declares the handle"
     project.carries_macros = true;
     check_complete(project);
 }
+
+TEST_CASE("rename complete: a genvar and the parameter its loop makes",
+          "[rename][rename-complete]") {
+    check_complete(Project("i", {{"top.sv", "module top;\n  int seen[2];\n"
+                                            "  property p(i); i; endproperty\n"
+                                            "  for (genvar <i> = 0; <i> < 2; <i>++) begin : g\n"
+                                            "    initial seen[<i>] = <i>;\n"
+                                            "    a: assert property (@(seen[0]) p(<i>));\n"
+                                            "  end\nendmodule\n"},
+                                 {"other.sv", "module other;\n  int x;\n"
+                                              "  initial x = top.g[0].<i>;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a genvar declared before the loops that use it",
+          "[rename][rename-complete]") {
+    check_complete(Project("i", {{"top.sv", "module top;\n  genvar <i>;\n"
+                                            "  for (<i> = 0; <i> < 2; <i>++) begin : g\n"
+                                            "    wire [<i>:0] w;\n  end\n"
+                                            "  for (<i> = 0; <i> < 2; <i>++) begin : h\n"
+                                            "    int i;\n  end\n"
+                                            "  int x = g[1].<i> + h[0].i;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a package changed on disk since it was indexed",
+          "[rename][rename-complete]") {
+    const std::string pkg = "package p;\n  function int <width>(); return 1; endfunction\n";
+    const std::string use = "module m;\n  int a = p::<width>();\nendmodule\n";
+    const Project project("width", {{"m.sv", use},
+                                    {"p.sv", pkg + "  function int twice(); return 2 * <width>(); "
+                                                   "endfunction\nendpackage\n"}});
+    Analyzer analyzer;
+    std::ofstream(project.dir / "p.sv", std::ios::binary)
+        << "package p;\n  function int width(); return 1; endfunction\nendpackage\n";
+    project.load(analyzer, "m.sv", false);
+    std::ofstream(project.dir / "p.sv", std::ios::binary) << project.files[1].text;
+    analyzer.refresh_changed_extra_files({project.uri("p.sv")});
+    analyzer.wait_for_background_index_idle();
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(project.apply(provide_rename(analyzer, rename_params(project.uri("m.sv"), at))) ==
+          project.expected("renamed_one"));
+}
