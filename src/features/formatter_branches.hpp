@@ -238,9 +238,9 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         BracketKind bracket;
         int paren_depth, bracket_depth, brace_depth;
         ItemKind item_kind, member_kind;
-        uint16_t item_level, nested_level;
+        uint16_t item_level, nested_level, block_level;
         ItemBody item_body;
-        bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
+        bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport, in_outer_unit;
     };
     std::vector<RunFacts> facts(tokens.size());
     // Every run lays its tokens out from the input's own metadata, not from
@@ -290,8 +290,9 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
             facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
-                        s.member_kind, s.item_level, s.nested_level, s.item_body, s.starts_item,
-                        s.in_clocking_block, s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport};
+                        s.member_kind, s.item_level, s.nested_level, s.block_level, s.item_body, s.starts_item,
+                        s.in_clocking_block, s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport,
+                        s.in_outer_unit};
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
@@ -344,6 +345,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.member_kind = f.member_kind;
         s.item_level = f.item_level;
         s.nested_level = f.nested_level;
+        s.block_level = f.block_level;
         s.item_body = f.item_body;
         s.starts_item = f.starts_item;
         s.in_clocking_block = f.in_clocking_block;
@@ -351,6 +353,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.in_production = f.in_production;
         s.in_covergroup = f.in_covergroup;
         s.in_modport = f.in_modport;
+        s.in_outer_unit = f.in_outer_unit;
         if (f.starts_item)
             item_first = i;
         s.item_first = item_first;

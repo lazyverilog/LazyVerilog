@@ -9,6 +9,7 @@
 #include "features/formatter_branches.hpp"
 #include "features/formatter_passes.hpp"
 #include "features/formatter_token.hpp"
+#include "formatter_corpus.hpp"
 
 #include <string>
 #include <vector>
@@ -26,6 +27,8 @@ struct ItemFacts {
     svfmt::TokenRole role = svfmt::TokenRole::None;
     svfmt::BracketKind bracket = svfmt::BracketKind::None;
     int level = 0;
+    int block = 0;
+    bool in_unit = false;
     svfmt::ItemBody body = svfmt::ItemBody::None;
     ItemKind member = ItemKind::None;
     std::string parent;
@@ -48,6 +51,8 @@ std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts =
         f.role = s.role;
         f.bracket = s.bracket;
         f.level = s.item_level;
+        f.block = s.block_level;
+        f.in_unit = s.in_outer_unit;
         f.body = s.item_body;
         f.member = s.member_kind;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
@@ -747,4 +752,176 @@ TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") 
     // the statement on).
     v = items(in_module("initial begin\nx = `FOO\nlogic y;\nend"));
     CHECK_FALSE(starts(v, "logic"));
+}
+
+// ---- block_level and in_outer_unit -----------------------------------------
+
+TEST_CASE("items: block_level is the item's level in plain code", "[formatter][items][block-level]") {
+    const auto v = items("module m;\nif (A) begin : g\nalways_comb if (a) x = 1; else if (b) y = 2; else z = 3;\n"
+                         "end : g\nendmodule\nwire w;\n");
+    CHECK(tok(v, "module").block == 0);
+    CHECK_FALSE(tok(v, "module").in_unit);
+    CHECK(tok(v, "begin").block == 1);
+    CHECK(tok(v, "g").block == 2); // past the `begin` of its own item
+    CHECK(tok(v, "always_comb").block == 2);
+    CHECK(tok(v, "if", 1).block == 3);
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "else").block == 3);
+    CHECK(tok(v, "y").block == 4);
+    CHECK(tok(v, "else", 1).block == 3);
+    CHECK(tok(v, "z").block == 4);
+    CHECK(tok(v, "end").block == 1);
+    CHECK(tok(v, "g", 1).block == 1);
+    CHECK(tok(v, "z").in_unit);
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK_FALSE(tok(v, "endmodule").in_unit);
+    CHECK_FALSE(tok(v, "wire").in_unit);
+}
+
+TEST_CASE("items: block_level in nested units and headers", "[formatter][items][block-level]") {
+    const auto v = items("package p;\nclass c;\nint i;\nendclass\nendpackage\n"
+                         "module m import q::*; #(int W = 1) (input a);\nendmodule\n");
+    CHECK(tok(v, "class").block == 1);
+    CHECK(tok(v, "class").in_unit);
+    CHECK(tok(v, "int").block == 2);
+    CHECK(tok(v, "endclass").block == 1);
+    CHECK(tok(v, "endclass").in_unit);
+    CHECK(tok(v, "endpackage").block == 0);
+    CHECK_FALSE(tok(v, "endpackage").in_unit);
+    // A header's `import`, `#` and port list stand with its keyword, the
+    // rest of it past the block it opened.
+    for (const char* t : {"import", "#"}) {
+        INFO(t);
+        CHECK(tok(v, t).block == 0);
+        CHECK_FALSE(tok(v, t).in_unit);
+    }
+    CHECK(tok(v, "(").block == 1);
+    CHECK(tok(v, "(", 1).block == 0);
+    CHECK(tok(v, "m").block == 1);
+    CHECK(tok(v, "m").in_unit);
+}
+
+TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]") {
+    // A struct in a port list.
+    auto v = items("module m (input struct packed { logic a; } p);\nendmodule\n");
+    CHECK(tok(v, "{").block == 1);
+    CHECK(tok(v, "logic").block == 2);
+    CHECK(tok(v, "}").block == 1);
+    CHECK(tok(v, "logic").level == 0);
+    // `with {` inside a condition, and a brace-less body in it.
+    v = items(in_module("initial if (r.randomize() with { if (a) b < 1; c < 2; }) x = 1;"));
+    CHECK(tok(v, "{").block == 2);
+    CHECK(tok(v, "if", 1).block == 3);
+    CHECK(tok(v, "b").block == 4);
+    CHECK(tok(v, "c").block == 3);
+    CHECK(tok(v, "}").block == 2);
+    CHECK(tok(v, "x").block == 3);
+    // A block, and a design unit, in a macro's arguments.
+    v = items("`M(begin x = 1; end)\n`M(class c; int i; endclass)\nwire w;\n");
+    CHECK(tok(v, "begin").block == 0);
+    CHECK(tok(v, "x").block == 1);
+    CHECK_FALSE(tok(v, "x").in_unit);
+    CHECK(tok(v, "end").block == 0);
+    CHECK(tok(v, "int").block == 1);
+    CHECK(tok(v, "int").in_unit);
+    CHECK(tok(v, "endclass").block == 0);
+    CHECK_FALSE(tok(v, "endclass").in_unit);
+    // One left open there ends with the item.
+    v = items(in_module("`M(begin)\nwire w;"));
+    CHECK(tok(v, "wire").block == 1);
+}
+
+TEST_CASE("items: block_level after a format-off region that opens a block", "[formatter][items][block-level]") {
+    const auto v = items(in_module("initial\n// verilog_format: off\n  begin\n// verilog_format: on\nx = 1;\nend\nwire w;"));
+    CHECK(tok(v, "x").block == 2);
+    CHECK(tok(v, "end").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+}
+
+TEST_CASE("items: block_level recovers from broken code", "[formatter][items][block-level]") {
+    // An extra `end` closes nothing.
+    auto v = items(in_module("end\nwire w;"));
+    CHECK(tok(v, "wire").block == 1);
+    // `endfunction` closes the `begin` left open in its function.
+    v = items(in_module("function f;\nbegin\nx = 1;\nendfunction\nwire w;"));
+    CHECK(tok(v, "endfunction").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    // `endgroup` closes a function left open in its covergroup.
+    v = items(in_module("covergroup g;\nfunction f;\nx = 1;\nendgroup\nwire w;"));
+    CHECK(tok(v, "endgroup").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    // A block name not written yet takes no token of the next item.
+    v = items("class c;\nendclass :\nmodule m;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "module").starts);
+    CHECK(tok(v, "wire").block == 1);
+    CHECK(tok(v, "endmodule").block == 0);
+    v = items(in_module("if (A) begin :\nend\nwire w;"));
+    CHECK(tok(v, "end").starts);
+    CHECK(tok(v, "wire").block == 1);
+}
+
+// The parser's level against the one IndentPass works out from its own scope
+// stack, token by token.  It goes with that stack.
+TEST_CASE("items: block_level is IndentPass's block indent", "[formatter][items][block-level]") {
+    std::vector<std::string> inputs;
+    for (const auto& f : lvtest::corpus())
+        inputs.push_back(f.text);
+    for (const char* dir : {"tests/fixtures/line_breaker", "tests/fixtures/format_sweep"}) {
+        const auto root = lvtest::find_repo_dir(dir);
+        REQUIRE(std::filesystem::is_directory(root));
+        for (const auto& e : std::filesystem::directory_iterator(root))
+            if (e.path().extension() == ".sv") {
+                std::ifstream in(e.path(), std::ios::binary);
+                inputs.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+    }
+    inputs.push_back("module m import p::*; import q::b;\n#(parameter type t = struct packed { logic a; })\n(input a);\n"
+                     "module n; class c; extern task t(); task u(); fork a(); join_none endtask endclass endmodule\n"
+                     "`M(class c; int i; endclass)\n"
+                     "initial `B(a) if (b) do x++; while (x < 3); else forever `B(c) y = 1; `E `E\nendmodule\n");
+    size_t compared = 0;
+    for (const int inside : {0, 1}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = inside;
+        opts.macros.block_begin_like = {"B"};
+        opts.macros.block_end_like = {"E"};
+        for (const std::string& src : inputs) {
+            const svfmt::TokenStream all = svfmt::TokenCollector(src, opts).collect();
+            std::vector<std::vector<bool>> runs = svfmt::branch_runs(all);
+            if (runs.empty())
+                runs.push_back(std::vector<bool>(all.size(), true));
+            for (const auto& present : runs) {
+                svfmt::TokenStream run;
+                for (size_t i = 0; i < all.size(); ++i)
+                    if (present[i]) {
+                        run.push_back(all[i]);
+                        if (svfmt::is_conditional_preprocessor_directive(run.back()))
+                            run.back().lex.branch_resolved = true;
+                    }
+                svfmt::SyntaxPass{}.run(run);
+                svfmt::IndentPass(opts).run_blocks(run);
+                for (size_t i = 0; i < run.size(); ++i) {
+                    const auto& t = run[i];
+                    const auto& s = t.immutable.syntax;
+                    // Neither starts a line whose indent is read.
+                    if (svfmt::is_passthrough(t) || svfmt::is_trailing_comment(t))
+                        continue;
+                    int level = s.block_level - (inside == 0 && s.in_outer_unit ? 1 : 0);
+                    if (svfmt::is_conditional_preprocessor_directive(t))
+                        level = 0;
+                    // A header's `import` continues its header's line.
+                    if (t.lex.kind == slang::parsing::TokenKind::ImportKeyword &&
+                        t.immutable.topology.header_keyword != svfmt::npos)
+                        ++level;
+                    ++compared;
+                    if (level * opts.indent_size != t.mutable_.indent.base_indent) {
+                        INFO(src.substr(0, 200));
+                        INFO("token " << i << " `" << t.lex.text << "` inside=" << inside);
+                        REQUIRE(level * opts.indent_size == t.mutable_.indent.base_indent);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(compared > 1000);
 }

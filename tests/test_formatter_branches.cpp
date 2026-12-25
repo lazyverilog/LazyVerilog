@@ -527,6 +527,8 @@ TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][b
             CHECK(ms.starts_item == os.starts_item);
             CHECK(ms.item_kind == os.item_kind);
             CHECK(ms.item_level == os.item_level);
+            CHECK(ms.block_level == os.block_level);
+            CHECK(ms.in_outer_unit == os.in_outer_unit);
             CHECK(ms.in_clocking_block == os.in_clocking_block);
             CHECK(ms.in_property_expr == os.in_property_expr);
             CHECK(ms.in_production == os.in_production);

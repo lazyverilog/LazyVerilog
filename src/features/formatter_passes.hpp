@@ -2297,6 +2297,8 @@ public:
             t.immutable.syntax.starts_item = false;
             t.immutable.syntax.item_level = 0;
             t.immutable.syntax.nested_level = 0;
+            t.immutable.syntax.block_level = 0;
+            t.immutable.syntax.in_outer_unit = false;
             t.immutable.syntax.item_body = ItemBody::None;
             t.immutable.syntax.member_kind = ItemKind::None;
         }

@@ -256,6 +256,7 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.item: first=" << npos_or_index(imm.syntax.item_first)
             << " parent=" << npos_or_index(imm.syntax.item_parent) << " starts=" << bool01(imm.syntax.starts_item)
             << " kind=" << item_kind_name(imm.syntax.item_kind) << " level=" << imm.syntax.item_level
+            << " block_level=" << imm.syntax.block_level << " in_outer_unit=" << bool01(imm.syntax.in_outer_unit)
             << " member=" << item_kind_name(imm.syntax.member_kind) << "\n";
 
         // CommentFacts: early-frozen comment role.

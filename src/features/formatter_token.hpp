@@ -587,6 +587,16 @@ struct SyntaxFacts {
     // own-line comments above it to its statement's end: the levels it
     // stands deeper than its block's.
     uint16_t nested_level{0};
+    // Block nesting of the token itself, for its line's indent: item_level,
+    // one more for each block opened before it in its own item and still open
+    // there (a struct body, `with {` in parentheses, a `begin` in a macro
+    // argument, the block its own header opens: `begin` / `: name`), and
+    // nested_level.  A block's opener and its closer stand at the level
+    // around it; so do the `#` and the port list's `(` of a module header.
+    uint16_t block_level{0};
+    // In the body of an outermost design unit, past its opening keyword: the
+    // level default_indent_level_inside_outmost_block = 0 takes away.
+    bool in_outer_unit{false};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes
