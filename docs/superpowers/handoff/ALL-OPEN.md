@@ -218,9 +218,12 @@ reject a patch that only hides the symptom, even when its output is right.
   (tests/test_definition.cpp ~899, absolute `mean_us < 160.0`): make it a ratio guard (CLAUDE.md).
 - Guard `alignment gives way in a bounded number of rounds` flaked under load (ratio 12.9, limit 12;
   5 of 5 alone): more headroom without losing the check.
-- Abort at teardown, seen once in 60 runs of the argument-hints tests: `~Analyzer` seems to set `parse_stop_` only if a parse
-  worker already exists (`src/analyzer.cpp` ~1039), so an indexer still finishing can start a worker nobody joins.
-  Read, not proven: make a test that hits it first, then set the flag unconditionally. Own PR.
+- Data race on `background_publish_due_time_`: `background_index_loop()` passes the member by reference to `wait_until()`, which
+  reads it after the mutex is released, while another thread writes it (ThreadSanitizer, 10 of 10 runs of
+  `[sync],[includer-context],[arguments]`). Copy the time to a local first. Own PR.
+- Guard `project index: an unrelated edit does not rebuild the project snapshots` (limit 1.6) and `diagram: full of one bus`
+  also fail on a loaded machine; the `calls` shape of `line breaker: search time scales with nesting` guards nothing (2.9 on the
+  code before #311).
 - `implicit-project-smoke` flaked once (wall-clock deadlines); `lsp-fuzz-unit`/`lsp-fuzz-smoke` fail
   under parallel ctest load; `nvim-client-smoke` fails 3 of 12 also on main: find causes.
 - Tools Python tests (#291/#297) are not in CTest or CI; run them on Linux; `release.sh` only
