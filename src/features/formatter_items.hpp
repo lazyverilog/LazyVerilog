@@ -1768,9 +1768,8 @@ private:
     // inside it: the innermost one it answers, up to a frame that bounds it.
     // A design unit's end keyword that names no open unit (`interface c;` /
     // `endclass`) closes the innermost open one, so that a wrong keyword
-    // moves nothing after it.  With no unit open its opener was not read as
-    // one (`modul m;`), and whatever is open was left open inside it: all of
-    // it closes.  npos: none.
+    // moves nothing after it.  With no unit open it closes the innermost
+    // block macro ([format.macros]), which opened what it ends.  npos: none.
     size_t closed_frame(TK c) const {
         const size_t own = open_frames_.innermost([&](TK o) { return closes(c, o); });
         const size_t bound = open_frames_.innermost([&](TK o) { return bounded_by(c, o); });
@@ -1779,7 +1778,7 @@ private:
         if (!closes_unit(c))
             return npos;
         const size_t unit = open_frames_.innermost(opens_unit);
-        return unit != npos ? unit : frames_.size() > 1 ? 1 : npos;
+        return unit != npos ? unit : open_frames_.innermost([](TK o) { return o == TK::MacroUsage; });
     }
     void cut_frames(size_t size) {
         frames_.resize(size);
@@ -2535,7 +2534,9 @@ private:
 
     // A closer at an item boundary: the footer of the block it closes,
     // through `: name` (and a statement block `}`'s `;`), at its header's
-    // level.  A closer with nothing open to close is a footer of its own.
+    // level.  A closer with nothing open to close is a footer of its own; a
+    // design unit's (`endclass`) at the file's level, as the opener nothing
+    // read as one (an unknown macro, `modul m;`) ends no block around it.
     size_t footer(size_t i) {
         const size_t m = closed_frame(kind(i));
         size_t e = kind(i) == TK::MacroUsage ? invocation_end(i) : past_block_name(i);
@@ -2545,7 +2546,7 @@ private:
                 e = semi;
         }
         if (m == npos) {
-            open(i, inner());
+            open(i, closes_unit(kind(i)) ? Place{0, npos} : inner());
             return finish(e, ItemKind::BlockFooter);
         }
         const Frame f = frames_[m];

@@ -1010,19 +1010,28 @@ TEST_CASE("items: a unit end keyword that names no open unit closes the innermos
     CHECK(tok(v, "module").block == 0);
 }
 
-TEST_CASE("items: a unit end keyword with no unit open closes everything", "[formatter][items][block-level]") {
-    // Its opener was not read as one (a typo; hidden in what broken code
-    // made a table row), so whatever is open was left open inside it.
-    auto v = items("modul m;\nalways_comb begin\nif (a) begin\nx = 1;\nend\nendmodule\nmodule n;\nwire w;\nendmodule\n");
+TEST_CASE("items: a unit end keyword with no unit open stands at the file's level", "[formatter][items][block-level]") {
+    // Its opener was not read as one: an unknown macro, a typo, a line of
+    // what broken code made a table.  It says nothing about the blocks around
+    // it, so it closes none.
+    FormatOptions opts;
+    const std::string body = "`CLASS_BEGIN(foo)\nint i;\nif (b)\nx = 1;\nendclass : foo\nwire w;\n";
+    CHECK(format_source("if (A) begin\n" + body + "end\nwire z;\n", opts) ==
+          "if (A) begin\n  `CLASS_BEGIN(foo)\n  int i;\n  if (b)\n    x = 1;\nendclass: foo\n  wire w;\nend\nwire z;\n");
+    auto v = items("modul m;\nalways_comb begin\nx = 1;\nend\nendmodule\nmodule n;\nwire w;\nendmodule\n");
     CHECK(tok(v, "endmodule").block == 0);
     CHECK(tok(v, "module").block == 0);
     CHECK(tok(v, "wire").block == 1);
-    CHECK(tok(v, "endmodule", 1).block == 0);
     v = items("read the table):\nclass c;\nint i;\nendclass\nclass d;\nint j;\nendclass : d\nmodule n;\nwire w;\nendmodule\n");
     CHECK(tok(v, "endmodule").block == 0);
-    v = items("if (a)\nfor (i = 0; i < 2; i++) begin\nendmodule\nmodule n;\nendmodule\n");
+    // The brace-less body it stands in ends with it.
+    v = items("if (a)\nendmodule\nwire w;\n");
     CHECK(tok(v, "endmodule").block == 0);
-    CHECK(tok(v, "module").block == 0);
+    CHECK(tok(v, "wire").block == 0);
+    // A configured block macro opened what it ends.
+    opts.macros.block_begin_like = {"CLASS_BEGIN"};
+    CHECK(format_source("if (A) begin\n" + body + "end\nwire z;\n", opts) ==
+          "if (A) begin\n  `CLASS_BEGIN(foo)\n    int i;\n    if (b)\n      x = 1;\n  endclass: foo\n  wire w;\nend\nwire z;\n");
 }
 
 TEST_CASE("items: a statement where a case item's label belongs is a statement", "[formatter][items][block-level]") {
