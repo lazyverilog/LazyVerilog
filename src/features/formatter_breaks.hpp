@@ -112,6 +112,15 @@ inline void clear_break_after(TokenStream& tokens, size_t a) {
             drop_break_after(tokens[k]);
 }
 
+// Takes back the break between the list items around `comma`, wherever it went:
+// `item`, the first code token after it, goes on the comma's line with the
+// comments between them.
+inline void join_item(TokenStream& tokens, size_t comma, size_t item) {
+    clear_break_after(tokens, comma);
+    for (size_t k = comma + 1; k <= item; ++k)
+        drop_break_before(tokens[k]);
+}
+
 // Whether a comment sits between `a` and the next code token.
 inline bool comment_before_next_code(const TokenStream& tokens, size_t a) {
     for (size_t k = a + 1; k < tokens.size() && !is_code_token(tokens[k]); ++k)

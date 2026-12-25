@@ -3477,7 +3477,10 @@ public:
                 int line_width = opts_.indent_size;
                 std::vector<bool> keep_with_prev(items.size(), false);
                 for (size_t n = 0; n < items.size(); ++n) {
-                    int item_width = compact_width(tokens, items[n].first, items[n].last + 1, opts_);
+                    // The comments after the comma go with the item when it
+                    // is kept on the comma's line.
+                    const size_t from = n > 0 && items[n - 1].comma != npos ? items[n - 1].comma + 1 : items[n].first;
+                    int item_width = compact_width(tokens, from, items[n].last + 1, opts_);
                     bool keep = n > 0 && line_count < per_line;
                     // Both limits apply.  `line_width` holds the previous
                     // item's comma, so a kept item adds a space and itself.
@@ -3488,7 +3491,6 @@ public:
                     }
                     if (keep) {
                         keep_with_prev[n] = true;
-                        tokens[items[n].first].mutable_.wrap.must_break_before = false;
                         line_width += 1 + item_width + (items[n].comma != npos ? 1 : 0);
                         ++line_count;
                     } else {
@@ -3498,7 +3500,7 @@ public:
                 }
                 for (size_t n = 0; n + 1 < items.size(); ++n) {
                     if (items[n].comma != npos && keep_with_prev[n + 1])
-                        clear_break_after(tokens, items[n].comma);
+                        join_item(tokens, items[n].comma, items[n + 1].first);
                 }
             }
 
@@ -3535,8 +3537,7 @@ public:
                     const bool bare = is_bare_name(items[n]);
                     if (n > 0 && bare && continues && items[n - 1].comma != npos &&
                         !comment_before_next_code(tokens, items[n - 1].comma)) {
-                        tokens[items[n].first].mutable_.wrap.must_break_before = false;
-                        clear_break_after(tokens, items[n - 1].comma);
+                        join_item(tokens, items[n - 1].comma, items[n].first);
                     } else {
                         // A non-ANSI expression (`.a(x)`) declares nothing a
                         // name could continue.

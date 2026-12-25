@@ -4921,6 +4921,38 @@ TEST_CASE("formatter regression: a break goes before a block comment that leads 
     }
 }
 
+// Comments after a list's comma settle in one run: between case labels, and
+// between non-ANSI ports that share a line, where the item that leads with one
+// stayed on the line in one run and left it in the next.
+TEST_CASE("formatter regression: comments after a list comma settle in one run", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.module.non_ansi_port_per_line_enabled = true;
+    opts.module.non_ansi_port_per_line = 3;
+    struct Case {
+        const char* ports;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"a, /* e */ b, c, d", "(\n  a, /* e */ b, c,\n  d\n)"},
+        {"a, /* e */\nb, c, d", "(\n  a, /* e */ b, c,\n  d\n)"},
+        {"a,\n/* e */ /* f */ b, c, d", "(\n  a, /* e */ /* f */ b, c,\n  d\n)"},
+        {"a, b, c, /* e */ d", "(\n  a, b, c,\n  /* e */ d\n)"},
+    };
+    for (const Case& c : cases) {
+        const std::string out = format_source(std::string("module m(") + c.ports + ");\nendmodule\n", opts);
+        INFO(out);
+        CHECK(out.find(c.expected) != std::string::npos);
+        CHECK(format_source(out, opts) == out);
+    }
+    for (const char* labels : {"1,\n/* a */ /* b */ 2", "1, /* a */ /* b */\n2", "1, /* a */\n/* b */ 2",
+                               "1,\n/* a */\n/* b */ 2", "1, /* a */ // b\n/* c */ 2"}) {
+        const std::string out =
+            format_source(std::string("module m;\ninitial case (x)\n") + labels + ": y = 1;\nendcase\nendmodule\n", opts);
+        INFO(out);
+        CHECK(format_source(out, opts) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.
