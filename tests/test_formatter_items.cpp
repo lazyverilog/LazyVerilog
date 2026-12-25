@@ -1311,3 +1311,45 @@ TEST_CASE("items: a struct body holding only macros is a block", "[formatter][it
     CHECK(tok(v, "}").block == 0);
     CHECK(tok(v, "int").block == 0);
 }
+
+// No `;` in the block: the words before its `{` say it is one.
+TEST_CASE("items: a with block or a cross body holding only macros is a block", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    const auto in_initial = [](const std::string& s) { return "module m;\ninitial begin\n" + s + "end\nendmodule\n"; };
+    // Laid out as the same block with a `;` in it.
+    for (const std::string with : {"with", "with (p, q)"}) {
+        INFO(with);
+        CHECK(format_source(in_initial("void'(x.randomize() " + with + " {`W(a)\n`W(b)});\nint i;\n"), opts) ==
+              "module m;\n  initial begin\n    void'(x.randomize() " + with +
+                  " {\n      `W(a)\n      `W(b)\n    });\n    int i;\n  end\nendmodule\n");
+        CHECK(format_source(in_initial("void'(x.randomize() " + with + " {`W(a) `W(b)});\n"), opts) ==
+              "module m;\n  initial begin\n    void'(x.randomize() " + with + " { `W(a) `W(b) });\n  end\nendmodule\n");
+        CHECK(format_source(in_initial("x.randomize() " + with + " {\n`W(a)\nif (b) {`W(c)} else {`W(d)}\n};\n"), opts) ==
+              "module m;\n  initial begin\n    x.randomize() " + with +
+                  " {\n      `W(a)\n      if (b) {\n        `W(c)\n      }\n      else {\n        `W(d)\n      }\n    };\n  end\nendmodule\n");
+    }
+    // A macro that ends a statement does so in a block with a `;` as well.
+    CHECK(format_source(in_initial("void'(x.randomize() with {`W(a)\nb;});\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      `W(a)\n      b;\n    });\n  end\nendmodule\n");
+    CHECK(format_source("covergroup g;\nc1: cross a, b {`W(a)}\nc2: cross a, b iff ({a, b} == 1) {\n`W(a)\n`W(b)\n}\n"
+                        "coverpoint x;\nendgroup\n", opts) ==
+          "covergroup g;\n  c1: cross a, b {\n    `W(a)\n  }\n  c2: cross a, b iff ({a, b} == 1) {\n    `W(a)\n    `W(b)\n  }\n"
+          "  coverpoint x;\nendgroup\n");
+    CHECK(format_source("covergroup g;\ncross a, `CP {`W(a)}\nendgroup\n", opts) ==
+          "covergroup g;\n  cross a, `CP {\n    `W(a)\n  }\nendgroup\n");
+    // A macro that ends its statement ends its line, so the block is no one
+    // line, as the second run reads it.
+    CHECK(format_source(in_initial("void'(x.randomize() with { a == b; `W(a) c -> d; });\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      a == b;\n      `W(a)\n      c -> d;\n    });\n"
+          "  end\nendmodule\n");
+    // A line the user ended after a nested block ends a statement's too.
+    CHECK(format_source(in_initial("void'(x.randomize() with { if (a) { b; }\nc; });\n"), opts) ==
+          "module m;\n  initial begin\n    void'(x.randomize() with {\n      if (a) {\n        b;\n      }\n      c;\n    });\n"
+          "  end\nendmodule\n");
+    // No other `{` after these words opens a block.
+    for (const std::string line : {"void'(x.randomize() with {});", "q = {<<8{a with [0 +: 4]}};",
+                                   "z = arr.find(i) with ({i, 1} > 2);", "x = {a, b, N {c}};"}) {
+        INFO(line);
+        CHECK(format_source(in_initial(line + "\n"), opts) == "module m;\n  initial begin\n    " + line + "\n  end\nendmodule\n");
+    }
+}

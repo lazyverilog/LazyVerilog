@@ -467,17 +467,48 @@ inline bool is_strength_keyword(TK k) {
     }
 }
 
-// Does the `{` at `brace` open a constraint block?  `constraint c {`, and
-// inside such a block (`open` holds the braces open before `brace`) the
-// body of `foreach (...)`, `if (...)` or `else`, whatever it holds.
-inline bool opens_constraint_block(const TokenStream& tokens, size_t brace, const std::vector<size_t>& open) {
+// Does the `{` at `brace` open a randomize's inline constraints, `with {` or
+// `with (a, b) {`?  Any other `with` takes a `(` or a `[` alone.
+inline bool opens_with_block(const TokenStream& tokens, size_t brace) {
+    size_t p = prev_code(tokens, brace);
+    if (p != npos && kind_is(tokens[p], TK::CloseParenthesis)) {
+        const size_t open = tokens[p].immutable.syntax.matching_token;
+        p = open == npos ? npos : prev_code(tokens, open);
+    }
+    return p != npos && kind_is(tokens[p], TK::WithKeyword);
+}
+
+// Does the `{` at `brace` open a cross's body, `cross a, b {` or
+// `cross a, b iff (c) {`?
+inline bool opens_cross_body(const TokenStream& tokens, size_t brace) {
+    size_t p = prev_code(tokens, brace);
+    if (p != npos && kind_is(tokens[p], TK::CloseParenthesis)) {
+        const size_t open = tokens[p].immutable.syntax.matching_token;
+        const size_t iff = open == npos ? npos : prev_code(tokens, open);
+        if (iff == npos || !kind_is(tokens[iff], TK::IffKeyword))
+            return false;
+        p = prev_code(tokens, iff);
+    }
+    while (p != npos && (kind_is(tokens[p], TK::Identifier) || kind_is(tokens[p], TK::MacroUsage) ||
+                         kind_is(tokens[p], TK::Comma)))
+        p = prev_code(tokens, p);
+    return p != npos && kind_is(tokens[p], TK::CrossKeyword);
+}
+
+// Does the `{` at `brace` open a block, whatever it holds?  A `;` in a brace
+// says so too, but a block of macros may have none.  `constraint c {`, a
+// randomize's `with {`, and inside one of these (`open` holds the braces open
+// before `brace`) the body of `foreach (...)`, `if (...)` or `else`; and a
+// cross's body.
+inline bool opens_block_by_header(const TokenStream& tokens, size_t brace, const std::vector<size_t>& open) {
     auto constraint_brace = [&](size_t b) {
         const size_t name = prev_code(tokens, b);
         const size_t kw = name == npos ? npos : prev_code(tokens, name);
-        return name != npos && kind_is(tokens[name], TK::Identifier) && kw != npos &&
-               kind_is(tokens[kw], TK::ConstraintKeyword);
+        return (name != npos && kind_is(tokens[name], TK::Identifier) && kw != npos &&
+                kind_is(tokens[kw], TK::ConstraintKeyword)) ||
+               opens_with_block(tokens, b);
     };
-    if (constraint_brace(brace))
+    if (constraint_brace(brace) || opens_cross_body(tokens, brace))
         return true;
     // Only inside a constraint block: `if (a) {b, c} = 2;` in a procedural
     // block is a concatenation.
@@ -2521,7 +2552,7 @@ public:
                 // `constraint c {`, and inside one `foreach (q[i]) {`,
                 // `if (a) {`, `else {`: a constraint block, whatever it
                 // holds (`` { `A(q[i]) } `` has no `;` to say so).
-                if (kind_is(t, TK::OpenBrace) && opens_constraint_block(tokens, i, braces))
+                if (kind_is(t, TK::OpenBrace) && opens_block_by_header(tokens, i, braces))
                     t.immutable.syntax.bracket = BracketKind::BraceBlock;
                 braces.push_back(i); brace_ctx.emplace_back(pd, bd); ++brd;
             }
@@ -4533,7 +4564,7 @@ private:
     // holding a broken one (at any depth) breaks too, as clang does not join
     // a body whose lines do not join.  With no limit as the user wrote it --
     // broken when a line ends after its `{`, after one of its own
-    // statements' `;` or before its `}`, else kept on its line; with a limit
+    // statements or before its `}`, else kept on its line; with a limit
     // broken when it holds more than one statement (clang never joins such a
     // body) or a statement of several lines (a nested block, a control whose
     // body starts its own line); one of one statement is kept here and
@@ -4592,14 +4623,23 @@ private:
             bool user_broke = t.lex.ends_source_line;
             bool broken = t.mutable_.wrap.breaks_block; // a block inside it broke
             size_t last_code = i;
+            size_t body = npos; // of the last control, no statement of the block's own
             for (size_t k = i + 1; k < close; ++k) {
                 // A comment or a directive that ends its line: the body
                 // cannot be one line.
                 broken = broken || tokens[k].lex.is_directive || comment_must_break_after(tokens[k]);
                 if (!is_code_token(tokens[k]))
                     continue;
-                last_code = k;
                 const SyntaxFacts& f = tokens[k].immutable.syntax;
+                if (f.enclosing_open == i && f.member_kind != ItemKind::None && k != body) {
+                    ++statements;
+                    user_broke = user_broke || tokens[last_code].lex.ends_source_line;
+                    // A macro that ends the statement before ends its line.
+                    broken = broken || tokens[last_code].immutable.syntax.role == TokenRole::MacroItemEnd;
+                }
+                if (f.nested_body != npos)
+                    body = f.nested_body;
+                last_code = k;
                 // A block inside, decided already, says broken by itself.
                 if (statement_block(k) && !tokens[k].mutable_.wrap.block_as_text)
                     last_code = f.matching_token;
@@ -4611,12 +4651,6 @@ private:
                 // whose brace-less body starts a line (nested_body).
                 header = header || f.nested_body != npos ||
                          (kind_is(tokens[k], TK::OpenBrace) && opens_statement_block(tokens[k]));
-                const bool ends_statement = f.role == TokenRole::BlockItemSemicolon ||
-                                            (kind_is(tokens[k], TK::OpenBrace) && opens_statement_block(tokens[k]));
-                if (ends_statement) {
-                    ++statements;
-                    user_broke = user_broke || tokens[k].lex.ends_source_line;
-                }
                 k = last_code;
             }
             user_broke = user_broke || tokens[last_code].lex.ends_source_line;
