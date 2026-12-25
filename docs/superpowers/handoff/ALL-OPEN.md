@@ -10,6 +10,8 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 
 **PR rule (owner approved 2026-12-25):** a refactor and a behaviour change never share a PR; each behaviour change is its own small
 PR. A review finding blocks a merge only if valid code gets worse than main; what main does too is recorded here and fixed later.
+Owner decision (2026-12-25, "지금넣어줘"), for the search state limit, LastSpace and blank-line PRs: a worse layout only in a
+statement past the line search's 10,000-state limit does not block them (main's layout there is accidental).
 
 
 **Fix rule (owner, 2026-12-25, standing):** always fix the root cause; never pile up ad-hoc patches. Before a fix, name the wrong
