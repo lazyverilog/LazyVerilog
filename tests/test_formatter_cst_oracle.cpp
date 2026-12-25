@@ -608,13 +608,17 @@ public:
 
     void walk(const SyntaxNode& node) {
         const int around = level_;
-        const bool block = opens_block(node);
+        // A property's `case` inside parentheses (`assert property (case (s)
+        // 1: a; endcase)`) is an operator the formatter lays out inline, no
+        // block (is_property_operator_keyword()).
+        const bool inline_case = node.kind == SyntaxKind::CasePropertyExpr && parens_ > 0;
+        const bool block = opens_block(node) && !inline_case;
         if (block)
             blocks_.push_back({&node, around, false, false});
         for (size_t i = 0; i < node.getChildCount(); ++i) {
             if (const SyntaxNode* child = node.childNode(i)) {
                 const int before = level_;
-                if (is_bare_body(node, *child))
+                if (is_bare_body(node, *child) || is_property_item_body(node, i))
                     ++level_;
                 const int body = level_;
                 walk(*child);
@@ -623,7 +627,13 @@ public:
                 level_ = level_ > body && !blocks_.empty() && blocks_.back().open ? level_ - (body - before) : before;
                 continue;
             }
-            token(node.childToken(i), node);
+            // A property `case` item's own `;` ends its body, as a
+            // statement's is in the statement.
+            const slang::parsing::Token tok = node.childToken(i);
+            const bool ends_body = tok.kind == TokenKind::Semicolon && is_property_case_item(node.kind) && parens_ == 0;
+            level_ += ends_body;
+            token(tok, node);
+            level_ -= ends_body;
         }
         if (block)
             blocks_.pop_back();
@@ -656,12 +666,13 @@ private:
         case TokenKind::CoverGroupKeyword: case TokenKind::PropertyKeyword: case TokenKind::SequenceKeyword:
         case TokenKind::ClockingKeyword: case TokenKind::SpecifyKeyword: return true;
         case TokenKind::OpenBrace: return is_brace_block(block.kind);
-        default: return is_unit_keyword(k);
+        // `interface class c;` opens at its `class`.
+        default: return is_unit_keyword(k) && block.kind != SyntaxKind::ClassDeclaration;
         }
     }
     static bool is_brace_block(SyntaxKind k) {
         return k == SyntaxKind::StructType || k == SyntaxKind::UnionType || k == SyntaxKind::ConstraintBlock ||
-               k == SyntaxKind::Coverpoint || k == SyntaxKind::CoverCross;
+               k == SyntaxKind::Coverpoint || k == SyntaxKind::CoverCross || k == SyntaxKind::RsCodeBlock;
     }
     static bool is_unit(SyntaxKind k) {
         return k == SyntaxKind::ModuleDeclaration || k == SyntaxKind::InterfaceDeclaration ||
@@ -683,6 +694,19 @@ private:
         case SyntaxKind::ClockingDeclaration: case SyntaxKind::SpecifyBlock: return true;
         default: return is_brace_block(n.kind);
         }
+    }
+    static bool is_property_case_item(SyntaxKind k) {
+        return k == SyntaxKind::StandardPropertyCaseItem || k == SyntaxKind::DefaultPropertyCaseItem;
+    }
+    // Is child `i` the property a property `case` item owns: the node before
+    // its `;`, not a label?
+    bool is_property_item_body(const SyntaxNode& node, size_t i) const {
+        if (!is_property_case_item(node.kind) || parens_ > 0)
+            return false;
+        for (size_t k = i + 1; k < node.getChildCount(); ++k)
+            if (node.childNode(k) || (node.childToken(k) && node.childToken(k).kind != TokenKind::Semicolon))
+                return false;
+        return true;
     }
     // The construct a body holds, its delay or event control aside.
     static bool is_block_body(const SyntaxNode& n) {
@@ -752,6 +776,7 @@ private:
             for (const Block& u : blocks_)
                 level.in_unit = level.in_unit || (u.open && is_unit(u.node->kind) && u.node != header->parent);
         }
+        parens_ += (tok.kind == TokenKind::OpenParenthesis) - (tok.kind == TokenKind::CloseParenthesis);
         const slang::SourceLocation loc = tok.location();
         if (!tok.isMissing() && !sm_.isMacroLoc(loc) && sm_.isFileLoc(loc) && loc.buffer() == buffer_)
             out_[loc.offset()] = level;
@@ -769,19 +794,19 @@ private:
     slang::BufferID buffer_;
     std::map<size_t, Level>& out_;
     int level_ = 0;
+    int parens_ = 0; // `(` open here
     std::vector<Block> blocks_;
 };
 
-} // namespace
-
-TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") {
+struct LevelCheck {
     std::map<std::string, int> kinds;
     std::string text;
     int files = 0, compared = 0, mismatches = 0;
-    for (const lvtest::CorpusFile& f : lvtest::corpus()) {
+
+    void file(const lvtest::CorpusFile& f) {
         const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
         if (!parsed.clean)
-            continue;
+            return;
         ++files;
         const auto& tree = parsed.tree;
         std::map<size_t, Owner> owners;
@@ -825,10 +850,49 @@ TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") 
                         std::to_string(theirs[1]) + "\n";
         }
     }
-    for (const auto& [kind, n] : kinds)
-        text += "  " + kind + ": " + std::to_string(n) + "\n";
-    INFO("files " << files << ", tokens " << compared << ", mismatches " << mismatches << "\n" << text);
-    CHECK(files >= 80);
-    CHECK(compared > 10000);
-    CHECK(mismatches == 0);
+    std::string report() const {
+        std::string out = "files " + std::to_string(files) + ", tokens " + std::to_string(compared) + ", mismatches " +
+                          std::to_string(mismatches) + "\n" + text;
+        for (const auto& [kind, n] : kinds)
+            out += "  " + kind + ": " + std::to_string(n) + "\n";
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") {
+    LevelCheck check;
+    for (const lvtest::CorpusFile& f : lvtest::corpus())
+        check.file(f);
+    INFO(check.report());
+    CHECK(check.files >= 80);
+    CHECK(check.compared > 10000);
+    CHECK(check.mismatches == 0);
+}
+
+// Constructs the repo's corpus does not hold.
+TEST_CASE("block levels agree with slang's nesting: rare constructs", "[formatter][cst-oracle]") {
+    const std::pair<const char*, const char*> inputs[] = {
+        {"a property's case", "module m;\nproperty p;\n@(posedge clk) case (s)\n1, 2: a;\n3: a |-> b;\n"
+                              "default: if (a) b else c;\nendcase\nendproperty\nendmodule\n"},
+        {"a property's case in parentheses",
+         "module m;\na1: assert property (@(posedge clk) case (s) 1: a; default: b; endcase);\nendmodule\n"},
+        {"randsequence code blocks",
+         "module m;\ninitial begin\nrandsequence (main)\nmain : first second;\nfirst : { x = 1; };\n"
+         "second : { if (a) x = 1; else begin y = 2; end for (int i = 0; i < 2; i++) w = i; };\n"
+         "endsequence\nend\nendmodule\n"},
+        {"delays", "module m;\ninitial #1 x = 1;\nalways @(e) #1 x = 1;\ninitial begin\n##1 x = 1;\n#1 y = 1;\n"
+                   "if (a) ##1 x = 1;\nend\nendmodule\n"},
+        {"interface class", "interface class c;\npure virtual function void f();\nendclass\n"
+                            "package p;\ninterface class d extends c;\nendclass\nendpackage\n"},
+    };
+    for (const auto& [name, src] : inputs) {
+        LevelCheck check;
+        check.file({name, src});
+        INFO(name << ": " << check.report());
+        CHECK(check.files == 1); // slang reads it without an error
+        CHECK(check.compared > 10);
+        CHECK(check.mismatches == 0);
+    }
 }
