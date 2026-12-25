@@ -8968,6 +8968,23 @@ TEST_CASE("formatter: a comma after any comment that ends its line leads the nex
     }
 }
 
+TEST_CASE("formatter: a line that starts with a leading comment continues its statement", "[formatter][comment]") {
+    // The own-line comment ends a line of the statement; the next one starts
+    // with a comment that leads its operand.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string out = format_source(
+        "module m;\nassign y = (seed_done_q &\n// Clear\n/* b */ ~xx) | seed_done_seed_state_partial_with_a_long_name;\n"
+        "endmodule\n", opts);
+    CHECK(out == "module m;\n"
+                 "  assign y = (seed_done_q &\n"
+                 "              // Clear\n"
+                 "              /* b */ ~xx) |\n"
+                 "             seed_done_seed_state_partial_with_a_long_name;\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
     // 1 statement holding a run of 8000 comments against 80 holding 100, the
     // same tokens but for the statements' own.

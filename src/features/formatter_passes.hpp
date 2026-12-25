@@ -1499,6 +1499,10 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
     return {};
 }
 
+// line_continues() for a line whose first code is `i`, wherever on the line it
+// stands: comments may lead it there.
+inline bool code_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i);
+
 // Does the line `i` starts continue the item before it?  A line break inside
 // an item is a continuation: the line is indented one level past the item's
 // first line (`assign d = a +` / `b;`, `localparam // p` / `P = 1;`,
@@ -1511,8 +1515,21 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
 // are no items (member_kind) does not.  The other rules are the item's own
 // layout, which no continuation adds to; each names the case it covers.
 inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
+    if (i == 0 || is_passthrough(tokens[i]) || !wrap_starts_line(tokens, opts, i))
+        return false;
+    // `b - c` / `// why` / `+ d;` -- a comment inside an item belongs with the
+    // code after it, on its line or the next, and continues as that does.
+    if (is_comment(tokens[i])) {
+        const size_t nx = layout_next(tokens, i + 1, tokens.size());
+        return !ends_verbatim_line(tokens[i - 1]) && !tokens[i].immutable.syntax.starts_item && nx != npos &&
+               code_continues(tokens, opts, nx);
+    }
+    return code_continues(tokens, opts, i);
+}
+
+inline bool code_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i) {
     const Tok& t = tokens[i];
-    if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
+    if (is_passthrough(t))
         return false;
     // After a format-off region (`a = b` / `// verilog_format: off` / ... /
     // `// verilog_format: on` / `z = 1;`): the region's text is no code the
@@ -1520,12 +1537,6 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     // afresh, as the region's own lines do.
     if (ends_verbatim_line(tokens[i - 1]))
         return false;
-    // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
-    // belongs with the line it sits above, and continues as that line does.
-    if (is_comment(t)) {
-        const size_t nx = layout_next(tokens, i + 1, tokens.size());
-        return !t.immutable.syntax.starts_item && nx != npos && line_continues(tokens, opts, nx);
-    }
     // A directive is a line of its own (`` logic [ `` / `` `ifdef W `` / `63`),
     // and a whitespace-sensitive macro's arguments keep the user's lines.
     if (t.lex.is_directive || t.mutable_.macro.suppress_wrapping)
