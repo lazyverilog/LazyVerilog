@@ -241,3 +241,78 @@ read back as a fixed one. So that difference goes first:
    (`searchable()`); needs a short design.
 3. Row j with PR 11, without a special rule for a comment after a comma.
 4. K (break after a leading comment), then the multi-line comment search (16c6047).
+
+## Order after step 1 (replaces the order above)
+
+1. A fixed break is a break. Two PRs: a list or case item holding one does not fit its line (671cce1); an operand may break
+   inside after an operator that starts the line (2634fe1).
+2. Search around a body: `end while (` first, then `body_of()`; design below.
+3. Row j with PR 11, no comma rule, plus the line break after a comment that leads an item; then "a level that may not break does
+   not take a fixed break" (5befac0, held: before 3 it leaves 43 generated statements without a layout).
+4. K, then 16c6047. The rest of step 2 (its PRs 3-7) may come after 3.
+
+With no column limit a fixed break is taken anywhere, as clang-format does; only the search asks the level.
+
+## Step 2 design: search around a body; the line-by-line fallback goes
+
+### What happens today
+
+`break_long_lines()` collects a statement's lines and calls `break_statement()`. When that returns false, `break_long_line()` searches each line alone: the columns of the lines before are lost, and a second run can read the result as something else. It returns false for two reasons: `searchable()` refuses the statement, or the search has no layout.
+
+Statements of more than one line that take the fallback (step 1's sources, 1376 corpus files; the generated set is fuzzB_limit60, 5219 files):
+
+| Who refuses | corpus, no limit | corpus, 40 | generated, 60 | Example |
+|---|---|---|---|---|
+| `searchable()`: a bracket with line starts inside that the search does not break in | 17 | 12 | 859 | `#(parameter type t = struct packed {` ... `}, ...)`; `@(posedge clk // c`; an argument of a whitespace-sensitive macro |
+| `searchable()`: a comment of several lines | 3 | 2 | 2954 | `y = a + /* m` / `m */ b;` |
+| `searchable()`: two items on one level | 4 | 0 (24 of one line) | 15 | `end while (a && ...);` |
+| no layout: a fixed break inside macro arguments that hold statements | 8 | 8 | 533 | `` `DV_CHECK_RANDOMIZE_WITH_FATAL(req, // c`` / `a < 1; b < 2;)` |
+| no layout: every level refuses the fixed break (0 today; with the held commit 5befac0, "a level that may not break does not take a fixed break") | 0 | 0 | 43 | 29: a list item led by a `/* */` (`{1, /* b */ [2 // c` / `: 3]}`), gone in a prototype that lets the line end after that comment. The rest: prose left by a broken comment, and `assign a = b, c = d ? e : // c` / `f;` |
+| `searchable()`: text that is not laid out (format off), a directive | 0 | 0 | 397 | |
+
+One-line statements are refused by the same function; there the line simply stays too long. `end while (...)` past the limit is never broken (12 lines in the corpus at 40, 6 at 80; `while` after a one-statement `do` is), nor is `@(posedge a or negedge b)` (589 at 40, 18 at 80), nor a line with a comment of several lines. That is the same defect, seen without a comment.
+
+### What clang-format does
+
+A lambda's body is not part of the statement's search. The tokens are children of the `{`: `formatChildren()` lays the child lines out on their own, at the indent of the level that holds the `{`, and the search goes on at the `}`. The body adds its penalty and one fact: whether the `}` starts a line. More than one child, or a comment at a line's end, means it does (`return false` = no layout on one line). A comment of several lines is one token: the line goes on after its last line, and `mustBreak()` ends the line after it. When there is no layout ("Could not find a solution") the line is left as it is.
+
+We have the first half: a broken statement block in parentheses (`breaks_block`) is skipped (`bodies` in `break_long_lines()`), and its statements are searched after. Only `with {`, `->  {` and the like get it.
+
+### The structure
+
+**One question, `body_of(open)`: does this bracket hold items of its own on lines of their own?** The item parser knows it (`item_level` inside is one more, `starts_item`). If yes, the statement's search steps over the inside, and the closer is a fixed start of the statement. No bracket kind is named in the search. That covers a struct or union body and nested constraint sets, and the code that exists for `breaks_block`.
+
+The rest are missing facts, each with one owner:
+
+1. **Macro arguments that hold statements** (`holds_statements`): the parser does not split them into items, so they are neither a list nor a body. The parser should; then they are a body. Until then they stay whole, and the search steps over them as over a body.
+2. **`end while (`**: `while` after `do ... end` is the tail of the `do` statement, not a second item. The parser marks it so; `searchable()` then sees one item.
+3. **A comment of several lines** is a token with a first and a last line: `SegmentTokens::width()` gives the first, a new `tail()` the last, and the line ends after it, as clang does. Needs `comment_must_break_after()` to say so, or the second run differs. This changes text on a line today (`m */ b`).
+4. **`@( ... )`** and the other kinds `breaks_inside()` leaves out: to be decided kind by kind against clang (`@(` as a grouping, a strength never).
+5. **A comma between declarators** (`a = b, c = d`): no break after it is offered, so an operand after it may never break. The search needs that break (clang has it). It is the one real statement without a layout once a line may end after a leading comment.
+
+**Then the fallback is not needed.** What is left is text the formatter does not lay out (format off, a directive's own lines inside). Such a statement keeps its lines, as clang does. `break_long_line()` and `break_statement()` become one function (a one-line statement is a statement with no fixed starts), and the rule for a refused layout is written once: keep the lines, and say so in a debug build's assert, so a new dead state fails a test instead of falling into another layout. At no limit the "join the user's breaks and search again" loop stays: it is about user breaks, not about this.
+
+### Cost
+
+- Search time: a body is skipped, so statements get smaller than their token count. A parameter list with structs is now one search instead of one per line: 58 lines in the largest corpus case; the state limit bounds it.
+- Output: the corpus changes only where the table has a number, plus one-line `end while (` (12 lines at 40, 6 at 80) and `@( ... or ... )` (589 at 40, 18 at 80, by far the largest part). The declarators' comma is not counted yet.
+- Risk: item 3 (comments) and item 1 (parser). Item 4 is small in code and the largest in output.
+
+### PRs, in this order
+
+1. `end while (`: the parser's fact. Small, 12 lines at 40.
+2. `body_of()`: a struct body in a parameter list; `breaks_block`'s skipping goes through it. After this no corpus parameter list takes the fallback.
+3. The comma between declarators gets its break.
+4. Statements in macro arguments stepped over as a body.
+5. Comments of several lines.
+6. `@( ... )`.
+7. The fallback goes: one function, one rule for no layout.
+
+Row j with PR 11 needs 2 only (of its 18 unsettled places, the 15 I read all use the fallback; which row each uses must be read again after 2). So 1-2, then j, then 3-7 is possible too. The held commit goes in after the leading-comment break, which is part of j's step, and before 7.
+
+### Open questions, answered (2026-12-25)
+
+- 3: as clang-format: with initialisers each declarator on its own line past the limit, plain names packed.
+- 5: yes, a comment's last line ends the line at no limit too, as clang-format does. It changes default output, so it is its own
+  PR with the corpus diff read.
+- Statements in a macro's arguments stay whole for now; splitting them into items is an open item, not part of this.
