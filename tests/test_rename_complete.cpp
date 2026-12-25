@@ -751,6 +751,37 @@ TEST_CASE("rename complete: a macro that calls a method of its argument's object
                       Catch::Matchers::ContainsSubstring("macro"));
 }
 
+TEST_CASE("rename complete: a method's result, of one of two classes of a name",
+          "[rename][rename-complete]") {
+    // uvma_axi and uvma_axi5 both have a uvma_axi_cfg_c.
+    check_complete(Project(
+        "width", {{"a.sv", "package a;\nclass txn;\n  function int <width>(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  txn t;\n  function txn get(); return t; endfunction\nendclass\nendpackage\n"},
+                  {"b.sv", "package b;\nclass txn2;\n  function int width(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  int n;\nendclass\n"
+                           "class cfg2;\n  txn2 t;\n  function txn2 get(); return t; endfunction\nendclass\nendpackage\n"},
+                  {"c.sv", "package c;\nimport a::*;\nclass mon;\n  cfg g;\n"
+                           "  function int f(); return g.get().<width>(); endfunction\nendclass\nendpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a member at the end of a path", "[rename][rename-complete]") {
+    // Fields `t` of two classes, of two types, each with a `width`.
+    check_complete(Project(
+        "width", {{"a.sv", "package a;\nclass txn;\n  function int <width>(); return 8; endfunction\nendclass\n"
+                           "class txn2;\n  function int width(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  txn t;\n  function txn get(); return t; endfunction\nendclass\n"
+                           "class cfg2;\n  txn2 t;\n  function txn2 get(); return t; endfunction\nendclass\n"
+                           "class agent;\n  cfg c[2];\nendclass\nclass agent2;\n  cfg2 c[2];\nendclass\nendpackage\n"},
+                  {"c.sv", "package c;\nimport a::*;\nclass mon;\n  agent g;\n  agent2 h;\n"
+                           "  function void s();\n    // the class of the function is a parameter\n"
+                           "    void'($cast(h, g));\n    // no class or function\n    $display(\"class\", g);\n  endfunction\n"
+                           "  function int f(); return g.c[0].t.<width>() + h.c[1].t.width(); endfunction\n"
+                           "  function int i(); return this.g.c[0].get().<width>() + h.c[1].get().width(); endfunction\n"
+                           "endclass\nendpackage\n"}}),
+        "a.sv");
+}
+
 TEST_CASE("rename complete: a handle passed on after a comma", "[rename][rename-complete]") {
     check_complete(Project(
         "width", {{"p.sv", "package p;\nclass cfg;\n  function int <width>(); return 1; endfunction\nendclass\n"

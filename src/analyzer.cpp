@@ -11304,6 +11304,19 @@ static bool is_plain_use(std::string_view text, size_t offset, size_t size) {
     if (last == '(' && word_before(skip_blanks_and_comments_back(text, before - 1)) == "foreach")
         return true;
     for (auto at = statement; at < before;) {
+        // The words of a comment or a string say nothing.
+        const auto rest = text.substr(at, before - at);
+        if (rest.starts_with("//") || rest.starts_with("/*")) {
+            const auto end = rest.starts_with("//") ? rest.find('\n') : rest.find("*/", 2);
+            at = end == std::string_view::npos ? before : at + end + 1;
+            continue;
+        }
+        if (rest.starts_with('"')) {
+            for (++at; at < before && text[at] != '"' && text[at] != '\n'; ++at)
+                at += text[at] == '\\' ? 1 : 0;
+            ++at;
+            continue;
+        }
         if (!syntax_fragment_edge_is_wordlike(text[at])) {
             ++at;
             continue;
@@ -11368,6 +11381,55 @@ static bool writes_whole_name(std::string_view body, std::string_view name) {
             !body.substr(0, at).ends_with("``") && !body.substr(at + name.size()).starts_with("``"))
             return true;
     return false;
+}
+
+static bool is_built_in_type(std::string_view name) {
+    static constexpr std::string_view kBuiltIn[] = {
+        "bit",      "logic",   "reg",    "int",    "integer",  "byte",      "shortint",
+        "longint",  "time",    "real",   "event",  "string",   "shortreal", "realtime",
+        "chandle",  "process", "signed", "wire",   "unsigned", "semaphore", "mailbox"};
+    return std::ranges::find(kBuiltIn, name) != std::end(kBuiltIn);
+}
+
+struct PathStep {
+    std::string_view name;
+    bool selected{false}; ///< called or indexed
+};
+
+/// `mon`, `config`, `get_txn` of `mon.config.get_txn().`, whose last dot is at
+/// @p dot; without a `this`, and empty when it starts with anything else.
+static std::vector<PathStep> object_path_before(std::string_view text, size_t dot) {
+    std::vector<PathStep> path;
+    while (true) {
+        auto end = skip_blanks_and_comments_back(text, dot);
+        PathStep step;
+        if (end > 0 && text[end - 1] == ')') {
+            step = {word_before_parentheses(text, end), true};
+        } else {
+            step.selected = end > 0 && text[end - 1] == ']';
+            if (!skip_select_backward(text, end))
+                return {};
+            auto start = end;
+            while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
+                --start;
+            step.name = text.substr(start, end - start);
+        }
+        if (step.name.empty() || step.name == "super")
+            return {};
+        const auto left =
+            skip_blanks_and_comments_back(text, size_t(step.name.data() - text.data()));
+        if (left > 0 && (text[left - 1] == ':' || text[left - 1] == '`'))
+            return {};
+        const bool goes_on = left > 0 && text[left - 1] == '.';
+        if (step.name != "this")
+            path.insert(path.begin(), step);
+        if (!goes_on)
+            return !path.empty() && path.front().selected && step.name != "this" &&
+                           text[size_t(step.name.data() - text.data()) + step.name.size()] == '('
+                       ? std::vector<PathStep>{}
+                       : path;
+        dot = left - 1;
+    }
 }
 
 /// What @p arguments, the inside of `#(...)`, give the parameter @p name, which
@@ -14551,12 +14613,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             const std::string base(base_type_identifier(type));
             if (base.empty() || depth > 16)
                 return std::nullopt;
-            static constexpr std::string_view kBuiltIn[] = {
-                "bit",      "logic",   "reg",    "int",    "integer",  "byte",      "shortint",
-                "longint",  "time",    "real",   "event",  "string",   "shortreal", "realtime",
-                "chandle",  "process", "signed", "wire",   "unsigned", "semaphore", "mailbox"};
-            if (type.starts_with("virtual ") ||
-                std::ranges::find(kBuiltIn, base) != std::end(kBuiltIn))
+            if (type.starts_with("virtual ") || is_built_in_type(base))
                 return false;
             const auto& project = types_of_project();
             if (project.parameters.contains(base)) // `T item;` in `class C #(type T)`
@@ -14786,7 +14843,10 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             std::optional<bool> answer;
             bool first = true, unsure = false;
             const auto add = [&](const std::string& type) {
-                const std::optional<bool> one = of_type(type);
+                bool none = false; // not of this type: that has no such member
+                const std::optional<bool> one = of_type(type, none);
+                if (none)
+                    return;
                 unsure = unsure || !one || (!first && one != answer);
                 answer = one;
                 first = false;
@@ -14865,30 +14925,78 @@ std::vector<Location> Analyzer::find_references_of_declaration(
         };
         const auto member_of_receiver = [&](const std::string& receiver, std::string_view text,
                                             const SyntaxIndex& own, bool of_object) {
-            return of_receiver(receiver, text, own, of_object, [&](const std::string& type) {
+            return of_receiver(receiver, text, own, of_object, [&](const std::string& type, bool&) {
                 return member_of_type(type, {}, 0);
             });
         };
-        // The same for what @p method of an object of @p type returns.
-        const std::function<std::optional<bool>(const std::string&, const std::string&, int)>
-            member_of_call = [&](const std::string& type, const std::string& method,
-                                 int depth) -> std::optional<bool> {
+        // The same for what @p path, fields and functions, leads to from an object
+        // of @p type.  Another class of that name that has no such member, nor
+        // inherits one, is not the one meant: @p none says that all are so.
+        const std::function<std::optional<bool>(const std::string&, std::span<const std::string>,
+                                                int, bool&)>
+            member_through = [&](const std::string& type, std::span<const std::string> path,
+                                 int depth, bool& none) -> std::optional<bool> {
+            none = false;
+            if (path.empty())
+                return member_of_type(type, {}, 1);
             const auto& project = types_of_project();
-            const auto classes = project.classes.find(std::string(base_type_identifier(type)));
-            if (depth > 16 || classes == project.classes.end())
+            const std::string base(base_type_identifier(type));
+            if (is_built_in_type(base) && !type.starts_with("virtual ")) {
+                none = true;
+                return std::nullopt;
+            }
+            const auto classes = project.classes.find(base);
+            const auto typedefs = project.typedefs.find(base);
+            if (depth > 16 || project.parameters.contains(base) ||
+                (classes == project.classes.end() && typedefs == project.typedefs.end()))
                 return std::nullopt;
             std::optional<bool> answer;
-            bool first = true;
-            for (const auto& [cls, in] : classes->second) {
-                const auto own = std::ranges::find(cls->methods, method, &MethodEntry::name);
-                const auto one = own != cls->methods.end()
-                                     ? member_of_type(own->return_type, {}, 1)
-                                     : member_of_call(cls->base_class, method, depth + 1);
-                if (!one || (!first && one != answer))
+            if (typedefs != project.typedefs.end())
+                for (const auto* td : typedefs->second) {
+                    bool lacks = td->is_enum;
+                    std::optional<bool> one;
+                    if (td->is_struct) {
+                        const auto field =
+                            std::ranges::find(td->fields, path.front(), &FieldEntry::name);
+                        lacks = field == td->fields.end();
+                        if (!lacks)
+                            one = member_through(field->type, path.subspan(1), depth + 1, lacks);
+                    } else if (!lacks) {
+                        // `typedef class C;` is C's own.
+                        if ((td->resolved.empty() || base_type_identifier(td->resolved) == base) &&
+                            classes != project.classes.end())
+                            continue;
+                        one = member_through(td->resolved, path, depth + 1, lacks);
+                    }
+                    if (lacks)
+                        continue;
+                    if (!one || (answer && one != answer))
+                        return std::nullopt;
+                    answer = one;
+                }
+            static const std::vector<std::pair<const ClassEntry*, std::string>> kNoClasses;
+            for (const auto& [cls, in] :
+                 classes == project.classes.end() ? kNoClasses : classes->second) {
+                const auto field = std::ranges::find(cls->fields, path.front(), &FieldEntry::name);
+                const auto method =
+                    std::ranges::find(cls->methods, path.front(), &MethodEntry::name);
+                bool lacks = false;
+                std::optional<bool> one;
+                if (field != cls->fields.end())
+                    one = member_through(field->type, path.subspan(1), depth + 1, lacks);
+                else if (method != cls->methods.end())
+                    one = member_through(method->return_type, path.subspan(1), depth + 1, lacks);
+                else if (cls->base_class.empty())
+                    lacks = true;
+                else
+                    one = member_through(cls->base_class, path, depth + 1, lacks);
+                if (lacks)
+                    continue;
+                if (!one || (answer && one != answer))
                     return std::nullopt;
                 answer = one;
-                first = false;
             }
+            none = !answer;
             return answer;
         };
         std::map<std::tuple<std::string, std::string, bool>, std::optional<bool>> of_receivers;
@@ -15013,29 +15121,6 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         const auto call = word_before_parentheses(text, end);
                         if (!call.empty())
                             is = member_of_result(std::string(call));
-                        // Functions of that name differ: `config.get_txn()` is the
-                        // one of the class `config` is of.
-                        const auto called = size_t(call.data() - text.data());
-                        const auto dotted = std::string_view(text).substr(
-                            0, call.empty() ? 0 : skip_blanks_and_comments_back(text, called));
-                        if (!is && dotted.ends_with('.')) {
-                            auto stop = skip_blanks_and_comments_back(text, dotted.size() - 1);
-                            if (skip_select_backward(text, stop)) {
-                                auto start = stop;
-                                while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
-                                    --start;
-                                const auto receiver = text.substr(start, stop - start);
-                                const auto left = std::string_view(text).substr(
-                                    0, skip_blanks_and_comments_back(text, start));
-                                if (!receiver.empty() && receiver != "this" && receiver != "super" &&
-                                    !left.ends_with(':') && !left.ends_with('`'))
-                                    is = of_receiver(receiver, text, own, left.ends_with('.'),
-                                                     [&](const std::string& type) {
-                                                         return member_of_call(type,
-                                                                               std::string(call), 0);
-                                                     });
-                            }
-                        }
                     } else if (skip_select_backward(text, end)) {
                         auto start = end;
                         while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
@@ -15062,6 +15147,20 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                 is = false;
                         }
                     }
+                    // Members of that name differ: `mon.config.get_txn()` is the one
+                    // of the class `mon` is of.
+                    if (!is)
+                        if (auto path = object_path_before(text, before.size() - 1);
+                            path.size() > 1 && !(method_target && !path.back().selected &&
+                                                 is_builtin_method_name(target->name))) {
+                            std::vector<std::string> steps;
+                            for (const auto& step : std::span(path).subspan(1))
+                                steps.emplace_back(step.name);
+                            is = of_receiver(std::string(path.front().name), text, own, false,
+                                             [&](const std::string& type, bool& none) {
+                                                 return member_through(type, steps, 0, none);
+                                             });
+                        }
                 } else if (member && scoped && !name.in_with && !override_by_name.contains(at) &&
                            in_plain_macros(text, name)) {
                     // `C::m()`, `C #(T)::m()`, `C::type_id::m()`
