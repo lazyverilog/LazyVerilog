@@ -758,7 +758,7 @@ class Analyzer {
     /// Production LSP request paths should not call this: project files are
     /// intentionally indexed asynchronously.  Tests and command-line utilities
     /// that need deterministic assertions after set_extra_files() may wait for
-    /// the background worker to become idle.
+    /// the background worker to become idle.  Returns once stop() began, too.
     void wait_for_background_index_idle() const;
 
     /// Wait for the tree of @p uri and for the queued index work; false if

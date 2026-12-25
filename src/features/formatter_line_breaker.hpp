@@ -19,11 +19,12 @@
 #include "formatter_breaks.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <queue>
-#include <set>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -45,8 +46,14 @@ struct BreakCost {
     static constexpr int kConditional = 3;
     // TokenAnnotator.cpp:4732 the fall-through `return 3`
     static constexpr int kOther = 3;
-    // UnwrappedLineFormatter.cpp: the analyzer's state-count cutoff
+    // UnwrappedLineFormatter.cpp: the analyzer's cut-off, past which it
+    // compares states without their stack (IgnoreStackForComparison)
     static constexpr int kMaxStates = 10000;
+    // Past it, the states examined at each token, the cheapest first.
+    // clang-format has no such bound (it stops at 25 million states).
+    // With 8, more large statements get a longer line than the full search
+    // gives them; with 128 the search examines about four times the states on deep nests.
+    static constexpr int kMaxStatesAtToken = 32;
     // Format.cpp: LLVMStyle.ContinuationIndentWidth is 4
     static constexpr int kContinuationIndent = 4;
     // ContinuationIndenter::addTokenOnNewLine: the first line break in a
@@ -301,8 +308,8 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
 // state places the next token on the line or after a break; the cheapest
 // complete state is the layout.  The segment's lists (ListCandidate) are the
 // search's to keep on their line or break one item per line in their
-// layout: each opener of a list that may break adds both states.  The state's stack and the
-// columns breaks take are ContinuationIndenter's, for the tokens SV has.
+// layout: each opener of a list that may break adds both states.  The state's
+// stack (LevelStack) and the columns breaks take are ContinuationIndenter's, for the tokens SV has.
 // ---------------------------------------------------------------------------
 
 // How wide a token prints and the gap before it on a shared line, as
@@ -373,7 +380,7 @@ struct BreakPlan {
     std::vector<std::pair<size_t, int>> pads;       // token -> extra spaces before it (nested ternary)
     std::vector<PlacedToken> placed;                // each token placed, in order
     long long cost{0};
-    bool state_limit{false}; // the search reached BreakCost::kMaxStates and finished greedily
+    bool state_limit{false}; // the search passed BreakCost::kMaxStates
 };
 
 namespace line_breaker_detail {
@@ -749,25 +756,174 @@ struct ParenState {
     }
 };
 
+inline size_t hash_mix(size_t seed, size_t value) {
+    return seed ^ (0x9e3779b97f4a7c15ull + value + (seed << 6) + (seed >> 2));
+}
+template <class... T>
+size_t hash_of(const std::tuple<T...>& values) {
+    size_t seed = 0;
+    std::apply([&](const auto&... v) { ((seed = hash_mix(seed, std::hash<std::decay_t<decltype(v)>>{}(v))), ...); },
+               values);
+    return seed;
+}
+
+// A level below the top of a state's stack, and the levels below it.  Never
+// changed once made, and one object for all the states that have the same
+// levels there (LevelPool), so a state is a few words however deep it is
+// nested, and two states' stacks are equal when their tops are and they stand
+// on one object.
+struct StackLevel {
+    ParenState state;
+    StackLevel* below{nullptr};
+    size_t next_break{0};        // next_break_of()
+    StackLevel* broken{nullptr}; // LevelPool::broken(), once it was asked for
+};
+
+// Where a line in the level `state`, on the levels `below`, may break next: 0
+// where it may in this level, else the closer after which it may (npos if
+// after none).  An approximation: an operand's level (a fake parenthesis) has
+// no closer, so npos also stands for "after this operand", and two states
+// whose operands end at different tokens are not told apart.
+inline size_t next_break_of(const ParenState& state, const StackLevel* below) {
+    if (!state.no_line_break)
+        return 0;
+    if (!below)
+        return npos;
+    return below->next_break == 0 ? state.close : below->next_break;
+}
+
+class LevelPool {
+public:
+    StackLevel* level(const ParenState& state, StackLevel* below) {
+        levels_.push_back({state, below, next_break_of(state, below)});
+        const auto [found, added] = known_.insert(&levels_.back());
+        if (!added)
+            levels_.pop_back();
+        return *found;
+    }
+
+    // The same levels with a break inside each (break_before_parameter).
+    StackLevel* broken(StackLevel* top) {
+        std::vector<StackLevel*> open;
+        StackLevel* made = nullptr;
+        for (StackLevel* l = top; l; l = l->below) {
+            if (l->broken) {
+                made = l->broken;
+                break;
+            }
+            open.push_back(l);
+        }
+        for (auto l = open.rbegin(); l != open.rend(); ++l) {
+            ParenState state = (*l)->state;
+            state.break_before_parameter = true;
+            made = level(state, made);
+            (*l)->broken = made;
+            made->broken = made;
+        }
+        return made;
+    }
+
+private:
+    struct Hash {
+        size_t operator()(const StackLevel* l) const {
+            return hash_mix(hash_of(l->state.key()), std::hash<const StackLevel*>{}(l->below));
+        }
+    };
+    struct Equal {
+        bool operator()(const StackLevel* a, const StackLevel* b) const {
+            return a->below == b->below && a->state.key() == b->state.key();
+        }
+    };
+    std::deque<StackLevel> levels_; // stable addresses
+    std::unordered_set<StackLevel*, Hash, Equal> known_;
+};
+
+// The levels a state is in: the top one its own, those below it shared.
+struct LevelStack {
+    ParenState top;
+    StackLevel* below{nullptr};
+
+    void push(LevelPool& pool, const ParenState& level) {
+        below = pool.level(top, below);
+        top = level;
+    }
+    void pop() {
+        top = below->state;
+        below = below->below;
+    }
+    // The innermost level `is` holds for, else null.
+    template <class Is>
+    const ParenState* find(Is is) const {
+        if (is(top))
+            return &top;
+        for (const StackLevel* l = below; l; l = l->below)
+            if (is(l->state))
+                return &l->state;
+        return nullptr;
+    }
+};
+
 struct LineState {
     size_t next{0}; // position of the next token to place
     int column{0};
     int line_column{0}; // where the line the next token goes on started
     size_t line_first{0}; // the position that line starts with
-    std::vector<ParenState> stack;
+    LevelStack stack;
+};
 
-    bool operator<(const LineState& o) const {
-        if (next != o.next)
-            return next < o.next;
-        if (column != o.column)
-            return column < o.column;
-        if (line_column != o.line_column)
-            return line_column < o.line_column;
-        if (line_first != o.line_first)
-            return line_first < o.line_first;
-        return std::lexicographical_compare(stack.begin(), stack.end(), o.stack.begin(), o.stack.end(),
-                                            [](const ParenState& a, const ParenState& c) { return a.key() < c.key(); });
+// The states a search examined, each once: the first is the cheapest.  Past
+// the search's cut-off, as in clang-format, two states are the same without
+// having the same levels (LineState::IgnoreStackForComparison).  They must be
+// at one token and column of one line, and what they may still do must be the
+// same: the layout of the innermost list, which this search chooses at the
+// opener, and where the line may break next.  Without the second a cheap state
+// that can break nowhere would stand for a dearer one that can.
+class ExaminedStates {
+public:
+    explicit ExaminedStates(size_t positions) : at_token_(positions, 0) {}
+
+    // Whether `st` is new, and to be examined.
+    bool add(const LineState& st) {
+        if (!cut_off_)
+            return whole_.insert(key(st)).second;
+        int& count = at_token_[st.next];
+        if (count == BreakCost::kMaxStatesAtToken || !places_.insert(place(st)).second)
+            return false;
+        ++count;
+        return true;
     }
+    void cut_off() {
+        cut_off_ = true;
+        for (const Key& k : whole_)
+            places_.insert(std::get<0>(k));
+        whole_.clear();
+    }
+
+private:
+    using Place = std::tuple<size_t, int, int, size_t, ListLayout, size_t>;
+    using Key = std::tuple<Place, ParenState, const StackLevel*>;
+    static Place place(const LineState& st) {
+        return {st.next, st.column, st.line_column, st.line_first, st.stack.top.layout,
+                next_break_of(st.stack.top, st.stack.below)};
+    }
+    static Key key(const LineState& st) { return {place(st), st.stack.top, st.stack.below}; }
+    struct Hash {
+        size_t operator()(const Place& p) const { return hash_of(p); }
+        size_t operator()(const Key& k) const {
+            return hash_mix(hash_mix(hash_of(std::get<0>(k)), hash_of(std::get<1>(k).key())),
+                            std::hash<const StackLevel*>{}(std::get<2>(k)));
+        }
+    };
+    struct Equal {
+        bool operator()(const Key& a, const Key& b) const {
+            return std::get<0>(a) == std::get<0>(b) && std::get<2>(a) == std::get<2>(b) &&
+                   std::get<1>(a).key() == std::get<1>(b).key();
+        }
+    };
+    bool cut_off_{false};
+    std::unordered_set<Key, Hash, Equal> whole_;
+    std::unordered_set<Place, Hash> places_;
+    std::vector<int> at_token_; // position of the next token: the states examined there past the cut-off
 };
 
 class SegmentSearch {
@@ -799,7 +955,7 @@ public:
             int expanded_list; // the list this step laid out broken, else -1
             ListLayout expanded_layout;
         };
-        std::vector<Node> nodes;
+        std::deque<Node> nodes; // no copy of all of them when it grows
         using Item = std::tuple<long long, long long, size_t>; // penalty, count (clang's tie break), node
         std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
         long long count = 0;
@@ -816,8 +972,8 @@ public:
             const size_t placed = node.state.next - 1;
             const int c = list_at_[placed];
             std::vector<Node> others;
-            if (c >= 0 && node.state.stack.back().list == c) {
-                const ListLayout first = node.state.stack.back().layout;
+            if (c >= 0 && node.state.stack.top.list == c) {
+                const ListLayout first = node.state.stack.top.layout;
                 if (first != ListLayout::Whole) {
                     node.expanded_list = c; // forced: a fixed break inside
                     node.expanded_layout = first;
@@ -842,7 +998,7 @@ public:
         LineState start;
         start.column = seg_.indent;
         start.line_column = seg_.indent;
-        start.stack.push_back(ParenState{seg_.indent});
+        start.stack.top = ParenState{seg_.indent};
         const long long first = advance(start, false);
         place({start, first, npos, false, 0, npos, -1, ListLayout::Whole});
 
@@ -860,9 +1016,8 @@ public:
             place(std::move(child));
         };
 
-        std::set<LineState> seen;
+        ExaminedStates examined(s_.size());
         size_t done = npos;
-        bool limited = false;
         int expanded = 0;
         while (!queue.empty()) {
             const size_t id = std::get<2>(queue.top());
@@ -871,15 +1026,10 @@ public:
                 break;
             }
             queue.pop();
-            if (!seen.insert(nodes[id].state).second)
+            if (!examined.add(nodes[id].state))
                 continue; // examined already, at a lower penalty
-            if (expanded == BreakCost::kMaxStates) {
-                // The state limit: finish the cheapest open layout greedily.
-                done = finish_greedily(nodes, id, push);
-                limited = true;
-                break;
-            }
-            ++expanded;
+            if (++expanded == BreakCost::kMaxStates)
+                examined.cut_off();
             const bool must = must_break(nodes[id].state);
             const bool can = can_break(nodes[id].state);
             if (!must)
@@ -891,7 +1041,7 @@ public:
         if (done == npos)
             return plan; // no layout honours the rules: leave the line as it is
         plan.cost = nodes[done].penalty;
-        plan.state_limit = limited;
+        plan.state_limit = expanded >= BreakCost::kMaxStates;
         std::vector<int> line_column(s_.size(), -1);
         for (size_t id = done; id != npos; id = nodes[id].parent) {
             {
@@ -1068,18 +1218,15 @@ private:
 
     // The list's bracket on the stack, innermost first.
     static const ParenState* list_state(const LineState& st, int c) {
-        for (auto s = st.stack.rbegin(); s != st.stack.rend(); ++s)
-            if (s->bracket && s->list == c)
-                return &*s;
-        return nullptr;
+        return st.stack.find([c](const ParenState& s) { return s.bracket && s.list == c; });
     }
 
     // The list just opened (the stack's top) may be broken: its parent
     // level may break.
     static bool may_expand(const LineState& st) {
-        if (st.stack.size() < 2)
+        if (!st.stack.below)
             return false;
-        const ParenState& parent = st.stack[st.stack.size() - 2];
+        const ParenState& parent = st.stack.below->state;
         return !parent.no_line_break && !parent.no_line_break_in_operand;
     }
 
@@ -1093,8 +1240,8 @@ private:
     // assignment's target, the enclosing bracket's first item -- or the
     // line's start if later), packed ones not breaking inside.
     void lay_out_list(LineState& st, size_t open, int open_column, ListLayout layout) const {
-        ParenState& list = st.stack.back();
-        const ParenState& parent = st.stack[st.stack.size() - 2];
+        ParenState& list = st.stack.top;
+        const ParenState& parent = st.stack.below->state;
         const ListCandidate& candidate = lists_[static_cast<size_t>(list.list)];
         const bool expand = layout != ListLayout::Whole;
         list.expanded = expand;
@@ -1379,7 +1526,7 @@ private:
                 return layout_breaks_at(*list, p);
         if (!candidate_[p])
             return false;
-        const ParenState& top = st.stack.back();
+        const ParenState& top = st.stack.top;
         if (!s_.binary(p) && !s_.comma(p) && top.no_line_break_in_operand)
             return false;
         return !top.no_line_break;
@@ -1400,7 +1547,7 @@ private:
                 return layout_breaks_at(*list, p); // one item per line, never bin-packed
         if (!candidate_[p])
             return false;
-        const ParenState& top = st.stack.back();
+        const ParenState& top = st.stack.top;
         if (s_.conditional(p) && !s_.question(s_.code_before(p)) && top.break_before_parameter)
             return true;
         // `Previous.is(tok::semi) && BreakBeforeParameter`: once a `for`
@@ -1425,14 +1572,14 @@ private:
 
     // The innermost bracket on the stack has a line break inside it.
     static bool header_broke(const LineState& st) {
-        const auto open = std::find_if(st.stack.rbegin(), st.stack.rend(), [](const ParenState& s) { return s.bracket; });
-        return open != st.stack.rend() && (open->break_before_parameter || open->contains_line_break);
+        const ParenState* open = st.stack.find([](const ParenState& s) { return s.bracket; });
+        return open && (open->break_before_parameter || open->contains_line_break);
     }
 
     // ContinuationIndenter::getNewLineColumn: where the token after a break
     // starts, and the token that column is measured from.
     std::pair<int, size_t> new_line_column(const LineState& st) const {
-        const ParenState& top = st.stack.back();
+        const ParenState& top = st.stack.top;
         const size_t p = st.next;
         const int step = BreakCost::kContinuationIndent;
         // A case item's statement: under its labels, one indent in; a
@@ -1491,7 +1638,7 @@ private:
         const size_t p = st.next;
         const size_t prev = s_.code_before(p);
         long long penalty = split_cost_[p];
-        ParenState& top = st.stack.back();
+        ParenState& top = st.stack.top;
         if (!top.contains_line_break)
             penalty += BreakCost::kFirstBreakOnLevel;
         top.contains_line_break = true;
@@ -1507,8 +1654,7 @@ private:
         if (s_.binary(p))
             top.break_before_parameter = false;
         // Any break on this level means the parent levels have broken.
-        for (size_t k = 0; k < st.stack.size() && &st.stack[k] != &top; ++k)
-            st.stack[k].break_before_parameter = true;
+        st.stack.below = levels_.broken(st.stack.below);
         if (prev != npos && !s_.comma(prev) && s_.kind(prev) != TK::Colon && s_.kind(prev) != TK::Semicolon &&
             !s_.binary(prev) && !s_.binary(p) && !s_.opens(prev))
             top.break_before_parameter = true;
@@ -1519,7 +1665,7 @@ private:
     void on_current_line(LineState& st) const {
         const size_t p = st.next;
         const size_t prev = s_.code_before(p);
-        ParenState& top = st.stack.back();
+        ParenState& top = st.stack.top;
         const int spaces = s_.gap(p);
         // AlignAfterOpenBracket: a bracket's lines line up after it.
         if (top.bracket && p > 0 && s_.opens(p - 1) && !s_.comment(p)) {
@@ -1546,7 +1692,7 @@ private:
     long long advance(LineState& st, bool newline) const {
         const size_t p = st.next;
         {
-            ParenState& top = st.stack.back();
+            ParenState& top = st.stack.top;
             if (s_.comma(p) || s_.binary(p))
                 top.no_line_break_in_operand = false;
             if (s_.binary(p))
@@ -1580,7 +1726,7 @@ private:
                           s_.kind(prev) == TK::ReturnKeyword || s_.level(prev) == kAssignment;
         bool outermost = true;
         for (auto level = levels.rbegin(); level != levels.rend(); ++level) {
-            const ParenState parent = st.stack.back();
+            const ParenState parent = st.stack.top;
             ParenState next = parent;
             next.contains_line_break = false;
             next.last_operator_wrapped = true;
@@ -1599,7 +1745,7 @@ private:
                 next.indent += BreakCost::kContinuationIndent;
             if ((prev != npos && !s_.opens(prev)) || *level != kComma)
                 next.break_before_parameter = false;
-            st.stack.push_back(next);
+            st.stack.push(levels_, next);
             skip_first = false;
             outermost = false;
         }
@@ -1609,18 +1755,19 @@ private:
         const size_t p = st.next;
         if (!s_.closes(p))
             return;
-        for (size_t k = st.stack.size(); k > 1; --k)
-            if (st.stack[k - 1].bracket && st.stack[k - 1].close == p) {
-                st.stack.resize(k - 1);
-                return;
-            }
+        const auto closed = [p](const ParenState& s) { return s.bracket && s.close == p; };
+        if (!st.stack.find(closed))
+            return; // opened before the segment
+        while (!closed(st.stack.top))
+            st.stack.pop();
+        st.stack.pop();
     }
 
     void past_scope_opener(LineState& st) const {
         const size_t p = st.next;
         if (!s_.opens(p))
             return;
-        const ParenState& parent = st.stack.back();
+        const ParenState& parent = st.stack.top;
         ParenState next;
         next.indent = parent.indent + BreakCost::kContinuationIndent;
         next.anchor = parent.anchor;
@@ -1648,16 +1795,14 @@ private:
         } else if (s_.tok(p).mutable_.wrap.breaks_block) {
             next.close_column = st.line_column;
             next.anchor = s_.index(st.line_first);
-            const ParenState* condition = nullptr; // the innermost
-            for (const ParenState& s : st.stack)
-                if (s.bracket && s.close != npos && condition_open(s.close))
-                    condition = &s;
+            const ParenState* condition = st.stack.find( // the innermost
+                [this](const ParenState& s) { return s.bracket && s.close != npos && condition_open(s.close); });
             if (condition && condition->indent > next.close_column) {
                 next.close_column = condition->indent;
                 next.anchor = condition->anchor;
             }
         }
-        st.stack.push_back(next);
+        st.stack.push(levels_, next);
         if (next.list >= 0)
             lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
     }
@@ -1678,49 +1823,8 @@ private:
     }
 
     void past_fake_rparens(LineState& st) const {
-        for (int k = shape_.rparens[st.next]; k > 0 && st.stack.size() > 1 && !st.stack.back().bracket; --k)
-            st.stack.pop_back();
-    }
-
-    // The penalty of the tokens that must follow on the line, up to the
-    // next place it may break.
-    long long rest_of_line(LineState st) const {
-        long long penalty = 0;
-        while (st.next < s_.size() && !can_break(st) && !must_break(st)) {
-            on_current_line(st);
-            penalty += advance(st, false);
-        }
-        return penalty;
-    }
-
-    // Past the state limit: from the cheapest open state, at each token
-    // the cheaper of placing it on the line and breaking before it, each
-    // charged up to the next place a break is possible (an operand that
-    // fits may leave no room for the operator that must stay with it).
-    template <class Nodes, class Push>
-    size_t finish_greedily(Nodes& nodes, size_t id, Push& push) const {
-        while (nodes[id].state.next < s_.size()) {
-            const bool must = must_break(nodes[id].state);
-            const bool can = can_break(nodes[id].state);
-            const size_t from = nodes.size();
-            if (!must)
-                push(id, false);
-            if (can)
-                push(id, true);
-            size_t best = npos;
-            long long best_penalty = 0;
-            for (size_t k = from; k < nodes.size(); ++k) {
-                const long long penalty = nodes[k].penalty + rest_of_line(nodes[k].state);
-                if (best == npos || penalty < best_penalty) {
-                    best = k;
-                    best_penalty = penalty;
-                }
-            }
-            if (best == npos)
-                return npos;
-            id = best;
-        }
-        return id;
+        for (int k = shape_.rparens[st.next]; k > 0 && st.stack.below && !st.stack.top.bracket; --k)
+            st.stack.pop();
     }
 
     // WhitespaceManager::alignChainedConditionals: in a chain of
@@ -1835,6 +1939,7 @@ private:
     std::vector<bool> forced_;     // by list: broken in every layout
     std::vector<bool> first_item_; // position: a hanging list's first item (its line after the opener)
     std::vector<unsigned> allowed_; // by list: the layouts it may take (bits by ListLayout)
+    mutable LevelPool levels_;     // the levels the search's states share
 };
 
 } // namespace line_breaker_detail
