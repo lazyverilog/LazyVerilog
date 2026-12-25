@@ -11,6 +11,12 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 **PR rule (owner approved 2026-12-25):** a refactor and a behaviour change never share a PR; each behaviour change is its own small
 PR. A review finding blocks a merge only if valid code gets worse than main; what main does too is recorded here and fixed later.
 
+
+**Fix rule (owner, 2026-12-25, standing):** always fix the root cause; never pile up ad-hoc patches. Before a fix, name the wrong
+decision and the one place that owns it, and change it there. If the fix needs a condition for one shape, or a second
+place that decides the same thing, the design is wrong: stop and change the design (its own PR), or record it. Reviewers
+reject a patch that only hides the symptom, even when its output is right.
+
 ## How to work this list
 
 - Owner rule for all of it: "리뷰에서 나온 작은문제도 전부 포함 전부다 진행해" (release excluded).
