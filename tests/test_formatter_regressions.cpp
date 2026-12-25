@@ -5052,6 +5052,23 @@ TEST_CASE("formatter regression: a statement block stands at its item in a list 
                                                          "          },\n") != std::string::npos);
 }
 
+// `or` separates events as `,` does: a comment after it leads the next event.
+TEST_CASE("formatter regression: a comment after an event list's or leads the next event", "[formatter][regression]") {
+    auto format = [](const std::string& separator, const char* comment) {
+        return format_source("module m;\n  always @(posedge a" + separator + comment + "negedge b)\n    x = 1;\nendmodule\n",
+                             FormatOptions{});
+    };
+    for (const char* comment : {"\n/* k */ ", " /* k */ ", "\n/* k */ /* l */ "}) {
+        std::string comma = format(",", comment);
+        const std::string out = format(" or", comment);
+        INFO(out << comma);
+        comma.replace(comma.find("a,"), 2, "a or");
+        CHECK(out == comma);
+        CHECK(out.find("*/ negedge b)") != std::string::npos);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.

@@ -398,6 +398,7 @@ enum class TokenRole : uint8_t {
     ParameterHash,       // any other `#` before `(`: `sub #(8) u`, `cls#(8)::f()`, `wire #(1) w`
     EventControl,        // any `@` but a sampling event's
     SamplingEvent,       // `covergroup g @(e);`, `clocking cb @(e);`
+    EventOr,             // the `or` between the events of `@(a or b)`, as a `,` there
     NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
                          // key's `:` or `tagged Name`: `(.a(x)`, `input .a(addr)`, `tagged V .n`
     StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`

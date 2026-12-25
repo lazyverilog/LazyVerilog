@@ -445,7 +445,7 @@ inline bool is_binary_level(const Tok& x, int level) {
 }
 
 // Whether a line may end after the code token `left` because of what `left`
-// is -- a separator, a binary operator, a ternary's `?`/`:`, an opener, a
+// is -- a separator (an event list's `or` too), a binary operator, a ternary's `?`/`:`, an opener, a
 // `for` clause's `;` -- `right` the next code token.  A block comment between
 // the two belongs with `right`; after an operand it belongs with that.
 inline bool line_may_end_after(const TokenStream& t, size_t left, size_t right) {
@@ -455,7 +455,7 @@ inline bool line_may_end_after(const TokenStream& t, size_t left, size_t right) 
         return s.matching_token != npos && s.matching_token != right;
     if (s.role == TokenRole::ForHeaderSemicolon)
         return s.enclosing_open != npos && role_of(t[s.enclosing_open]) == TokenRole::ForHeaderOpen;
-    return separates(s.role) || is_conditional(l) || is_binary_level(l, operator_level_at(t, left));
+    return separates(s.role) || s.role == TokenRole::EventOr || is_conditional(l) || is_binary_level(l, operator_level_at(t, left));
 }
 
 // The macro arguments `open` opens, around t[i], are no call's: they hold

@@ -381,6 +381,10 @@ TEST_CASE("annotator: token roles", "[formatter][annotator]") {
     CHECK(kind_at(stream, "{", 1) == BracketKind::Concat);
     CHECK(role_at(facts("assign y = a << 2;\n"), "<<") == TokenRole::None);
 
+    const auto events = facts("sequence s;\n@(posedge a or b) x or y;\nendsequence\n");
+    CHECK(role_at(events, "or", 0) == TokenRole::EventOr);
+    CHECK(role_at(events, "or", 1) == TokenRole::None);
+
     const auto loop = facts("initial for (i = 0; i < 4; i++) x = 1;\n");
     CHECK(role_at(loop, ";", 0) == TokenRole::ForHeaderSemicolon);
     CHECK(role_at(loop, ";", 1) == TokenRole::ForHeaderSemicolon);

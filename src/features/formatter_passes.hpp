@@ -2564,6 +2564,9 @@ public:
                 }
                 brd = std::max(0, brd - 1);
             }
+            if (kind_is(t, TK::OrKeyword) && !parens.empty() &&
+                tokens[parens.back()].immutable.syntax.bracket == BracketKind::EventList)
+                t.immutable.syntax.role = TokenRole::EventOr;
             if (kind_is(t, TK::Semicolon)) {
                 // A `;` at the brace's own depth makes the brace a statement
                 // block.  No expression brace can hold one.

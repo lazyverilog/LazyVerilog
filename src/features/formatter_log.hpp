@@ -115,6 +115,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::StreamOperator: return "StreamOperator";
     case TokenRole::StreamOperand: return "StreamOperand";
     case TokenRole::BlockItemSemicolon: return "BlockItemSemicolon";
+    case TokenRole::EventOr: return "EventOr";
     case TokenRole::ForHeaderSemicolon: return "ForHeaderSemicolon";
     case TokenRole::ForkBlock: return "ForkBlock";
     case TokenRole::Process: return "Process";
