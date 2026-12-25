@@ -4398,7 +4398,8 @@ private:
     //   parameter int W = 8
     // `ifdef WIDE
     //   , parameter int X = 64
-    // A comma right after a conditional directive already starts a line; it
+    // A comma right after what ends its line -- a conditional directive, a
+    // comment (`input a // c` / `, input b`) -- already starts a line; it
     // leads the item after it rather than ending the one before, so the two
     // share that line.
     static bool list_leading_comma(const TokenStream& tokens, size_t open, size_t comma) {
@@ -4406,12 +4407,7 @@ private:
             return false;
         for (size_t p = comma; p > open + 1; --p) {
             const Tok& t = tokens[p - 1];
-            if (t.lex.is_directive)
-                return true;
-            // `input a // c` / `, input b` -- a `//` comment ends the line
-            // the same way, and the comma after it would otherwise sit on a
-            // line of its own.
-            if (is_line_comment(t))
+            if (t.lex.is_directive || comment_must_break_after(t))
                 return true;
             if (is_code_token(t))
                 return false;
