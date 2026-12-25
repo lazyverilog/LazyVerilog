@@ -62,12 +62,14 @@ libraries: macOS once ran other configs than Linux and Windows.
 | comment-role | a comment read back from the output is own-line or trailing as it was formatted (`ends_line` may change: a list joined onto one line ends no line after `/* c */`) |
 
 SyntaxPass decides a comment's role once; `formatter_breaks.hpp` is the only
-reader. It says what the role means for the lines around the comment: an
+reader among the passes (`formatter.cpp`'s safety net compares the comment
+kinds of input and output). It says what the role means for the lines around the comment: an
 own-line comment starts and ends its line, a trailing `//` ends its line, a
 break after a token goes after the comments that trail it, and a block comment
 with code after it leads the next list item. WrapPass writes those breaks
-before any other and no later rule takes one back, which is what keeps
-`comment-role` true. Guard: invariant "only the break API reads a comment's
+before any other. A list rule may take back the break before the token after a
+`//`, never the comment's own: the `//` still ends its line, which is what
+keeps `comment-role` true. Guard: invariant "only the break API reads a comment's
 kind and role".
 
 `align-miss` makes AlignPass keep its promises: an aligner sets a column only

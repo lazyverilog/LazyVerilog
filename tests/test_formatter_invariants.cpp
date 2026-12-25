@@ -1423,7 +1423,14 @@ TEST_CASE("invariant: only the break API reads a comment's kind and role", "[for
         {"formatter.cpp", "", "the safety net: the input's and the output's kinds must match"},
         {"formatter_passes.hpp", "SyntaxPass", "sets a comment's role"},
     };
-    const std::regex reads("\\bCommentRole\\b|\\bcomment\\s*\\.\\s*(role|ends_line)\\b|"
+    // A lexical check over src/features/formatter*, not a proof.  Reading the
+    // facts through a reference counts (`const auto& c = t.immutable.comment`);
+    // `comment.source_column` is a column, not what the comment is.  It cannot
+    // see an alias of the kind's type, a kind passed in as a value, a pass that
+    // looks at the comment's text or at `ends_source_line` on a comment, nor a
+    // file outside that name pattern.
+    const std::regex reads("\\bCommentRole\\b|\\bCommentFacts\\b|\\bcomment\\s*\\.\\s*(role|ends_line)\\b|"
+                           "\\bimmutable\\s*\\.\\s*comment\\b(?!\\s*\\.\\s*source_column\\b)|"
                            "\\bcomment_kind\\b(?!\\s*[!=]=\\s*CommentLexemeKind::None\\b)|"
                            "\\bCommentLexemeKind::(Line|Block)\\b");
     std::vector<int> used(exceptions.size(), 0);
