@@ -502,15 +502,15 @@ TEST_CASE("rename complete: a method's result is the receiver", "[rename][rename
                             {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
                                      "  function void f(); g.get().<drive>(1); endfunction\nendclass\nendpackage\n"}}),
                    "a.sv");
-    // Functions of one name that return different classes.
-    check_refused(Project("drive",
+    // Functions of one name that return different classes: the receiver tells.
+    check_complete(Project("drive",
                           {{"a.sv", "package a;\nclass drv;\n  function void <drive>(int n); endfunction\nendclass\n"
                                     "class other;\n  function void drive(int n); endfunction\nendclass\n"
                                     "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\n"
                                     "class agent2;\n  other d;\n  function other get(); return d; endfunction\nendclass\nendpackage\n"},
                            {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
-                                    "  function void f(); g.get().drive(1); endfunction\nendclass\nendpackage\n"}}),
-                  "cannot tell");
+                                    "  function void f(); g.get().<drive>(1); endfunction\nendclass\nendpackage\n"}}),
+                   "a.sv");
 }
 
 TEST_CASE("rename complete: a clocking block and its uses", "[rename][rename-complete]") {
@@ -684,6 +684,50 @@ TEST_CASE("rename complete: it does not wait for more edits", "[rename][rename-c
     CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
 }
 
+TEST_CASE("rename complete: a handle that a macro declares", "[rename][rename-complete]") {
+    // uvm's `p_sequencer.cfg`.
+    const auto project = [](const std::string& type) {
+        const bool target = type == "sqr_a";
+        const std::string use = target ? "<cfg>" : "cfg";
+        return Project(
+            "cfg", {{"m.svh", "`define declare_sqr(T) \\\n  T p_sqr; \\\n"
+                              "  function void set(T t); p_sqr = t; endfunction\n"},
+                    {"p.sv", "`include \"m.svh\"\npackage p;\nclass sqr_a;\n  int <cfg>;\nendclass\n"
+                             "class sqr_b;\n  int cfg;\nendclass\n`include \"seq.svh\"\nendpackage\n"},
+                    {"seq.svh", "class seq;\n  int cfg;\n  `declare_sqr(" + type + ")\n"
+                                "  function void f(); cfg = p_sqr." + use + "; endfunction\nendclass\n"}});
+    };
+    check_complete(project("sqr_a"));
+    check_complete(project("sqr_b"));
+}
+
+TEST_CASE("rename complete: an argument of one of two covergroups", "[rename][rename-complete]") {
+    check_complete(Project(
+        "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},
+                 {"cov.svh", "covergroup cg_a(string name, bit <wide>) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || <wide>); }\nendgroup\n"
+                             "covergroup cg_b(bit wide) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || wide); }\nendgroup\n"},
+                 {"model.svh", "class model;\n  cg_a a;\n  cg_b b;\n  bit wide[2];\n  function new();\n"
+                               "    a = new(\"a\", .<wide>(wide[1]));\n    b = new(.wide(wide[0]));\n"
+                               "  endfunction\nendclass\n"}}), "cov.svh");
+}
+
+TEST_CASE("rename complete: a static method through a type parameter", "[rename][rename-complete]") {
+    // uvm_registry_common's `Tregistry::get()`, given each registry's `this_type`.
+    check_complete(Project(
+        "get", {{"reg.sv", "package reg_pkg;\nclass common #(type R = int);\n"
+                           "  static function int make(); return R::get(); endfunction\nendclass\n"
+                           "class creator;\nendclass\n"
+                           "class registry #(type T = int);\n  typedef registry #(T) this_type;\n"
+                           "  typedef common #(this_type) common_type;\n"
+                           "  static function int get(); return 1; endfunction\nendclass\nendpackage\n"},
+                {"p.sv", "package p;\nclass proxy;\n  typedef proxy this_type;\n"
+                         "  static function int <get>(); return 2; endfunction\n"
+                         "  static function int f(); return this_type::<get>(); endfunction\n"
+                         "endclass\nendpackage\n"}}), "p.sv");
+}
+
 TEST_CASE("rename complete: a macro called by a name put together writes the name",
           "[rename][rename-complete]") {
     // `` `uvm_pack_``TYPE``(ARG) ``
@@ -723,7 +767,8 @@ TEST_CASE("rename complete: a type parameter that is never given the target's cl
         return Project(
             "write",
             {{"imp.sv", "package lib;\nclass imp #(type T = int, type IMP = int);\n  IMP m_imp;\n"
-                        "  function void put(T t); m_imp." + through + "(t); endfunction\nendclass\nendpackage\n"},
+                        "  function void put(T t); m_imp." + through + "(t); endfunction\nendclass\n"
+                        "`define IMP_DECL(SFX) class imp``SFX; endclass\nendpackage\n"},
              {"mem.sv", "package mem_pkg;\nclass mem;\n  virtual function void <write>(int t); endfunction\n"
                         "endclass\nclass sb;\n  virtual function void write(int t); endfunction\nendclass\n"
                         "endpackage\n"},

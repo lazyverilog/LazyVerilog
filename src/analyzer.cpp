@@ -11356,6 +11356,20 @@ static std::string_view word_before_parentheses(std::string_view text, size_t en
     return start > 0 && text[start - 1] == '`' ? std::string_view{} : text.substr(start, end - start);
 }
 
+/// Whether a macro's text @p body has the word @p name, and not only as a piece
+/// of one it puts together (`` name``SFX ``).
+static bool writes_whole_name(std::string_view body, std::string_view name) {
+    const auto word = [&](size_t at) {
+        return at < body.size() && (std::isalnum(static_cast<unsigned char>(body[at])) ||
+                                    body[at] == '_' || body[at] == '$');
+    };
+    for (auto at = body.find(name); at != std::string_view::npos; at = body.find(name, at + 1))
+        if (!(at > 0 && word(at - 1)) && !word(at + name.size()) &&
+            !body.substr(0, at).ends_with("``") && !body.substr(at + name.size()).starts_with("``"))
+            return true;
+    return false;
+}
+
 /// What @p arguments, the inside of `#(...)`, give the parameter @p name, which
 /// is the one at @p index; empty when nothing.
 static std::string specialization_argument(std::string_view arguments, std::string_view name,
@@ -11533,16 +11547,19 @@ static std::optional<Location> formal_of_subroutine(const slang::syntax::SyntaxT
 
 /// What is called with the named argument written at @p line and @p col: its
 /// name is empty where that is not a call (`extends base(.a(1))`).
+/// @p created gets the variable that a `new` with it is assigned to.
 static std::optional<NamedToken> callee_of_named_argument(const slang::syntax::SyntaxTree& tree,
                                                           const std::string& uri, int line,
-                                                          int col) {
+                                                          int col, std::string* created = nullptr) {
     struct Visitor : public slang::syntax::SyntaxVisitor<Visitor> {
         const slang::SourceManager& sm;
         const std::string& uri;
         int line, col;
+        std::string* created_for;
         std::optional<NamedToken> found;
-        Visitor(const slang::SourceManager& sm, const std::string& uri, int line, int col)
-            : sm(sm), uri(uri), line(line), col(col) {}
+        Visitor(const slang::SourceManager& sm, const std::string& uri, int line, int col,
+                std::string* created_for)
+            : sm(sm), uri(uri), line(line), col(col), created_for(created_for) {}
         void handle(const slang::syntax::NamedArgumentSyntax& node) {
             const auto at = location_from_token_actual_uri(sm, uri, node.name);
             if (at.uri != uri || at.line != line || at.col != col) {
@@ -11560,12 +11577,19 @@ static std::optional<NamedToken> callee_of_named_argument(const slang::syntax::S
             else if (const auto* created =
                          call ? call->as_if<slang::syntax::NewClassExpressionSyntax>() : nullptr)
                 callee = created->scopedNew->getLastToken();
+            if (created_for && call && call->parent &&
+                call->kind == slang::syntax::SyntaxKind::NewClassExpression)
+                if (const auto* assigned =
+                        call->parent->as_if<slang::syntax::BinaryExpressionSyntax>();
+                    assigned && assigned->right == call &&
+                    assigned->left->kind == slang::syntax::SyntaxKind::IdentifierName)
+                    *created_for = std::string(assigned->left->getLastToken().valueText());
             if (callee)
                 found = NamedToken{std::string(callee.valueText()),
                                    location_from_token_actual_uri(sm, uri, callee)};
         }
     };
-    Visitor visitor(tree.sourceManager(), uri, line, col);
+    Visitor visitor(tree.sourceManager(), uri, line, col, created);
     tree.root().visit(visitor);
     return visitor.found;
 }
@@ -13787,6 +13811,45 @@ std::vector<Location> Analyzer::find_references_of_declaration(
     }();
     if (may_be_argument)
         *may_be_argument = target_subroutine.has_value();
+    // The covergroup whose argument it is; its `new` has no name of its own.
+    const auto target_covergroup = [&]() -> std::string {
+        if (!target_subroutine || target_subroutine->name != "new")
+            return {};
+        const auto declaring = tree_of(target_subroutine->at.uri);
+        if (!declaring || !declaring->tree)
+            return {};
+        const auto name = identifier_in_state(*declaring, declaring->uri, target_subroutine->at.line,
+                                              target_subroutine->at.col);
+        return name && name->name != "new" ? name->name : std::string{};
+    }();
+    // How many covergroups of the project have a name: they are not in the index.
+    std::unordered_map<std::string, int> covergroup_counts;
+    const auto covergroups_named = [&](const std::string& name) {
+        const auto [it, added] = covergroup_counts.try_emplace(name, 0);
+        if (!added)
+            return it->second;
+        const auto count = [&](std::string_view text) {
+            for (const auto& written : written_names(text, name))
+                if (text.substr(0, skip_blanks_and_comments_back(text, written.offset))
+                        .ends_with("covergroup"))
+                    ++it->second;
+        };
+        for (const auto& [file, open] : open_states)
+            if (open)
+                count(open->text);
+        for (const auto& extra : *extra_idx) {
+            const auto& index = extra.index_ref();
+            if (open_uris.contains(extra.uri) ||
+                (index.lists_unlisted_names &&
+                 !std::ranges::binary_search(index.unlisted_names, name) &&
+                 std::ranges::none_of(index.references,
+                                      [&](const ReferenceEntry& ref) { return ref.name == name; })))
+                continue;
+            if (const auto text = read_file_text_optional(path_from_file_uri(extra.uri)))
+                count(*text);
+        }
+        return it->second;
+    };
     const auto meaning_of = [&](const DocumentState& doc, DefinitionTreeQueries& queries,
                                 const std::pair<int, int>& at) {
         const auto use = queries.target_at(at.first, at.second);
@@ -13798,10 +13861,24 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             return Meaning::Other;
         // `.a(1)` is an argument of what is called.
         if (target_subroutine && dot.dot && !dot.receiver)
-            if (const auto callee =
-                    callee_of_named_argument(*doc.tree, queries.uri, at.first, at.second)) {
+            if (std::string created;
+                const auto callee = callee_of_named_argument(*doc.tree, queries.uri, at.first,
+                                                             at.second, &created)) {
                 if (!callee->name.empty() && callee->name != target_subroutine->name)
                     return Meaning::Other;
+                if (!target_covergroup.empty()) {
+                    // `cp = new(.a(1))`, with `cg_a cp;` or cp the covergroup itself.
+                    if (created.empty())
+                        return Meaning::Unknown;
+                    const auto types = written_types_of(doc.text, created);
+                    const std::set<std::string> kinds =
+                        !types           ? std::set<std::string>{}
+                        : types->empty() ? std::set<std::string>{created}
+                                         : std::set<std::string>(types->begin(), types->end());
+                    if (kinds.size() != 1 || covergroups_named(*kinds.begin()) != 1)
+                        return Meaning::Unknown;
+                    return *kinds.begin() == target_covergroup ? Meaning::Target : Meaning::Other;
+                }
                 const auto called = callee->name.empty()
                                         ? std::nullopt
                                         : called_subroutine(doc, queries.uri, callee->at);
@@ -14567,11 +14644,19 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 const auto asked = std::exchange(asked_about, {&in, &in_index});
                 // `this_type` is one of the classes of that file.
                 bool settled = true;
-                if (types_of_project().typedefs.contains(std::string(base_type_identifier(type))) &&
-                    !in_index.classes.empty())
+                bool scoped = false;
+                const auto& typedefs = types_of_project().typedefs;
+                if (const auto found = typedefs.find(std::string(base_type_identifier(type)));
+                    found != typedefs.end())
                     for (const auto& cls : in_index.classes)
-                        settled = settled && member_of_type(type, cls.name, 0) == false;
-                else
+                        if (std::ranges::any_of(found->second, [&](const TypedefEntry* td) {
+                                return td->parent_scope == cls.name ||
+                                       td->parent_scope.ends_with("::" + cls.name);
+                            })) {
+                            scoped = true;
+                            settled = settled && member_of_type(type, cls.name, 0) == false;
+                        }
+                if (!scoped)
                     settled = member_of_type(type, {}, 0) == false;
                 asked_about = asked;
                 return settled;
@@ -14586,7 +14671,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                 if (!param->value.empty() && !other(param->value, file, index))
                     return answer(false);
                 for (const auto* macro : all_macros())
-                    if (contains_identifier(macro->body, cls.name))
+                    if (writes_whole_name(macro->body, cls.name))
                         return answer(false); // given what the macro is given
                 for (const auto& each : hierarchy_shards) {
                     const bool names =
@@ -14642,18 +14727,58 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             }
             return first ? std::nullopt : answer;
         };
+        // `uvm_declare_p_sequencer(C)`: the type a macro called in @p text
+        // declares @p name with, if every class of that file calls one.
+        const auto declared_by_macro = [&](const std::string& name, std::string_view text,
+                                           const SyntaxIndex& own) -> std::optional<std::string> {
+            std::set<std::string> types, looked;
+            size_t calls = 0;
+            for (const auto* macro : all_macros()) {
+                if (!contains_identifier(macro->body, name))
+                    continue;
+                const auto written = written_types_of(macro->body, name);
+                if (written && written->empty())
+                    continue;
+                for (const auto& use : written_names(text, macro->name)) {
+                    if (use.offset == 0 || text[use.offset - 1] != '`')
+                        continue;
+                    if (!written || written->size() != 1)
+                        return std::nullopt;
+                    auto type = written->front();
+                    if (const auto formal = std::ranges::find(macro->params, type);
+                        formal != macro->params.end()) {
+                        const auto open =
+                            text.find_first_not_of(" \t\r\n", use.offset + macro->name.size());
+                        size_t comma = 0;
+                        const auto end = open == std::string_view::npos || text[open] != '('
+                                             ? std::string_view::npos
+                                             : past_closing_parenthesis(text, open, comma);
+                        if (end == std::string_view::npos)
+                            return std::nullopt;
+                        type = specialization_argument(text.substr(open + 1, end - open - 2), {},
+                                                       size_t(formal - macro->params.begin()));
+                    }
+                    types.insert(type);
+                    // Several shards can have the macro.
+                    calls += looked.insert(std::to_string(use.offset)).second;
+                }
+            }
+            return types.size() == 1 && !types.begin()->empty() && calls >= own.classes.size()
+                       ? std::optional(*types.begin())
+                       : std::nullopt;
+        };
         // The same for what is called @p receiver in the file with @p text and
         // @p own index: a variable that text declares, a field of its classes
         // and of those they extend, or a package's.  Behind another dot it can be
         // a field of any class.
-        const auto member_of_receiver = [&](const std::string& receiver, std::string_view text,
-                                            const SyntaxIndex& own,
-                                            bool of_object) -> std::optional<bool> {
+        const auto of_receiver = [&](const std::string& receiver, std::string_view text,
+                                     const SyntaxIndex& own, bool of_object,
+                                     const auto& of_type) -> std::optional<bool> {
             const auto& project = types_of_project();
             std::optional<bool> answer;
             bool first = true, unsure = false;
             const auto add = [&](const std::string& type) {
-                const auto one = member_of_type(type, {}, 0);
+                const std::optional<bool> one = of_type(type);
                 unsure = unsure || !one || (!first && one != answer);
                 answer = one;
                 first = false;
@@ -14665,6 +14790,10 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     return std::nullopt;
                 for (const auto& type : *written)
                     add(type);
+                if (const auto type = declared_by_macro(receiver, text, own)) {
+                    add(*type);
+                    return unsure ? std::nullopt : answer;
+                }
                 std::unordered_set<std::string> visited;
                 std::vector<std::string> todo;
                 for (const auto& cls : own.classes)
@@ -14725,6 +14854,34 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         add(value.type);
                 }
             return unsure || first ? std::nullopt : answer;
+        };
+        const auto member_of_receiver = [&](const std::string& receiver, std::string_view text,
+                                            const SyntaxIndex& own, bool of_object) {
+            return of_receiver(receiver, text, own, of_object, [&](const std::string& type) {
+                return member_of_type(type, {}, 0);
+            });
+        };
+        // The same for what @p method of an object of @p type returns.
+        const std::function<std::optional<bool>(const std::string&, const std::string&, int)>
+            member_of_call = [&](const std::string& type, const std::string& method,
+                                 int depth) -> std::optional<bool> {
+            const auto& project = types_of_project();
+            const auto classes = project.classes.find(std::string(base_type_identifier(type)));
+            if (depth > 16 || classes == project.classes.end())
+                return std::nullopt;
+            std::optional<bool> answer;
+            bool first = true;
+            for (const auto& [cls, in] : classes->second) {
+                const auto own = std::ranges::find(cls->methods, method, &MethodEntry::name);
+                const auto one = own != cls->methods.end()
+                                     ? member_of_type(own->return_type, {}, 1)
+                                     : member_of_call(cls->base_class, method, depth + 1);
+                if (!one || (!first && one != answer))
+                    return std::nullopt;
+                answer = one;
+                first = false;
+            }
+            return answer;
         };
         std::map<std::tuple<std::string, std::string, bool>, std::optional<bool>> of_receivers;
         // The places that a file's text and the index settle: most of them, and
@@ -14847,6 +15004,29 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         const auto call = word_before_parentheses(text, end);
                         if (!call.empty())
                             is = member_of_result(std::string(call));
+                        // Functions of that name differ: `config.get_txn()` is the
+                        // one of the class `config` is of.
+                        const auto called = size_t(call.data() - text.data());
+                        const auto dotted = std::string_view(text).substr(
+                            0, call.empty() ? 0 : skip_blanks_and_comments_back(text, called));
+                        if (!is && dotted.ends_with('.')) {
+                            auto stop = skip_blanks_and_comments_back(text, dotted.size() - 1);
+                            if (skip_select_backward(text, stop)) {
+                                auto start = stop;
+                                while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
+                                    --start;
+                                const auto receiver = text.substr(start, stop - start);
+                                const auto left = std::string_view(text).substr(
+                                    0, skip_blanks_and_comments_back(text, start));
+                                if (!receiver.empty() && receiver != "this" && receiver != "super" &&
+                                    !left.ends_with(':') && !left.ends_with('`'))
+                                    is = of_receiver(receiver, text, own, left.ends_with('.'),
+                                                     [&](const std::string& type) {
+                                                         return member_of_call(type,
+                                                                               std::string(call), 0);
+                                                     });
+                            }
+                        }
                     } else if (skip_select_backward(text, end)) {
                         auto start = end;
                         while (start > 0 && syntax_fragment_edge_is_wordlike(text[start - 1]))
