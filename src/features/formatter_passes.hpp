@@ -2962,8 +2962,8 @@ inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
 
 // Whether `brace` sits in a statement block that is kept on its line: an
 // inline constraint inside parentheses, `if (!randomize(x) with { ... })`,
-// holding no comment that forces a line to end, that WrapPass does not lay
-// out one statement per line (WrapMetadata::breaks_block).
+// that WrapPass does not lay out one statement per line
+// (WrapMetadata::breaks_block).
 inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     if (tokens[brace].immutable.syntax.paren_depth == 0)
         return false;
@@ -2978,10 +2978,8 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0 ||
-            e.mutable_.wrap.breaks_block)
-            return false;
-        return !forces_break_inside(tokens, n - 1, true);
+        return e.immutable.syntax.role == TokenRole::ScopeOpen && e.immutable.syntax.paren_depth > 0 &&
+               !e.mutable_.wrap.breaks_block;
     }
     return false;
 }

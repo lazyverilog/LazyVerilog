@@ -4779,6 +4779,22 @@ TEST_CASE("formatter regression: a format-off region breaks the constraint block
     CHECK(format_source(out, FormatOptions{}) == out);
 }
 
+TEST_CASE("formatter regression: a dist follows the layout of the block it is in", "[formatter][regression]") {
+    // A block in a macro argument is kept as text, whatever comment is in it:
+    // so is the `dist` in it.  In a broken block it takes a line per row.
+    for (const std::string comment : {"// c", "/* c */"}) {
+        CAPTURE(comment);
+        const std::string out =
+            format_stable("module m;\ninitial begin\n`CHECK_RAND(item, if (valid) { " + comment +
+                          "\nx dist {1 := 2, 3 := 4}; y inside {5, 6}; })\n"
+                          "void'(r.randomize() with { a == b; " + comment +
+                          "\nx dist {1 := 2, 3 := 4}; });\nend\nendmodule\n");
+        CHECK(out.find("x dist {1 := 2, 3 := 4}; y inside {5, 6}; })\n") != std::string::npos);
+        CHECK(out.find("      a == b; " + comment +
+                       "\n      x dist {\n        1 := 2,\n        3 := 4\n      };\n    });\n") != std::string::npos);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.
