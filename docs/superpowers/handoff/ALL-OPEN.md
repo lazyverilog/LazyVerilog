@@ -224,6 +224,13 @@ reject a patch that only hides the symptom, even when its output is right.
 - Guard `project index: an unrelated edit does not rebuild the project snapshots` (limit 1.6) and `diagram: full of one bus`
   also fail on a loaded machine; the `calls` shape of `line breaker: search time scales with nesting` guards nothing (2.9 on the
   code before #311).
+- More timing guards that fail under load and pass alone (2026-12-25): `project index: an edit's include fanout does not scale
+  with the project`, `line breaker: search time scales`, `formatter: calls in a concatenation after many arguments format in
+  linear time`, `definition: unresolvable identifier stays fast on a large project`. One common fix for how they measure.
+- `` a -> { `W } `` in a constraint or `with` block: the `{` is read as a concatenation, and the next statement joins its line.
+  `a -> {b, c}` is an expression by the grammar, so the words before the brace cannot decide it; see how slang does.
+- `` ok = r.randomize() with {...} && y; `` puts `&& y` on a line of its own; `std::randomize(x, y) with {..}` at limit 40
+  breaks the argument list instead of the block; a block-end macro in such a block stands at the closer's column.
 - `implicit-project-smoke` flaked once (wall-clock deadlines); `lsp-fuzz-unit`/`lsp-fuzz-smoke` fail
   under parallel ctest load; `nvim-client-smoke` fails 3 of 12 also on main: find causes.
 - Tools Python tests (#291/#297) are not in CTest or CI; run them on Linux; `release.sh` only
