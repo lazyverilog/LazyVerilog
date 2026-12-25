@@ -421,6 +421,7 @@ endclass
 endpackage
 import p::*;
 export p::base;
+export *::*;
 `define NET(n) wire n;
 module leaf (input clk, input d);
 endmodule
@@ -671,25 +672,12 @@ TEST_CASE("index cache: a truncated or corrupt shard is a miss, not a crash", "[
     }
 
     SECTION("a corrupt byte in the body never yields a bad index") {
-        // Flipping bytes hits string-table indices, counts, and file ids.  Any
-        // of those may legitimately still decode -- what must never happen is a
-        // load that returns an index pointing outside its own tables.
+        // Flipping bytes hits string-table indices, counts, and file ids, and
+        // what reads a loaded index does not check them again.
         for (size_t i = 12; i < bytes.size(); i += 101) {
             auto bad = bytes;
             bad[i] = static_cast<char>(~bad[i]);
-            const auto loaded = deserialize_index_shard(bad);
-            if (!loaded)
-                continue;
-            const auto& index = loaded->index;
-            for (const auto& reference : index.macro_references)
-                CHECK((reference.file_id == kInvalidSourceFileID ||
-                       reference.file_id < index.source_files.size()));
-            for (const auto& [key, at] : index.package_class_by_scoped_name)
-                CHECK(at < index.classes.size());
-            for (const auto& [key, at] : index.package_type_by_scoped_name)
-                CHECK(at < index.typedefs.size());
-            for (const auto& [key, at] : index.package_value_by_scoped_name)
-                CHECK(at < index.values.size());
+            CHECK_FALSE(deserialize_index_shard(bad).has_value());
         }
     }
 }
@@ -2189,6 +2177,12 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
         for (const auto& [key, at] : x.package_class_by_scoped_name)
             add("scoped-class " + key + " -> " +
                 (at < x.classes.size() ? x.classes[at].name : std::string("?")));
+        if (x.names) { // what nothing above lists, as it is stored
+            SyntaxIndex only;
+            only.source_files = {""};
+            only.names = x.names;
+            add("names " + IndexCache::digest_bytes(serialize_index_shard({}, only)).hex());
+        }
         std::sort(lines.begin(), lines.end());
         std::string text = "shard " + short_uri(shard.uri) + "\n";
         for (const auto& line : lines)
@@ -2381,6 +2375,29 @@ TEST_CASE("index cache: a warm launch publishes the cold launch's index on varie
         const auto cold = snapshot_facts(project.index(analyzer, kVariedFiles), root_uri);
         INFO(first_difference(cold, warm));
         CHECK(warm == cold);
+    }
+
+    SECTION("with a byte changed in every shard") {
+        std::vector<std::string> cold;
+        for (const double where : {0.3, 0.6, 0.9, 0.99}) {
+            std::error_code ec;
+            std::filesystem::remove_all(project.root() / ".cache", ec);
+            {
+                Analyzer analyzer;
+                cold = snapshot_facts(project.index(analyzer, kVariedFiles), root_uri);
+            }
+            for (const auto& entry :
+                 std::filesystem::directory_iterator(IndexCache::directory_for(project.root()))) {
+                std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+                const auto at = std::streamoff(double(entry.file_size()) * where);
+                file.seekg(at);
+                const char was = char(file.get());
+                file.seekp(at);
+                file.put(char(~was));
+            }
+            Analyzer analyzer;
+            CHECK(snapshot_facts(project.index(analyzer, kVariedFiles), root_uri) == cold);
+        }
     }
 
     SECTION("with a damaged shard") {

@@ -22,15 +22,16 @@ buffer alike, and stored in the shard:
 |---|---|
 | scopes | unit, package, module, class, subroutine, block, generate block, struct, covergroup, clocking block, `with` clause; each with its parent and, for a class, what it extends |
 | decls | name, kind, scope, type, number of dimensions, position |
-| uses | name, scope, what stands before it (an expression), its role (plain, named argument, port, parameter, end label), position |
+| uses | name, scope, what stands before it (an expression), its role (plain, the first name of a path `a.b`, named argument, port, parameter, end label), position |
 | exprs | the types and receivers above as small shared trees: name, member, scoped, select, call, specialization, `this`, `super` |
-
 | includes, imports | the scope each stands in |
 | unexpanded | macros the file calls that its parse had no definition of |
 
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
-package, and two packages that include one file each have its class.
+package, and two packages that include one file each have its class. A file also
+says which projects' filelists name it (`File::listed_by`): of several files that
+declare one unit, one of the same filelist comes first, then the nearest by path.
 
 ## The resolver (`src/name_resolver.hpp`)
 
@@ -39,14 +40,27 @@ and gives one of:
 
 - **Found**: the declaration.
 - **Foreign**: certainly nothing the project declares (`q.size()` of a queue).
-- **Unknown**, with the reason: a type that is not known here.
+- **Unknown**, with the reason: a type that is not known here, or a name that has
+  to be declared where nothing declares it. With declarations: it is one of
+  these, or something the project does not declare.
+
+A type the project does not declare (`Outside`) keeps what its `#(...)` gives it:
+a member of `uvm_tlm_fifo #(item)` can be one of `item` (`Given`). A name before a
+dot that nothing in sight declares is looked for upward, as the name of an
+instance or a generate block anywhere. The branches of an `` `ifdef `` and of a
+generate `if` are *twins*: what two of them declare by one name is one family.
+
+`clash()` answers for a new name: whether a use of the target would mean
+something else by it, or a use of it the target. A rename asks before it edits.
 
 It has no notion of the name being searched for, so it cannot be tuned for one
 request. References are the uses whose answer is in the target's *family*: the
 declarations the language makes one name (a prototype and its body, an override
 and what it overrides, a non-ANSI port and its declarations, a clocking signal and
 the signal). A rename is refused when any use of that name is Unknown and could
-be the target.
+be the target, and the message gives the reason. Which files count is decided
+apart from the resolver (`ProjectFilter`): a file is of the project around it and
+of each project whose filelist names it or what `include`s it.
 
 ## Text the parse did not look at (`src/unread_names.hpp`)
 

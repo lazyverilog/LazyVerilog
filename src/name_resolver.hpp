@@ -1,6 +1,7 @@
 #pragma once
 
 #include "name_graph.hpp"
+#include "syntax_index.hpp"
 
 #include <map>
 #include <memory>
@@ -24,6 +25,11 @@ struct File {
     /// The file read again with the other branches of its conditionals: only
     /// what the first reading did not see counts.
     bool again{false};
+    /// The projects whose filelist names it, sorted; kept by whoever made this.
+    std::span<const std::string> listed_by{};
+    /// How near a declaration in @p other is, of several files that have one: a
+    /// filelist both are in decides, then the path, as for go-to-definition.
+    std::pair<bool, PathProximityScore> nearness(const File& other) const;
 };
 
 /// A file, or a file at one of the places that `include` it.
@@ -64,6 +70,13 @@ class Project {
     std::string_view uri(DeclRef ref) const { return graph(ref.shard).files[decl(ref).file]; }
     /// The shards of @p uri, one for each place it is `include`d at.
     std::span<const uint32_t> shards_of(std::string_view uri) const;
+
+    /// The file that is read by itself and has @p shard, `include`d at any depth.
+    const File& top(uint32_t shard) const {
+        while (shards_[shard].scope != kNone)
+            shard = shards_[shard].by;
+        return file(shard);
+    }
 
     /// Whether @p shard is a second reading of its file, or `include`d in one.
     bool read_again(uint32_t shard) const;
@@ -287,14 +300,15 @@ class Resolver {
     std::map<std::pair<Context, Id>, Type> values_;
     std::map<std::pair<ScopeRef, EnvPtr>, Type> bases_;
     std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
-    std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
+    /// Of a type parameter, or (true) of the class whose scope is written as a DeclRef.
+    using Question = std::tuple<bool, DeclRef, std::string_view, bool>;
+    std::map<Question, Found> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
     std::map<std::string, Found, std::less<>> upward_;
     std::map<ScopeRef, std::vector<ScopeRef>> twins_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.
-    using Question = std::tuple<DeclRef, std::string_view, bool>;
     std::set<Question> asked_again_;
     std::set<Question> working_;
 };

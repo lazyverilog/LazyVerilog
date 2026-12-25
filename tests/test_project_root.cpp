@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <map>
 #include <set>
 #include <filesystem>
 #include <fstream>
@@ -1803,6 +1804,101 @@ TEST_CASE("rename: a class another project uses is refused, an unrelated one the
         }
         CHECK((message.find("user.sv:3") != std::string::npos) == uses_it);
     }
+}
+
+TEST_CASE("rename: a file is of the projects that list what includes it", "[rename][rename-complete]") {
+    // The filelist names only lib/pkg.sv, outside its project; lib has a project
+    // of its own, whose filelist names nothing.
+    TempTree tree("rename-included");
+    const auto root = tree.write("proj/lazyverilog.toml", "[design]\n").parent_path();
+    tree.write("lib/lazyverilog.toml", "[design]\n");
+    const auto package = tree.write("lib/pkg.sv", "package p;\n`include \"a.svh\"\nendpackage\n");
+    const std::string outer = "class a;\n  int knob;\n`include \"b.svh\"\nendclass\n";
+    const auto a = tree.write("lib/a.svh", outer);
+    const auto b = tree.write("lib/b.svh", "function void f(); knob = 1; endfunction\n");
+    const std::string text = "module m;\n  p::a x;\n  initial x.knob = 1;\nendmodule\n";
+    const auto user = tree.write("proj/m.sv", text);
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs({{root, {package.string(), user.string()}, false}});
+    analyzer.set_extra_files({package.string(), user.string()});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(uri_from_path(user), text);
+    const auto edit = provide_rename(analyzer, rename_run_at(uri_from_path(user), 2, 13));
+    using Places = std::set<std::pair<int, int>>;
+    CHECK(edit_starts(edit, uri_from_path(user)) == Places{{2, 12}});
+    CHECK(edit_starts(edit, uri_from_path(a)) == Places{{1, 6}});
+    CHECK(edit_starts(edit, uri_from_path(b)) == Places{{0, 19}});
+}
+
+TEST_CASE("rename: a listed file is of the project around it as well", "[rename][rename-complete]") {
+    // app lists lib/m.sv; lib/n.sv, which only lib has, uses it too.
+    TempTree tree("rename-around");
+    const auto root = tree.write("app/lazyverilog.toml", "[design]\n").parent_path();
+    tree.write("lib/lazyverilog.toml", "[design]\n");
+    const std::string text = "module m(input knob);\nendmodule\n";
+    const auto listed = tree.write("lib/m.sv", text);
+    const auto other = tree.write("lib/n.sv", "module n;\n  m u(.knob(1'b1));\nendmodule\n");
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs({{root, {listed.string()}, false}});
+    analyzer.set_extra_files({listed.string(), other.string()});
+    analyzer.wait_for_background_index_idle();
+    analyzer.open(uri_from_path(listed), text);
+    const auto edit = provide_rename(analyzer, rename_run_at(uri_from_path(listed), 0, 16));
+    CHECK(edit.changes->size() == 2);
+}
+
+TEST_CASE("rename: what two projects list is renamed in both", "[rename][rename-complete]") {
+    // Each lists ../shared/common.sv, which is in neither's directory; `c` has
+    // a package of that name of its own.
+    TempTree tree("rename-shared");
+    const std::string common = "package common;\n  int knob;\nendpackage\n";
+    const auto use = [](const std::string& module) {
+        return "module " + module + ";\n  import common::*;\n  initial knob = 1;\nendmodule\n";
+    };
+    const auto shared = tree.write("shared/common.sv", common);
+    std::map<std::string, std::string> files;
+    std::vector<ProjectCompilationInputs> projects;
+    std::vector<std::string> all{shared.string()};
+    for (const std::string name : {"a", "b", "c"}) {
+        const auto root = tree.write(name + "/lazyverilog.toml", "[design]\n").parent_path();
+        const auto user = tree.write(name + "/" + name + ".sv", use(name));
+        const auto package = name == "c" ? tree.write("c/common.sv", common) : shared;
+        projects.push_back({root, {package.string(), user.string()}, false});
+        files[name] = uri_from_path(user);
+        all.push_back(user.string());
+        if (name == "c")
+            all.push_back(package.string());
+    }
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs(projects);
+    analyzer.set_extra_files(all);
+    analyzer.wait_for_background_index_idle();
+    const auto shared_uri = uri_from_path(shared);
+    using Places = std::set<std::pair<int, int>>;
+    const auto check = [&](const std::string& uri, int line, int col) {
+        CAPTURE(uri);
+        const auto edit = provide_rename(analyzer, rename_run_at(uri, line, col));
+        CHECK(edit_starts(edit, shared_uri) == Places{{1, 6}});
+        CHECK(edit_starts(edit, files["a"]) == Places{{2, 10}});
+        CHECK(edit_starts(edit, files["b"]) == Places{{2, 10}});
+        CHECK(edit.changes->size() == 3);
+    };
+    analyzer.open(files["a"], use("a"));
+    check(files["a"], 2, 11);
+    analyzer.open(files["b"], use("b"));
+    check(files["b"], 2, 11);
+    analyzer.open(shared_uri, common);
+    check(shared_uri, 1, 7);
+    analyzer.open(files["c"], use("c"));
+    const auto edit = provide_rename(analyzer, rename_run_at(files["c"], 2, 11));
+    CHECK(edit.changes->size() == 2);
+    CHECK_FALSE(edit.changes->contains(shared_uri));
 }
 
 namespace {

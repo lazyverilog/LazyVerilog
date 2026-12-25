@@ -7,9 +7,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 /// Everything a parse of one file needs from its project's configuration.
@@ -83,10 +83,14 @@ public:
     /// Register @p inputs for files under @p root.
     void set_for_root(const std::filesystem::path& root, ParseInputs inputs);
 
-    /// Files some lazyverilog.toml's filelist names, normalized.  One of them
-    /// inside an implicit root is still parsed with the defaults: an explicit
+    /// The files each lazyverilog.toml's filelist names, normalized, with the
+    /// roots of those projects.  One of them inside an implicit root is still parsed with the defaults: an explicit
     /// project's file keeps that project's defines.
-    void set_explicit_files(std::shared_ptr<const std::unordered_set<std::string>> files);
+    using ListedFiles = std::unordered_map<std::string, std::vector<std::string>>;
+    void set_explicit_files(std::shared_ptr<const ListedFiles> files);
+    /// The projects whose filelist names @p path, which is normalized; sorted.
+    /// Valid as long as this object.
+    std::span<const std::string> projects_listing(const std::string& path) const;
 
     /// The inputs @p path is parsed with.  Never null, and stable for the
     /// lifetime of this object.
@@ -138,7 +142,7 @@ private:
     ParseInputs defaults_;
     /// Stable addresses: for_path() hands out a reference held across a parse.
     std::unordered_map<std::string, std::unique_ptr<ParseInputs>> by_root_;
-    std::shared_ptr<const std::unordered_set<std::string>> explicit_files_;
+    std::shared_ptr<const ListedFiles> explicit_files_;
 };
 
 /// Resolve configured include-directory patterns to existing directories, once.

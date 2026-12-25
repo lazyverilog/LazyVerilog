@@ -9828,12 +9828,17 @@ void Analyzer::set_project_compilation_inputs(std::vector<ProjectCompilationInpu
     // `root` is left as given: it arrives from ProjectRootResolver, which
     // already normalizes, and it is the key ProjectParseInputs::by_root_ was
     // populated under -- rewriting it here would make for_root() miss.
-    auto explicit_files = std::make_shared<std::unordered_set<std::string>>();
-    for (auto& project : inputs)
+    auto explicit_files = std::make_shared<ProjectParseInputs::ListedFiles>();
+    for (auto& project : inputs) {
+        const auto root = project.root.string();
         for (auto& file : project.files) {
             file = normalize_filesystem_path(file).string();
-            explicit_files->insert(file);
+            auto& roots = (*explicit_files)[file];
+            if (const auto at = std::ranges::lower_bound(roots, root);
+                at == roots.end() || *at != root)
+                roots.insert(at, root);
         }
+    }
 
     auto shared = std::make_shared<const std::vector<ProjectCompilationInputs>>(std::move(inputs));
     std::lock_guard<std::mutex> lock(map_mutex_);
@@ -11011,8 +11016,10 @@ bool Analyzer::parse_failed(const std::string& uri) const {
            failed->second == latest->second;
 }
 
-bool Analyzer::wait_until_read(const std::string& uri) const {
-    const auto deadline = std::chrono::steady_clock::now() + read_wait_limit_.load();
+bool Analyzer::wait_until_read(const std::string& uri,
+                               std::chrono::milliseconds at_most) const {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::min(at_most, read_wait_limit_.load());
     const auto parsed = [&] {
         const auto state = get_state(uri);
         return !state || state->tree || parse_failed(uri);
@@ -12070,7 +12077,8 @@ void Analyzer::background_index_loop() const {
             if (background_publish_requested_ && background_pending_files_.empty()) {
                 const auto now = Clock::now();
                 if (background_publish_due_time_ > now) {
-                    background_cv_.wait_until(lock, background_publish_due_time_, [&] {
+                    const auto due = background_publish_due_time_; // read unlocked while waiting
+                    background_cv_.wait_until(lock, due, [&] {
                         return background_stop_.load() || !background_pending_files_.empty() ||
                                background_publish_due_time_ <= Clock::now();
                     });

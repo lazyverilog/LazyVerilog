@@ -9,6 +9,13 @@ namespace names {
 
 // ── the project ─────────────────────────────────────────────────────────────
 
+std::pair<bool, PathProximityScore> File::nearness(const File& other) const {
+    const bool together = std::ranges::any_of(listed_by, [&](const std::string& project) {
+        return std::ranges::binary_search(other.listed_by, project);
+    });
+    return {together, path_proximity_score(path, other.path)};
+}
+
 Project::Project(std::vector<File> files) : files_(std::move(files)) {
     std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri;
     std::vector<bool> included(files_.size(), false);
@@ -327,19 +334,20 @@ Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool t
 /// The nearest file's, as go-to-definition ranks same-named modules.
 Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool type_only) const {
     Found found;
-    std::optional<PathProximityScore> best;
+    std::optional<std::pair<bool, PathProximityScore>> best;
     uint32_t from = 0;
-    const auto& path = project_.file(at.shard).path;
-    for (const auto& decl : project_.unit(name)) {
+    const auto unit = project_.unit(name);
+    for (const auto& decl : unit) {
         if (type_only && !is_type(project_.decl(decl).kind))
             continue;
         if (!found.decls.empty() && from == decl.shard) {
             found.decls.push_back(decl);
             continue;
         }
-        const auto score = decl.shard == at.shard
-                               ? PathProximityScore{~size_t(0), 0}
-                               : path_proximity_score(path, project_.file(decl.shard).path);
+        const auto score =
+            decl.shard == at.shard ? std::pair{true, PathProximityScore{~size_t(0), 0}}
+            : unit.size() == 1     ? std::pair{false, PathProximityScore{}}
+                                   : project_.top(at.shard).nearness(project_.top(decl.shard));
         if (best && !(score > *best))
             continue;
         best = score;
@@ -577,7 +585,15 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     const std::tuple key{of.scope, of.env, name, type_only};
     if (const auto it = members_.find(key); it != members_.end())
         return it->second;
+    // Of a class: `interface class a extends b` and `b extends a` while it is typed.
+    const Question asked{true, {of.scope.shard, of.scope.scope}, name, type_only};
+    if (!working_.insert(asked).second) {
+        asked_again_.insert(asked);
+        return {};
+    }
     auto found = class_member(of, name, type_only);
+    working_.erase(asked);
+    asked_again_.erase(asked);
     if (asked_again_.empty())
         members_[key] = found;
     return found;
@@ -620,7 +636,7 @@ Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::str
 }
 
 Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, bool type_only) {
-    const Question key{parameter, name, type_only};
+    const Question key{false, parameter, name, type_only};
     if (const auto it = open_members_.find(key); it != open_members_.end())
         return it->second;
     if (!working_.insert(key).second) {
@@ -1402,7 +1418,7 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
 std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     if (const auto it = possible_.find(parameter); it != possible_.end())
         return it->second;
-    const Question key{parameter, {}, false};
+    const Question key{false, parameter, {}, false};
     if (!working_.insert(key).second) {
         asked_again_.insert(key);
         return {};

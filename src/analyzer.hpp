@@ -764,7 +764,8 @@ class Analyzer {
     /// Wait for the tree of @p uri and for the queued index work; false if
     /// either is still to come after the limit below.  For a rename, which must
     /// see every use: one asked for while a project loads is answered when it has.
-    bool wait_until_read(const std::string& uri) const;
+    bool wait_until_read(const std::string& uri, std::chrono::milliseconds at_most =
+                                                     std::chrono::milliseconds::max()) const;
     /// Half a minute unless a test sets it.
     void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
 
@@ -1209,7 +1210,8 @@ class Analyzer {
     /// Has each of @p files that calls macros another file defines read with them.
     void expand_macros(std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
-                       const std::vector<ExtraIndexInfo>& extra) const;
+                       const std::vector<ExtraIndexInfo>& extra,
+                       const ProjectParseInputs& inputs) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;

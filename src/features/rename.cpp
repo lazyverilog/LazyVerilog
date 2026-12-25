@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <unordered_map>
 
+/// How long an offer to rename waits for the project to be read.
+constexpr std::chrono::milliseconds kOfferWait{300};
+
 /// A rename before every file is read would miss the uses in the others.
 static void require_everything_read(const Analyzer& analyzer, const std::string& uri) {
     if (!analyzer.wait_until_read(uri))
@@ -19,17 +22,21 @@ static void require_everything_read(const Analyzer& analyzer, const std::string&
 std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
                                                   const lsTextDocumentPositionParams& params,
                                                   bool implicit_project) {
-    require_everything_read(analyzer, params.textDocument.uri.raw_uri_);
+    // While the project is read, the rename itself waits and tells: waiting here
+    // would hold up every other request before a name is typed.
+    const bool read = analyzer.wait_until_read(params.textDocument.uri.raw_uri_, kOfferWait);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
     if (!ident || ident->name.empty())
         return std::nullopt;
-    // The rename itself, so that what is offered here is not refused there.
-    TextDocumentRename::Params rename;
-    rename.textDocument.uri = params.textDocument.uri;
-    rename.position = params.position;
-    rename.newName = ident->name;
-    provide_rename(analyzer, rename, implicit_project);
+    if (read) {
+        // The rename itself, so that what is offered here is not refused there.
+        TextDocumentRename::Params rename;
+        rename.textDocument.uri = params.textDocument.uri;
+        rename.position = params.position;
+        rename.newName = ident->name;
+        provide_rename(analyzer, rename, implicit_project);
+    }
 
     PrepareRenameResult result;
     result.range.start = lsPosition(ident->line, ident->col);
@@ -40,8 +47,13 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
 
 namespace {
 
-/// Whether @p name can be declared: letters, digits, `_` and `$`, and no keyword.
+/// Whether @p name can be declared: letters, digits, `_` and `$`, and no keyword,
+/// or `\\` and anything printable.
 bool is_free_identifier(std::string_view name) {
+    if (name.starts_with('\\'))
+        return name.size() > 1 &&
+               std::ranges::all_of(name.substr(1), [](char c) { return c > ' ' && c < '\x7f'; });
+
     const auto letter = [](char c) {
         return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
     };
@@ -127,13 +139,20 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         }
     }
 
-    if (!is_free_identifier(params.newName))
+    std::string new_name = params.newName;
+    const bool escaped = new_name.starts_with('\\');
+    if (escaped && new_name.ends_with(' '))
+        new_name.pop_back();
+    if (!is_free_identifier(new_name))
         throw RenameRefused("`" + params.newName + "` is not an identifier");
     std::string refusal;
     auto refs = analyzer.rename_locations(params.textDocument.uri.raw_uri_, params.position.line,
-                                          params.position.character, params.newName, refusal);
+                                          params.position.character,
+                                          escaped ? new_name.substr(1) : new_name, refusal);
     if (!refusal.empty())
         throw RenameRefused(refusal);
+    if (escaped)
+        new_name += ' '; // which ends it
     std::map<std::string, std::vector<lsTextEdit>> changes;
     std::unordered_map<std::string, std::string> texts;
     const auto place = [](const std::string& uri, int line) {
@@ -151,13 +170,13 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         // silently rebind the connection to a net that does not exist.
         switch (ref.form) {
         case RefForm::ImplicitPortName:
-            edit.newText = params.newName + "(" + ident->name + ")";
+            edit.newText = new_name + "(" + ident->name + ")";
             break;
         case RefForm::ImplicitPortValue:
-            edit.newText = ident->name + "(" + params.newName + ")";
+            edit.newText = ident->name + "(" + new_name + ")";
             break;
         case RefForm::Plain:
-            edit.newText = params.newName;
+            edit.newText = new_name;
             break;
         }
 

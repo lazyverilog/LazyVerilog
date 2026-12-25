@@ -51,7 +51,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 30: classes carry the interface classes they implement.
 // 31: names a file writes that no occurrence lists.
 // 32: the name graph of a file instead of its occurrences; where macros are written.
-constexpr uint32_t kFormatVersion = 32;
+// 33: a checksum; `export *::*`.
+constexpr uint32_t kFormatVersion = 33;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -201,15 +202,20 @@ public:
             }
             table = tw.buffer_;
         }
-        std::string out;
-        out.reserve(header.size() + table.size() + buffer_.size() + sizeof(uint64_t));
-        out += header;
+        std::string body;
+        body.reserve(header.size() + table.size() + buffer_.size() + 2 * sizeof(uint64_t));
+        body += header;
         Writer len;
+        len.u64(0); // the checksum of what follows
         len.u64(static_cast<uint64_t>(table.size()));
-        out += len.buffer_;
-        out += table;
-        out += buffer_;
-        return out;
+        body += len.buffer_;
+        body += table;
+        body += buffer_;
+        const auto from = header.size() + sizeof(uint64_t);
+        Writer sum;
+        sum.u64(xxhash64(std::string_view(body).substr(from), 0));
+        body.replace(header.size(), sizeof(uint64_t), sum.buffer_);
+        return body;
     }
 
     /// A number that is mostly small, or ~0 for none.
@@ -275,6 +281,7 @@ public:
         return 0;
     }
     void fail() { failed_ = true; }
+    std::string_view rest() const { return bytes_.substr(offset_); }
     /// The number the next u32() reads.
     uint32_t peek_u32() {
         const auto at = offset_;
@@ -1522,7 +1529,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
     g.imports = r.seq<names::Import>([&] {
         names::Import i;
         i.scope = below(scopes, false);
-        i.package = text(false);
+        i.package = text(true);
         i.item = text(true);
         i.exported = r.boolean();
         i.line = int(r.small());
@@ -1638,6 +1645,9 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     if (r.failed())
         return std::nullopt;
     key.uri = std::string(uri);
+    // Nothing below, nor what reads the index, has to expect what no build wrote.
+    if (const auto sum = r.u64(); r.failed() || sum != xxhash64(r.rest(), 0))
+        return std::nullopt;
 
     if (!r.read_string_table())
         return std::nullopt;

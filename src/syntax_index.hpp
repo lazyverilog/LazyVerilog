@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <compare>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -673,10 +674,10 @@ struct PathProximityScore {
     /// `shared`.
     size_t depth{0};
 
-    /// Nearer than.  std::greater<> reaches this, which is what lets the two
+    /// Greater is nearer.  std::greater<> reaches this, which is what lets the two
     /// ranking entry points below sort on it directly.
-    bool operator>(const PathProximityScore& other) const {
-        return shared != other.shared ? shared > other.shared : depth < other.depth;
+    std::strong_ordering operator<=>(const PathProximityScore& other) const {
+        return shared != other.shared ? shared <=> other.shared : other.depth <=> depth;
     }
     bool operator==(const PathProximityScore&) const = default;
 };

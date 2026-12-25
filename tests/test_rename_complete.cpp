@@ -667,8 +667,54 @@ TEST_CASE("rename complete: refused while files are still to be read", "[rename]
     analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
     CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)),
                       Catch::Matchers::ContainsSubstring("still being read"));
-    CHECK_THROWS_WITH(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)),
-                      Catch::Matchers::ContainsSubstring("still being read"));
+    // The offer to rename holds up what is typed meanwhile: it does not wait.
+    analyzer.set_read_wait_limit(std::chrono::seconds(30));
+    std::ofstream(project.dir / "k.sv") << "module k; endmodule\n";
+    analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "k.sv").string()});
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)));
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(1200));
+}
+
+TEST_CASE("rename complete: an escaped new name", "[rename][rename-complete]") {
+    Project project("a", {{"m.sv", "module m(input <a>);\n  wire b = <a>;\nendmodule\n"
+                                   "module n(input a);\n  m u(.<a>(a));\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "m.sv", false);
+    auto params = rename_params(
+        project.uri("m.sv"), Project::position(project.files[0].text, project.files[0].marks[0]));
+    for (const std::string name : {"\\a+b", "\\a+b ", "\\module"}) {
+        params.newName = name;
+        const auto result = project.apply(provide_rename(analyzer, params));
+        const auto put = name.ends_with(' ') ? name : name + ' ';
+        CHECK(result == project.expected(put));
+        CHECK(project.errors(result) == "");
+    }
+    for (const std::string name : {"\\", "\\ ", "\\a b", "\\b"}) { // `\b ` is `b`
+        params.newName = name;
+        CHECK_THROWS_AS(provide_rename(analyzer, params), RenameRefused);
+    }
+}
+
+TEST_CASE("rename complete: classes that inherit from each other", "[rename][rename-complete]") {
+    // While it is typed: any answer, but an answer.
+    for (const std::string text :
+         {"interface class a extends b; pure virtual function void h(); endclass\n"
+          "interface class b extends a; pure virtual function void h(); endclass\n",
+          "interface class a extends a, b; endclass\ninterface class b extends a; endclass\n"
+          "class c implements a, b; function void h(); h(); g(); endfunction endclass\n",
+          "class a #(type T = int) extends b #(a #(T)); function void h(); h(); g(); endfunction endclass\n"
+          "class b #(type T = int) extends a #(b #(T)); endclass\n"}) {
+        Project project("a", {{"m.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        for (size_t at = 0; at < text.size(); ++at)
+            try {
+                provide_rename(analyzer,
+                               rename_params(project.uri("m.sv"), Project::position(text, at)));
+            } catch (const RenameRefused&) {
+            }
+    }
 }
 
 TEST_CASE("rename complete: a signal read through an instance", "[rename][rename-complete]") {

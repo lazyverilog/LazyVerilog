@@ -68,9 +68,15 @@ void ProjectParseInputs::set_for_root(const fs::path& root, ParseInputs inputs) 
     by_root_[root.string()] = std::make_unique<ParseInputs>(std::move(inputs));
 }
 
-void ProjectParseInputs::set_explicit_files(
-    std::shared_ptr<const std::unordered_set<std::string>> files) {
+void ProjectParseInputs::set_explicit_files(std::shared_ptr<const ListedFiles> files) {
     explicit_files_ = std::move(files);
+}
+
+std::span<const std::string> ProjectParseInputs::projects_listing(const std::string& path) const {
+    if (explicit_files_)
+        if (const auto it = explicit_files_->find(path); it != explicit_files_->end())
+            return it->second;
+    return {};
 }
 
 const ParseInputs& ProjectParseInputs::for_path(const fs::path& path) const {
