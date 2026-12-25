@@ -297,8 +297,9 @@ end
 ```
 
 A line break after a `//` comment or around a preprocessor directive always stays, with or without a
-limit. With a limit, a list of more than one item with such a break inside breaks one item per line,
-even when the break is in its last item (clang-format counts it as a line past the limit):
+limit. With a limit, a list with such a break inside breaks one item per line, as one too long for the
+limit does, even when the break is in its last or only item (clang-format counts it as a line past the
+limit):
 
 ```systemverilog
 // column_limit = 100, [format.function_call] layout = "hanging"
