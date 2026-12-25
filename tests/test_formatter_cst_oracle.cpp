@@ -884,7 +884,7 @@ TEST_CASE("block levels agree with slang's nesting: rare constructs", "[formatte
          "module m;\ninitial begin\nrandsequence (main)\nmain : first second;\nfirst : { x = 1; };\n"
          "second : { if (a) x = 1; else begin y = 2; end for (int i = 0; i < 2; i++) w = i; };\n"
          "endsequence\nend\nendmodule\n"},
-        {"delays", "module m;\ninitial #1 x = 1;\nalways @(e) #1 x = 1;\ninitial begin\n##1 x = 1;\n#1 y = 1;\n"
+        {"delays", "module m;\ninitial #1 x = 1;\ninitial ##1 x = 1;\nalways @(e) #1 x = 1;\ninitial begin\n##1 x = 1;\n#1 y = 1;\n"
                    "if (a) ##1 x = 1;\nend\nendmodule\n"},
         {"extern module", "extern module m import p::*; #(int A = 1) (input a);\nextern interface i;\n"
                           "extern interface j import p::*; #(int A = 1) (input a);\nmodule n;\n"

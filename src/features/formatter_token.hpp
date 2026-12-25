@@ -827,6 +827,7 @@ enum class KeywordTrait : uint64_t {
     ItemBoundary = uint64_t{1} << 27,
     GenericCloser = uint64_t{1} << 28,
     PropertyArguments = uint64_t{1} << 29,
+    TimingControl = uint64_t{1} << 30, // `@`, `#`, `##`: a control over the statement after it
 };
 
 constexpr KeywordTrait operator|(KeywordTrait a, KeywordTrait b) {
@@ -935,8 +936,9 @@ constexpr KeywordTrait keyword_traits(TK k) {
     case TK::RandKeyword: return DeclarationLeading;
     case TK::RandCKeyword: return DeclarationLeading;
     case TK::WaitKeyword: return StatementHeaderOwner | ClosesHeaderOwner;
-    case TK::At: return StatementHeaderOwner | ClosesHeaderOwner;
-    case TK::Hash: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::At: return TimingControl | ClosesHeaderOwner;
+    case TK::Hash: return TimingControl | ClosesHeaderOwner;
+    case TK::DoubleHash: return TimingControl;
     case TK::AssertKeyword: return Assertion | FinalHostAssertion;
     case TK::AssumeKeyword: return Assertion | FinalHostAssertion;
     case TK::CoverKeyword: return Assertion | FinalHostAssertion;

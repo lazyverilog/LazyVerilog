@@ -203,9 +203,8 @@ private:
     // Case frame, or loose_cases() did.
     std::vector<char> entered_;
     // The first token of a body that takes no label, as before items
-    // decided labels: after a process whose timing control admits none
-    // (`always @e l: x = 1;`, see control_admits_label()), after an
-    // assertion (`assert (c) l: x = 1;`) and inside a statement block's `{`.
+    // decided labels: after an assertion (`assert (c) l: x = 1;`) and inside
+    // a statement block's `{`.
     size_t no_label_ = npos;
     // The `#`s the walk crossed as an item's timing control: `#(d) x = 1;`,
     // `always #(5) begin`.
@@ -398,7 +397,7 @@ private:
     // `#(d)`, `##1`, `wait (c)`.
     bool timing_control(size_t i) const {
         const TK k = kind(i);
-        if (k == TK::At || k == TK::Hash || k == TK::DoubleHash)
+        if (has_trait(k, TimingControl))
             return true;
         if (k != TK::WaitKeyword)
             return false;
@@ -431,6 +430,23 @@ private:
             e = name;
         }
         return e;
+    }
+    // The `@`, `#` or `##` of the timing control whose last token is `p`
+    // (control_end() read backwards), or npos.
+    size_t control_before(size_t p) const {
+        size_t x = invocation_of(p);
+        if (x == npos)
+            x = kind(p) == TK::CloseParenthesis || kind(p) == TK::CloseBracket ? match(p) : p;
+        if (x == npos || x > p)
+            return npos;
+        for (size_t dot; (dot = prev_code(x)) != npos && kind(dot) == TK::Dot;) {
+            const size_t name = prev_code(dot);
+            if (name == npos || !is_identifier_like(t_[name]))
+                return npos;
+            x = name;
+        }
+        const size_t c = prev_code(x);
+        return c != npos && has_trait(kind(c), TimingControl) && control_end(c) == p ? c : npos;
     }
 
     // ---- macro item ends -----------------------------------------------------
@@ -502,8 +518,7 @@ private:
         const size_t before = prev_code(start);
         const bool item_start = statement_start ||
                                 (before != npos && ((kind(before) == TK::OpenBrace && opens_brace_body(t_[before])) ||
-                                                    kind(before) == TK::Comma)) ||
-                                after_timing_control(start);
+                                                    kind(before) == TK::Comma));
         bool shape = false;
         bool line = false;
         if (t_[e].lex.ends_source_line && next != npos) {
@@ -585,7 +600,11 @@ private:
     // the tokens before it, so a macro that ends its item makes the next
     // macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
     bool item_can_start(size_t idx) {
-        const size_t p = prev_code(idx);
+        size_t p = prev_code(idx);
+        // `#10 stmt`, `@(e) stmt`, `##1 stmt`: a timing control that starts an
+        // item prefixes a statement.
+        for (size_t c; p != npos && (c = control_before(p)) != npos;)
+            p = prev_code(prefixed_item_start(c));
         if (p == npos)
             return true;
         const TK k = kind(p);
@@ -608,13 +627,7 @@ private:
         // whatever the name lexes as.
         if (const size_t colon = prev_code(p); colon != npos && role(colon) == TokenRole::BlockNameColon)
             return true;
-        // `#10 stmt` and `#(T) stmt` -- a delay control prefixes a statement.
-        if (k == TK::IntegerLiteral || k == TK::RealLiteral || k == TK::TimeLiteral || k == TK::Identifier) {
-            const size_t hash = prev_code(p);
-            if (hash != npos && kind(hash) == TK::Hash)
-                return true;
-        }
-        // The `)` closing a control header or an event/delay control.
+        // The `)` closing a control header.
         if (k == TK::CloseParenthesis && match(p) != npos) {
             const size_t owner = prev_code(match(p));
             if (owner == npos || role(owner) == TokenRole::IntraAssignRepeat)
@@ -651,32 +664,6 @@ private:
             return start;
         }
     }
-    // `@ev `M`, `@ev.triggered `M`, `##1 `M`, `` #`DLY `M `` -- an item
-    // after a timing control that itself stands where an item starts.
-    // (`@(...)` and `#5` item_can_start() already reads.)
-    bool after_timing_control(size_t idx) {
-        size_t q = prev_code(idx);
-        if (q == npos)
-            return false;
-        auto operand = [&](size_t k) {
-            const TK kk = kind(k);
-            return kk == TK::Identifier || kk == TK::MacroUsage || kk == TK::IntegerLiteral ||
-                   kk == TK::RealLiteral || kk == TK::TimeLiteral;
-        };
-        if (!operand(q))
-            return false;
-        for (size_t dot; (dot = prev_code(q)) != npos && kind(dot) == TK::Dot;) {
-            const size_t name = prev_code(dot);
-            if (name == npos || !operand(name))
-                return false;
-            q = name;
-        }
-        const size_t control = prev_code(q);
-        if (control == npos ||
-            !(kind(control) == TK::At || kind(control) == TK::Hash || kind(control) == TK::DoubleHash))
-            return false;
-        return item_can_start(prefixed_item_start(control));
-    }
     // Whatever the macro at `macro` expands to, the line break after it is
     // the formatter's to place, not the user's to keep: the next token is a
     // separator or a closer (`,` `;` `)` `]` `}`), whose place the formatter
@@ -692,8 +679,7 @@ private:
         default: break;
         }
         const size_t before = prev_code(macro);
-        return before != npos &&
-               (kind(before) == TK::At || kind(before) == TK::Hash || kind(before) == TK::DoubleHash);
+        return before != npos && has_trait(kind(before), TimingControl);
     }
 
     // A token that can only carry on the operand in front of it.  A macro
@@ -1043,7 +1029,7 @@ private:
     // opening delimiter that is no statement body?
     bool row_in_expression(size_t first) const {
         const size_t before = prev_code(first);
-        if (before == npos)
+        if (before == npos || control_before(before) != npos)
             return false;
         const TK k = kind(before);
         if (is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenParenthesis ||
@@ -2006,17 +1992,6 @@ private:
         const SyntaxFacts& s = t_[colon].immutable.syntax;
         return s.paren_depth == 0 && s.bracket_depth == 0 ? colon : npos;
     }
-    // Does a statement label stand after the timing control from `start` to
-    // `end`?  As before items decided labels: after `@(e)`, `#(d)`,
-    // `wait (c)`, `#5` and `#d`; not after `@e`, `@*`, `##1` or `#a.b`.
-    bool control_admits_label(size_t start, size_t end) const {
-        const TK e = kind(end);
-        if (e == TK::CloseParenthesis)
-            return kind(start) != TK::DoubleHash;
-        return kind(start) == TK::Hash && end == next_code(start + 1) &&
-               (e == TK::IntegerLiteral || e == TK::RealLiteral || e == TK::TimeLiteral || e == TK::Identifier);
-    }
-
     // The item's main part, from `ms` (after its prefixes).
     size_t main_part(size_t ms) {
         size_t k = ms;
@@ -2034,7 +2009,7 @@ private:
                 return finish(x, ItemKind::Statement);
             // `#5 lbl: x = 1;` -- the statement a timing control leads may
             // have a label of its own.
-            const size_t colon = control_admits_label(k, e) ? label_colon(x) : npos;
+            const size_t colon = label_colon(x);
             if (colon != npos)
                 set_role(colon, TokenRole::LabelColon);
             prev = e;
@@ -2070,12 +2045,10 @@ private:
         if (r == TokenRole::Process) {
             size_t h = k;
             const size_t x = next_code(k + 1);
-            if (x != npos && (kind(x) == TK::At || kind(x) == TK::Hash)) {
+            if (x != npos && has_trait(kind(x), TimingControl)) {
                 if (kind(x) == TK::Hash)
                     delay_[x] = 1;
                 h = control_end(x);
-                if (!control_admits_label(x, h))
-                    no_label_ = next_code(h + 1);
             }
             return header(h, Follow::None, ItemKind::Statement);
         }
