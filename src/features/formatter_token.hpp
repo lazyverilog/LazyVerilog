@@ -281,8 +281,10 @@ struct LexemeFacts {
     // there before SyntaxPass and the same on every copy of the stream.
     MacroRole macro_role{MacroRole::None};
 
-    // One row of a UDP `table`, from its first symbol to just before its `;`,
-    // kept as one token with its source spelling.  Rows are grids people
+    // The symbols of a UDP `table` row on one source line, up to its `;` or a
+    // comment, kept as one token with their source
+    // spelling.  A row written over several lines, or around a comment, has
+    // one for each part and keeps its line breaks.  Rows are grids people
     // align by hand (`0  (01) : ? : 0`), and splitting them into symbols let
     // spacing close `(1?)` up to `(1 ?)` and flatten every column.  The row's
     // text is carried through like the inside of a block comment; only its

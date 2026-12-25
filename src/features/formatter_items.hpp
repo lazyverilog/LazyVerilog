@@ -2529,7 +2529,7 @@ private:
             if (x > k && last != npos && invocation_of(last) != npos && starts_controlled_statement(x))
                 return finish(last, classify(k, last));
             const TK xk = kind(x);
-            if (xk == TK::Semicolon)
+            if (xk == TK::Semicolon || table_macro_row(x))
                 return finish(x, classify(k, x));
             if (xk == TK::MacroUsage) {
                 const size_t e = invocation_end(x);
@@ -2550,6 +2550,26 @@ private:
             x = last + 1;
         }
         return finish(last, ItemKind::Unknown);
+    }
+
+    // `` `ROW(0, 1) `` on a line of its own in a UDP table: a macro that holds
+    // its row's `;`, unless the next line carries the row on (`: 1;`).
+    bool table_macro_row(size_t x) const {
+        const std::string_view row = t_[x].lex.text;
+        if (!t_[x].lex.is_table_row || row.front() != '`')
+            return false;
+        const size_t open = row.find('(');
+        int depth = 0;
+        for (size_t p = open; p < row.size(); ++p) {
+            depth += row[p] == '(' ? 1 : row[p] == ')' ? -1 : 0;
+            if (depth == 0 && p + 1 != row.size())
+                return false; // `` `A(0) : 1 ``
+        }
+        const std::string_view name = row.substr(0, open);
+        if (depth != 0 || name.find_first_of(" \t:") != std::string_view::npos)
+            return false;
+        const size_t next = next_code(x + 1);
+        return next != npos && t_[next].lex.is_table_row && t_[next].lex.text.front() != ':';
     }
 
     // A keyword that can only start a statement and owns the one after it:

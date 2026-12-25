@@ -1324,6 +1324,44 @@ endprimitive
     CHECK(format_stable(input) == expected);
 }
 
+// A row's comments are comments: what the row holds is its symbols.
+TEST_CASE("formatter regression: comments and directives in a UDP table", "[formatter][regression]") {
+    auto table = [](const std::string& rows) {
+        return "primitive p(output reg y, input a);\n  table\n" + rows + "  endtable\nendprimitive\n";
+    };
+    const std::pair<const char*, const char*> cases[] = {
+        // Before the `;`, and inside the row.
+        {"0 : 0 // c\n;\n1 : 1;\n", "    0 : 0 // c\n    ;\n    1 : 1;\n"},
+        {"0 // c\n: 0;\n", "    0 // c\n        : 0;\n"},
+        {"(01)  0 : ? : 1 // c\n;\n(1?) // x\n: ? /* y */ : -;\n",
+         "    (01)  0 : ? : 1 // c\n    ;\n    (1?) // x\n        : ? /* y */ : -;\n"},
+        {"0 // c\n// d\n: 0\n// e\n;\n", "    0 // c\n        // d\n        : 0\n    // e\n    ;\n"},
+        {"0 : 0 /* c */ ;\n", "    0 : 0 /* c */;\n"},
+        {"0 /* c\nd */ : 0;\n", "    0 /* c\nd */ : 0;\n"},
+        // A `;` or an `endtable` in one ends nothing.
+        {"0 // a; b\n: 0; // endtable\n1 /* ; */ : 1; // t\n",
+         "    0 // a; b\n        : 0; // endtable\n    1 /* ; */ : 1; // t\n"},
+        // Between the rows.
+        {"/* a */ 0 : 0;\n// b\n1 : 1;\n", "    /* a */\n    0 : 0;\n    // b\n    1 : 1;\n"},
+        {"0 /* c */\n: 0;\n0 /* d */ /* e */ : 1;\n", "    0 /* c */ : 0;\n    0 /* d */ /* e */ : 1;\n"},
+        // A macro on a line of its own is a row, but for one a `:` carries on.
+        {"`ROW(0, (1))\n0 : 1;\n`R\n// c\n`R(1);\n`L\n: 1;\n`L 0 : 1;\n",
+         "    `ROW(0, (1))\n    0 : 1;\n    `R\n    // c\n    `R(1);\n    `L\n        : 1;\n    `L 0 : 1;\n"},
+        // A row on two lines keeps them.
+        {"0  1\n: 0;\n", "    0  1\n        : 0;\n"},
+        {"`ifdef A\n0 : 0;\n`else\n0 : 1;\n`endif\n1 : 1;\n",
+         "`ifdef A\n    0 : 0;\n`else\n    0 : 1;\n`endif\n    1 : 1;\n"},
+    };
+    for (const auto& [rows, want] : cases) {
+        INFO(rows);
+        CHECK(format_stable(table(rows)) == table(want));
+        FormatOptions narrow;
+        narrow.column_limit = 60;
+        CHECK(format_source(table(rows), narrow) == table(want));
+        CHECK(format_source(table(want), narrow) == table(want));
+    }
+}
+
 TEST_CASE("formatter regression: modport port expressions and prototypes stay inline", "[formatter][regression]") {
     const std::string input = R"SV(interface bus_if;
   logic [31:0] addr, data;
