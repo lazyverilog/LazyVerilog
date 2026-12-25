@@ -8947,6 +8947,27 @@ TEST_CASE("formatter: lines that end after a comment do not search the whole sta
     CHECK(one_best / many_best < 2.0);
 }
 
+TEST_CASE("formatter: a comma after any comment that ends its line leads the next item", "[formatter][comment]") {
+    // Which comment ends the line does not matter: a `//`, a `/* */` at the
+    // end of its line, one on a line of its own.
+    FormatOptions opts;
+    for (const std::string c : {"// c", "/* c */", "\n/* c */"}) {
+        const std::string sources[] = {
+            "module m(\ninput a " + c + "\n, input b\n);\nendmodule\n",
+            "module m;\nsub #(\n.A(1) " + c + "\n, .B(2)\n) u(\n.a(a) " + c + "\n, .b(b)\n);\nendmodule\n",
+            "module m;\ntypedef enum {\nA " + c + "\n, B\n} e_t;\nendmodule\n",
+            "module m;\nassign x = {a " + c + "\n, b};\nendmodule\n",
+        };
+        for (const std::string& src : sources) {
+            const std::string out = format_source(src, opts);
+            INFO(out);
+            CHECK(std::regex_search(out, std::regex("\n *, [.b{Bi]")));
+            CHECK(!std::regex_search(out, std::regex("\n *,\n")));
+            CHECK(format_source(out, opts) == out);
+        }
+    }
+}
+
 TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
     // 1 statement holding a run of 8000 comments against 80 holding 100, the
     // same tokens but for the statements' own.
