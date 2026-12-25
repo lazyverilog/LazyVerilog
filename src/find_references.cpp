@@ -372,7 +372,7 @@ class MacroDefinitions {
 };
 
 /// @p graph, of a text that stands after @p before, as of that text alone.
-void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
+void take_off(names::Graph& graph, const std::string& own, const MacroDefinitions::Text& before) {
     for (auto& use : graph.uses)
         use.line -= before.lines;
     for (auto& import : graph.imports)
@@ -382,6 +382,8 @@ void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
         place.call_line -= before.lines;
     }
     for (auto& decl : graph.decls) {
+        if (graph.files[decl.file] != own)
+            continue; // in what a macro of that file says
         if (decl.macro == names::kNone || decl.line > before.lines) {
             decl.line -= before.lines;
             continue;
@@ -438,7 +440,7 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
                 !before.text.empty()) {
                 graph = read(before.text + reading.text, {});
                 if (graph)
-                    take_off(*graph, before);
+                    take_off(*graph, each.uri, before);
             }
         if (graph) {
             const auto move_back = [&](auto& at) {
@@ -510,7 +512,7 @@ void Analyzer::expand_macros(std::vector<names::File>& files,
         for (const auto& each : read_names(*parsed))
             if (each.uri == file.uri) {
                 auto graph = std::make_shared<names::Graph>(*each.graph);
-                take_off(*graph, before);
+                take_off(*graph, file.uri, before);
                 now[i] = {file.graph, before.text, graph};
                 file.graph = std::move(graph);
                 return;

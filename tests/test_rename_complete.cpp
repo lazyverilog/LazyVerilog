@@ -2249,3 +2249,42 @@ TEST_CASE("rename complete: a new name that is taken", "[rename][rename-complete
                  "  function logic f(logic zz); return zz; endfunction\nendmodule\n",
                  "zz") == "done");
 }
+
+TEST_CASE("rename complete: a switched-off branch, and a macro of another file on its lines",
+          "[rename-complete]") {
+    // `V`'s variable is declared in line 5 of defs.svh, not of m.sv.
+    check_complete(Project("cnt", {{"m.sv", "`include \"defs.svh\"\n"
+                                            "module m;\n  int <cnt>;\n"
+                                            "`ifdef OFF\n"
+                                            "  initial <cnt> = 1;\n"
+                                            "`else\n  `V\n`endif\nendmodule\n"},
+                                   {"defs.svh", "\n\n\n`define V \\\n  int made;\n"}}));
+    // Nor is this `cnt` the one of m.sv at the same place.
+    const Project same("cnt", {{"m.sv", "`include \"defs.svh\"\n"
+                                        "module m;\n  int <cnt>;\n"
+                                        "`ifdef OFF\n"
+                                        "  int x = <cnt>;\n"
+                                        "`else\n  function void f(); `V endfunction\n`endif\n"
+                                        "endmodule\n"},
+                               {"defs.svh", "\n\n\n`define V \\\n  int     cnt;\n"}});
+    check_complete(same);
+}
+
+TEST_CASE("references: what a macro of another file declares, after the text of one that was lacking",
+          "[references][names]") {
+    // m.sv lacks `NOTE`, whose text is read before that of m.sv.
+    const Project project("made", {{"notes.sv", "`define NOTE(x) \\\n  int note_``x;\n"},
+                                   {"m.sv", "`include \"defs.svh\"\n"
+                                            "module m;\n  `NOTE(a)\n  `V\n"
+                                            "  initial <made> = 1;\nendmodule\n"},
+                                   {"defs.svh", "\n\n\n\n\n\n\n`define V \\\n  int made;\n"}});
+    for (const bool all_open : {false, true}) {
+        INFO("all_open := " << all_open);
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", all_open);
+        std::set<std::pair<std::string, int>> found;
+        for (const auto& each : analyzer.find_references(project.uri("m.sv"), 4, 11, true))
+            found.emplace(fs::path(each.uri).filename().string(), each.line);
+        CHECK(found == std::set<std::pair<std::string, int>>{{"defs.svh", 8}, {"m.sv", 4}});
+    }
+}

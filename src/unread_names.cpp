@@ -136,7 +136,7 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
         if (use.macro == kNone && (only.empty() || use.name == wanted))
             read.insert(key(use.line, use.col));
     for (const auto& decl : graph.decls)
-        if (only.empty() || decl.name == wanted)
+        if (decl.macro == kNone && (only.empty() || decl.name == wanted))
             read.insert(key(decl.line, decl.col));
 
     for (const auto& at : graph.pasted)
@@ -416,7 +416,8 @@ std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
     for (const auto& use : graph.uses)
         read.insert(use.line);
     for (const auto& decl : graph.decls)
-        read.insert(decl.line);
+        if (decl.macro == kNone) // else it is a line of the file that defines that
+            read.insert(decl.line);
     auto result = readings_with(text, {}, unread, read);
     std::set<size_t> calls;
     for (const auto& each : unread)
