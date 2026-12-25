@@ -24,7 +24,7 @@ Design: `docs/superpowers/specs/2026-12-25-formatter-block-indent-design.md`.
 2. **`HeaderImport`.** The role, its rule in `line_continues()`, and the header overrides (`import`, `#`,
    the port list's `(`) go from `run_blocks()`. Delete helpers that lose their last reader.
 3. **IndentPass is arithmetic.** Rewrite `run_blocks()` from the facts; delete the scope stack, closer
-   table, outer-unit stack, `brace_less_bodies()`, the format-off replay and task 1's differential check.
+   table, outer-unit stack, `brace_less_bodies()`, `SyntaxFacts::nested_level`, the format-off replay and task 1's differential check.
    First repair `tools/mutate_formatter.py` (its mutants `nested-call-in-struct-body` and
    `formals-with-struct-body` match no code any more), in a commit of its own. Add a `[cst-oracle]` row for the block level and a mutant in `tools/mutate_formatter.py`.
 4. **Docs and guard.** CLAUDE.md Formatter section, `docs/dev/formatter-contracts.md` (Broken code, indent);

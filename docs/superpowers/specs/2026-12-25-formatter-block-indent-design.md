@@ -30,26 +30,39 @@ every item's level, footer and brace-less body. Two owners of one fact.
 ## Design
 
 1. `SyntaxFacts::block_level` (uint16_t), written by `StructureParser` for
-   every token: the item's `item_level`, plus the blocks opened inside the item
-   and still open there (a `struct` body, `with {` in parentheses, a
-   `begin`/`fork` in a macro argument). The opener and the closer of such a
-   block stand at the level around it. `item_level` keeps its meaning:
+   every token: the item's `item_level`, plus the blocks opened before the
+   token in its item and still open there (a `struct` body, `with {` in
+   parentheses, a `begin`/`fork` in a macro argument, and the block the
+   item's own header opens), plus the brace-less bodies inside parentheses
+   (what `nested_level` counts; that field goes with the old stack). The
+   opener and the closer of a block stand at the level around it. So a
+   header's tokens after its keyword are one level deeper than the keyword:
+   a comment between `module m` and `#(` stands there today. A module
+   header's `import`, `#` and port list `(` are the exception: the parser
+   gives them the keyword's level. `item_level` keeps its meaning:
    WrapPass's search reads it.
 2. `SyntaxFacts::in_outer_unit` (bool), written by the parser: the token is in
    the body of an outermost design unit.
 3. IndentPass: `level = block_level - (option == 0 && in_outer_unit ? 1 : 0)`,
    `base_indent = level * indent_size`; a conditional directive is at 0. No
    stack, no keyword, no closer table.
-4. Role `HeaderImport` on a design unit header's `import` keyword.
+4. Role `HeaderImport` on a module header's `import` keyword.
    `line_continues()` answers true for it, so C2's column is the general
-   continuation indent, not an override. The header's `#` and `(` are tokens
-   of the header item, so they have the header's level already.
+   continuation indent past the header's level (point 1), at both values of
+   the option, not an override.
 5. The merged stream copies `block_level` and `in_outer_unit`, as it does
    the other item facts.
 
 Recovery on broken code is the parser's alone. Where the two owners disagree
 today, the parser's answer wins only if the guard "broken code damages only
 its own lines" holds; else the parser learns the missing recovery rule.
+A design unit's end keyword that names no open unit closes the innermost one.
+
+Two old levels are wrong on well-formed code, and the parser's replace them
+(ruled 2026-12-25): a block a format-off region opens right after a brace-less
+body stood one level too deep, and with
+`default_indent_level_inside_outmost_block = 0` a unit inside a file-level
+block (`if (A) begin class c; ...`, an include fragment) stood at column 0.
 
 ## Deleted
 
