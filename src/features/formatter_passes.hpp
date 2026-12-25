@@ -3987,8 +3987,13 @@ private:
         // search, and the lines that still hold them -- a macro's arguments
         // holding statements, which the search does not break in -- would
         // not change; a statement block in parentheses holding several is
-        // broken before the search (mark_broken_blocks()).
-        std::vector<uint16_t> levels{tokens[first].immutable.syntax.item_level};
+        // broken before the search (mark_broken_blocks()).  A block's footer
+        // is no statement: what follows it on its line goes on with the
+        // construct (`end while (...);`, `end else if (...)`), one line in
+        // clang-format too (`} while (...);`).
+        std::vector<uint16_t> levels;
+        if (tokens[first].immutable.syntax.item_kind != ItemKind::BlockFooter)
+            levels.push_back(tokens[first].immutable.syntax.item_level);
         for (size_t k = first; k <= last; ++k) {
             if (std::find(skipped.begin(), skipped.end(), k) != skipped.end())
                 continue;

@@ -1214,6 +1214,62 @@ size_t longest_line(const std::string& text) {
 }
 } // namespace
 
+TEST_CASE("line breaker: what follows a block's end on its line is searched",
+          "[formatter][line-breaker]") {
+    // As clang-format's `} while (` and `} else if (`.
+    FormatOptions opts;
+    opts.column_limit = 40;
+    opts.statement.wrap_end_else_clauses = false;
+    const std::vector<std::string> texts = {
+        R"(module m;
+  initial begin
+    do begin
+      x = 1;
+    end while (aaaaaaaaaaaaaaa &&
+               bbbbbbbbbbbbbbb &&
+               ccccccccc);
+    do begin
+      x = 1;
+    end while (a && // c
+               b);
+    if (a) begin
+      x = 1;
+    end else if (aaaaaaaaaaaaaaa &&
+                 bbbbbbbbbbbbbbb &&
+                 ccccccccc) begin
+      y = 1;
+    end else
+      x = 1;
+  end
+endmodule
+)",
+        R"(class c;
+  constraint k {
+    if (a) {
+      x < 1;
+    } else if (aaaaaaaaaaaaaaa &&
+               bbbbbbbbbbbbbbb &&
+               ccccccccc) {
+      y < 1;
+    } else {
+      z < 1;
+    }
+  }
+endclass
+)",
+    };
+    for (const std::string& text : texts) {
+        CAPTURE(text);
+        CHECK(format_source(text, opts) == text);
+        std::string joined = text;
+        const size_t comment = joined.find("// c\n");
+        for (size_t at = 0; (at = joined.find('\n', at)) != std::string::npos; ++at)
+            if (at != comment + 4 || comment == std::string::npos)
+                joined[at] = ' ';
+        CHECK(format_source(joined + "\n", opts) == text);
+    }
+}
+
 TEST_CASE("line breaker: a list's last item is laid out alike however many come before it", "[formatter][line-breaker]") {
     // 3000 items take the search past its state limit, 10 do not.
     auto items = [](int n, bool named) {
