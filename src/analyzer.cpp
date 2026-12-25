@@ -1044,8 +1044,8 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
             if (shard.stands_alone)
                 continue;
             auto& index = derived[next++];
-            index.include_dependencies =
-                collect_include_dependency_uris(*includer.source_manager, shard.uri);
+            // No `include_dependencies`: this parse read all of them for the includer,
+            // whose own list has them.
             if (const auto text = header_source_text(*includer.source_manager, shard.uri);
                 !text.empty())
                 list_unlisted_names(index, text);
