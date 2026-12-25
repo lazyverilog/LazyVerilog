@@ -2513,6 +2513,34 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
+// An own-line comment of several lines stands between two breaks: the
+// statement around it is laid out as with a comment of one line.
+TEST_CASE("formatter regression: a statement holding a multi-line own-line comment breaks for length",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    // The comment is in an inner list: the outer one breaks for its length.
+    const std::string input = "module m;\n  assign y = foo(aaaaaaaaaaaaaa, bbbbbbbbbbbbbb, g(cc,\n    /* one\n       two */\n"
+                              "    dd), eeeeeeeeeeeeeeeee);\nendmodule\n";
+    const std::string expected = R"SV(module m;
+  assign y = foo(
+               aaaaaaaaaaaaaa,
+               bbbbbbbbbbbbbb,
+               g(
+                 cc,
+                 /* one
+                    two */
+                 dd
+               ),
+               eeeeeeeeeeeeeeeee
+             );
+endmodule
+)SV";
+    const std::string out = format_source(input, opts);
+    CHECK(out == expected);
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("formatter regression: a line led by the conditional colon or after a property or continues the expression", "[formatter][regression]") {
     const std::string input = R"SV(module m;
 initial y = sel ? a // why
