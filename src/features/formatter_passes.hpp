@@ -1550,9 +1550,12 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
             return false;
         // After a broken list's `),` the item's next part starts at its
         // column, as the list's `)` did (`logic a = ff(...),` / `b = 1;`,
-        // `sub u1 (...),` / `u2 (...)`, `modport a (...),` / `b (...)`).
-        if (p.immutable.syntax.role == TokenRole::ItemComma) {
-            const size_t closer = layout_prev(tokens, prev);
+        // `sub u1 (...),` / `u2 (...)`, `modport a (...),` / `b (...)`); so
+        // does a `,` that starts it (`modport a (...) // c` / `, b (...)`).
+        const size_t comma = s.role == TokenRole::ItemComma ? i
+                             : p.immutable.syntax.role == TokenRole::ItemComma ? prev : npos;
+        if (comma != npos) {
+            const size_t closer = layout_prev(tokens, comma);
             const size_t open = closer == npos ? npos : tokens[closer].immutable.syntax.matching_token;
             if (open != npos && open < closer && tokens[open].mutable_.wrap.list_kind != WrapListKind::None)
                 return false;
@@ -3599,7 +3602,7 @@ public:
             } else if (bracket == BracketKind::ModportPorts) {
                 apply_list(open, WrapListKind::ModportBody, true, true, true);
                 size_t comma = layout_next(tokens, close + 1, tokens.size());
-                if (comma != npos && kind_is(tokens[comma], TK::Comma))
+                if (comma != npos && kind_is(tokens[comma], TK::Comma) && !list_leading_comma(tokens, close, comma))
                     request_break_after_comma(tokens, WrapListKind::ModportBody, comma);
             } else if (bracket == BracketKind::InstancePorts) {
                 apply_list(open, WrapListKind::InstancePorts, true, true, true);
