@@ -912,6 +912,14 @@ inline bool wrap_starts_line(const TokenStream& tokens, const FormatOptions& opt
            (opts.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i));
 }
 
+// Each UDP row is a line of its own, and so is each source line of one
+// written over several, which the lexer made a token each
+// (LexemeFacts::is_table_row).  A part after a comment follows it.
+inline bool starts_table_line(const TokenStream& tokens, size_t i) {
+    return tokens[i].lex.is_table_row &&
+           (tokens[i].immutable.syntax.starts_item || (i > 0 && tokens[i - 1].lex.is_table_row));
+}
+
 // Where a block call's arguments indent from: the start of its callee,
 // `obj.sub.meth(`, `pkg::cls::fn(` and `cfg_db #(T)::set(` included, not its
 // last name.  A chain already broken (`).next(`) hangs from the line its `)`
@@ -3184,8 +3192,7 @@ public:
             if (kind_is(t, TK::GenerateKeyword) || kind_is(t, TK::SpecifyKeyword) ||
                 kind_is(t, TK::TableKeyword))
                 t.mutable_.wrap.must_break_after = true;
-            // Each UDP row is a line of its own.
-            if (t.lex.is_table_row)
+            if (starts_table_line(tokens, i))
                 t.mutable_.wrap.must_break_before = true;
             // `randcase` has no header; its first item starts the next line.
             if (kind_is(t, TK::RandCaseKeyword))
@@ -3714,7 +3721,7 @@ private:
                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
                 const bool blank = opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, k);
                 const bool fixed = !directive_lines.empty() || blank || is_own_line_comment(tokens[k]) ||
-                                   is_comment(before) ||
+                                   is_comment(before) || starts_table_line(tokens, k) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
                 // A kept break is inside its statement by its kind (after an
