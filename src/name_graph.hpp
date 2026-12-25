@@ -1,19 +1,16 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
-struct SyntaxIndex;
-namespace slang {
-class SourceManager;
-namespace syntax {
+namespace slang::syntax {
 class SyntaxTree;
 }
-} // namespace slang
 
 /// What a file writes, before anything is resolved: its scopes, declarations and
 /// uses of names, with what stands before each use.  See
@@ -38,6 +35,7 @@ enum class ExprKind : uint8_t {
     Object,     ///< a value of type `base`: a cast, `C c = new(...)`
     TypeOf,     ///< `type(base)`
     Scope,      ///< the struct or union written here; `base` is its scope
+    AnyInterface, ///< of a port `interface p`: which is said where it is connected
     Builtin,    ///< `int`, `logic [3:0]`, a literal
     This,
     Super,
@@ -190,6 +188,7 @@ struct Included {
 /// scope that `include`s it.
 struct Graph {
     std::vector<std::string> strings; ///< sorted
+    std::vector<std::string> files;   ///< the uris `Decl::file` and `Included::file` are of
     std::vector<Expr> exprs;
     std::vector<Scope> scopes;
     std::vector<Decl> decls;     ///< by name, then scope
@@ -212,15 +211,13 @@ struct Graph {
     std::pair<const Import*, const Import*> imported(Id scope) const;
 };
 
-/// The graph of every file @p tree read, by file id of @p index's table, which
-/// gains the files met.  One without text in the tree, or not in @p only when
-/// that says something, has an empty graph.
-std::vector<Graph> build(const slang::syntax::SyntaxTree& tree, SyntaxIndex& index,
-                         std::span<const std::string> only = {});
+struct FileGraph {
+    std::string uri;
+    std::shared_ptr<const Graph> graph;
+};
 
-/// Gives each of @p shards, the indexes of the files @p uris that @p tree read,
-/// its graph.
-void attach(const slang::syntax::SyntaxTree& tree, std::span<const std::string> uris,
-            std::span<SyntaxIndex> shards);
+/// The graph of every file @p tree read, or of each of @p only and in its order.
+std::vector<FileGraph> build(const slang::syntax::SyntaxTree& tree,
+                             std::span<const std::string> only = {});
 
 } // namespace names

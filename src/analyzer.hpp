@@ -1203,6 +1203,10 @@ class Analyzer {
         std::vector<Location> locations;
         std::string refusal;
     };
+    /// What find_references() reads, kept until a buffer or the index changes.
+    struct ProjectNames;
+    mutable std::mutex project_names_mutex_;
+    mutable std::shared_ptr<ProjectNames> project_names_;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::mutex override_class_table_mutex_;

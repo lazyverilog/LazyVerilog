@@ -284,7 +284,6 @@ public:
             offset_ = at;
         return v;
     }
-    size_t file_table_size() const { return file_table_size_; }
 
     /// A length-prefixed string written outside the string table.
     std::string_view raw_str() {
@@ -878,7 +877,7 @@ static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + 
 static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Graph) == 192, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 216, "names::Graph changed: update codec + kFormatVersion");
 static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
@@ -1387,6 +1386,7 @@ void IndexCache::store(std::string_view uri, const Key& key, const SyntaxIndex& 
 /// read_names() lets through no index that is out of range.
 static void write_names(Writer& w, const names::Graph& g) {
     w.seq(g.strings, [&](const std::string& s) { w.str(s); });
+    w.seq(g.files, [&](const std::string& s) { w.str(s); });
     w.seq(g.exprs, [&](const names::Expr& e) {
         w.u8(uint8_t(e.kind));
         w.small(e.name);
@@ -1412,7 +1412,7 @@ static void write_names(Writer& w, const names::Graph& g) {
                      (d.is_extern ? 4 : 0)));
         w.u8(d.place);
         w.small(d.macro);
-        w.u32(d.file);
+        w.small(d.file);
         w.small(uint32_t(d.line));
         w.small(uint32_t(d.col));
     });
@@ -1438,7 +1438,7 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(s.scope);
     });
     w.seq(g.includes, [&](const names::Included& i) {
-        w.u32(i.file);
+        w.small(i.file);
         w.small(i.scope);
     });
 }
@@ -1458,13 +1458,9 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
             r.fail();
         return static_cast<decltype(last)>(value);
     };
-    const auto file = [&] {
-        const auto id = r.file_id();
-        if (id == kInvalidSourceFileID)
-            r.fail();
-        return id;
-    };
     g.strings = r.seq<std::string>([&] { return std::string(r.str()); });
+    g.files = r.seq<std::string>([&] { return std::string(r.str()); });
+    const auto file = [&] { return below(g.files.size(), false); };
     const auto text = [&](bool optional) { return below(g.strings.size(), optional); };
     const auto count = [&](size_t& size) { // of the table that is read next
         size = r.peek_u32();

@@ -196,7 +196,7 @@ class Extract {
 
 struct Builder : SyntaxVisitor<Builder> {
     const slang::SourceManager& sm;
-    SyntaxIndex& index;
+    SyntaxIndex index; ///< for its table of files alone
     SourceFileIdResolver files;
     Graph graph;
     std::unordered_map<std::string, Id, TextHash, std::equal_to<>> string_ids;
@@ -215,7 +215,7 @@ struct Builder : SyntaxVisitor<Builder> {
     };
     std::vector<Extent> extents;
 
-    Builder(const slang::SourceManager& sm, SyntaxIndex& index) : sm(sm), index(index) {
+    explicit Builder(const slang::SourceManager& sm) : sm(sm) {
         graph.scopes.push_back({});
         homes.scopes.push_back(kNone);
     }
@@ -940,8 +940,12 @@ struct Builder : SyntaxVisitor<Builder> {
     /// The type @p header gives.
     void port_header(const PortHeaderSyntax& header) {
         if (const auto* interface = header.as_if<InterfacePortHeaderSyntax>()) {
-            use(interface->nameOrKeyword, Role::Type);
-            port_type = expr(ExprKind::TypeName, string(interface->nameOrKeyword.valueText()));
+            if (interface->nameOrKeyword.kind == TokenKind::InterfaceKeyword) {
+                port_type = expr(ExprKind::AnyInterface);
+            } else {
+                use(interface->nameOrKeyword, Role::Type);
+                port_type = expr(ExprKind::TypeName, string(interface->nameOrKeyword.valueText()));
+            }
             port_packed = 0;
             if (interface->modport)
                 use(interface->modport->member, Role::Member,
@@ -1054,21 +1058,25 @@ struct Builder : SyntaxVisitor<Builder> {
         inside(bound, [&] { walk(node.instantiation.get()); });
     }
 
-    void handle(const GenerateBlockSyntax& node) { generate_block(node, 0, [] {}); }
-    template <typename F> void generate_block(const GenerateBlockSyntax& node, size_t dims, F&& first) {
+    void handle(const GenerateBlockSyntax& node) { generate_block(node, 0, scope); }
+    /// @p in: the scope around the block, which @p scope has the block's name in.
+    void generate_block(const GenerateBlockSyntax& node, size_t dims, Id in) {
         const auto name = node.beginName ? node.beginName->name
                           : node.label   ? node.label->name
                                          : Token{};
-        const auto inner = open(ScopeKind::Generate, name, node);
+        Id inner = kNone;
+        inside(in, [&] { inner = open(ScopeKind::Generate, name, node); });
         declare(name, DeclKind::Block, expr(ExprKind::Scope, kNone, inner), dims, inner);
         inside(inner, [&] {
-            first();
             walk_all(node.members);
             end_label(node.endName);
         });
     }
     void handle(const LoopGenerateSyntax& node) {
-        const auto header = [&] {
+        // `for (genvar i = 0; i < N; ...) begin localparam N = i;`: the header is
+        // outside the block.
+        const auto outer = open(ScopeKind::Generate, {}, node);
+        inside(outer, [&] {
             if (node.genvar)
                 declare(node.identifier, DeclKind::Genvar, expr(ExprKind::Builtin));
             else
@@ -1076,16 +1084,11 @@ struct Builder : SyntaxVisitor<Builder> {
             walk(node.initialExpr.get());
             walk(node.stopExpr.get());
             walk(node.iterationExpr.get());
-        };
-        if (const auto* block = node.block->as_if<GenerateBlockSyntax>()) {
-            generate_block(*block, 1, header);
-            return;
-        }
-        const auto inner = open(ScopeKind::Generate, {}, node);
-        inside(inner, [&] {
-            header();
-            walk(node.block.get());
         });
+        if (const auto* block = node.block->as_if<GenerateBlockSyntax>())
+            generate_block(*block, 1, outer);
+        else
+            inside(outer, [&] { walk(node.block.get()); });
     }
 
     // --- interfaces ---------------------------------------------------------------------
@@ -1444,7 +1447,7 @@ struct Builder : SyntaxVisitor<Builder> {
             formals(node.portList);
             if (const auto* sample = node.event ? node.event->as_if<WithFunctionSampleSyntax>() : nullptr) {
                 const auto called = open(ScopeKind::Subroutine, {}, *sample);
-                imply("sample", DeclKind::Subroutine, sample->getFirstToken()).inner = called;
+                imply("sample", DeclKind::Subroutine, sample->sample).inner = called;
                 inside(called, [&] { formals(sample->portList); });
             } else
                 walk(node.event);
@@ -1505,10 +1508,12 @@ struct Builder : SyntaxVisitor<Builder> {
 
 } // namespace
 
-std::vector<Graph> build(const SyntaxTree& tree, SyntaxIndex& index,
-                         std::span<const std::string> only) {
+std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only) {
     const auto& sm = tree.sourceManager();
-    Builder builder(sm, index);
+    Builder builder(sm);
+    auto& index = builder.index;
+    for (const auto& uri : only) // one the tree has no text of as well
+        index.intern_source_file(uri);
     tree.root().visit(builder);
 
     // The innermost scope around each `include, by the text it is written in.
@@ -1573,32 +1578,29 @@ std::vector<Graph> build(const SyntaxTree& tree, SyntaxIndex& index,
         if (const auto it = index.source_file_ids.find(uri); it != index.source_file_ids.end())
             wanted[it->second] = true;
     Extract extract(whole);
-    for (uint32_t home = 0; home < graphs.size(); ++home)
+    std::vector<FileGraph> result;
+    for (uint32_t home = 0; home < graphs.size(); ++home) {
         if (!wanted[home])
-            graphs[home] = {};
-        else if (around[home] != kNone)
-            graphs[home] = extract(std::move(graphs[home]), around[home], elsewhere[home]);
-    return graphs;
-}
-
-void attach(const SyntaxTree& tree, std::span<const std::string> uris,
-            std::span<SyntaxIndex> shards) {
-    SyntaxIndex files;
-    auto graphs = build(tree, files, uris);
-    for (size_t i = 0; i < uris.size() && i < shards.size(); ++i) {
-        const auto it = files.source_file_ids.find(uris[i]);
-        auto graph = it == files.source_file_ids.end() ? Graph{} : std::move(graphs[it->second]);
-        const auto map = [&](uint32_t file) {
-            return shards[i].intern_source_file(files.source_uri(file));
-        };
-        for (auto& decl : graph.decls)
-            decl.file = map(decl.file);
-        for (auto& include : graph.includes)
-            include.file = map(include.file);
+            continue;
+        auto graph = around[home] == kNone
+                         ? Graph{}
+                         : extract(std::move(graphs[home]), around[home], elsewhere[home]);
         if (graph.scopes.empty())
             graph.scopes.push_back({});
-        shards[i].names = std::make_shared<const Graph>(std::move(graph));
+        const auto map = [&](uint32_t& file) {
+            const auto& uri = index.source_files[file];
+            const auto it = std::ranges::find(graph.files, uri);
+            file = uint32_t(it - graph.files.begin());
+            if (it == graph.files.end())
+                graph.files.push_back(uri);
+        };
+        for (auto& decl : graph.decls)
+            map(decl.file);
+        for (auto& include : graph.includes)
+            map(include.file);
+        result.push_back({index.source_files[home], std::make_shared<const Graph>(std::move(graph))});
     }
+    return result;
 }
 
 } // namespace names

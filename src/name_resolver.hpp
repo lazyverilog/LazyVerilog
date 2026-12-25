@@ -16,12 +16,11 @@
 /// docs/dev/name-resolution.md.
 namespace names {
 
-/// One file's graph.  @p files maps its file ids to uris.
+/// One file's graph.
 struct File {
     std::string uri;
     std::string path;
     std::shared_ptr<const Graph> graph;
-    std::shared_ptr<const std::vector<std::string>> files;
     /// The file read again with the other branches of its conditionals: only
     /// what the first reading did not see counts.
     bool again{false};
@@ -53,6 +52,9 @@ class Project {
   public:
     explicit Project(std::vector<File> files);
 
+    /// Of every interface the scope it opens.
+    std::span<const ScopeRef> interfaces() const { return interfaces_; }
+    const std::vector<File>& files() const { return files_; }
     const std::vector<Shard>& shards() const { return shards_; }
     const File& file(uint32_t shard) const { return files_[shards_[shard].file]; }
     const Graph& graph(uint32_t shard) const { return *file(shard).graph; }
@@ -60,7 +62,7 @@ class Project {
     const Scope& scope(ScopeRef ref) const { return graph(ref.shard).scopes[ref.scope]; }
     std::string_view name(DeclRef ref) const { return graph(ref.shard).text(decl(ref).name); }
     std::string_view uri(DeclRef ref) const {
-        return (*file(ref.shard).files)[decl(ref).file];
+        return graph(ref.shard).files[decl(ref).file];
     }
     /// The shards of @p uri, one for each place it is `include`d at.
     std::span<const uint32_t> shards_of(std::string_view uri) const;
@@ -81,6 +83,7 @@ class Project {
     std::map<ScopeRef, std::vector<ScopeRef>> parts_;
     std::unordered_map<std::string_view, std::vector<DeclRef>> unit_;
     std::vector<uint32_t> unit_imports_;
+    std::vector<ScopeRef> interfaces_;
 };
 
 /// The answer for one use.
@@ -105,7 +108,9 @@ class Resolver {
     Meaning resolve(uint32_t shard, const Use& use);
 
     /// The declarations that are one name with @p decls: they change together.
-    std::set<DeclRef> family(const std::vector<DeclRef>& decls);
+    /// Not @p everywhere: only those above them, in what a class extends and in the
+    /// prototype of a body.
+    std::set<DeclRef> family(const std::vector<DeclRef>& decls, bool everywhere = true);
 
     struct Reference {
         uint32_t shard{0};
@@ -223,7 +228,11 @@ class Resolver {
     bool undeclared(const Context& at, Id expr);
     /// Why @p family cannot be told to be all that has to change.
     void incomplete(References& result, std::string_view name);
-    bool derives(const Type& cls, const std::set<ScopeRef>& from);
+    /// The classes above @p cls that declare a virtual @p name.
+    std::vector<ScopeRef> virtual_above(ScopeRef cls, std::string_view name);
+    /// The classes whose methods @p name override each other, each with the ones
+    /// right above or below it.
+    const std::map<ScopeRef, std::vector<ScopeRef>>& overrides(std::string_view name);
 
     const Project& project_;
     int depth_{0};
@@ -234,6 +243,7 @@ class Resolver {
     std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
     std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
+    std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.
     using Question = std::tuple<DeclRef, std::string_view, bool>;

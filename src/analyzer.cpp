@@ -864,7 +864,7 @@ make_file_state_with_options(const std::filesystem::path& path,
             *state->tree, sm_source, IndexDepth::Declarations,
             restrict_index_to_own_file ? std::string_view(uri) : std::string_view{});
         state->index.include_dependencies = state->include_dependencies;
-        names::attach(*state->tree, std::span(&uri, 1), std::span(&state->index, 1));
+        state->index.names = names::build(*state->tree, std::span(&uri, 1)).front().graph;
         list_unlisted_names(state->index, uri, sm_source);
     }
     // Formatting a diagnostic renders its message and resolves its line, and the
@@ -941,7 +941,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
                                                 IndexDepth::Declarations,
                                                 std::string_view(header_uri));
                 index.include_dependencies = open_header->include_dependencies;
-                names::attach(*open_header->tree, std::span(&header_uri, 1), std::span(&index, 1));
+                index.names = names::build(*open_header->tree, std::span(&header_uri, 1)).front().graph;
                 built.push_back(BuiltHeaderShard{
                     .uri = header_uri,
                     .index = std::make_shared<SyntaxIndex>(std::move(index)),
@@ -1068,7 +1068,9 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
                            .split_by_source_file(derived_uris);
         // Both lists were appended to in the loop above, so the nth shard that
         // did not stand alone is the nth entry of derived_uris.
-        names::attach(*includer.tree, derived_uris, derived);
+        auto graphs = names::build(*includer.tree, derived_uris);
+        for (size_t i = 0; i < derived.size(); ++i)
+            derived[i].names = std::move(graphs[i].graph);
         size_t next = 0;
         for (auto& shard : built) {
             if (shard.stands_alone)

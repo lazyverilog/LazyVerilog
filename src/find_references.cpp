@@ -29,18 +29,11 @@ constexpr size_t kMaxFilesReadAgain = 256;
 std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state) {
     std::call_once(state.names_once_, [&] {
         auto files = std::make_shared<std::vector<names::File>>();
-        SyntaxIndex index;
-        auto graphs = names::build(*state.tree, index);
         const auto own = uri_from_path(state.normalized_path);
-        for (auto& uri : index.source_files)
-            if (uri == state.uri)
-                uri = own;
-        const auto uris = std::make_shared<const std::vector<std::string>>(index.source_files);
-        for (size_t i = 0; i < graphs.size(); ++i)
-            if (!graphs[i].scopes.empty())
-                files->push_back({(*uris)[i], path_from_file_uri((*uris)[i]),
-                                  std::make_shared<const names::Graph>(std::move(graphs[i])),
-                                  uris});
+        for (auto& each : names::build(*state.tree)) {
+            const auto uri = each.uri == state.uri ? own : each.uri;
+            files->push_back({uri, path_from_file_uri(uri), std::move(each.graph)});
+        }
         state.names_cache_ = std::move(files);
     });
     return state.names_cache_;
@@ -122,7 +115,61 @@ class ProjectFilter {
     std::unordered_map<std::string, std::string> by_dir_;
 };
 
+std::vector<names::File>
+project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
+              const std::vector<ExtraIndexInfo>& extra) {
+    std::vector<names::File> files, included;
+    std::unordered_set<std::string> have;
+    for (const auto& each : states) {
+        const auto own = uri_from_path(each->normalized_path);
+        if (!have.insert(own).second)
+            continue;
+        for (const auto& file : *document_names(*each))
+            (file.uri == own ? files : included).push_back(file);
+    }
+    files.reserve(files.size() + extra.size());
+    for (const auto& each : extra)
+        if (each.index && each.index->names && have.insert(each.uri).second)
+            files.push_back({each.uri, each.path, each.index->names});
+    // A header nothing has indexed yet.
+    for (auto& file : included)
+        if (have.insert(file.uri).second)
+            files.push_back(std::move(file));
+    return files;
+}
+
 } // namespace
+
+/// The name graphs of everything as it is open, and of the index for the rest,
+/// with what was found out about them.
+struct Analyzer::ProjectNames {
+    ProjectNames(const std::vector<std::shared_ptr<const DocumentState>>& states,
+                 const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra)
+        : open(states.begin(), states.end()), extra(extra), project(project_files(states, *extra)) {
+        for (size_t i = 0; i < extra->size(); ++i)
+            place->emplace((*extra)[i].uri, i);
+    }
+    /// The same with other files.
+    explicit ProjectNames(std::vector<names::File> files) : project(std::move(files)) {}
+
+    bool is_of(const std::vector<std::shared_ptr<const DocumentState>>& states,
+               const std::shared_ptr<const std::vector<ExtraIndexInfo>>& snapshot) const {
+        return extra.lock() == snapshot &&
+               std::ranges::equal(open, states, [](const auto& was, const auto& is) {
+                   return was.lock() == is;
+               });
+    }
+
+    // Not kept alive: a text and its tree are large.
+    std::vector<std::weak_ptr<const DocumentState>> open;
+    std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
+    /// Of a file by its uri, in `extra`.
+    std::shared_ptr<std::unordered_map<std::string, size_t>> place{
+        std::make_shared<std::unordered_map<std::string, size_t>>()};
+    const names::Project project;
+    std::mutex mutex; ///< for `resolver`, which remembers
+    names::Resolver resolver{project};
+};
 
 std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
                                                       const std::string& name,
@@ -201,44 +248,34 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
     }
 
-    // The project: what is open as it is open, and the index for the rest.
-    std::vector<names::File> files;
-    std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
-    std::unordered_set<std::string> have;
     std::shared_ptr<const ProjectParseInputs> inputs;
+    std::vector<std::shared_ptr<const DocumentState>> states{state};
     const auto extra = extra_index_snapshot_ptr();
     {
-        std::vector<std::shared_ptr<const DocumentState>> states{state};
-        {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            for (const auto& [open_uri, each] : docs_)
-                if (each && each->tree && open_uri != uri)
-                    states.push_back(each);
-            inputs = parse_inputs_;
-        }
-        std::ranges::sort(states, {}, [](const auto& each) { return each->uri; });
-        std::vector<names::File> included;
-        for (const auto& each : states) {
-            const auto own = uri_from_path(each->normalized_path);
-            if (!open.emplace(own, each).second)
-                continue;
-            for (const auto& file : *document_names(*each))
-                (file.uri == own ? files : included).push_back(file);
-            have.insert(own);
-        }
-        files.reserve(files.size() + extra->size());
-        for (const auto& each : *extra) {
-            if (!each.index || !each.index->names || !have.insert(each.uri).second)
-                continue;
-            files.push_back({each.uri, each.path, each.index->names,
-                             std::shared_ptr<const std::vector<std::string>>(
-                                 each.index, &each.index->source_files)});
-        }
-        // A header nothing has indexed yet.
-        for (auto& file : included)
-            if (have.insert(file.uri).second)
-                files.push_back(std::move(file));
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        for (const auto& [open_uri, each] : docs_)
+            if (each && each->tree && open_uri != uri)
+                states.push_back(each);
+        inputs = parse_inputs_;
     }
+    std::ranges::sort(states, {}, [](const auto& each) { return each->uri; });
+    std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
+    for (const auto& each : states)
+        open.emplace(uri_from_path(each->normalized_path), each);
+
+    std::shared_ptr<ProjectNames> names_of_all;
+    {
+        std::lock_guard<std::mutex> lock(project_names_mutex_);
+        if (!project_names_ || !project_names_->is_of(states, extra))
+            project_names_ = std::make_shared<ProjectNames>(states, extra);
+        names_of_all = project_names_;
+    }
+    const auto lists_unread = [&, places = names_of_all->place](const std::string& file,
+                                                               const std::string& wanted) {
+        const auto it = places->find(file);
+        return it != places->end() && (*extra)[it->second].index &&
+               std::ranges::binary_search((*extra)[it->second].index->unlisted_names, wanted);
+    };
 
     // What the parse of a file did not look at is read again, another way.
     struct Unread {
@@ -251,24 +288,24 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     std::vector<Unread> unread;
     const auto own_uri = uri_from_path(state->normalized_path);
     bool too_many = false;
-    std::unordered_map<std::string_view, const SyntaxIndex*> indexes;
-    for (const auto& each : *extra)
-        indexes.emplace(each.uri, each.index.get());
     {
-        for (const auto& file : files) {
-            if (this_file_only && file.uri != own_uri)
-                continue;
+        const auto add = [&](const names::File& file) {
             Unread each{file.uri, {}, {}, nullptr, file.graph};
             if (const auto it = open.find(file.uri); it != open.end()) {
                 each.open = it->second;
                 if (it->second->text.find(name) == std::string::npos)
-                    continue;
-            } else if (const auto it = indexes.find(file.uri);
-                       it == indexes.end() || !it->second ||
-                       !std::ranges::binary_search(it->second->unlisted_names, name)) {
-                continue;
+                    return;
+            } else if (!lists_unread(file.uri, name)) {
+                return;
             }
             unread.push_back(std::move(each));
+        };
+        const auto& project = names_of_all->project;
+        if (this_file_only) {
+            if (const auto own = project.shards_of(own_uri); !own.empty())
+                add(project.file(own.front()));
+        } else {
+            std::ranges::for_each(project.files(), add);
         }
         if (unread.size() > kMaxFilesReadAgain) {
             unread.resize(kMaxFilesReadAgain);
@@ -320,11 +357,15 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         for (auto& at : each.left)
             at.name = at.macro = {}; // of a text that goes
     });
-    for (auto& each : unread)
-        std::ranges::move(each.again, std::back_inserter(files));
-
-    const names::Project project(std::move(files));
-    names::Resolver resolver(project);
+    if (std::ranges::any_of(unread, [](const Unread& each) { return !each.again.empty(); })) {
+        auto files = names_of_all->project.files();
+        for (auto& each : unread)
+            std::ranges::move(each.again, std::back_inserter(files));
+        names_of_all = std::make_shared<ProjectNames>(std::move(files));
+    }
+    const std::lock_guard<std::mutex> one_at_a_time(names_of_all->mutex);
+    const auto& project = names_of_all->project;
+    auto& resolver = names_of_all->resolver;
     const auto opened_as = [&](std::string_view file) {
         const auto it = open.find(std::string(file));
         return it == open.end() ? std::string(file) : it->second->uri;
@@ -355,7 +396,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto id = graph.find(name);
             const auto [first, last] = graph.declared(id);
             for (const auto* decl = first; decl != last; ++decl)
-                if (at_cursor(*decl) && (*file.files)[decl->file] == own_uri) {
+                if (at_cursor(*decl) && graph.files[decl->file] == own_uri) {
                     meant.push_back({shard, uint32_t(decl - graph.decls.data())});
                     written = true;
                 }
@@ -429,7 +470,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     for (const auto& each : found.places) {
         const auto& file = project.file(each.shard);
-        const std::string at(each.use ? file.uri : (*file.files)[each.decl->file]);
+        const std::string at(each.use ? file.uri : file.graph->files[each.decl->file]);
         const int at_line = each.use ? each.use->line : each.decl->line;
         const int at_col = each.use ? each.use->col : each.decl->col;
         const auto macro = each.use ? each.use->macro : each.decl->macro;
@@ -438,6 +479,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                    " in another project, at " + place(at, at_line));
             continue;
         }
+        const bool implied = each.decl && macro == each.decl->name;
+        if (implied) // `item` of `q.find with (item)`, a covergroup's `sample`
+            refuse("the language gives `" + name + "` its name");
+        if (implied && file.graph->scopes[each.decl->scope].kind != names::ScopeKind::Covergroup)
+            continue; // not written there
         if (macro != names::kNone)
             refuse("the macro `" + std::string(file.graph->text(macro)) + "`, used at " +
                    place(at, at_line) + ", writes `" + name +
@@ -456,9 +502,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto names_owner = [&](const std::string& owner) {
                 if (const auto it = open.find(file.uri); it != open.end())
                     return !names::unread_names(it->second->text, *file.graph, owner).empty();
-                const auto it = indexes.find(file.uri);
-                return it != indexes.end() && it->second &&
-                       std::ranges::binary_search(it->second->unlisted_names, owner);
+                return lists_unread(file.uri, owner);
             };
             if (filter.admits(file.path, projects) && std::ranges::any_of(owners, names_owner))
                 cannot_tell(file.uri, each.use->line);

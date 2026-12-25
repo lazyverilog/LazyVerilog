@@ -16,7 +16,7 @@ Project::Project(std::vector<File> files) : files_(std::move(files)) {
         by_uri[files_[i].uri].push_back(i);
     for (const auto& file : files_)
         for (const auto& include : file.graph->includes)
-            if (const auto& uri = (*file.files)[include.file]; uri != file.uri)
+            if (const auto& uri = file.graph->files[include.file]; uri != file.uri)
                 if (const auto it = by_uri.find(uri); it != by_uri.end())
                     for (const auto i : it->second)
                         included[i] = true;
@@ -33,7 +33,7 @@ Project::Project(std::vector<File> files) : files_(std::move(files)) {
         shards_.push_back({file, in.shard, in.scope});
         from.push_back(file);
         for (const auto& include : files_[file].graph->includes)
-            if (const auto it = by_uri.find((*files_[file].files)[include.file]); it != by_uri.end())
+            if (const auto it = by_uri.find(files_[file].graph->files[include.file]); it != by_uri.end())
                 for (const auto child : it->second)
                     self(self, child, include.scope == 0 ? in : ScopeRef{shard, include.scope}, from);
         from.pop_back();
@@ -58,8 +58,11 @@ Project::Project(std::vector<File> files) : files_(std::move(files)) {
         if (!graph.imports.empty() && graph.imports.front().scope == 0)
             unit_imports_.push_back(i);
         for (uint32_t d = 0; d < graph.decls.size(); ++d)
-            if (graph.decls[d].scope == 0)
+            if (graph.decls[d].scope == 0) {
                 unit_[graph.text(graph.decls[d].name)].push_back({i, d});
+                if (graph.decls[d].kind == DeclKind::Interface && graph.decls[d].inner != kNone)
+                    interfaces_.push_back({i, graph.decls[d].inner});
+            }
     }
     // What a second reading declares as well is the first one's.
     for (auto& [name, decls] : unit_)
@@ -778,6 +781,12 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
         return {Type::Space, opening({at.shard, expr.base}), 0, at.env, {}, {}};
     case ExprKind::Builtin:
         return {Type::Foreign, {}, 0, {}, {}, {}};
+    case ExprKind::AnyInterface: {
+        Type any{Type::Any, {}, 0, {}, {}, {}};
+        for (const auto& each : project_.interfaces())
+            any.types.push_back({Type::Space, each, 0, {}, {}, {}});
+        return any;
+    }
     case ExprKind::Object:
         return type(at, expr.base);
     default:
@@ -886,30 +895,65 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
 
 // ── what changes together ───────────────────────────────────────────────────
 
-bool Resolver::derives(const Type& cls, const std::set<ScopeRef>& from) {
-    std::set<ScopeRef> seen;
-    for (auto each = cls; each.kind == Type::Class; each = base_of(each)) {
-        if (from.contains(each.scope))
-            return true;
-        if (!seen.insert(each.scope).second)
-            return false;
+namespace {
+bool is_method(const Decl& decl) {
+    return decl.kind == DeclKind::Subroutine || decl.kind == DeclKind::Prototype;
+}
+} // namespace
+
+std::vector<ScopeRef> Resolver::virtual_above(ScopeRef cls, std::string_view name) {
+    std::vector<ScopeRef> found;
+    std::set<ScopeRef> seen{cls};
+    std::vector<Type> todo{{Type::Class, cls, 0, {}, {}, {}}};
+    const auto add = [&](const auto& self, const Type& base) -> void {
+        if (base.kind == Type::Class && seen.insert(base.scope).second)
+            todo.push_back(base);
+        for (const auto& each : base.kind == Type::Any    ? base.types
+                                : base.kind == Type::Open ? possible(base.parameter)
+                                                          : std::vector<Type>{})
+            if (each.kind != Type::Any && each.kind != Type::Open)
+                self(self, each);
+    };
+    while (!todo.empty()) {
+        const auto each = todo.back();
+        todo.pop_back();
+        if (each.scope != cls)
+            if (std::ranges::any_of(declared(each.scope, name, false, nullptr).decls, [&](DeclRef ref) {
+                    return is_method(project_.decl(ref)) && project_.decl(ref).is_virtual;
+                }))
+                found.push_back(each.scope);
+        add(add, base_of(each));
         const auto& scope = project_.scope(each.scope);
         const auto& graph = project_.graph(each.scope.shard);
-        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args) {
-            const auto base = type({each.scope.shard, scope.parent, each.env, 0, 0}, graph.exprs[arg].base);
-            if (base.kind == Type::Class && !seen.contains(base.scope) && derives(base, from))
-                return true;
-        }
+        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args)
+            add(add, type({each.scope.shard, scope.parent, each.env, 0, 0}, graph.exprs[arg].base));
     }
-    return false;
+    return found;
 }
 
-std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls) {
+const std::map<ScopeRef, std::vector<ScopeRef>>& Resolver::overrides(std::string_view name) {
+    const auto [it, added] = overrides_.try_emplace(std::string(name));
+    if (!added)
+        return it->second;
+    std::set<ScopeRef> classes;
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.declared(graph.find(name));
+        for (const auto* decl = first; decl != last; ++decl)
+            if (is_method(*decl) && graph.scopes[decl->scope].kind == ScopeKind::Class)
+                classes.insert(opening({i, decl->scope}));
+    }
+    for (const auto& cls : classes)
+        for (const auto& above : virtual_above(cls, name)) {
+            it->second[cls].push_back(above);
+            it->second[above].push_back(cls);
+        }
+    return it->second;
+}
+
+std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool everywhere) {
     std::set<DeclRef> family;
     std::vector<DeclRef> todo = decls;
-    const auto is_method = [&](const Decl& decl) {
-        return decl.kind == DeclKind::Subroutine || decl.kind == DeclKind::Prototype;
-    };
     while (!todo.empty()) {
         const auto ref = todo.back();
         todo.pop_back();
@@ -950,7 +994,7 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls) {
                         for (const auto& each : declared({proto.shard, inner}, name, false, nullptr).decls)
                             if (project_.decl(each).kind == DeclKind::Formal)
                                 todo.push_back(each);
-                for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+                for (uint32_t i = 0; everywhere && i < project_.shards().size(); ++i) {
                     const auto& graph = project_.graph(i);
                     const auto id = graph.find(method), own = graph.find(name);
                     if (id == kNone || own == kNone)
@@ -973,42 +1017,15 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls) {
         }
         // A virtual method and its overrides.
         if (is_method(decl) && name != "new" && around.kind == ScopeKind::Class) {
-            std::set<ScopeRef> classes{scope};
-            bool is_virtual = decl.is_virtual;
-            std::vector<std::pair<DeclRef, Type>> others;
-            for (uint32_t i = 0; i < project_.shards().size(); ++i) {
-                const auto& graph = project_.graph(i);
-                const auto id = graph.find(name);
-                if (id == kNone)
-                    continue;
-                const auto [first, last] = graph.declared(id);
-                for (const auto* it = first; it != last; ++it) {
-                    const auto& each = *it;
-                    const auto d = uint32_t(it - graph.decls.data());
-                    if (!is_method(each) || graph.scopes[each.scope].kind != ScopeKind::Class)
-                        continue;
-                    const auto cls = opening({i, each.scope});
-                    if (cls != scope)
-                        others.push_back({{i, d}, Type{Type::Class, cls, 0, {}, {}, {}}});
-                }
-            }
-            const Type own{Type::Class, scope, 0, {}, {}, {}};
-            // Virtual from the first declaration that says so on.
-            std::vector<DeclRef> above, below;
-            for (const auto& [each, cls] : others) {
-                if (derives(own, {cls.scope})) {
-                    if (project_.decl(each).is_virtual) {
-                        is_virtual = true;
-                        above.push_back(each);
-                    }
-                } else if (derives(cls, {scope})) {
-                    below.push_back(each);
-                }
-            }
-            if (is_virtual) {
-                todo.insert(todo.end(), above.begin(), above.end());
-                todo.insert(todo.end(), below.begin(), below.end());
-            }
+            const auto add = [&](const std::vector<ScopeRef>& classes) {
+                for (const auto& cls : classes)
+                    for (const auto& each : declared(cls, name, false, nullptr).decls)
+                        todo.push_back(each);
+            };
+            if (!everywhere)
+                add(virtual_above(scope, name));
+            else if (const auto& links = overrides(name); links.contains(scope))
+                add(links.at(scope));
         }
     }
     return family;
@@ -1136,13 +1153,33 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     if (target.empty())
         return result;
     const std::string name(project_.name(target.front()));
-    result.family = family(target);
-    const auto ours = [&](DeclRef decl) { return result.family.contains(decl); };
+    // For one file, what is above each declaration it uses tells whether that is
+    // the same as the target, without a look at every other file.
+    result.family = family(target, only.empty());
+    std::map<DeclRef, bool> known;
+    const auto ours = [&](DeclRef decl) {
+        if (only.empty() || result.family.contains(decl))
+            return result.family.contains(decl);
+        const auto [it, added] = known.try_emplace(decl, false);
+        if (added)
+            it->second = std::ranges::any_of(family({decl}, false), [&](DeclRef each) {
+                return result.family.contains(each);
+            });
+        return it->second;
+    };
+    std::vector<uint32_t> shards;
+    if (only.empty())
+        for (uint32_t i = 0; i < project_.shards().size(); ++i)
+            shards.push_back(i);
+    else
+        std::ranges::copy(project_.shards_of(only), std::back_inserter(shards));
 
     // `input data;` in a clocking block is the signal and the block's variable.
     for (bool again = true; again;) {
         again = false;
-        for (uint32_t i = 0; i < project_.shards().size() && !again; ++i) {
+        for (const auto i : shards) {
+            if (again)
+                break;
             const auto& graph = project_.graph(i);
             const auto id = graph.find(name);
             const auto [first, last] = graph.declared(id);
@@ -1160,7 +1197,8 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
                 if (shared == 0 || size_t(shared) == both.size())
                     continue;
                 both.insert(both.end(), result.family.begin(), result.family.end());
-                result.family = family(both);
+                result.family = family(both, only.empty());
+                known.clear();
                 again = true;
             }
         }
@@ -1175,10 +1213,8 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
         std::string why;
     };
     std::map<std::tuple<std::string_view, int, int, Form>, Place> places;
-    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+    for (const auto i : shards) {
         const auto& file = project_.file(i);
-        if (!only.empty() && file.uri != only)
-            continue;
         const auto id = file.graph->find(name);
         if (id == kNone)
             continue;
@@ -1222,10 +1258,8 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     if (only.empty())
         incomplete(result, name);
     // `.*` connects by name what is not connected otherwise.
-    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+    for (const auto i : shards) {
         const auto& graph = project_.graph(i);
-        if (!only.empty() && project_.file(i).uri != only)
-            continue;
         const auto [first, last] = graph.used(graph.find(""));
         for (const auto* use = first; use != last; ++use) {
             if (use->role != Role::Wildcard)
@@ -1251,6 +1285,14 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
         }
     }
     std::set<std::tuple<std::string_view, int, int>> declared;
+    if (!only.empty())
+        for (const auto i : shards) {
+            const auto& graph = project_.graph(i);
+            const auto [first, last] = graph.declared(graph.find(name));
+            for (const auto* decl = first; decl != last; ++decl)
+                if (const DeclRef ref{i, uint32_t(decl - graph.decls.data())}; ours(ref))
+                    result.family.insert(ref);
+        }
     for (const auto& ref : result.family) {
         const auto& decl = project_.decl(ref);
         if ((only.empty() || project_.uri(ref) == only) &&
