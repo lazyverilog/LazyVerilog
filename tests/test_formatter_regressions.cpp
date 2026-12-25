@@ -8985,6 +8985,26 @@ TEST_CASE("formatter: a line that starts with a leading comment continues its st
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("formatter: an operand on the line of its leading comment does not break inside", "[formatter][comment]") {
+    // As clang-format: the comma before the comment is what keeps the call
+    // whole, whichever line it is on.
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string out = format_source(
+        "module m;\ninitial u_sub(clk,\n"
+        "/* active-low async */ rst_niiiiiiiiiiiiiiiiiiiii(rst_sync_n),\ndata_in(d));\nendmodule\n", opts);
+    CHECK(out == "module m;\n"
+                 "  initial\n"
+                 "    u_sub(\n"
+                 "      clk,\n"
+                 "      /* active-low async */\n"
+                 "      rst_niiiiiiiiiiiiiiiiiiiii(rst_sync_n),\n"
+                 "      data_in(d)\n"
+                 "    );\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
     // 1 statement holding a run of 8000 comments against 80 holding 100, the
     // same tokens but for the statements' own.

@@ -1593,7 +1593,7 @@ private:
         // An operand on the line of the operator before it may not break
         // inside (unless the operator has two operands); after a
         // ternary `:` only if that `:` started its line.
-        if (!s_.comment(p) && prev != npos && prev >= st.line_first && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
+        if (!s_.comment(p) && prev != npos && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
             s_.level(prev) != kAssignment && s_.level(prev) != kRelational && s_.level(prev) != kSpaceship) {
             const bool before_operator = s_.ternary_colon(prev);
             const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&
