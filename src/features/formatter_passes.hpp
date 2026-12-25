@@ -1514,9 +1514,12 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
             return false;
         // After a broken list's `),` the item's next part starts at its
         // column, as the list's `)` did (`logic a = ff(...),` / `b = 1;`,
-        // `sub u1 (...),` / `u2 (...)`, `modport a (...),` / `b (...)`).
-        if (p.immutable.syntax.role == TokenRole::ItemComma) {
-            const size_t closer = layout_prev(tokens, prev);
+        // `sub u1 (...),` / `u2 (...)`, `modport a (...),` / `b (...)`); so
+        // does a `,` that starts it (`modport a (...) // c` / `, b (...)`).
+        const size_t comma = s.role == TokenRole::ItemComma ? i
+                             : p.immutable.syntax.role == TokenRole::ItemComma ? prev : npos;
+        if (comma != npos) {
+            const size_t closer = layout_prev(tokens, comma);
             const size_t open = closer == npos ? npos : tokens[closer].immutable.syntax.matching_token;
             if (open != npos && open < closer && tokens[open].mutable_.wrap.list_kind != WrapListKind::None)
                 return false;
@@ -3102,8 +3105,11 @@ public:
 
         mark_broken_blocks(tokens);
         write_comment_breaks(tokens);
+        size_t next_i = 0; // the code token after `i`: one look ahead per code token, not per comment
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
+            if (next_i != npos && next_i <= i)
+                next_i = layout_next(tokens, i + 1, tokens.size());
             if (i == 0)
                 t.mutable_.wrap.must_break_before = true;
             // PP directives (ifdef/endif/else/define/…) are always on their own
@@ -3209,7 +3215,6 @@ public:
                     (t.immutable.syntax.matching_token != npos &&
                      t.immutable.syntax.role != TokenRole::ScopeClose)))))
                 t.mutable_.wrap.must_break_before = true;
-            size_t next_i = layout_next(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
                 next_i != npos && tokens[next_i].immutable.syntax.role == TokenRole::BlockNameColon;
             // `} name;`, and `} [1:0] name;` -- a packed dimension after a
@@ -3566,7 +3571,7 @@ public:
             } else if (bracket == BracketKind::ModportPorts) {
                 apply_list(open, WrapListKind::ModportBody, true, true, true);
                 size_t comma = layout_next(tokens, close + 1, tokens.size());
-                if (comma != npos && kind_is(tokens[comma], TK::Comma))
+                if (comma != npos && kind_is(tokens[comma], TK::Comma) && !list_leading_comma(tokens, close, comma))
                     request_break_after_comma(tokens, WrapListKind::ModportBody, comma);
             } else if (bracket == BracketKind::InstancePorts) {
                 apply_list(open, WrapListKind::InstancePorts, true, true, true);
@@ -3594,11 +3599,13 @@ public:
         // The user's breaks that clang-format keeps end their lines; only
         // those no other rule ended already are this rule's (kept_breaks).
         for (size_t k = 0; k < tokens.size(); ++k) {
+            if (!kept_breaks[k])
+                continue;
             const size_t next = layout_next(tokens, k + 1, tokens.size());
-            if (kept_breaks[k] && (tokens[k].mutable_.wrap.must_break_after ||
-                                   (next != npos && tokens[next].mutable_.wrap.must_break_before)))
+            if (tokens[k].mutable_.wrap.must_break_after ||
+                (next != npos && tokens[next].mutable_.wrap.must_break_before))
                 kept_breaks[k] = false;
-            else if (kept_breaks[k])
+            else
                 tokens[k].mutable_.wrap.must_break_after = true;
         }
         break_long_lines(tokens, lists, apply_list, kept_breaks);
@@ -4385,7 +4392,8 @@ private:
     //   parameter int W = 8
     // `ifdef WIDE
     //   , parameter int X = 64
-    // A comma right after a conditional directive already starts a line; it
+    // A comma right after what ends its line -- a conditional directive, a
+    // comment (`input a // c` / `, input b`) -- already starts a line; it
     // leads the item after it rather than ending the one before, so the two
     // share that line.
     static bool list_leading_comma(const TokenStream& tokens, size_t open, size_t comma) {
@@ -4393,12 +4401,7 @@ private:
             return false;
         for (size_t p = comma; p > open + 1; --p) {
             const Tok& t = tokens[p - 1];
-            if (t.lex.is_directive)
-                return true;
-            // `input a // c` / `, input b` -- a `//` comment ends the line
-            // the same way, and the comma after it would otherwise sit on a
-            // line of its own.
-            if (is_line_comment(t))
+            if (t.lex.is_directive || comment_must_break_after(t))
                 return true;
             if (is_code_token(t))
                 return false;
@@ -4679,7 +4682,7 @@ private:
             while (n != npos && tokens[n].lex.in_attribute_instance)
                 n = layout_next(tokens, n + 1, tokens.size());
             if (n != npos && tokens[n].immutable.syntax.role == TokenRole::DesignUnitOpen)
-                tokens[end].mutable_.wrap.must_break_after = true;
+                request_break_after(tokens, end);
             i = end;
         }
     }
@@ -6271,7 +6274,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // SVA repetition `b[->1]`, `b[*1:3]`, `b[=2:$]` is an operator,
     // not a dimension: everything inside its brackets binds, and the
     // dimension options (padding, range-colon spacing) do not apply.
-    {
+    // Only in brackets: the look back passes every comment before `t`.
+    if (kind_is(t, TK::CloseBracket) || t.immutable.syntax.bracket_depth > 0) {
         const size_t li = layout_prev(tokens, i);
         const size_t lli = li == npos ? npos : layout_prev(tokens, li);
         size_t enclosing = npos;
@@ -6327,8 +6331,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // Which tokens are unary depends on position: `-a`, `&c` and
     // prefix `++x` bind to their operand, while binary `b ^~ c` and
     // postfix `x++ > 3` space like any binary operator.
-    const size_t li = layout_prev(tokens, i);
-    const bool L_prefix = li != npos && li == i - 1 && L.immutable.syntax.role == TokenRole::PrefixOperator;
+    const bool L_prefix = is_code_token(L) && L.immutable.syntax.role == TokenRole::PrefixOperator;
     const bool L_unary =
         (is_unary_op(L.lex.kind) || is_sign_or_reduction_op(L.lex.kind)) &&
         (L_prefix || kind_is(L, TK::Tilde) || kind_is(L, TK::Exclamation));
@@ -6785,7 +6788,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // whatever the slice size's shape: `{<<8{x}}`, `{<<(W + 1){x}}`) all
     // bind tightly.  This runs last because the operator-spacing rules above
     // would otherwise re-separate `<<` as the binary shift it is spelled like.
-    {
+    // Only in braces: the look back passes every comment before `t`.
+    if (t.immutable.syntax.brace_depth > 0) {
         auto stream_operator = [&](size_t k) {
             return k != npos && tokens[k].immutable.syntax.role == TokenRole::StreamOperator;
         };

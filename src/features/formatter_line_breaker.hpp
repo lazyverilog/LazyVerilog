@@ -1707,6 +1707,13 @@ private:
                 push(id, false);
             if (can)
                 push(id, true);
+            // One layout: nothing to weigh, and pricing the line at each
+            // token of a run without a break is quadratic.
+            const size_t layouts = nodes.size() - from;
+            if (layouts == 1) {
+                id = from;
+                continue;
+            }
             size_t best = npos;
             long long best_penalty = 0;
             for (size_t k = from; k < nodes.size(); ++k) {

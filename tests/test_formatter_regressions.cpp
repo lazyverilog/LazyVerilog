@@ -1701,6 +1701,29 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+// An attribute above a design unit keeps the comments that trail it, as any
+// line does.
+TEST_CASE("formatter regression: a comment after a design unit's attribute stays on its line",
+          "[formatter][regression]") {
+    struct Case {
+        const char* src;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"(* keep *) // c\nmodule m;\nendmodule\n", "(* keep *) // c\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */\nmodule m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* keep *) /* c */ module m;\nendmodule\n", "(* keep *) /* c */\nmodule m;\nendmodule\n"},
+        {"(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n",
+         "(* a *) // c\n(* b *) // d\npackage p;\nendpackage\n"},
+        {"(* keep *)\n// c\nmodule m;\nendmodule\n", "(* keep *)\n// c\nmodule m;\nendmodule\n"},
+    };
+    for (const Case& c : cases) {
+        const std::string out = format_source(c.src, FormatOptions{});
+        CHECK(out == c.expected);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
+}
+
 TEST_CASE("formatter regression: new, type and dimension spacing after keywords", "[formatter][regression]") {
     const std::string input = R"SV(module misc;
   int da[], q[$];
@@ -4250,6 +4273,34 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+TEST_CASE("formatter regression: a leading comma after an own-line comment stays with its item", "[formatter][regression]") {
+    // The comment's kind does not matter: its line has ended, so the comma
+    // starts the next one, in every kind of list.
+    struct Case {
+        const char* before;
+        const char* after;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"module m(\ninput a\n", ", input b\n);\nendmodule\n",
+         "module m(\n  input a\n  COMMENT\n  , input b\n);\nendmodule\n"},
+        {"module m;\nsub u(\n.a(a)\n", ", .b(b)\n);\nendmodule\n",
+         "module m;\n  sub u(\n    .a(a)\n    COMMENT\n    , .b(b)\n  );\nendmodule\n"},
+        {"module m;\ntypedef enum {\nA\n", ", B\n} e_t;\nendmodule\n",
+         "module m;\n  typedef enum {\n    A\n    COMMENT\n    , B\n  } e_t;\nendmodule\n"},
+        {"module m;\nassign x = foo(a\n", ", b);\nendmodule\n",
+         "module m;\n  assign x = foo(\n               a\n               COMMENT\n               , b\n             );\nendmodule\n"},
+    };
+    for (const Case& c : cases) {
+        for (const std::string comment : {"// c", "/* c */"}) {
+            CAPTURE(c.before, comment);
+            std::string expected = c.expected;
+            expected.replace(expected.find("COMMENT"), 7, comment);
+            CHECK(format_stable(std::string(c.before) + comment + "\n" + c.after) == expected);
+        }
+    }
+}
+
 TEST_CASE("formatter regression: a second declarator inside a parameter list is not an assignment line", "[formatter][regression]") {
     // P-18: `D2 = 4` continues the `parameter` above it; statement alignment
     // padded its `=` as if it began a statement.
@@ -4762,6 +4813,32 @@ TEST_CASE("formatter regression: a comment after a modport item's comma stays on
                         "m2 (input b);\n// verilog_format: on\nendinterface\n",
                         FormatOptions{}) == off);
     CHECK(format_source(off, FormatOptions{}) == off);
+}
+
+// A comma after a `//` leads the next item, between two modport items as in
+// any list, and that line starts at the item's column.
+TEST_CASE("formatter regression: a comma that starts a line leads the next modport item", "[formatter][regression]") {
+    struct Case {
+        const char* between;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {" // c\n, ", " // c\n  , "},
+        {"\n// c\n, ", "\n  // c\n  , "},
+        {"\n`ifdef X\n`endif\n, ", "\n`ifdef X\n`endif\n  , "},
+        {" // c\n, // d\n", " // c\n  , // d\n  "},
+        {" /* c */, ", " /* c */,\n  "},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.between);
+        const std::string src = std::string("interface i;\nmodport m1 (input a)") + c.between +
+                                "m2 (input b), m3 (input d);\nendinterface\n";
+        const std::string want = std::string("interface i;\n  modport m1 (\n    input a\n  )") + c.expected +
+                                 "m2 (\n    input b\n  ),\n  m3 (\n    input d\n  );\nendinterface\n";
+        const std::string out = format_source(src, FormatOptions{});
+        CHECK(out == want);
+        CHECK(format_source(out, FormatOptions{}) == out);
+    }
 }
 
 // A format-off region ends its lines as a comment does: the `with` block that
@@ -8320,6 +8397,42 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
         // quadratic code measured 15 to 17.  CI runners have read higher than
         // local ones before, so the limit sits between with room both ways.
         CHECK(ratio < 12.0);
+    }
+}
+
+TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
+    // 1 statement holding a run of 8000 comments against 80 holding 100, the
+    // same tokens but for the statements' own.
+    auto statements = [](const char* before, const char* after, int copies, int comments) {
+        std::string s = "module m;\ninitial begin\n";
+        for (int c = 0; c < copies; ++c) {
+            s += before;
+            for (int i = 0; i < comments; ++i)
+                s += "/* c */ ";
+            s += after;
+        }
+        return s + "end\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 80;
+    auto seconds = [&](const std::string& src) {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string out = format_source(src, opts);
+        const auto stop = std::chrono::steady_clock::now();
+        CHECK(!out.empty());
+        return std::chrono::duration<double>(stop - start).count();
+    };
+    const std::pair<const char*, const char*> shapes[] = {
+        {"x = a + ", "b;\n"}, {"foo(a, ", "b);\n"}, {"foo(", "b);\n"}, {"x = a ", "+ b;\n"}};
+    for (const auto& [before, after] : shapes) {
+        const std::string many = statements(before, after, 80, 100), one = statements(before, after, 1, 8000);
+        double many_best = 1e9, one_best = 1e9;
+        for (int run = 0; run < 5; ++run) {
+            many_best = std::min(many_best, seconds(many));
+            one_best = std::min(one_best, seconds(one));
+        }
+        INFO(before << "...: 80 runs " << many_best << " s, one run " << one_best << " s, ratio " << one_best / many_best);
+        CHECK(one_best / many_best < 3.0);
     }
 }
 
