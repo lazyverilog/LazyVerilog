@@ -834,6 +834,19 @@ TEST_CASE("items: a header import stands one level past its header", "[formatter
           "module k\n// verilog_format: off\n// verilog_format: on\n  import p::*;\n(\n  input a\n);\nendmodule\n");
 }
 
+TEST_CASE("items: what stands before a header's keyword moves none of its lines", "[formatter][items][block-level]") {
+    const std::string header = "module e import p::*; #(int A = 1) (input x);\n";
+    const FormatOptions opts;
+    CHECK(format_source("(* k *) " + header + "endmodule\n", opts) ==
+          "(* k *)\nmodule e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\nendmodule\n");
+    CHECK(format_source("extern " + header, opts) ==
+          "extern module e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\n");
+    // Any header: its own block's level is the continuation's.
+    CHECK(format_source("virtual class c // c\n#(int A = 1);\nstatic function int // r\nf();\nendfunction\nendclass\n",
+                        opts) ==
+          "virtual class c // c\n  #(\n    int A = 1\n  );\n  static function int // r\n    f();\n  endfunction\nendclass\n");
+}
+
 TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]") {
     // A struct in a port list.
     auto v = items("module m (input struct packed { logic a; } p);\nendmodule\n");

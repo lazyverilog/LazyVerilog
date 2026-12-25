@@ -1538,18 +1538,18 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     // `struct packed` / `{`), as clang-format puts a brace it breaks before.
     if (opens_scope(t) || (kind_is(t, TK::OpenBrace) && opens_brace_body(t)))
         return false;
-    const Tok& f = tokens[s.item_first];
-    const size_t depth = f.immutable.syntax.enclosing_open;  // the item's own
+    const size_t depth = tokens[s.item_first].immutable.syntax.enclosing_open;  // the item's own
     const size_t enclosing = s.enclosing_open;
     if (enclosing == depth) {
-        // Items whose own lines something else lays out: the header of a
-        // scope that opens at its first token, which IndentPass indents
-        // (`function int // ret` / `f();`, `module m` / `#(` / `)(`); an
-        // instance, whose lists own its layout (`sub // s` /
-        // `u_sub (`); and a case item's labels, a list of their own (`A, //
-        // c` / `B:`).
-        if (f.immutable.syntax.role == TokenRole::DesignUnitOpen || opens_scope(f) ||
-            s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
+        // Past the keyword that opens its block a header's lines stand one
+        // level deeper already (`function int // ret` / `f();`), or with the
+        // keyword (`module m` / `#(` / `)(`): see block_level.
+        if (t.immutable.topology.header_keyword != npos || s.block_level > s.item_level)
+            return false;
+        // Items whose own lines something else lays out: an instance, whose
+        // lists own its layout (`sub // s` / `u_sub (`), and a case item's
+        // labels, a list of their own (`A, // c` / `B:`).
+        if (s.item_kind == ItemKind::Instance || s.item_kind == ItemKind::CaseItem)
             return false;
         // The `;` that ends the item, on a line of its own, closes it at its
         // first line's column (`` `endif `` / `;`), as a closer does its
