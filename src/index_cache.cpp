@@ -52,7 +52,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 31: names a file writes that no occurrence lists.
 // 32: the name graph of a file instead of its occurrences; where macros are written.
 // 33: a checksum; `export *::*`.
-constexpr uint32_t kFormatVersion = 36;
+constexpr uint32_t kFormatVersion = 37;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is

@@ -445,15 +445,20 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
                     take_off(*graph, each.uri, before);
             }
         if (graph) {
-            const auto move_back = [&](auto& at) {
+            const auto move_back = [&](int line, int& col) {
                 int shift = 0;
-                for (const auto& put : std::ranges::equal_range(reading.inserted, at.line, {},
+                for (const auto& put : std::ranges::equal_range(reading.inserted, line, {},
                                                                 &names::Rewritten::Inserted::line))
-                    if (put.col < at.col)
+                    if (put.col < col)
                         shift += put.size;
-                at.col -= shift;
+                col -= shift;
             };
-            std::ranges::for_each(graph->uses, move_back);
+            for (auto& use : graph->uses)
+                move_back(use.line, use.col);
+            for (auto& at : graph->pasted) {
+                move_back(at.line, at.col);
+                move_back(at.call_line, at.call_col);
+            }
             // Another argument of the call is why it is read as one of a task.
             if (reading.calls.empty())
                 join(*graph);
@@ -461,7 +466,10 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
                 std::erase_if(graph->uses, [&](const names::Use& use) {
                     return joined.contains({use.line, use.col});
                 });
-            std::ranges::for_each(graph->decls, move_back);
+            for (auto& decl : graph->decls) {
+                move_back(decl.line, decl.col);
+                move_back(decl.call_line, decl.call_col);
+            }
             std::erase_if(each.left,
                           [&, still = names::unread_names(text, *graph, name)](const auto& at) {
                               return !std::ranges::binary_search(still, at.offset, {},
@@ -635,22 +643,26 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col)
             return find_macro_references(uri, name, include_declaration, this_file_only);
 
-    // A buffer being parsed again has no tree yet.
+    // A buffer being parsed again has no tree yet.  Without the name in it, it
+    // still can tell what the others mean: what it `include`s, imports, inherits.
     if (rename_refusal) {
         std::vector<std::shared_ptr<const DocumentState>> pending;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
             for (const auto& [open_uri, open] : docs_)
-                if (open && !open->tree && open->text.find(name) != std::string::npos)
+                if (open && !open->tree)
                     pending.push_back(open);
         }
         for (const auto& open : pending) {
             get_parsed_state(open->uri, read_wait_limit_.load());
-            if (const auto now = get_state(open->uri); now && !now->tree) {
-                *rename_refusal = path_from_file_uri(open->uri) + " also writes `" + name +
-                                  "` and is still being read; try again in a moment";
-                return {};
-            }
+            const auto now = get_state(open->uri);
+            if (!now || now->tree ||
+                (parse_failed(open->uri) && now->text.find(name) == std::string::npos))
+                continue;
+            *rename_refusal = path_from_file_uri(open->uri) +
+                              " is still being read; not renaming `" + name +
+                              "`, try again in a moment";
+            return {};
         }
     }
 
@@ -1083,7 +1095,9 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
                     .target = target};
     for (const auto& [open_uri, open_state] : open)
         last.open.emplace(open_uri, open_state);
-    {
+    // "Still being read" is no answer to keep.
+    if (std::ranges::all_of(open,
+                            [](const auto& each) { return each.second && each.second->tree; })) {
         std::lock_guard<std::mutex> lock(last_rename_mutex_);
         last_rename_ = std::move(last);
     }

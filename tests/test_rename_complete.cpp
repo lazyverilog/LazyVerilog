@@ -2305,6 +2305,15 @@ TEST_CASE("rename complete: a name a macro makes is a name that changes", "[rena
     // Each call declares its own.
     check_complete(module("module n;\n  `DCL(address)\n  `SET(address)\nendmodule\n",
                           "  `DCL(<address>)\n  `SET(<address>)\n"));
+    // After a call that is read by putting text around it.
+    Project same_line = module("", "  logic <address>;\n  `UNKNOWN(<address>) `SET2(<address>)\n");
+    same_line.library = {"UNKNOWN(x)=initial $display(x);",
+                         "SET2(E)=logic E``_q; assign E``_q = E;"};
+    check_complete(same_line);
+    same_line = module("`define SET2(E) logic E``_q; assign E``_q = E;\n",
+                       "  logic <address>;\n  `UNKNOWN(<address>) `SET2(<address>)\n");
+    same_line.library = {"UNKNOWN(x)=initial $display(x);"};
+    check_complete(same_line);
     // A nearer one that stays.
     check_refused(module("", "  `DCL(<address>)\n  if (1) begin : g\n    `DQ(address)\n"
                              "    `SET(address)\n  end\n"),
@@ -2349,4 +2358,28 @@ TEST_CASE("rename complete: a name a macro makes is a name that changes", "[rena
     CHECK_NOTHROW(prepare_rename(analyzer, position_params(taken.uri("m.sv"), at)));
     CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(taken.uri("m.sv"), at)),
                       Catch::Matchers::ContainsSubstring("`renamed_one_q` is declared"));
+}
+
+TEST_CASE("rename complete: an open package without the name is still being parsed",
+          "[rename][rename-complete]") {
+    // Only pkg.sv tells that a.svh and b.svh are of one package, as of now.
+    const Project project("cfg", {{"pkg.sv", "package p;\n`include \"a.svh\"\nendpackage\n"},
+                                  {"a.svh", "class <cfg>;\nendclass\n"},
+                                  {"b.svh", "class env;\n  <cfg> c;\nendclass\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "b.svh", true);
+    const auto at = Project::position(project.files[2].text, project.files[2].marks[0]);
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(project.uri("pkg.sv"), 
+                           "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n");
+    analyzer.set_read_wait_limit(std::chrono::milliseconds(100));
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)),
+                      Catch::Matchers::ContainsSubstring("still being read"));
+    analyzer.set_read_wait_limit(std::chrono::seconds(30));
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        analyzer.set_parse_paused(false);
+    });
+    CHECK(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)).changes->size() == 2);
+    later.join();
 }
