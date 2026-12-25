@@ -24,8 +24,9 @@ Id Graph::find(std::string_view name) const {
 }
 
 std::pair<const Decl*, const Decl*> Graph::declared(Id scope, Id name) const {
-    const auto found = std::ranges::equal_range(
-        decls, std::pair{name, scope}, {}, [](const Decl& decl) { return std::pair{decl.name, decl.scope}; });
+    const auto found =
+        std::ranges::equal_range(decls, std::pair{name, scope}, {},
+                                 [](const Decl& decl) { return std::pair{decl.name, decl.scope}; });
     const auto* begin = decls.data() + (found.begin() - decls.begin());
     return {begin, begin + found.size()};
 }
@@ -169,7 +170,8 @@ class Extract {
                 kept.push_back(name);
             }
         });
-        std::ranges::sort(kept, {}, [&](Id id) -> const std::string& { return whole_.strings[id]; });
+        std::ranges::sort(kept, {},
+                          [&](Id id) -> const std::string& { return whole_.strings[id]; });
         part.strings.reserve(kept.size());
         for (const auto id : kept) {
             strings_[id].id = Id(part.strings.size());
@@ -182,9 +184,8 @@ class Extract {
         std::ranges::stable_sort(part.decls, {}, [](const Decl& decl) {
             return std::tuple{decl.name, decl.scope, decl.line, decl.col};
         });
-        std::ranges::stable_sort(part.uses, {}, [](const Use& use) {
-            return std::tuple{use.name, use.line, use.col};
-        });
+        std::ranges::stable_sort(
+            part.uses, {}, [](const Use& use) { return std::tuple{use.name, use.line, use.col}; });
         std::ranges::stable_sort(part.imports, {}, &Import::scope);
     }
 
@@ -272,11 +273,37 @@ struct Builder : SyntaxVisitor<Builder> {
     void add(Use& each, const Token& token) {
         // An argument is where it is typed; a macro's own text at the call.
         const auto at = each.macro == kNone ? sm.getFullyOriginalLoc(token.location())
-                            : sm.getFullyExpandedLoc(token.location());
+                                            : sm.getFullyExpandedLoc(token.location());
         each.line = int(sm.getFileLineNumber(at));
         each.col = lsp_column(sm, at);
+        if (role_in_call(each))
+            if (const auto call = call_at(at); call != kNone) {
+                each.role = Role::Given;
+                given.emplace_back(graph.uses.size(), call);
+            }
         graph.uses.push_back(each);
         homes.uses.push_back(home(token));
+    }
+    static bool role_in_call(const Use& use) {
+        return use.role == Role::Plain && use.macro == kNone;
+    }
+
+    /// See build(): by where they start; what is given to each; uses in them.
+    std::vector<CallText> calls;
+    std::unordered_map<Id, Id> given_to;
+    std::vector<std::pair<size_t, Id>> given;
+    Id call_at(slang::SourceLocation at) const {
+        if (calls.empty() || sm.isIncludedFileLoc(at))
+            return kNone;
+        const auto it = std::ranges::upper_bound(calls, at.offset(), {}, &CallText::start);
+        return it != calls.begin() && at.offset() < std::prev(it)->end
+                   ? Id(std::prev(it) - calls.begin())
+                   : kNone;
+    }
+    void give() {
+        for (const auto& [use, call] : given)
+            if (const auto it = given_to.find(call); it != given_to.end())
+                graph.uses[use].qualifier = it->second;
     }
     /// A declaration no token names, at @p token.
     Decl& imply(std::string_view name, DeclKind kind, const Token& token) {
@@ -304,6 +331,8 @@ struct Builder : SyntaxVisitor<Builder> {
         decl.type = type;
         decl.inner = inner;
         decl.dims = uint8_t(std::min<size_t>(dims, 255));
+        if (kind == DeclKind::Formal)
+            decl.place = formals_of[scope]++;
         decl.macro = macro_writing(token);
         decl.file = files.for_declaration_token(index, sm, token);
         std::tie(decl.line, decl.col) = token_pos_line1_col0(sm, token);
@@ -480,9 +509,9 @@ struct Builder : SyntaxVisitor<Builder> {
         }
         if (const auto* virtual_type = node->as_if<VirtualInterfaceTypeSyntax>()) {
             const auto of = expr(ExprKind::TypeName, string(virtual_type->name.valueText()));
-            return virtual_type->parameters ? expr(ExprKind::Specialize, kNone, of,
-                                                   arguments(virtual_type->parameters))
-                                            : of;
+            return virtual_type->parameters
+                       ? expr(ExprKind::Specialize, kNone, of, arguments(virtual_type->parameters))
+                       : of;
         }
         if (const auto* aggregate = node->as_if<StructUnionTypeSyntax>()) {
             const auto it = structs.find(aggregate);
@@ -555,7 +584,8 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const ClassNameSyntax& node) {
         use(node.identifier, Role::Type);
         specialized(type(&node), node.identifier);
-        named_parameters(node.parameters, expr(ExprKind::TypeName, string(node.identifier.valueText())));
+        named_parameters(node.parameters,
+                         expr(ExprKind::TypeName, string(node.identifier.valueText())));
     }
     void handle(const KeywordNameSyntax&) {}
     void handle(const SystemNameSyntax&) {}
@@ -618,26 +648,59 @@ struct Builder : SyntaxVisitor<Builder> {
     void call_arguments(const ArgumentListSyntax* node, Id callee) {
         if (!node)
             return;
+        size_t place = 0;
         for (const auto* each : node->parameters) {
-            if (const auto* named = each->as_if<NamedArgumentSyntax>()) {
+            const auto* named = each->as_if<NamedArgumentSyntax>();
+            if (named)
                 use(named->name, Role::Argument, callee);
+            const auto* given = named ? bare(named->expr) : bare(each);
+            if (given && given->as_if<AssignmentPatternExpressionSyntax>())
+                assigned(given, expr(ExprKind::Formal,
+                                     string(named ? std::string(named->name.valueText())
+                                                  : "#" + std::to_string(place)),
+                                     callee));
+            else if (named)
                 walk(named->expr);
-            } else
+            else
                 walk(each);
+            ++place;
         }
+    }
+    /// The expression an argument is, or null.
+    static const SyntaxNode* bare(const SyntaxNode* node) {
+        if (const auto* ordered = node ? node->as_if<OrderedArgumentSyntax>() : nullptr)
+            node = ordered->expr;
+        if (const auto* property = node ? node->as_if<SimplePropertyExprSyntax>() : nullptr)
+            if (const auto* sequence = property->expr->as_if<SimpleSequenceExprSyntax>();
+                sequence && !sequence->repetition)
+                return sequence->expr;
+        return nullptr;
     }
     void handle(const InvocationExpressionSyntax& node) {
         walk(node.left.get());
         walk_all(node.attributes);
         call_arguments(node.arguments, value(node.left));
+        if (calls.empty() || !node.arguments)
+            return;
+        const auto at = sm.getFullyOriginalLoc(node.left->getFirstToken().location());
+        const auto call = call_at(at);
+        if (call == kNone || calls[call].start != at.offset())
+            return;
+        Id chain = kNone;
+        for (const auto* each : node.arguments->parameters)
+            if (const auto* argument = bare(each))
+                if (const auto of = value(argument); graph.exprs[of].kind != ExprKind::Other &&
+                                                     graph.exprs[of].kind != ExprKind::Builtin)
+                    chain = expr(ExprKind::Arg, kNone, of, chain);
+        given_to[call] = chain;
     }
     /// The object an unqualified `new` makes, while its assignment is visited.
     Id made{kNone};
     void handle(const NewClassExpressionSyntax& node) {
         auto callee = value(node.scopedNew);
         if (node.scopedNew->as_if<KeywordNameSyntax>())
-            callee = made == kNone ? expr(ExprKind::Other)
-                                   : expr(ExprKind::Member, string("new"), made);
+            callee =
+                made == kNone ? expr(ExprKind::Other) : expr(ExprKind::Member, string("new"), made);
         const auto outer = std::exchange(made, kNone);
         walk(node.scopedNew.get());
         call_arguments(node.argList, callee);
@@ -648,7 +711,8 @@ struct Builder : SyntaxVisitor<Builder> {
     void assigned(const SyntaxNode* node, Id object) {
         if (!node)
             return;
-        const auto outer_made = std::exchange(made, node->as_if<NewClassExpressionSyntax>() ? object : kNone);
+        const auto outer_made =
+            std::exchange(made, node->as_if<NewClassExpressionSyntax>() ? object : kNone);
         const auto outer_filled = std::exchange(
             filled, node->as_if<AssignmentPatternExpressionSyntax>() ? object : kNone);
         node->visit(*this);
@@ -678,8 +742,8 @@ struct Builder : SyntaxVisitor<Builder> {
                     walk(item->key.get());
                 assigned(item->expr.get(),
                          of == kNone ? kNone
-                         : name      ? expr(ExprKind::Member, string(name->identifier.valueText()), of)
-                                     : expr(ExprKind::Select, kNone, of));
+                         : name ? expr(ExprKind::Member, string(name->identifier.valueText()), of)
+                                : expr(ExprKind::Select, kNone, of));
             }
         } else if (const auto* items = node.pattern->as_if<SimpleAssignmentPatternSyntax>()) {
             for (const auto* item : items->items)
@@ -693,7 +757,9 @@ struct Builder : SyntaxVisitor<Builder> {
         use(node.name, Role::PatternKey);
         walk(node.pattern.get());
     }
-    void handle(const VariablePatternSyntax& node) { declare(node.variableName, DeclKind::Local, expr(ExprKind::Other)); }
+    void handle(const VariablePatternSyntax& node) {
+        declare(node.variableName, DeclKind::Local, expr(ExprKind::Other));
+    }
     void handle(const TaggedPatternSyntax& node) {
         use(node.memberName, Role::PatternKey);
         walk(node.pattern);
@@ -735,8 +801,8 @@ struct Builder : SyntaxVisitor<Builder> {
         walk(callee);
         const auto with = open(ScopeKind::Block, {}, node);
         inside(with, [&] {
-            const auto element = expr(ExprKind::Select, kNone,
-                                      receiver == kNone ? expr(ExprKind::Other) : receiver);
+            const auto element =
+                expr(ExprKind::Select, kNone, receiver == kNone ? expr(ExprKind::Other) : receiver);
             const auto of = expr(ExprKind::TypeOf, kNone, element);
             const IdentifierNameSyntax* iterator = nullptr;
             if (call && call->arguments)
@@ -792,7 +858,8 @@ struct Builder : SyntaxVisitor<Builder> {
         }
     }
     void handle(const DataDeclarationSyntax& node) {
-        declarators(node.declarators, node.type, in_procedure() ? DeclKind::Local : DeclKind::Variable);
+        declarators(node.declarators, node.type,
+                    in_procedure() ? DeclKind::Local : DeclKind::Variable);
     }
     void handle(const LocalVariableDeclarationSyntax& node) {
         declarators(node.declarators, node.type, DeclKind::Local);
@@ -864,7 +931,7 @@ struct Builder : SyntaxVisitor<Builder> {
         declarators(node.declarators, node.type, DeclKind::Parameter);
         parameters[scope] += uint8_t(node.declarators.size());
     }
-    std::unordered_map<Id, uint8_t> parameters;
+    std::unordered_map<Id, uint8_t> parameters, formals_of;
     void handle(const TypeParameterDeclarationSyntax& node) {
         for (const auto* each : node.declarators) {
             Id of = kNone;
@@ -955,7 +1022,9 @@ struct Builder : SyntaxVisitor<Builder> {
         }
         const auto* variable = header.as_if<VariablePortHeaderSyntax>();
         const auto* net = header.as_if<NetPortHeaderSyntax>();
-        const DataTypeSyntax* type = variable ? variable->dataType.get() : net ? net->dataType.get() : nullptr;
+        const DataTypeSyntax* type = variable ? variable->dataType.get()
+                                     : net    ? net->dataType.get()
+                                              : nullptr;
         if (says_nothing(type) && !(variable && (variable->direction || variable->varKeyword)) &&
             !(net && (net->direction || net->netType)))
             return; // the one before it
@@ -1054,7 +1123,8 @@ struct Builder : SyntaxVisitor<Builder> {
             walk(node.target.get());
         if (node.targetInstances)
             walk_all(node.targetInstances->targets);
-        const auto of = plain ? expr(ExprKind::Object, kNone, type(node.target)) : value(node.target);
+        const auto of =
+            plain ? expr(ExprKind::Object, kNone, type(node.target)) : value(node.target);
         const auto bound = open(ScopeKind::Bind, {}, node, of);
         inside(bound, [&] { walk(node.instantiation.get()); });
     }
@@ -1129,7 +1199,8 @@ struct Builder : SyntaxVisitor<Builder> {
         walk(node.event.get());
         const auto inner = open(ScopeKind::Clocking, node.blockName, node);
         if (is_name(node.blockName))
-            declare(node.blockName, DeclKind::Clocking, expr(ExprKind::Scope, kNone, inner), 0, inner);
+            declare(node.blockName, DeclKind::Clocking, expr(ExprKind::Scope, kNone, inner), 0,
+                    inner);
         const auto around = scope;
         inside(inner, [&] {
             for (const auto* member : node.items) {
@@ -1195,14 +1266,16 @@ struct Builder : SyntaxVisitor<Builder> {
                     graph.decls[i].is_static = true;
     }
     static bool has(const TokenList& qualifiers, TokenKind kind) {
-        return std::ranges::any_of(qualifiers, [&](const Token& token) { return token.kind == kind; });
+        return std::ranges::any_of(qualifiers,
+                                   [&](const Token& token) { return token.kind == kind; });
     }
     void handle(const ClassMethodDeclarationSyntax& node) {
         subroutine(*node.declaration, has(node.qualifiers, TokenKind::VirtualKeyword),
                    has(node.qualifiers, TokenKind::StaticKeyword));
     }
     void handle(const ClassMethodPrototypeSyntax& node) {
-        prototype(*node.prototype, DeclKind::Prototype, has(node.qualifiers, TokenKind::VirtualKeyword),
+        prototype(*node.prototype, DeclKind::Prototype,
+                  has(node.qualifiers, TokenKind::VirtualKeyword),
                   has(node.qualifiers, TokenKind::StaticKeyword),
                   has(node.qualifiers, TokenKind::ExternKeyword));
     }
@@ -1216,7 +1289,8 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const ConstraintDeclarationSyntax& node) {
         constraint(*node.name);
         const auto* outside = node.name->as_if<ScopedNameSyntax>();
-        const auto inner = open(ScopeKind::Subroutine, {}, node, outside ? value(outside->left) : kNone);
+        const auto inner =
+            open(ScopeKind::Subroutine, {}, node, outside ? value(outside->left) : kNone);
         inside(inner, [&] { walk(node.block.get()); });
     }
     void handle(const LoopConstraintSyntax& node) {
@@ -1233,10 +1307,10 @@ struct Builder : SyntaxVisitor<Builder> {
     void subroutine(const FunctionDeclarationSyntax& node, bool is_virtual, bool is_static) {
         const auto& proto = *node.prototype;
         const auto* outside = proto.name->as_if<ScopedNameSyntax>();
-        const auto inner = open_subroutine(proto, node,
-                                           outside && outside->separator.kind == TokenKind::DoubleColon
-                                               ? value(outside->left)
-                                               : kNone);
+        const auto inner = open_subroutine(
+            proto, node,
+            outside && outside->separator.kind == TokenKind::DoubleColon ? value(outside->left)
+                                                                         : kNone);
         for (const auto* each : proto.specifiers)
             is_virtual |= each->keyword.kind == TokenKind::ExtendsKeyword;
         if (!outside) {
@@ -1258,19 +1332,22 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     /// The scope has the method's name, `C::` left out: a prototype and its body
     /// find each other by it.
-    Id open_subroutine(const FunctionPrototypeSyntax& proto, const SyntaxNode& node, Id base = kNone) {
+    Id open_subroutine(const FunctionPrototypeSyntax& proto, const SyntaxNode& node,
+                       Id base = kNone) {
         const NameSyntax* name = proto.name;
         if (const auto* outside = name->as_if<ScopedNameSyntax>())
             name = outside->right;
         const auto inner = open(ScopeKind::Subroutine, subroutine_name_token(proto), node, base);
-        if (const auto* plain = name->as_if<IdentifierNameSyntax>(); plain && is_name(plain->identifier))
+        if (const auto* plain = name->as_if<IdentifierNameSyntax>();
+            plain && is_name(plain->identifier))
             graph.scopes[inner].name = string(plain->identifier.valueText());
         else if (name->kind == SyntaxKind::ConstructorName)
             graph.scopes[inner].name = string("new");
         return inner;
     }
     /// A constructor has a declaration of its own: its arguments have names.
-    Decl* declare_subroutine(const FunctionPrototypeSyntax& proto, DeclKind kind, Id returned, Id inner) {
+    Decl* declare_subroutine(const FunctionPrototypeSyntax& proto, DeclKind kind, Id returned,
+                             Id inner) {
         const auto name = subroutine_name_token(proto);
         if (auto* decl = declare(name, kind, returned, packed_dims(proto.returnType), inner))
             return decl;
@@ -1280,8 +1357,8 @@ struct Builder : SyntaxVisitor<Builder> {
         decl.inner = inner;
         return &decl;
     }
-    void prototype(const FunctionPrototypeSyntax& proto, DeclKind kind, bool is_virtual, bool is_static,
-                   bool is_extern = false) {
+    void prototype(const FunctionPrototypeSyntax& proto, DeclKind kind, bool is_virtual,
+                   bool is_static, bool is_extern = false) {
         const auto inner = open_subroutine(proto, proto);
         const auto returned = typed(proto.returnType);
         if (proto.name->as_if<ScopedNameSyntax>())
@@ -1446,7 +1523,8 @@ struct Builder : SyntaxVisitor<Builder> {
             declare(node.name, DeclKind::Covergroup, expr(ExprKind::Scope, kNone, inner), 0, inner);
         inside(inner, [&] {
             formals(node.portList);
-            if (const auto* sample = node.event ? node.event->as_if<WithFunctionSampleSyntax>() : nullptr) {
+            if (const auto* sample =
+                    node.event ? node.event->as_if<WithFunctionSampleSyntax>() : nullptr) {
                 const auto called = open(ScopeKind::Subroutine, {}, *sample);
                 imply("sample", DeclKind::Subroutine, sample->sample).inner = called;
                 inside(called, [&] { formals(sample->portList); });
@@ -1471,7 +1549,8 @@ struct Builder : SyntaxVisitor<Builder> {
             walk_all(node.members);
         });
     }
-    template <typename F> void cover(const MemberSyntax& node, ScopeKind kind, const NamedLabelSyntax* name, F&& body) {
+    template <typename F>
+    void cover(const MemberSyntax& node, ScopeKind kind, const NamedLabelSyntax* name, F&& body) {
         const auto token = name ? name->name : Token{};
         const auto inner = open(kind, token, node);
         declare(token, DeclKind::Coverpoint, expr(ExprKind::Scope, kNone, inner), 0, inner);
@@ -1534,13 +1613,16 @@ struct SkippedTokens : SyntaxVisitor<SkippedTokens> {
 } // namespace
 
 std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string> only,
-                             bool guess) {
+                             const std::vector<CallText>* calls) {
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
+    if (calls)
+        builder.calls = *calls;
     auto& index = builder.index;
     for (const auto& uri : only) // one the tree has no text of as well
         index.intern_source_file(uri);
     tree.root().visit(builder);
+    builder.give();
 
     // The innermost scope around a place, by the text it is written in.
     const auto scope_at = [&](slang::SourceLocation at) {
@@ -1566,13 +1648,14 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         const auto at = sm.getFullyExpandedLoc(include.syntax->directive.location());
         Site site;
         site.by = builder.files.for_location(index, sm, at);
-        site.file = builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0));
+        site.file =
+            builder.files.for_location(index, sm, slang::SourceLocation(include.buffer.id, 0));
         site.scope = scope_at(at);
         sites.push_back(site);
     }
 
     // `alu ref (.clk(clk));`: of a name in it is known where it stands.
-    if (guess && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {
+    if (!calls && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {
         SkippedTokens skipped;
         tree.root().visit(skipped);
         auto before = TokenKind::Unknown;
@@ -1592,7 +1675,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     std::vector<Graph> graphs(index.source_files.size()); // each file has been met
     std::vector<Id> around(graphs.size(), kNone);
     std::vector<std::vector<Id>> elsewhere(graphs.size());
-    const auto sort_out = [&](const auto& from, const auto& home_of, auto Graph::* table) {
+    const auto sort_out = [&](const auto& from, const auto& home_of, auto Graph::*table) {
         for (size_t i = 0; i < from.size(); ++i) {
             const auto home = home_of[i];
             if (home >= graphs.size())
@@ -1604,8 +1687,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
                 outer = whole.scopes[outer].parent;
             if (around[home] == kNone)
                 around[home] = outer;
-            else if (around[home] != outer &&
-                     std::ranges::count(elsewhere[home], outer) == 0)
+            else if (around[home] != outer && std::ranges::count(elsewhere[home], outer) == 0)
                 elsewhere[home].push_back(outer);
         }
     };
@@ -1645,7 +1727,8 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             map(decl.file);
         for (auto& include : graph.includes)
             map(include.file);
-        result.push_back({index.source_files[home], std::make_shared<const Graph>(std::move(graph))});
+        result.push_back(
+            {index.source_files[home], std::make_shared<const Graph>(std::move(graph))});
     }
     return result;
 }

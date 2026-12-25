@@ -1777,3 +1777,69 @@ TEST_CASE("rename complete: a macro gives a name of its own to another",
                                          "  initial begin\n    `SHOW_ALL\n  end\nendmodule\n"}}),
                   "the macro `SHOW_ALL`, used at");
 }
+
+TEST_CASE("rename complete: a constraint given to a macro that is not expanded",
+          "[rename][rename-complete]") {
+    // Read as a statement, `imm` is nothing: it is a member of what is randomized.
+    const auto project = [](const std::string& imm, const std::string& local) {
+        Project made(
+            "imm",
+            {{"i.sv", "package p;\nclass instr;\n  rand int <imm>;\n  rand int rd;\nendclass\nendpackage\n"},
+             {"j.sv", "package q;\nimport p::*;\nclass gen;\n  instr i;\n" + local +
+                          "  function void f(int n);\n"
+                          "    `LIB_RANDOMIZE_WITH(i, rd == n; " + imm + " == n + 1;)\n"
+                          "  endfunction\nendclass\nendpackage\n"}});
+        made.library = {"LIB_RANDOMIZE_WITH(V, C)=if (!V.randomize() with { C }) $fatal;"};
+        return made;
+    };
+    {
+        const auto one = project("<imm>", "");
+        check_complete(one);
+    }
+    // Here the macro decides whose it is.
+    const auto two = project("imm", "  int imm;\n");
+    check_refused(two, "cannot tell whose `imm` is used at");
+}
+
+TEST_CASE("rename complete: what a macro is given is not another class's",
+          "[rename][rename-complete]") {
+    Project project(
+        "cfg", {{"a.sv", "package p;\nclass conf; int n; endclass\nclass agent;\n  conf <cfg>;\n"
+                         "  function int f(); return <cfg>.n; endfunction\nendclass\nendpackage\n"},
+                {"b.sv", "package q;\nclass env;\n  int cfg;\n"
+                         "  function void f(); `LIB_INFO(\"T\", $sformatf(\"%0d\", cfg)) endfunction\n"
+                         "endclass\nendpackage\n"}});
+    project.library = {"LIB_INFO(T, M)=$display(\"%s %s\", T, M);"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: an argument next to text nobody can read",
+          "[rename][rename-complete]") {
+    // `name` of b.sv cannot be the argument of a function in a.sv.
+    Project project(
+        "name", {{"a.sv", "package p;\n  function int f(int <name>); return <name>; endfunction\nendpackage\n"},
+                 {"b.sv", "`ifdef TEMPLATE\nclass test_${name}_c; endclass\n`endif\nmodule b; endmodule\n"}});
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a pattern given to a call", "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\n  typedef struct { int <cfg>; int prio; } entry_t;\n"
+                         "  typedef struct { int cfg; } other_t;\nendpackage\n"},
+                {"c.sv", "package q;\nimport p::*;\nclass c;\n  entry_t stack[$];\n  int cfg;\n"
+                         "  function void put(other_t o, entry_t e); endfunction\n"
+                         "  function void f();\n    stack.push_back('{<cfg>: 1, prio: 2});\n"
+                         "    stack.insert(0, '{<cfg>: cfg, prio: 2});\n"
+                         "    put('{cfg: 1}, '{<cfg>: 1, prio: 2});\n"
+                         "    put(.e('{<cfg>: 1, prio: 2}), .o('{cfg: 1}));\n"
+                         "  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a type written once in each branch of a conditional",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "mode", {{"p.sv", "package p;\n`ifdef OLD_TOOL\n  typedef struct packed { bit <mode>;\n`else\n"
+                          "  typedef struct { rand bit <mode>;\n`endif\n    bit other;\n  } reg_t;\n"
+                          "`include \"c.svh\"\nendpackage\n"},
+                 {"c.svh", "class c;\n  reg_t r;\n  function bit f(); return r.<mode>; endfunction\nendclass\n"}}));
+}

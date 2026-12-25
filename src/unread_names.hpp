@@ -20,6 +20,7 @@ struct UnreadName {
     std::string_view macro;
     size_t argument{0};
     size_t call{std::string_view::npos};
+    bool dotted{false}; ///< after a `.` or a `::`
 };
 
 /// The identifiers of @p text @p graph has no declaration or use of at their
@@ -36,6 +37,7 @@ struct Rewritten {
         int line{0}, col{0}, size{0};
     };
     std::vector<Inserted> inserted;
+    std::vector<CallText> calls; ///< in `text`, for build()
 };
 
 /// Ways to write @p text that together read @p unread: with the calls as calls

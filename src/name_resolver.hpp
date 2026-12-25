@@ -61,19 +61,23 @@ class Project {
     const Decl& decl(DeclRef ref) const { return graph(ref.shard).decls[ref.decl]; }
     const Scope& scope(ScopeRef ref) const { return graph(ref.shard).scopes[ref.scope]; }
     std::string_view name(DeclRef ref) const { return graph(ref.shard).text(decl(ref).name); }
-    std::string_view uri(DeclRef ref) const {
-        return graph(ref.shard).files[decl(ref).file];
-    }
+    std::string_view uri(DeclRef ref) const { return graph(ref.shard).files[decl(ref).file]; }
     /// The shards of @p uri, one for each place it is `include`d at.
     std::span<const uint32_t> shards_of(std::string_view uri) const;
 
+    /// Whether @p shard is a second reading of its file, or `include`d in one.
+    bool read_again(uint32_t shard) const;
     /// @p scope, or what it is a part of: the scope a file is `include`d in.
     ScopeRef whole(ScopeRef scope) const;
     /// @p scope, a whole one, and scope 0 of each file `include`d in it.
     std::span<const ScopeRef> parts(const ScopeRef& scope) const;
-    /// Whether @p decl is in a block that has no name, which nothing outside of
-    /// it can name: only the text of the block can use it.
-    bool confined(DeclRef decl) const;
+    /// How text outside of the scope of @p decl can name it.
+    enum class Reach : uint8_t {
+        Never,  ///< it is in a block that has no name
+        Dotted, ///< in a subroutine or a block: `f(.a(1))`, `top.f.a`
+        Anywhere,
+    };
+    Reach reach(DeclRef decl) const;
     /// Declarations of @p name outside any design unit, in every file.
     std::span<const DeclRef> unit(std::string_view name) const;
     /// What a second reading of a file declares as well is the first one's.
@@ -196,7 +200,8 @@ class Resolver {
     };
 
     Found lookup(const Context& at, std::string_view name, bool type_only, bool skip_with = false);
-    Found declared(ScopeRef scope, std::string_view name, bool type_only, const Context* before) const;
+    Found declared(ScopeRef scope, std::string_view name, bool type_only,
+                   const Context* before) const;
     Found member(const Type& type, std::string_view name, bool type_only = false);
     Found imported(ScopeRef scope, std::string_view name, bool type_only, const Context& at);
     Found in_package(std::string_view package, std::string_view name, bool type_only,
@@ -223,6 +228,8 @@ class Resolver {
     ScopeRef parent(ScopeRef scope) const;
     ScopeRef opening(ScopeRef scope) const { return project_.whole(scope); }
     Meaning meaning(Found&& found) const;
+    /// What a call of the expression @p callee calls.
+    Found called(const Context& at, uint32_t callee);
     Meaning argument(const Context& at, const Use& use, std::string_view name);
     /// @p name in each of @p types.
     Found member_of_any(const std::vector<Type>& types, std::string_view name, bool type_only);

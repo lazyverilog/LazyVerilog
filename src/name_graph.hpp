@@ -34,9 +34,11 @@ enum class ExprKind : uint8_t {
     Key,        ///< what indexes `base`: `i` of `foreach (base[i])`
     Object,     ///< a value of type `base`: a cast, `C c = new(...)`
     TypeOf,     ///< `type(base)`
-    Scope,      ///< the struct or union written here; `base` is its scope
+    /// What a call of `base` takes as the argument `name`, or as `#2`, the third.
+    Formal,
+    Scope,        ///< the struct or union written here; `base` is its scope
     AnyInterface, ///< of a port `interface p`: which is said where it is connected
-    Builtin,    ///< `int`, `logic [3:0]`, a literal
+    Builtin,      ///< `int`, `logic [3:0]`, a literal
     This,
     Super,
     Unit,  ///< `$unit`
@@ -126,10 +128,10 @@ struct Decl {
     bool is_virtual{false};
     bool is_static{false};
     bool is_extern{false}; ///< its body is elsewhere
-    uint8_t place{0}; ///< of a parameter, among those of its class
-    Id macro{kNone};  ///< the macro whose own text writes the name
-    uint32_t file{0}; ///< of the position; of the macro's text when `macro`
-    int line{0};      ///< 1-based
+    uint8_t place{0};      ///< of a type parameter or a formal, among those of its scope
+    Id macro{kNone};       ///< the macro whose own text writes the name
+    uint32_t file{0};      ///< of the position; of the macro's text when `macro`
+    int line{0};           ///< 1-based
     int col{0};
 };
 
@@ -146,7 +148,11 @@ enum class Role : uint8_t {
     /// `.*`; `name` is empty and `qualifier` a Call of the module, with an Arg for
     /// each port connected by name.
     Wildcard,
-    Foreign,    ///< a name of C: `import "DPI-C" name = function int f();`
+    /// In the arguments of a macro nobody expanded.  What the macro makes of them
+    /// is not known: `imm` of `RANDOMIZE_WITH(item, imm == 1;) is a member of
+    /// `item`.  `qualifier` is a chain of Arg, the arguments that are values.
+    Given,
+    Foreign, ///< a name of C: `import "DPI-C" name = function int f();`
     /// Skipped by the parser after a syntax error: what it means is a guess.
     Skipped,
     Unhandled, ///< a place the builder has no rule for
@@ -219,10 +225,17 @@ struct FileGraph {
     std::shared_ptr<const Graph> graph;
 };
 
+/// Offsets in the text a tree was made of.
+struct CallText {
+    size_t start{0}, end{0};
+};
+
 /// The graph of every file @p tree read, or of each of @p only and in its order.
-/// @p guess: a name the parser skipped after a syntax error means what it would
-/// where it stands.
+/// @p calls: where the text of the tree calls macros nobody expanded, written as
+/// system tasks.  Without them, a name the parser skipped after a syntax error is
+/// taken to mean what it would where it stands.
 std::vector<FileGraph> build(const slang::syntax::SyntaxTree& tree,
-                             std::span<const std::string> only = {}, bool guess = true);
+                             std::span<const std::string> only = {},
+                             const std::vector<CallText>* calls = nullptr);
 
 } // namespace names

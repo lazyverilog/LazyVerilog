@@ -13,9 +13,7 @@ namespace names {
 
 namespace {
 
-bool is_word(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
-}
+bool is_word(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; }
 
 /// Past the logical line @p at is in: a backslash carries it on.
 size_t past_line(std::string_view text, size_t at) {
@@ -62,12 +60,23 @@ Directive directive(std::string_view word) {
         return Directive::Name;
     if (word == "define")
         return Directive::Define;
-    static const std::unordered_set<std::string_view> lines{
-        "include",     "timescale",     "default_nettype",     "pragma",
-        "line",        "begin_keywords", "end_keywords",       "resetall",
-        "celldefine",  "endcelldefine", "unconnected_drive",   "nounconnected_drive",
-        "undefineall", "protect",       "endprotect",          "default_decay_time",
-        "default_trireg_strength"};
+    static const std::unordered_set<std::string_view> lines{"include",
+                                                            "timescale",
+                                                            "default_nettype",
+                                                            "pragma",
+                                                            "line",
+                                                            "begin_keywords",
+                                                            "end_keywords",
+                                                            "resetall",
+                                                            "celldefine",
+                                                            "endcelldefine",
+                                                            "unconnected_drive",
+                                                            "nounconnected_drive",
+                                                            "undefineall",
+                                                            "protect",
+                                                            "endprotect",
+                                                            "default_decay_time",
+                                                            "default_trireg_strength"};
     return lines.contains(word) ? Directive::Line : Directive::None;
 }
 
@@ -128,6 +137,11 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             each.argument = calls.back().argument;
             each.call = calls.front().tick;
         }
+        auto before = start;
+        while (before > 0 && std::isspace(static_cast<unsigned char>(text[before - 1])))
+            --before;
+        each.dotted = before > 0 && (text[before - 1] == '.' ||
+                                     (before > 1 && text.substr(before - 2, 2) == "::"));
         found.push_back(each);
     };
     for (size_t at = 0; at < text.size();) {
@@ -159,7 +173,8 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                 at = past_line(text, at);
                 break;
             case Directive::None:
-                if (const auto open = past_space(text, at); open < text.size() && text[open] == '(') {
+                if (const auto open = past_space(text, at);
+                    open < text.size() && text[open] == '(') {
                     calls.push_back({name, tick, ++depth});
                     at = open + 1;
                 }
@@ -201,6 +216,26 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
             calls.insert(each.call);
     for (const auto tick : calls)
         base[tick] = '$';
+    const auto end_of_call = [&](std::string_view in, size_t tick) {
+        auto end = past_space(in, past_word(in, tick));
+        for (size_t depth = 0; end < in.size(); ++end) {
+            if (const auto past = past_quiet(in, end); past != end) {
+                end = past - 1;
+                continue;
+            }
+            depth += in[end] == '(';
+            if (in[end] == ')' && --depth == 0)
+                return end + 1;
+        }
+        return end;
+    };
+    const auto calls_of = [&](std::string_view in) {
+        std::vector<CallText> found;
+        for (const auto tick : calls)
+            if (in[tick] == '$' && (found.empty() || found.back().end <= tick))
+                found.push_back({tick, end_of_call(in, tick)});
+        return found;
+    };
 
     // Where each branch of each conditional is.
     struct Chain {
@@ -261,7 +296,7 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
 
     std::vector<Rewritten> result;
     if (!calls.empty())
-        result.push_back({base, {}});
+        result.push_back({base, {}, calls_of(base)});
     size_t most = 0;
     for (const auto& chain : chains)
         most = std::max(most, chain.branches.size());
@@ -274,10 +309,11 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
             for (size_t i = 0; i < chain.branches.size(); ++i)
                 if (i != std::min(pick, chain.branches.size() - 1))
                     blank(one, chain.branches[i].first, chain.branches[i].second);
-        result.push_back({std::move(one), {}});
+        auto found = calls_of(one);
+        result.push_back({std::move(one), {}, std::move(found)});
     }
     if (!chains.empty())
-        result.push_back({all, {}});
+        result.push_back({all, {}, calls_of(all)});
     // `$m(a)` is no member of a class, nor of a covergroup.
     struct Around {
         std::string_view before, after;
@@ -291,19 +327,7 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
         for (const auto tick : calls) {
             if (tick < from)
                 continue;
-            auto end = past_space(all, past_word(all, tick));
-            size_t depth = 0;
-            for (; end < all.size(); ++end) {
-                if (const auto past = past_quiet(all, end); past != end) {
-                    end = past - 1;
-                    continue;
-                }
-                depth += all[end] == '(';
-                if (all[end] == ')' && --depth == 0) {
-                    ++end;
-                    break;
-                }
-            }
+            const auto end = end_of_call(all, tick);
             const auto insert = [&](size_t at, std::string_view what) {
                 wrapped.text.append(all, from, at - from);
                 const auto line_start = wrapped.text.rfind('\n') + 1;
@@ -315,7 +339,11 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
                 from = at;
             };
             insert(tick, around.before);
-            insert(std::min(end, all.size()), around.after);
+            const auto start = wrapped.text.size();
+            wrapped.text.append(all, from, end - from);
+            from = end;
+            wrapped.calls.push_back({start, wrapped.text.size()});
+            insert(end, around.after);
         }
         wrapped.text.append(all, from);
         result.push_back(std::move(wrapped));
