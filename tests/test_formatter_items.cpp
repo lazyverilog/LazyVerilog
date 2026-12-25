@@ -1169,6 +1169,33 @@ TEST_CASE("items: a macro opens or closes a block wherever its keyword would", "
     CHECK(tok(v, "wire").block == 1);
 }
 
+TEST_CASE("items: a block opened in a macro's argument lies where it would without the macro",
+          "[formatter][items][block-level]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& body) {
+        const std::string text = "module m;\n" + body + "  wire w;\nendmodule\n";
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // The `else` after an `end` in the same argument keeps the bodies around.
+    stays("  always_ff @(posedge c)\n    if (!r) begin\n      x <= 1;\n"
+          "      `W(end else begin)\n      x <= 2;\n    end\n");
+    stays("  initial\n    case (a)\n      1: if (b) begin\n          x = 1;\n"
+          "          `W(end else if (c) begin)\n          x = 2;\n"
+          "          `W(end else begin)\n          x = 3;\n        end\n"
+          "      2: x = 1;\n    endcase\n");
+    // Anything else ends them.
+    stays("  initial begin\n    if (a)\n      for (;;) begin\n        x = 1;\n"
+          "        `W(end begin)\n      x = 2;\n    end\n  end\n");
+    stays("  initial begin\n    fork\n      x = 1;\n      `W(join fork)\n      x = 2;\n    join\n"
+          "  end\n");
+    // Headers in the argument are levels, `else if` is one of them.
+    stays("  initial begin\n    if (a)\n      `W(if (b) begin)\n        x = 1;\n      end\n"
+          "      else\n        y = 1;\n    `W(if (a) forever begin)\n        x = 1;\n      end\n"
+          "    if (a)\n      x = 1;\n    else\n      `W(if (b) begin)\n      x = 1;\n    end\n  end\n");
+}
+
 TEST_CASE("items: an end keyword ends a block macro only as the innermost open block", "[formatter][items][block-level]") {
     // The macro may have written the opener; a `begin` was written, and its
     // `end` closes it.

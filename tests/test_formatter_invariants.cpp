@@ -1108,74 +1108,169 @@ TEST_CASE("formatter invariants hold over the corpus", "[formatter][invariants]"
     CHECK(rep.items.empty());
 }
 
+namespace {
+
+// Chains and pairs of blocks under every kind of header: what the corpus has
+// few of.  Written plainly; the test formats it first.
+std::vector<std::string> block_chains() {
+    const std::string chains[] = {
+        "if (a) begin\nx = 1;\nend else begin\nx = 2;\nend\n",
+        "if (a) begin\nx = 1;\nend else if (b) begin\nx = 2;\nend else if (c) begin\nx = 3;\nend else begin\nx = 4;\nend\n",
+        "if (a) for (int i = 0; i < 2; i++) begin\nx = 1;\nend else begin\nx = 2;\nend\n",
+        "if (a) begin\nx = 1;\nend else for (int i = 0; i < 2; i++) begin\nx = 2;\nend\n",
+        "do begin\nx = 1;\nend while (a);\n",
+        "begin\nfork\nx = 1;\njoin\nfork\nx = 2;\njoin_any\ncase (s)\n1: x = 1;\nendcase\ncase (t)\n2: x = 2;\nendcase\n"
+        "begin\nx = 3;\nend\nbegin\nx = 4;\nend\nif (a) begin\nx = 5;\nend\nif (b) begin\nx = 6;\nend\nend\n",
+        "case (s)\n1: begin\nx = 1;\nend\n2: begin\nx = 2;\nend\ndefault: begin\nx = 3;\nend\nendcase\n",
+    };
+    const std::pair<const char*, const char*> headers[] = {
+        {"", ""},        {"if (h) ", ""},        {"if (h) y = 1; else ", ""}, {"for (int j = 0; j < 2; j++) ", ""},
+        {"forever ", ""}, {"case (h)\n1: ", "endcase\n"}, {"l1: ", ""},      {"if (h) forever ", ""},
+        {"case (h)\n1: if (g) ", "2: y = 2;\nendcase\n"}, {"begin : b\n", "end\n"},
+    };
+    std::vector<std::string> out;
+    for (const std::string& chain : chains)
+        for (const auto& [before, after] : headers) {
+            out.push_back("module m;\ninitial begin\n" + (before + chain) + after + "z = 1;\nend\nwire w;\nendmodule\n");
+            out.push_back("module m;\nalways_ff @(posedge c) " + (before + chain) + after + "wire w;\nendmodule\n");
+        }
+    for (const std::string header : {"", "for (genvar i = 0; i < 2; i++) ", "if (P) ", "case (P)\n1: "})
+        out.push_back("module m;\n" + header +
+                      "if (A) begin\nwire a;\nend else if (B) begin\nwire b;\nend else begin\nwire c;\nend\n" +
+                      (header.rfind("case", 0) == 0 ? "endcase\n" : "") + "wire w;\nendmodule\n");
+    return out;
+}
+
+} // namespace
+
 TEST_CASE("a macro in place of a block's keyword moves no other line", "[formatter][invariants][block-level]") {
     // One opener or closer at a time is replaced by a configured block macro,
-    // and wrapped in a macro with no role (`` `W(begin) ``).  Not replaced: a
-    // case's or a property's header, which says how its body reads, and a
-    // design unit's end, whose block a block macro cannot close.  A line is
-    // its column and its text without spaces: whether `a [4]` is a coverpoint's
-    // bin or a declaration's dimension is not this test's question.
-    const std::string words = "(begin|fork|generate)( : \\w+)?|((static|automatic|virtual|local|protected) )*"
-                              "(function|task) .*;|covergroup .*;";
-    const std::regex opener(words), wrapped_only("((unique|priority) )?case[xz]? \\([^()]*\\)|(virtual )?class .*;");
+    // and wrapped in a macro with no role (`` `W(begin) ``); a closer and the
+    // opener on the next line are wrapped together (`` `W(end else begin) ``),
+    // one pair at a time and all of them; and a header with its `begin`.  Not replaced: a case's or a
+    // property's header, which says how its body reads, and a design unit's
+    // end, whose block a block macro cannot close.  A line is its column and
+    // its text without spaces: whether `a [4]` is a coverpoint's bin or a
+    // declaration's dimension is not this test's question.
+    const std::regex opener("(begin|fork|generate)( : \\w+)?|((static|automatic|virtual|local|protected) )*"
+                            "(function|task) .*;|covergroup .*;");
+    const std::regex wrapped_only("((unique|priority) )?case[xz]? \\([^()]*\\)|(virtual )?class .*;");
     const std::regex closer("(end|join|join_any|join_none|endcase|endfunction|endtask|endgenerate|endgroup|"
                             "endproperty|endsequence|endclocking)(: \\w+)?");
     const std::regex unit_end("(endclass|endpackage|endmodule|endinterface)(: \\w+)?");
     const std::regex joined("(if|for|foreach|while|repeat|always|always_ff|always_comb|initial|final|else|\\w+:)\\b.* begin");
+    const std::regex labeled("\\w+:.*");
     FormatOptions opts;
     opts.macros.block_begin_like = {"PKG"};
     opts.macros.block_end_like = {"EE"};
-    const auto where = [](const std::string& text) {
-        std::string out;
-        bool start = true;
-        for (const char c : text) {
-            if (c != ' ' || start)
+    const auto where = [](const std::string& line) {
+        const size_t indent = line.find_first_not_of(' ');
+        std::string out = line.substr(0, indent == std::string::npos ? 0 : indent);
+        for (const char c : line)
+            if (c != ' ')
                 out += c;
-            start = c == '\n' || (start && c == ' ');
-        }
         return out;
     };
-    int replaced = 0;
-    std::string wrong;
-    for (const CorpusFile& f : corpus()) {
-        if (f.external || f.text.size() >= 64 * 1024)
-            continue;
+    const auto split = [](const std::string& text) {
         std::vector<std::string> lines;
-        std::istringstream in(format_source(f.text, opts));
+        std::istringstream in(text);
         for (std::string line; std::getline(in, line);)
             lines.push_back(line);
-        for (size_t i = 0; i < lines.size(); ++i) {
+        return lines;
+    };
+    struct Edit {
+        size_t line, lines;  // replaces `lines` lines from `line`
+        std::string text;
+    };
+    int replaced = 0, pairs = 0;
+    std::string wrong;
+    const auto check = [&](const std::string& name, const std::vector<std::string>& lines, const std::vector<Edit>& edits) {
+        std::string text;
+        size_t next = 0;
+        for (const Edit& e : edits) {
+            for (; next < e.line; ++next)
+                text += lines[next] + "\n";
+            text += lines[e.line].substr(0, lines[e.line].find_first_not_of(' ')) + e.text + "\n";
+            next += e.lines;
+        }
+        for (; next < lines.size(); ++next)
+            text += lines[next] + "\n";
+        const std::vector<std::string> out = split(format_source(text, opts));
+        // Each stretch between two edits, in order: the edited line may be
+        // broken into several.
+        size_t at = 0, from = 0;
+        bool good = true;
+        for (size_t e = 0; e <= edits.size() && good; ++e) {
+            const size_t to = e < edits.size() ? edits[e].line : lines.size();
+            const auto stands = [&](size_t o) {
+                if (o + (to - from) > out.size())
+                    return false;
+                for (size_t l = from; l < to; ++l)
+                    if (where(out[o + l - from]) != where(lines[l]))
+                        return false;
+                return true;
+            };
+            if (e == edits.size()) {
+                good = out.size() >= at + (to - from) && stands(out.size() - (to - from));
+                break;
+            }
+            for (size_t skipped = 0; e > 0 && skipped < 4 && !stands(at); ++skipped)
+                ++at;
+            good = stands(at);
+            at += to - from + 1;
+            from = to + edits[e].lines;
+        }
+        ++replaced;
+        if (!good) {
+            wrong += name + "\n";
+            for (const Edit& e : edits)
+                wrong += "  " + std::to_string(e.line + 1) + " " + e.text + "\n";
+        }
+    };
+    const auto check_file = [&](const std::string& name, const std::string& source) {
+        const std::vector<std::string> lines = split(format_source(source, opts));
+        const auto word = [&](size_t i) {
             const size_t indent = lines[i].find_first_not_of(' ');
-            if (indent == std::string::npos)
+            return indent == std::string::npos ? std::string() : lines[i].substr(indent);
+        };
+        std::vector<Edit> all;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string w = word(i), wrap = "`W(" + w + ")";
+            const bool closes = std::regex_match(w, closer), opens = std::regex_match(w, opener);
+            if (closes || opens)
+                check(name, lines, {{i, 1, closes ? "`EE" : "`PKG(f)"}});
+            if (closes || opens || std::regex_match(w, unit_end) || std::regex_match(w, wrapped_only))
+                check(name, lines, {{i, 1, wrap}});
+            else if (std::regex_match(w, joined)) {
+                check(name, lines, {{i, 1, w.substr(0, w.size() - 5) + "`W(begin)"}});
+                if (w.rfind("else if", 0) == 0)
+                    check(name, lines, {{i, 1, "else `W(" + w.substr(5) + ")"}});
+                else if (!std::regex_match(w, labeled) && w.rfind("else", 0) != 0)
+                    check(name, lines, {{i, 1, wrap}});
+            }
+            if (!closes || i + 1 == lines.size())
                 continue;
-            const std::string at(indent, ' '), word = lines[i].substr(indent), wrap = "`W(" + word + ")";
-            std::vector<std::string> instead;
-            if (std::regex_match(word, opener))
-                instead = {"`PKG(f)", wrap};
-            else if (std::regex_match(word, closer))
-                instead = {"`EE", wrap};
-            else if (std::regex_match(word, unit_end) || std::regex_match(word, wrapped_only))
-                instead = {wrap};
-            else if (std::regex_match(word, joined))
-                instead = {word.substr(0, word.size() - 5) + "`W(begin)"};
-            for (const std::string& text : instead) {
-                std::string before, after;
-                for (size_t l = 0; l < lines.size(); ++l)
-                    if (l != i)
-                        (l < i ? before : after) += lines[l] + "\n";
-                const std::string out = where(format_source(before + at + text + "\n" + after, opts));
-                before = where(before);
-                after = where(after);
-                ++replaced;
-                if (out.size() < before.size() + after.size() || out.compare(0, before.size(), before) != 0 ||
-                    out.compare(out.size() - after.size(), after.size(), after) != 0)
-                    wrong += f.name + ":" + std::to_string(i + 1) + " " + text + "\n";
+            const std::string next = word(i + 1);
+            if (std::regex_match(next, joined) || std::regex_match(next, std::regex("begin|fork|case \\(\\w+\\)"))) {
+                const Edit pair{i, 2, "`W(" + w + " " + next + ")"};
+                check(name, lines, {pair});
+                ++pairs;
+                if (all.empty() || all.back().line + 1 < i)
+                    all.push_back(pair);
             }
         }
-    }
+        if (all.size() > 1)
+            check(name, lines, all);
+    };
+    for (const CorpusFile& f : corpus())
+        if (!f.external && f.text.size() < 64 * 1024)
+            check_file(f.name, f.text);
+    for (const std::string& text : block_chains())
+        check_file(text, text);
     INFO(wrong);
     CHECK(wrong.empty());
-    CHECK(replaced > 800);
+    CHECK(replaced > 2000);
+    CHECK(pairs > 200);
 }
 
 TEST_CASE("formatter invariants hold for each aligner in each mode", "[formatter][invariants][matrix]") {

@@ -300,7 +300,10 @@ own lines" in `tests/test_formatter_regressions.cpp`.
 
 A keyword or block macro opens or closes its block wherever it stands
 (`StructureParser::mark_block_level()`, the one place): at an item's edge, in a
-macro's argument (`` `W(begin) ``) or hidden in a format-off region. Guard: "a
+macro's argument (`` `W(begin) ``) or hidden in a format-off region. Its place
+is decided once, when it opens (`open_block()`): a block that a macro's
+argument leaves open lies where it would without the macro
+(`` `W(end else begin) ``, `` if (a) `W(if (b) begin) ``). Guard: "a
 macro in place of a block's keyword moves no other line" in
 `tests/test_formatter_invariants.cpp`.
 

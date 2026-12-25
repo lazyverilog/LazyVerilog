@@ -67,7 +67,11 @@ keyword a format-off region hides, one in a macro's argument that its item
 leaves unmatched. What a block macro stands for is not written, so its end
 closes the innermost block of any opener but a design unit's, and any closer
 closes a block it opened. Only a design unit's end keyword looks for its own
-written opener first, then takes the macro's block, then the innermost unit. An
+written opener first, then takes the macro's block, then the innermost unit.
+A block's place is decided when it opens (`open_block()`) and never moved: one that a
+macro's argument leaves open lies where the keywords would put it without the
+macro, and after a closer in the same item an `else` goes on at the closer's
+place (`go_on()`), anything else ends the brace-less bodies around. An
 `end` or a `join` after `` if (c) `MY_BEGIN `` stands in the `if`'s column, the
 macro's own end in the macro's. With no unit open its opener was
 not read as one (an unknown macro, a typo): it closes nothing and stands at the
