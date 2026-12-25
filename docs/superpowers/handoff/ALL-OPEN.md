@@ -254,6 +254,9 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Found 2026-12-25 (review of #301), on main as well: indexing one file with many modules takes quadratic
   time in `index_build` (5,000 / 10,000 / 20,000 small modules: 1.0 / 3.9 / 15.5 s; `index-bench <dir> 1
   --cache off`): `process_module()` scans the text of the whole file once per module. A netlist can look like that; a rename asked for meanwhile waits for it.
+- Found 2026-12-25, on main as well: `nvim-client-smoke` fails about half of the time when four run at once
+  (`rtltree.path=cwd: expected [sub.sv], got nil`, "RtlTree: no hierarchy found"): `:RtlTree` right after
+  the file is opened again gets no hierarchy. A race in the server or in the test: find out which.
 - GitHub issue #18 `max_length_per_line`: covered by `column_limit` (#233)? If so, comment and close
   (**OWNER** OK before commenting).
 
