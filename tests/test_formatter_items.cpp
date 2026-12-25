@@ -860,6 +860,54 @@ TEST_CASE("items: block_level recovers from broken code", "[formatter][items][bl
     CHECK(tok(v, "wire").block == 1);
 }
 
+// Format-off regions that leave several block keywords unmatched: each opens
+// or closes from where the one before it left off.
+const std::vector<std::string>& region_inputs() {
+    static const std::string off = "// verilog_format: off\n", on = "// verilog_format: on\n";
+    static const std::vector<std::string> inputs = {
+        "module m;\ninitial\n" + off + "begin fork\n" + on + "x = 1;\njoin\nend\nwire w;\nendmodule\n",
+        "module m;\n" + off + "initial begin if (a) begin\n" + on + "x = 1;\nend\nend\nwire w;\nendmodule\n",
+        "module m;\nalways_comb begin\nz = 1;\n" + off + "end\nalways_comb begin\n" + on +
+            "x = 1;\nend\nwire w;\nendmodule\n",
+        "module m;\nwire a;\n" + off + "endmodule\nmodule n;\n" + on + "wire w;\nendmodule\nmodule k;\nint x;\nendmodule\n",
+        "module m;\n" + off + "always_comb begin case (s)\n" + on + "1: x = 1;\nendcase\nend\nwire w;\nendmodule\n",
+        "module m;\nalways_comb\nif (a) begin\nz = 1;\n" + off + "end else begin\n" + on +
+            "x = 1;\nend\nwire w;\nendmodule\n",
+        off + "module m; class c;\n" + on + "int x;\nendclass\nwire w;\nendmodule\n",
+    };
+    return inputs;
+}
+
+TEST_CASE("items: block_level after a region with several unmatched keywords", "[formatter][items][block-level]") {
+    const int x_level[] = {3, 3, 2, 1, 4, 3, 2};
+    for (size_t k = 0; k < region_inputs().size(); ++k) {
+        INFO(region_inputs()[k]);
+        const auto v = items(region_inputs()[k]);
+        CHECK(tok(v, "x").block == x_level[k]);
+        CHECK(tok(v, "x").level == x_level[k]);
+        CHECK(tok(v, "w").block == 1);
+        CHECK(tok(v, "endmodule").block == 0);
+    }
+    // The header owns the first block it hides: its `else` follows that one.
+    const auto v = items(in_module("initial if (a)\n// verilog_format: off\nbegin fork\n// verilog_format: on\n"
+                                   "x = 1;\njoin\nend\nelse y = 1;"));
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "join").block == 3);
+    CHECK(tok(v, "end").block == 2);
+    CHECK(tok(v, "else").block == 2);
+    CHECK(tok(v, "y").block == 3);
+}
+
+TEST_CASE("items: block_level inside an item a format-off region opens a block in", "[formatter][items][block-level]") {
+    const auto v = items(in_module("`M(a,\n// verilog_format: off\nbegin fork\n// verilog_format: on\nx = 1; join\n"
+                                   "// verilog_format: off\nend\n// verilog_format: on\ny)\nwire w;"));
+    CHECK(tok(v, "a").block == 1);
+    CHECK(tok(v, "x").block == 3);
+    CHECK(tok(v, "join").block == 2);
+    CHECK(tok(v, "y").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+}
+
 TEST_CASE("items: a unit end keyword that names no open unit closes the innermost one",
           "[formatter][items][block-level]") {
     auto v = items("interface c;\nwire a;\nendclass\nmodule m;\nwire w;\nendmodule\n");
@@ -918,6 +966,8 @@ TEST_CASE("items: block_level is IndentPass's block indent", "[formatter][items]
                      "module n; class c; extern task t(); task u(); fork a(); join_none endtask endclass endmodule\n"
                      "`M(class c; int i; endclass)\n"
                      "initial `B(a) if (b) do x++; while (x < 3); else forever `B(c) y = 1; `E `E\nendmodule\n");
+    inputs.insert(inputs.end(), region_inputs().begin(), region_inputs().end());
+    inputs.push_back("module m;\n`M(a,\n// verilog_format: off\nbegin\n// verilog_format: on\nx = 1; end\n, y)\nendmodule\n");
     size_t compared = 0;
     for (const int inside : {0, 1}) {
         FormatOptions opts;

@@ -24,12 +24,14 @@
 // where its list element starts, never past the first token of its item.
 //
 // The nesting is an explicit stack, not recursion, so a deep nest costs no
-// call stack.  The split is one linear pass, with two exceptions to "every
-// token a bounded number of times": a closer that closes nothing walks the
-// stack past the frames it cannot close (footer()), and the declarator
-// test's look back: a declaration of many declarators, `int a0[2], ...,
-// aN[2];`, is quadratic in N, as it was before items.  The one recursion is
-// a macro's decision (decide()), bounded at about two levels.
+// call stack.  The split is one linear pass, with these exceptions to "every
+// token a bounded number of times".  On broken code, a closer that closes
+// nothing walks the open blocks it cannot close: the stack's
+// (closed_frame()) and its own item's (close_item_block()), so N openers and
+// N such closers cost N * N steps.  And the declarator test looks back: a
+// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic
+// in N, as it was before items.  The one recursion is a macro's decision
+// (decide()), bounded at about two levels.
 //
 // It never fails.  What it does not recognise is an Unknown item that runs to
 // the next `;`, to a block keyword or to a closer, whichever comes first; a
@@ -1810,22 +1812,49 @@ private:
     // Unknown.  The block keywords it leaves unmatched close and open frames
     // as they would written out.
     size_t region(size_t i) {
+        const auto& ks = t_[i].lex.disabled_region_scope_keywords;
         open(i, inner());
         mark_through(i, ItemKind::Unknown);
-        bool opened = false;
-        for (const TK k : t_[i].lex.disabled_region_scope_keywords) {
-            if (has_trait(k, ClosesBlock) || has_trait(k, OuterClose)) {
-                if (const size_t m = closed_frame(k); m != npos)
-                    frames_.resize(m);
-                opened = false;
-            } else {
-                push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
-                opened = true;
-            }
-        }
-        if (!opened)
+        if (ks.empty())
             complete(i + 1);
+        for (size_t n = 0; n < ks.size(); ++n) {
+            const bool last = n + 1 == ks.size();
+            if (!has_trait(ks[n], ClosesBlock) && !has_trait(ks[n], OuterClose)) {
+                push_hidden(ks[n], Follow::None);
+                continue;
+            }
+            const size_t m = closed_frame(ks[n]);
+            Follow follow = Follow::None;
+            if (m != npos) {
+                const Frame f = frames_[m];
+                frames_.resize(m);
+                item_ended();
+                size_t ahead = npos;
+                bool looked = false;
+                if (last && continues(f, i + 1, ahead, looked))
+                    break;
+                follow = f.follow;
+            }
+            if (last)
+                complete(i + 1);
+            // The region's own text goes on: an `else` after the `end` is
+            // no block keyword, so a block that may take one is taken to.
+            else if (follow != Follow::Else)
+                while (frames_.back().scope == Scope::Body && frames_.back().follow != Follow::Else)
+                    frames_.pop_back();
+        }
         return i + 1;
+    }
+    // Open the block of a keyword verbatim text hides, where the stack
+    // stands after the keywords before it.
+    void push_hidden(TK k, Follow follow) {
+        const Place item{level_, parent_};
+        const Place here = inner();
+        level_ = here.level;
+        parent_ = here.parent;
+        push(is_case_keyword(k) ? Scope::Case : Scope::Block, follow, k);
+        level_ = item.level;
+        parent_ = item.parent;
     }
     // Verbatim text at `x` whose block keywords all open a block: a
     // format-off region that leaves them open for the code after it.
@@ -2045,9 +2074,11 @@ private:
         // that leaves blocks open joins its header as their opener would.
         if (x != npos && !code_at(x) && region_opens_blocks(x)) {
             mark_through(x, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
-            for (const TK k : t_[x].lex.disabled_region_scope_keywords)
-                push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
-            frames_.back().follow = follow;
+            // The first block is the header's own, and what follows it is too.
+            for (const TK k : t_[x].lex.disabled_region_scope_keywords) {
+                push_hidden(k, follow);
+                follow = Follow::None;
+            }
             return x + 1;
         }
         if (code_at(x) && block_opener(x) && t_[x].lex.kind != TK::MacroUsage) {
