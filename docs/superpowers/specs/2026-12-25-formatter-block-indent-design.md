@@ -61,9 +61,10 @@ every item's level, footer and brace-less body. Two owners of one fact.
 Recovery on broken code is the parser's alone. Where the two owners disagree
 today, the parser's answer wins only if the guard "broken code damages only
 its own lines" holds; else the parser learns the missing recovery rule.
-A design unit's end keyword that names no open unit closes a `[format.macros]`
-block macro's block where that is the innermost open one (the macro may have
-written the opener), else the innermost unit. With no unit open its opener was
+Where a `[format.macros]` block macro opened the innermost block, any closer
+closes that block: the opener is not written, so it may be any. Only a design
+unit's end keyword looks for its own written opener first, then takes the
+macro's block, then the innermost unit. With no unit open its opener was
 not read as one (an unknown macro, a typo): it closes nothing and stands at the
 file's level.
 

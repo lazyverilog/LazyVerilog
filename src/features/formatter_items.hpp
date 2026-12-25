@@ -355,18 +355,41 @@ private:
     // a class, a checker, a config, a primitive.
     static bool opens_unit(TK k) { return has_trait(k, OuterOpen) || has_trait(k, BlockDesignUnitOpen); }
     static bool closes_unit(TK k) { return has_trait(k, OuterClose) || has_trait(k, ClosesDesignUnit); }
-    // Does a closer of kind `c` look for its opener no further than a frame
-    // `opener` opened?  A statement block's (`end`, `join*`, `endcase`, `}`,
-    // a block macro) stops at a design unit and at a subroutine; `endgroup`,
-    // `endproperty`, ... at a design unit; a unit's and a subroutine's own
-    // end keywords look as far as needed.
+    // Can no block that a closer of kind `c` ends contain one `opener` opens?
+    // A design unit stands in units only, a subroutine in no statement block.
     static bool bounded_by(TK c, TK opener) {
-        if (closes_unit(c) || c == TK::EndFunctionKeyword || c == TK::EndTaskKeyword)
+        if (closes_unit(c))
             return false;
-        if (opens_unit(opener))
-            return true;
         const bool statement_block = has_trait(c, GenericCloser) || c == TK::MacroUsage;
-        return statement_block && (opener == TK::FunctionKeyword || opener == TK::TaskKeyword);
+        return opens_unit(opener) ||
+               (statement_block && (opener == TK::FunctionKeyword || opener == TK::TaskKeyword));
+    }
+    // The block of `open` that a closer of kind `c` closes, with every one
+    // left open inside it.  npos: none.
+    //
+    // What a block macro ([format.macros]) opened is not written, so whatever
+    // closes next may close it: the innermost open block, when a macro opened
+    // it, is what any closer but a design unit's closes.  Else a closer closes
+    // the block its own opener opened, found through what is left open inside
+    // it, as far as a block that cannot stand in one of its kind.
+    //
+    // A design unit's end looks for its own opener first, then takes the
+    // macro's block, then the innermost unit, whose end it misspells.  A
+    // unit's opener is nearly always written, and units rarely nest: a macro
+    // block whose end was not recognised must not take the unit's end and
+    // shift the rest of the file.
+    static size_t closed_block(const OpenBlocks& open, TK c) {
+        const size_t macro = open.innermost([](TK o) { return o == TK::MacroUsage; });
+        const bool macro_innermost = macro != npos && macro == open.innermost([](TK) { return true; });
+        if (macro_innermost && !closes_unit(c))
+            return macro;
+        const size_t own = open.innermost([&](TK o) { return closes(c, o); });
+        const size_t bound = open.innermost([&](TK o) { return bounded_by(c, o); });
+        if (own != npos && (bound == npos || own >= bound))
+            return own;
+        if (!closes_unit(c))
+            return npos;
+        return macro_innermost ? macro : open.innermost(opens_unit);
     }
     // Keywords that only qualify the item after them: `virtual function`,
     // `local int x;`, `unique case`, `default clocking`, `interface class`.
@@ -1752,10 +1775,10 @@ private:
         item_blocks_.resize(size);
         open_item_blocks_.cut(size);
     }
-    // Drop the innermost block of the item that `closer` answers, and what
-    // was left open in it; nothing when none does.
+    // Drop the block of the item that `closer` closes, and what was left open
+    // in it; nothing when it closes none.
     void close_item_block(TK closer) {
-        const size_t at = open_item_blocks_.innermost([&](TK o) { return closes(closer, o); });
+        const size_t at = closed_block(open_item_blocks_, closer);
         if (at != npos)
             cut_item_blocks(at);
     }
@@ -1775,24 +1798,6 @@ private:
 
     // ---- the stack -----------------------------------------------------------
 
-    // The frame a closer of kind `c` closes, with every frame left open
-    // inside it.  A block a written keyword opened is closed by its own end
-    // keyword, found through what is left open inside it as far as a frame
-    // that bounds it.  What a block macro ([format.macros]) opened is not
-    // written, so a unit's end keyword with no opener of its own may be the
-    // macro's: it closes the macro's block where that is the innermost open
-    // one.  Else it misspells the innermost open unit's own.  npos: none.
-    size_t closed_frame(TK c) const {
-        const size_t own = open_frames_.innermost([&](TK o) { return closes(c, o); });
-        const size_t bound = open_frames_.innermost([&](TK o) { return bounded_by(c, o); });
-        if (own != npos && (bound == npos || own >= bound))
-            return own;
-        if (!closes_unit(c))
-            return npos;
-        const size_t innermost = open_frames_.innermost([](TK) { return true; });
-        return innermost != npos && frames_[innermost].opener == TK::MacroUsage ? innermost
-                                                                               : open_frames_.innermost(opens_unit);
-    }
     void cut_frames(size_t size) {
         frames_.resize(size);
         open_frames_.cut(size);
@@ -1892,7 +1897,7 @@ private:
                 push_hidden(ks[n], Follow::None);
                 continue;
             }
-            const size_t m = closed_frame(ks[n]);
+            const size_t m = closed_block(open_frames_, ks[n]);
             Follow follow = Follow::None;
             if (m != npos) {
                 const Frame f = frames_[m];
@@ -2550,7 +2555,7 @@ private:
     // design unit's (`endclass`) at the file's level, as the opener nothing
     // read as one (an unknown macro, `modul m;`) ends no block around it.
     size_t footer(size_t i) {
-        const size_t m = closed_frame(kind(i));
+        const size_t m = closed_block(open_frames_, kind(i));
         size_t e = kind(i) == TK::MacroUsage ? invocation_end(i) : past_block_name(i);
         if (kind(i) == TK::CloseBrace) {
             const size_t semi = next_code(e + 1);

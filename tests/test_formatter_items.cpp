@@ -1082,6 +1082,61 @@ TEST_CASE("items: a unit end keyword with no unit open stands at the file's leve
           "if (A) begin\n  `CLASS_BEGIN(foo)\n    int i;\n    if (b)\n      x = 1;\n  endclass: foo\n  wire w;\nend\nwire z;\n");
 }
 
+TEST_CASE("items: a written end keyword closes the block a macro opened", "[formatter][items][block-level]") {
+    // The macro's block lies as the one with its opener written does.
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"PKG"};
+    struct Block {
+        std::string opener, body, closer;
+    };
+    const Block blocks[] = {
+        {"begin", "x = 1;", "end"},
+        {"begin", "if (a) begin\ny = 1;\nend", "end : l"},
+        {"fork", "begin\nx = 1;\nend", "join"},
+        {"fork", "x = 1;", "join_any"},
+        {"fork", "x = 1;", "join_none"},
+        {"case (s)", "", "endcase"},
+        {"function f();", "x = 1;", "endfunction"},
+        {"task t();", "begin\nx = 1;\nend", "endtask : t"},
+        {"covergroup g;", "a: coverpoint b;", "endgroup"},
+        {"generate", "if (A) begin\nwire w;\nend", "endgenerate"},
+        {"property p;", "a |-> b;", "endproperty"},
+        {"clocking cb @(e);", "input a;", "endclocking"},
+        {"class c;", "int i;", "endclass"},
+    };
+    const std::pair<const char*, const char*> around[] = {
+        {"class o;\n", "int k;\nendclass\nmodule n;\nwire v;\nendmodule\n"},
+        {"module m;\n", "wire w;\nendmodule\nmodule n;\nwire v;\nendmodule\n"},
+        {"module m;\ninitial begin\n", "y = 1;\nend\nwire w;\nendmodule\n"},
+        {"module m;\nif (A) begin\n", "wire u;\nend\nwire w;\nendmodule\n"},
+        {"package p;\nfunction g();\n", "y = 1;\nendfunction\nint k;\nendpackage\n"},
+    };
+    for (const int level : {0, 1})
+        for (const Block& block : blocks)
+            for (const auto& [before, after] : around) {
+                // `endclass` takes the written class first; see below.
+                if (block.closer == "endclass" && std::string(before) == "class o;\n")
+                    continue;
+                opts.default_indent_level_inside_outmost_block = level;
+                const auto text = [&](const std::string& opener) {
+                    return before + opener + "\n" + block.body + "\n" + block.closer + "\n" + after;
+                };
+                std::string expected = format_source(text(block.opener), opts);
+                const size_t at = expected.find(block.opener, std::string(before).size());
+                REQUIRE(at != std::string::npos);
+                expected.replace(at, block.opener.size(), "`PKG(x)");
+                INFO(text("`PKG(x)"));
+                CHECK(format_source(text("`PKG(x)"), opts) == expected);
+            }
+    // A unit's end takes the unit's own written opener first, so a macro
+    // nobody closed takes no unit's end.
+    CHECK(format_source("module m;\n`PKG(x)\nwire a;\nendmodule\nmodule n;\nwire b;\nendmodule\n", FormatOptions(opts)) ==
+          "module m;\n  `PKG(x)\n    wire a;\nendmodule\nmodule n;\n  wire b;\nendmodule\n");
+    // On a line of its own after a header, its end stands in its column.
+    CHECK(format_source("module m;\ninitial begin\nif (a) `PKG(f)\nx = 1;\nend\ny = 1;\nend\nendmodule\n", opts) ==
+          "module m;\n  initial begin\n    if (a)\n      `PKG(f)\n        x = 1;\n      end\n    y = 1;\n  end\nendmodule\n");
+}
+
 TEST_CASE("items: an end keyword ends a block macro only as the innermost open block", "[formatter][items][block-level]") {
     // The macro may have written the opener; a `begin` was written, and its
     // `end` closes it.

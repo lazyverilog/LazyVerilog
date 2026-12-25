@@ -284,15 +284,14 @@ SyntaxPass drops a `(` or `[` still open at a keyword that can never stand
 inside one (`endmodule`, `always_ff`, `assign`, `begin`, ...) or at a `;`
 outside a `for` header, a macro argument and an assertion's property; a
 unit-level keyword drops unclosed braces too. The item parser closes blocks by
-kind (`StructureParser::closed_frame()`): `endfunction` also closes a `begin`
+kind (`StructureParser::closed_block()`): `endfunction` also closes a `begin`
 left open inside the function, an extra `end` with no `begin` to close closes
-nothing, a unit's end keyword that names no open unit (`endclass` in a module)
-closes a `[format.macros]` block macro's block where that is the innermost open
-one, else the innermost unit, and with no unit open nothing, standing at column
-0. The
-levels it leaves are `block_level`; `IndentPass` recovers nothing of its own.
-Guard:
-"broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.
+nothing. Where a `[format.macros]` block macro opened the innermost block, any
+closer closes that block (the macro's opener is not written), but a unit's end
+keyword looks for its own unit first. One that names no open unit (`endclass`
+in a module) closes that macro's block, else the innermost unit, and with no
+unit open nothing, standing at column 0. The levels it leaves are
+`block_level`; `IndentPass` recovers nothing of its own. Guard: "broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.
 
 Merge conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>` at
 column 0, then a space or the end of the line) are lexed as one token per
