@@ -1,0 +1,1171 @@
+#include "name_resolver.hpp"
+
+#include "syntax_index.hpp"
+
+#include <algorithm>
+#include <array>
+
+namespace names {
+
+// ── the project ─────────────────────────────────────────────────────────────
+
+Project::Project(std::vector<File> files) : files_(std::move(files)) {
+    std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri;
+    std::vector<bool> included(files_.size(), false);
+    for (uint32_t i = 0; i < files_.size(); ++i)
+        by_uri[files_[i].uri].push_back(i);
+    for (const auto& file : files_)
+        for (const auto& include : file.graph->includes)
+            if (const auto& uri = (*file.files)[include.file]; uri != file.uri)
+                if (const auto it = by_uri.find(uri); it != by_uri.end())
+                    for (const auto i : it->second)
+                        included[i] = true;
+
+    std::set<std::pair<uint32_t, ScopeRef>> placed;
+    std::vector<bool> has_shard(files_.size(), false);
+    // @p from: the files on the way, which an `include` cannot name again.
+    const auto place = [&](const auto& self, uint32_t file, ScopeRef in,
+                           std::vector<uint32_t>& from) -> void {
+        if (std::ranges::count(from, file) != 0 || !placed.insert({file, in}).second)
+            return;
+        has_shard[file] = true;
+        const auto shard = uint32_t(shards_.size());
+        shards_.push_back({file, in.shard, in.scope});
+        from.push_back(file);
+        for (const auto& include : files_[file].graph->includes)
+            if (const auto it = by_uri.find((*files_[file].files)[include.file]); it != by_uri.end())
+                for (const auto child : it->second)
+                    self(self, child, include.scope == 0 ? in : ScopeRef{shard, include.scope}, from);
+        from.pop_back();
+    };
+    std::vector<uint32_t> from;
+    for (const bool top : {true, false}) // files that `include` each other last
+        for (uint32_t i = 0; i < files_.size(); ++i)
+            if (top ? !included[i] : !has_shard[i])
+                place(place, i, {}, from);
+
+    for (uint32_t i = 0; i < shards_.size(); ++i) {
+        by_uri_[file(i).uri].push_back(i);
+        const auto& graph = this->graph(i);
+        const auto& shard = shards_[i];
+        if (shard.scope != kNone) {
+            auto& parts = parts_[{shard.by, shard.scope}];
+            if (parts.empty())
+                parts.push_back({shard.by, shard.scope});
+            parts.push_back({i, 0});
+            continue;
+        }
+        if (!graph.imports.empty() && graph.imports.front().scope == 0)
+            unit_imports_.push_back(i);
+        for (uint32_t d = 0; d < graph.decls.size(); ++d)
+            if (graph.decls[d].scope == 0)
+                unit_[graph.text(graph.decls[d].name)].push_back({i, d});
+    }
+    // What a second reading declares as well is the first one's.
+    for (auto& [name, decls] : unit_)
+        if (std::ranges::any_of(decls, [&](DeclRef ref) { return !file(ref.shard).again; }))
+            std::erase_if(decls, [&](DeclRef ref) { return file(ref.shard).again; });
+}
+
+std::span<const uint32_t> Project::shards_of(std::string_view uri) const {
+    const auto it = by_uri_.find(uri);
+    return it == by_uri_.end() ? std::span<const uint32_t>{} : std::span(it->second);
+}
+
+ScopeRef Project::whole(ScopeRef ref) const {
+    while (ref.scope == 0 && shards_[ref.shard].scope != kNone)
+        ref = {shards_[ref.shard].by, shards_[ref.shard].scope};
+    return ref;
+}
+
+std::span<const ScopeRef> Project::parts(const ScopeRef& scope) const {
+    const auto it = parts_.find(scope);
+    return it == parts_.end() ? std::span(&scope, 1) : std::span(it->second);
+}
+
+std::span<const DeclRef> Project::unit(std::string_view name) const {
+    const auto it = unit_.find(name);
+    return it == unit_.end() ? std::span<const DeclRef>{} : std::span(it->second);
+}
+
+// ── lookup ──────────────────────────────────────────────────────────────────
+
+namespace {
+
+constexpr int kMaxDepth = 200;
+
+bool is_type(DeclKind kind) {
+    switch (kind) {
+    case DeclKind::Module:
+    case DeclKind::Interface:
+    case DeclKind::Package:
+    case DeclKind::Class:
+    case DeclKind::Typedef:
+    case DeclKind::ForwardTypedef:
+    case DeclKind::TypeParameter:
+    case DeclKind::Covergroup:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Methods every array, queue or associative array has.
+bool is_array_method(std::string_view name) {
+    static constexpr std::array methods{
+        "size",     "num",        "delete",     "exists",        "first",      "last",
+        "next",     "prev",       "insert",     "pop_front",     "pop_back",   "push_front",
+        "push_back", "find",      "find_index", "find_first",    "find_first_index",
+        "find_last", "find_last_index", "min",  "max",           "unique",     "unique_index",
+        "reverse",  "sort",       "rsort",      "shuffle",       "sum",        "product",
+        "and",      "or",         "xor",        "map",           "index"};
+    return std::ranges::find(methods, name) != methods.end();
+}
+
+struct Deeper {
+    int& depth;
+    explicit Deeper(int& depth) : depth(depth) { ++depth; }
+    ~Deeper() { --depth; }
+    bool too_deep() const { return depth > kMaxDepth; }
+};
+
+} // namespace
+
+ScopeRef Resolver::parent(ScopeRef ref) const {
+    const auto parent = project_.scope(ref).parent;
+    return parent == kNone ? ScopeRef{} : opening({ref.shard, parent});
+}
+
+Resolver::EnvPtr Resolver::env_of(ScopeRef cls, EnvPtr env) {
+    while (env && env->cls != cls)
+        env = env->outer;
+    return env;
+}
+
+Resolver::EnvPtr Resolver::around(ScopeRef scope, EnvPtr env) const {
+    for (; env && scope; scope = parent(scope))
+        if (project_.scope(scope).kind == ScopeKind::Class)
+            if (const auto own = env_of(scope, env))
+                return own;
+    return nullptr;
+}
+
+Resolver::EnvPtr Resolver::env(ScopeRef cls, EnvPtr outer, Id args, const Context& at) {
+    Env env{cls, around(parent(cls), outer), args, {}};
+    if (args != kNone)
+        env.at = {at.shard, at.scope, around(opening({at.shard, at.scope}), at.env), 0, 0, at.header};
+    return &*envs_.insert(env).first;
+}
+
+/// @p before: a local variable is seen from its declaration on.
+Resolver::Found Resolver::declared(ScopeRef scope, std::string_view name, bool type_only,
+                                   const Context* before) const {
+    Found found;
+    for (const auto& part : project_.parts(scope)) {
+        const auto& graph = project_.graph(part.shard);
+        const auto id = graph.find(name);
+        if (id == kNone)
+            continue;
+        const auto [first, last] = graph.declared(part.scope, id);
+        for (const auto* decl = first; decl != last; ++decl) {
+            if (type_only && !is_type(decl->kind))
+                continue;
+            if (before && before->line > 0 && before->shard == part.shard &&
+                decl->kind == DeclKind::Local && decl->macro == kNone &&
+                std::pair{before->line, before->col} < std::pair{decl->line, decl->col})
+                continue;
+            found.decls.push_back({part.shard, uint32_t(decl - graph.decls.data())});
+        }
+    }
+    if (!found.decls.empty())
+        found.kind = Meaning::Found;
+    return found;
+}
+
+Resolver::Found Resolver::in_package(std::string_view package, std::string_view name,
+                                     bool type_only, const Context& at, std::set<ScopeRef>& seen) {
+    const auto unit = in_unit(at, package, true);
+    for (const auto& decl : unit.decls) {
+        if (project_.decl(decl).kind != DeclKind::Package)
+            continue;
+        const auto scope = opening({decl.shard, project_.decl(decl).inner});
+        if (!seen.insert(scope).second)
+            continue;
+        if (auto found = declared(scope, name, type_only, nullptr); found.kind == Meaning::Found)
+            return found;
+        // `export q::*;`
+        for (const auto& part : project_.parts(scope)) {
+            const auto& graph = project_.graph(part.shard);
+            const auto [first, last] = graph.imported(part.scope);
+            for (const auto* import = first; import != last; ++import)
+                if (import->exported && (import->item == kNone || graph.text(import->item) == name))
+                    if (auto found = in_package(graph.text(import->package), name, type_only, at, seen);
+                        found.kind == Meaning::Found)
+                        return found;
+        }
+    }
+    return {};
+}
+
+Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool type_only,
+                                   const Context& at) {
+    for (const bool wildcard : {false, true})
+        for (const auto& part : project_.parts(scope)) {
+            const auto& graph = project_.graph(part.shard);
+            const auto [first, last] = graph.imported(part.scope);
+            for (const auto* import = first; import != last; ++import) {
+                if (import->exported || (import->item == kNone) != wildcard ||
+                    (!wildcard && graph.text(import->item) != name))
+                    continue;
+                if (at.line > 0 && at.shard == part.shard &&
+                    std::pair{at.line, at.col} < std::pair{import->line, import->col})
+                    continue;
+                std::set<ScopeRef> seen;
+                if (auto found = in_package(graph.text(import->package), name, type_only, at, seen);
+                    found.kind == Meaning::Found)
+                    return found;
+            }
+        }
+    return {};
+}
+
+/// The nearest file's, as go-to-definition ranks same-named modules.
+Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool type_only) const {
+    Found found;
+    std::optional<PathProximityScore> best;
+    uint32_t from = 0;
+    const auto& path = project_.file(at.shard).path;
+    for (const auto& decl : project_.unit(name)) {
+        if (type_only && !is_type(project_.decl(decl).kind))
+            continue;
+        if (!found.decls.empty() && from == decl.shard) {
+            found.decls.push_back(decl);
+            continue;
+        }
+        const auto score = decl.shard == at.shard
+                               ? PathProximityScore{~size_t(0), 0}
+                               : path_proximity_score(path, project_.file(decl.shard).path);
+        if (best && !(score > *best))
+            continue;
+        best = score;
+        from = decl.shard;
+        found.decls = {decl};
+    }
+    // `typedef class c;` here and the class there.
+    if (std::ranges::all_of(found.decls, [&](const DeclRef& decl) {
+            return project_.decl(decl).kind == DeclKind::ForwardTypedef;
+        }))
+        for (const auto& decl : project_.unit(name))
+            if (project_.decl(decl).kind != DeclKind::ForwardTypedef)
+                found.decls.push_back(decl);
+    if (!found.decls.empty())
+        found.kind = Meaning::Found;
+    return found;
+}
+
+Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool type_only,
+                                 bool skip_with) {
+    const Deeper deeper(depth_);
+    if (deeper.too_deep())
+        return {Meaning::Unknown, {}, {}, "it is nested too deeply"};
+    // What a type parameter's types have, when not each of them has it.
+    std::vector<DeclRef> maybe;
+    // An unknown type can have the name; an answer further out is a guess then.
+    std::string doubt;
+    bool in_point = false;
+    Found found;
+    for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
+        const auto& here = project_.scope(scope);
+        const Context around{scope.shard, here.parent == kNone ? 0 : here.parent, {}, at.line, at.col};
+        if (here.kind == ScopeKind::Elsewhere) {
+            found = {Meaning::Unknown, {}, {}, "the scope it is in is opened in another file"};
+        } else if (here.kind == ScopeKind::With) {
+            if (skip_with)
+                continue;
+            const auto object = value(around, here.base);
+            found = member(object, name, type_only);
+        } else if (here.kind == ScopeKind::Bind) {
+            found = member(value(around, here.base), name, type_only);
+        } else if (here.kind == ScopeKind::Class) {
+            // Inherited members come before what is around the class.
+            if (at.header && scope == opening({at.shard, at.scope})) {
+                found = declared(scope, name, type_only, nullptr);
+                found.env = env_of(scope, at.env);
+            } else
+                found = member({Type::Class, scope, 0, env_of(scope, at.env), {}, {}}, name, type_only);
+        } else if (scope.scope == 0) {
+            found = declared(scope, name, type_only, nullptr);
+            if (found.kind != Meaning::Found)
+                found = imported(scope, name, type_only, at);
+            if (found.kind != Meaning::Found)
+                found = in_unit(at, name, type_only);
+            // Files compiled together share what one of them imports.
+            for (const auto shard : project_.unit_imports()) {
+                if (found.kind == Meaning::Found)
+                    break;
+                found = imported({shard, 0}, name, type_only, {shard, 0});
+            }
+        } else {
+            if (here.kind == ScopeKind::Covergroup)
+                // `sample(int x)` names what the coverpoints see.
+                for (const auto& sample : declared(scope, "sample", false, nullptr).decls)
+                    if (const auto inner = project_.decl(sample).inner; inner != kNone)
+                        found = declared({sample.shard, inner}, name, type_only, nullptr);
+            if (found.kind != Meaning::Found)
+                found = declared(scope, name, type_only, &at);
+            // A point or a bin is no value within a coverpoint.
+            in_point |= here.kind == ScopeKind::Coverpoint;
+            if (in_point && found.kind == Meaning::Found &&
+                project_.decl(found.decls.front()).kind == DeclKind::Coverpoint)
+                found = {};
+            if (found.kind != Meaning::Found)
+                found = imported(scope, name, type_only, at);
+            if (found.kind != Meaning::Found && here.kind == ScopeKind::Modport)
+                found = {};
+            if (found.kind != Meaning::Found && here.kind == ScopeKind::Subroutine &&
+                here.base != kNone) {
+                // The body `C::f` is in the class, wherever it stands.
+                const auto cls = type(around, here.base);
+                if (cls.kind == Type::Class) {
+                    found = lookup({cls.scope.shard, cls.scope.scope, {}, 0, 0}, name, type_only);
+                    if (found.kind != Meaning::Foreign)
+                        break;
+                } else if (cls.kind == Type::Unknown) {
+                    found = {Meaning::Unknown, {}, {}, cls.why};
+                }
+            }
+        }
+        if (found.kind == Meaning::Unknown)
+            doubt = found.why;
+        else if (found.maybe)
+            maybe.insert(maybe.end(), found.decls.begin(), found.decls.end());
+        else if (found.kind == Meaning::Found)
+            break;
+        found = {};
+    }
+    if (!doubt.empty())
+        return {Meaning::Unknown, {}, {}, doubt};
+    if (!maybe.empty()) {
+        found.kind = Meaning::Found;
+        found.decls.insert(found.decls.end(), maybe.begin(), maybe.end());
+    }
+    return found;
+}
+
+// ── types ───────────────────────────────────────────────────────────────────
+
+Resolver::Type Resolver::base_of(const Type& cls) {
+    const std::pair key{cls.scope, cls.env};
+    if (const auto it = bases_.find(key); it != bases_.end())
+        return it->second;
+    auto base = find_base(cls);
+    if (asked_again_.empty())
+        bases_[key] = base;
+    return base;
+}
+
+Resolver::Type Resolver::find_base(const Type& cls) {
+    const auto& scope = project_.scope(cls.scope);
+    if (scope.base == kNone)
+        return {Type::Foreign, {}, 0, {}, {}, {}};
+    // Its own parameters come first; what it inherits cannot be asked, or this
+    // would not end.
+    const auto& graph = project_.graph(cls.scope.shard);
+    const Context outside{cls.scope.shard, scope.parent, cls.env, 0, 0};
+    const Context inside{cls.scope.shard, cls.scope.scope, cls.env, 0, 0, true};
+    auto id = scope.base;
+    auto args = kNone;
+    if (graph.exprs[id].kind == ExprKind::Specialize) {
+        args = graph.exprs[id].args;
+        id = graph.exprs[id].base;
+    }
+    Type base;
+    const auto own = graph.exprs[id].kind == ExprKind::TypeName
+                         ? declared(cls.scope, graph.text(graph.exprs[id].name), true, nullptr)
+                         : Found{};
+    base = own.kind == Meaning::Found ? named_type(own.decls.front(), cls.env) : type(outside, id);
+    if (args != kNone && base.kind == Type::Class)
+        base.env = env(base.scope, base.env ? base.env->outer : nullptr, args, inside);
+    return base;
+}
+
+Resolver::Found Resolver::member(const Type& of, std::string_view name, bool type_only) {
+    const auto unknown = [&](std::string why) {
+        return Found{Meaning::Unknown, {}, {}, std::move(why)};
+    };
+    if (of.kind == Type::Unknown)
+        return unknown(of.why);
+    if (of.kind == Type::Any && of.dims > 0)
+        return is_array_method(name) ? Found{} : unknown("the number of dimensions is not clear");
+    if (of.dims > 0) // of an array or a queue
+        return is_array_method(name) || of.kind == Type::Foreign
+                   ? Found{}
+                   : unknown("the number of dimensions is not clear");
+    if (of.kind == Type::Foreign)
+        return {};
+    if (of.kind == Type::Any)
+        return member_of_any(of.types, name, type_only);
+    if (of.kind == Type::Open)
+        return open_member(of.parameter, name, type_only);
+    if (of.kind == Type::Space) {
+        auto found = declared(of.scope, name, type_only, nullptr);
+        if (found.kind != Meaning::Found && project_.scope(of.scope).kind == ScopeKind::Modport)
+            found = declared(parent(of.scope), name, type_only, nullptr);
+        found.env = of.env;
+        return found;
+    }
+    const std::tuple key{of.scope, of.env, name, type_only};
+    if (const auto it = members_.find(key); it != members_.end())
+        return it->second;
+    auto found = class_member(of, name, type_only);
+    if (asked_again_.empty())
+        members_[key] = found;
+    return found;
+}
+
+Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::string_view name,
+                                        bool type_only) {
+    Found result;
+    std::set<DeclRef> decls;
+    std::optional<EnvPtr> env;
+    for (const auto& each : types) {
+        const auto one = member(each, name, type_only);
+        if (one.kind == Meaning::Unknown) {
+            result = one;
+            decls.clear();
+            break;
+        }
+        result.maybe |= one.kind == Meaning::Foreign || one.maybe;
+        if (one.kind == Meaning::Found) {
+            decls.insert(one.decls.begin(), one.decls.end());
+            env = !env || *env == one.env ? one.env : nullptr;
+        }
+    }
+    if (!decls.empty()) {
+        result.kind = Meaning::Found;
+        result.decls.assign(decls.begin(), decls.end());
+        result.env = *env;
+    } else {
+        result.maybe = false;
+    }
+    return result;
+}
+
+Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, bool type_only) {
+    const Question key{parameter, name, type_only};
+    if (const auto it = open_members_.find(key); it != open_members_.end())
+        return it->second;
+    if (!working_.insert(key).second) {
+        asked_again_.insert(key);
+        return {};
+    }
+    auto result = member_of_any(possible(parameter), name, type_only);
+    working_.erase(key);
+    asked_again_.erase(key);
+    if (asked_again_.empty())
+        open_members_[key] = result;
+    return result;
+}
+
+Resolver::Found Resolver::class_member(const Type& of, std::string_view name, bool type_only) {
+    std::set<ScopeRef> seen;
+    for (auto cls = of; cls.kind == Type::Class;) {
+        if (!seen.insert(cls.scope).second)
+            return {};
+        auto found = declared(cls.scope, name, type_only, nullptr);
+        if (found.kind == Meaning::Found) {
+            found.env = cls.env;
+            return found;
+        }
+        const auto& scope = project_.scope(cls.scope);
+        const auto& graph = project_.graph(cls.scope.shard);
+        // `interface class c extends a, b` and an abstract class's `implements`.
+        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args) {
+            const auto base =
+                type({cls.scope.shard, scope.parent, cls.env, 0, 0}, graph.exprs[arg].base);
+            if (base.kind == Type::Class && !seen.contains(base.scope))
+                if (auto inherited = member(base, name, type_only); inherited.kind == Meaning::Found)
+                    return inherited;
+        }
+        if (scope.base == kNone)
+            return {};
+        cls = base_of(cls);
+        if (cls.kind == Type::Unknown || cls.kind == Type::Open)
+            return member(cls, name, type_only);
+    }
+    return {};
+}
+
+Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
+    const Deeper deeper(depth_);
+    if (deeper.too_deep())
+        return {Type::Unknown, {}, 0, {}, "its type is nested too deeply", {}};
+    const auto& decl = project_.decl(ref);
+    const auto& graph = project_.graph(ref.shard);
+    const auto scope = opening({ref.shard, decl.scope});
+    switch (decl.kind) {
+    case DeclKind::Class: {
+        const auto cls = opening({ref.shard, decl.inner});
+        return {Type::Class, cls, 0, this->env(cls, env, kNone, {}), {}, {}};
+    }
+    case DeclKind::Module:
+    case DeclKind::Interface:
+    case DeclKind::Package:
+        return {Type::Space, opening({ref.shard, decl.inner}), 0, {}, {}, {}};
+    case DeclKind::ForwardTypedef: {
+        // The class can be in another file of the package.
+        for (const auto& each : declared(scope, graph.text(decl.name), true, nullptr).decls)
+            if (project_.decl(each).kind != DeclKind::ForwardTypedef)
+                return named_type(each, env);
+        for (const auto& each : project_.unit(graph.text(decl.name)))
+            if (project_.decl(each).kind != DeclKind::ForwardTypedef && is_type(project_.decl(each).kind))
+                return named_type(each, env);
+        return {Type::Foreign, {}, 0, {}, {}, {}};
+    }
+    case DeclKind::TypeParameter: {
+        if (const auto of = env_of(scope, env)) {
+            const auto& given = project_.graph(of->at.shard);
+            size_t i = 0;
+            for (auto arg = of->args; arg != kNone; arg = given.exprs[arg].args, ++i) {
+                const auto by_name = given.text(given.exprs[arg].name);
+                if (by_name.empty() ? i == decl.place : by_name == graph.text(decl.name))
+                    return type(of->at, given.exprs[arg].base);
+            }
+            if (decl.type != kNone)
+                return type({ref.shard, decl.scope, of, 0, 0, true}, decl.type);
+        }
+        return {Type::Open, {}, 0, {}, {}, ref};
+    }
+    default:
+        break;
+    }
+    if (decl.type == kNone)
+        return {Type::Foreign, {}, decl.dims, {}, {}, {}};
+    const Context at{ref.shard, decl.scope, around(scope, env), 0, 0};
+    auto of = type(at, decl.type);
+    if (decl.keys != kNone || !of.keys.empty()) {
+        std::vector<std::pair<Context, Id>> keys;
+        for (auto key = decl.keys; key != kNone; key = graph.exprs[key].args)
+            keys.emplace_back(at, graph.exprs[key].base);
+        keys.resize(decl.dims, {at, kNone});
+        of.keys.resize(of.dims, {at, kNone});
+        of.keys.insert(of.keys.begin(), keys.begin(), keys.end());
+    }
+    of.dims += decl.dims;
+    return of;
+}
+
+Resolver::Type Resolver::type_of(const Found& found, const Context&) {
+    if (found.kind == Meaning::Unknown)
+        return {Type::Unknown, {}, 0, {}, found.why, {}};
+    if (found.kind == Meaning::Foreign || found.decls.empty())
+        return {Type::Foreign, {}, 0, {}, {}, {}};
+    // `input a; wire a;`: the one that says more.
+    std::optional<Type> type;
+    std::vector<Type> others;
+    for (const auto& each : found.decls) {
+        if (project_.decl(each).type == kNone && project_.decl(each).kind != DeclKind::Class && type)
+            continue;
+        auto one = named_type(each, found.env);
+        if (!type || (type->kind == Type::Foreign && project_.decl(each).kind != DeclKind::ForwardTypedef))
+            type = std::move(one);
+        else if (one.kind != Type::Foreign && (one.scope != type->scope || one.dims != type->dims))
+            others.push_back(std::move(one));
+    }
+    // Members of a type parameter, one of each type it is given.
+    if (!others.empty()) {
+        others.push_back(std::move(*type));
+        Type any{Type::Any, {}, 0, {}, {}, {}};
+        any.types = std::move(others);
+        return any;
+    }
+    return *type;
+}
+
+Resolver::Type Resolver::this_type(const Context& at) {
+    for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
+        const auto& here = project_.scope(scope);
+        if (here.kind == ScopeKind::Class)
+            return {Type::Class, scope, 0, env_of(scope, at.env), {}, {}};
+        if (here.kind == ScopeKind::Subroutine && here.base != kNone) {
+            auto cls = type({scope.shard, here.parent, {}, 0, 0}, here.base);
+            cls.env = {}; // its parameters are open here
+            return cls;
+        }
+    }
+    return {Type::Unknown, {}, 0, {}, "`this` is outside a class", {}};
+}
+
+/// What `of.name()` gives, of a built-in method.
+Resolver::Type Resolver::member_call(const Type& of, std::string_view name) const {
+    auto result = of;
+    if (of.dims > 0) {
+        if (name == "pop_front" || name == "pop_back")
+            result.drop_dimension();
+        else if (name.starts_with("find") || name == "min" || name == "max" || name == "unique")
+            result.dims = name.ends_with("index") ? 0 : of.dims;
+        else
+            result = {Type::Foreign, {}, 0, {}, {}, {}};
+        if (name.ends_with("index"))
+            result = {Type::Foreign, {}, 1, {}, {}, {}};
+        return result;
+    }
+    return {Type::Foreign, {}, 0, {}, {}, {}};
+}
+
+/// The declarations an expression names.
+Resolver::Found Resolver::named(const Context& at, Id id) {
+    const Deeper deeper(depth_);
+    if (deeper.too_deep())
+        return {Meaning::Unknown, {}, {}, "it is nested too deeply"};
+    const auto& graph = project_.graph(at.shard);
+    const auto& expr = graph.exprs[id];
+    switch (expr.kind) {
+    case ExprKind::Name:
+        return lookup(at, graph.text(expr.name), false);
+    case ExprKind::TypeName:
+        return lookup(at, graph.text(expr.name), true);
+    case ExprKind::Member:
+        return member(value(at, expr.base), graph.text(expr.name));
+    case ExprKind::Scoped:
+        return scoped(at, expr.base, graph.text(expr.name), false);
+    case ExprKind::Select:
+    case ExprKind::Specialize:
+        return named(at, expr.base);
+    default:
+        return {Meaning::Unknown, {}, {}, "what is called is not a name"};
+    }
+}
+
+Resolver::Found Resolver::scoped(const Context& at, Id base, std::string_view name, bool type_only) {
+    const auto& expr = project_.graph(at.shard).exprs[base];
+    if (expr.kind == ExprKind::Local)
+        return lookup(at, name, type_only, true);
+    if (expr.kind == ExprKind::Unit) {
+        auto found = declared({at.shard, 0}, name, type_only, nullptr);
+        return found.kind == Meaning::Found ? found : in_unit(at, name, type_only);
+    }
+    if (expr.kind == ExprKind::Name || expr.kind == ExprKind::TypeName) {
+        // `p::x`: a package or a class; what `p` exports as well.
+        const auto text = project_.graph(at.shard).text(expr.name);
+        const auto holder = lookup(at, text, true);
+        if (holder.kind == Meaning::Found &&
+            project_.decl(holder.decls.front()).kind == DeclKind::Package) {
+            std::set<ScopeRef> seen;
+            return in_package(text, name, type_only, at, seen);
+        }
+        return member(type_of(holder, at), name, type_only);
+    }
+    return member(type(at, base), name, type_only);
+}
+
+Resolver::Type Resolver::value(const Context& at, Id id) {
+    const std::pair key{at, id};
+    if (const auto it = values_.find(key); it != values_.end())
+        return it->second;
+    auto found = find_value(at, id);
+    if (asked_again_.empty())
+        values_[key] = found;
+    return found;
+}
+
+Resolver::Type Resolver::find_value(const Context& at, Id id) {
+    const Deeper deeper(depth_);
+    if (deeper.too_deep())
+        return {Type::Unknown, {}, 0, {}, "it is nested too deeply", {}};
+    if (id == kNone)
+        return {Type::Unknown, {}, 0, {}, "what it belongs to is not written as a name", {}};
+    const auto& graph = project_.graph(at.shard);
+    const auto& expr = graph.exprs[id];
+    switch (expr.kind) {
+    case ExprKind::Name:
+    case ExprKind::TypeName:
+    case ExprKind::Scoped:
+        return type_of(named(at, id), at);
+    case ExprKind::Member: {
+        const auto of = value(at, expr.base);
+        if (graph.text(expr.name) == "new")
+            return of;
+        auto found = member(of, graph.text(expr.name));
+        if (found.kind == Meaning::Foreign)
+            return member_call(of, graph.text(expr.name));
+        return type_of(found, at);
+    }
+    case ExprKind::Call:
+        return value(at, expr.base);
+    case ExprKind::Select: {
+        auto of = value(at, expr.base);
+        if (of.kind == Type::Any && of.dims == 0)
+            for (auto& each : of.types) {
+                if (each.dims == 0)
+                    return {Type::Unknown, {}, 0, {}, "the number of dimensions is not clear", {}};
+                each.drop_dimension();
+            }
+        else if (of.dims > 0)
+            of.drop_dimension();
+        else if (of.kind == Type::Class || of.kind == Type::Open)
+            return {Type::Unknown, {}, 0, {}, "the number of dimensions is not clear", {}};
+        return of;
+    }
+    case ExprKind::Key: {
+        const auto of = value(at, expr.base);
+        if (of.kind == Type::Unknown)
+            return of;
+        return of.keys.empty() ? Type{Type::Foreign, {}, 0, {}, {}, {}, {}}
+                               : type(of.keys.front().first, of.keys.front().second);
+    }
+    case ExprKind::Object:
+        return type(at, expr.base);
+    case ExprKind::This:
+        return this_type(at);
+    case ExprKind::Super: {
+        const auto cls = this_type(at);
+        return cls.kind == Type::Class ? base_of(cls) : cls;
+    }
+    case ExprKind::Specialize:
+    case ExprKind::TypeOf:
+    case ExprKind::Scope:
+    case ExprKind::Builtin:
+        return type(at, id);
+    case ExprKind::Root:
+        return {Type::Unknown, {}, 0, {}, "`$root` is not followed", {}};
+    default:
+        return {Type::Unknown, {}, 0, {}, "what it belongs to is not written as a name", {}};
+    }
+}
+
+Resolver::Type Resolver::type(const Context& at, Id id) {
+    const std::pair key{at, id};
+    if (const auto it = types_.find(key); it != types_.end())
+        return it->second;
+    auto found = find_type(at, id);
+    if (asked_again_.empty())
+        types_[key] = found;
+    return found;
+}
+
+Resolver::Type Resolver::find_type(const Context& at, Id id) {
+    const Deeper deeper(depth_);
+    if (deeper.too_deep())
+        return {Type::Unknown, {}, 0, {}, "its type is nested too deeply", {}};
+    if (id == kNone)
+        return {Type::Foreign, {}, 0, {}, {}, {}};
+    const auto& graph = project_.graph(at.shard);
+    const auto& expr = graph.exprs[id];
+    switch (expr.kind) {
+    case ExprKind::Name:
+    case ExprKind::TypeName:
+        return type_of([&] {
+            auto found = lookup(at, graph.text(expr.name), true);
+            // Declared around this place, unless inherited.
+            if (!found.env)
+                found.env = at.env;
+            return found;
+        }(), at);
+    case ExprKind::Scoped:
+        return type_of(scoped(at, expr.base, graph.text(expr.name), true), at);
+    case ExprKind::Specialize: {
+        auto of = type(at, expr.base);
+        if (of.kind != Type::Class)
+            return of;
+        of.env = env(of.scope, of.env ? of.env->outer : nullptr, expr.args, at);
+        return of;
+    }
+    case ExprKind::TypeOf:
+    case ExprKind::Key:
+        return value(at, expr.kind == ExprKind::Key ? id : expr.base);
+    case ExprKind::Scope:
+        return {Type::Space, opening({at.shard, expr.base}), 0, at.env, {}, {}};
+    case ExprKind::Builtin:
+        return {Type::Foreign, {}, 0, {}, {}, {}};
+    case ExprKind::Object:
+        return type(at, expr.base);
+    default:
+        return {Type::Unknown, {}, 0, {}, "its type is not written as a name", {}};
+    }
+}
+
+// ── one use ─────────────────────────────────────────────────────────────────
+
+Meaning Resolver::meaning(Found&& found) const {
+    return {found.kind, std::move(found.decls), std::move(found.why)};
+}
+
+/// `.name(...)` of a call, among the arguments of what is called.
+Meaning Resolver::argument(const Context& at, const Use& use, std::string_view name) {
+    if (use.qualifier == kNone)
+        return {Meaning::Unknown, {}, "what is called is not known"};
+    const auto& graph = project_.graph(at.shard);
+    const auto& callee = graph.exprs[use.qualifier];
+    Found called;
+    if (callee.kind == ExprKind::Member && graph.text(callee.name) == "new") {
+        const auto of = value(at, callee.base);
+        // `cg = new(.a(1))`: the covergroup's own.
+        if (of.kind == Type::Space)
+            return meaning(declared(of.scope, name, false, nullptr));
+        called = member(of, "new");
+    } else {
+        called = named(at, use.qualifier);
+    }
+    if (called.kind != Meaning::Found)
+        return meaning(std::move(called));
+    Meaning result;
+    for (const auto& each : called.decls)
+        if (const auto inner = project_.decl(each).inner; inner != kNone)
+            for (const auto& formal : declared({each.shard, inner}, name, false, nullptr).decls)
+                if (project_.decl(formal).kind == DeclKind::Formal)
+                    result.decls.push_back(formal);
+    result.kind = result.decls.empty() ? Meaning::Foreign : Meaning::Found;
+    return result;
+}
+
+Meaning Resolver::resolve(uint32_t shard, const Use& use) {
+    const auto& graph = project_.graph(shard);
+    const auto name = graph.text(use.name);
+    const Context at{shard, use.scope, {}, use.line, use.col};
+    switch (use.role) {
+    case Role::Plain:
+        return meaning(lookup(at, name, false));
+    case Role::Type:
+        return meaning(lookup(at, name, true));
+    case Role::Member:
+        return meaning(member(value(at, use.qualifier), name));
+    case Role::Scoped:
+        return meaning(scoped(at, use.qualifier, name, false));
+    case Role::Argument:
+        return argument(at, use, name);
+    case Role::Port:
+    case Role::Parameter: {
+        const auto of = type(at, use.qualifier);
+        if (of.kind == Type::Open)
+            return meaning(open_member(of.parameter, name, false));
+        if (of.kind == Type::Unknown)
+            return {Meaning::Unknown, {}, of.why};
+        if (of.kind == Type::Foreign)
+            return {};
+        return meaning(declared(of.scope, name, false, nullptr));
+    }
+    case Role::EndLabel: {
+        const auto scope = opening({shard, use.scope});
+        const auto& here = project_.scope(scope);
+        if (here.kind == ScopeKind::Subroutine && here.base != kNone)
+            return meaning(member(type({scope.shard, here.parent, {}, 0, 0}, here.base), name));
+        auto found = declared(parent(scope), name, false, nullptr);
+        std::erase_if(found.decls, [&](const DeclRef& each) {
+            const auto inner = project_.decl(each).inner;
+            return inner == kNone || opening({each.shard, inner}) != scope;
+        });
+        if (found.decls.empty())
+            found.kind = Meaning::Foreign;
+        return meaning(std::move(found));
+    }
+    case Role::PatternKey: {
+        const auto of = use.qualifier == kNone
+                            ? Type{Type::Unknown, {}, 0, {}, "what the pattern fills is not known", {}}
+                            : value(at, use.qualifier);
+        if (of.dims == 0 && (of.kind == Type::Space || of.kind == Type::Class))
+            return meaning(member(of, name));
+        auto index = lookup(at, name, false);
+        if (of.kind == Type::Unknown || of.kind == Type::Open) {
+            index.kind = Meaning::Unknown;
+            index.why = of.why;
+        }
+        return meaning(std::move(index));
+    }
+    case Role::Wildcard:
+        return {};
+    case Role::Unhandled:
+        break;
+    }
+    return {Meaning::Unknown, {}, "this way of writing it is not known"};
+}
+
+// ── what changes together ───────────────────────────────────────────────────
+
+bool Resolver::derives(const Type& cls, const std::set<ScopeRef>& from) {
+    std::set<ScopeRef> seen;
+    for (auto each = cls; each.kind == Type::Class; each = base_of(each)) {
+        if (from.contains(each.scope))
+            return true;
+        if (!seen.insert(each.scope).second)
+            return false;
+        const auto& scope = project_.scope(each.scope);
+        const auto& graph = project_.graph(each.scope.shard);
+        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args) {
+            const auto base = type({each.scope.shard, scope.parent, each.env, 0, 0}, graph.exprs[arg].base);
+            if (base.kind == Type::Class && !seen.contains(base.scope) && derives(base, from))
+                return true;
+        }
+    }
+    return false;
+}
+
+std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls) {
+    std::set<DeclRef> family;
+    std::vector<DeclRef> todo = decls;
+    const auto is_method = [&](const Decl& decl) {
+        return decl.kind == DeclKind::Subroutine || decl.kind == DeclKind::Prototype;
+    };
+    while (!todo.empty()) {
+        const auto ref = todo.back();
+        todo.pop_back();
+        if (!family.insert(ref).second)
+            continue;
+        const auto& decl = project_.decl(ref);
+        const auto name = project_.name(ref);
+        const auto scope = opening({ref.shard, decl.scope});
+        const auto& around = project_.scope(scope);
+        // The same text `include`d somewhere else, or read again.
+        for (const auto shard : project_.shards_of(project_.file(ref.shard).uri)) {
+            const auto& graph = project_.graph(shard);
+            const auto [first, last] = graph.declared(graph.find(name));
+            for (const auto* each = first; each != last; ++each)
+                if (each->line == decl.line && each->col == decl.col && each->file == decl.file)
+                    todo.push_back({shard, uint32_t(each - graph.decls.data())});
+        }
+        // `input a; wire a;`, `typedef class c; class c;`, one label in two branches.
+        for (const auto& each : declared(scope, name, false, nullptr).decls)
+            todo.push_back(each);
+        if (scope.scope == 0 && is_type(decl.kind))
+            for (const auto& each : project_.unit(name))
+                if ((project_.decl(each).kind == DeclKind::ForwardTypedef) !=
+                    (decl.kind == DeclKind::ForwardTypedef))
+                    todo.push_back(each);
+        // The arguments of a prototype and of its body.
+        if (decl.kind == DeclKind::Formal && around.kind == ScopeKind::Subroutine) {
+            const auto method = project_.graph(scope.shard).text(around.name);
+            const auto outer = around.base != kNone
+                                   ? type({scope.shard, around.parent, {}, 0, 0}, around.base)
+                                   : Type{Type::Class, parent(scope), 0, {}, {}, {}};
+            if (outer.kind == Type::Class && project_.scope(outer.scope).kind == ScopeKind::Class) {
+                for (const auto& proto : declared(outer.scope, method, false, nullptr).decls)
+                    if (const auto inner = project_.decl(proto).inner; inner != kNone)
+                        for (const auto& each : declared({proto.shard, inner}, name, false, nullptr).decls)
+                            if (project_.decl(each).kind == DeclKind::Formal)
+                                todo.push_back(each);
+                for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+                    const auto& graph = project_.graph(i);
+                    const auto id = graph.find(method), own = graph.find(name);
+                    if (id == kNone || own == kNone)
+                        continue;
+                    for (Id body = 0; body < graph.scopes.size(); ++body) {
+                        const auto& each = graph.scopes[body];
+                        if (each.kind != ScopeKind::Subroutine || each.name != id || each.base == kNone)
+                            continue;
+                        const auto [first, last] = graph.declared(body, own);
+                        if (first == last)
+                            continue;
+                        if (type({i, each.parent, {}, 0, 0}, each.base).scope != outer.scope)
+                            continue;
+                        for (const auto* formal = first; formal != last; ++formal)
+                            if (formal->kind == DeclKind::Formal)
+                                todo.push_back({i, uint32_t(formal - graph.decls.data())});
+                    }
+                }
+            }
+        }
+        // A virtual method and its overrides.
+        if (is_method(decl) && name != "new" && around.kind == ScopeKind::Class) {
+            std::set<ScopeRef> classes{scope};
+            bool is_virtual = decl.is_virtual;
+            std::vector<std::pair<DeclRef, Type>> others;
+            for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+                const auto& graph = project_.graph(i);
+                const auto id = graph.find(name);
+                if (id == kNone)
+                    continue;
+                const auto [first, last] = graph.declared(id);
+                for (const auto* it = first; it != last; ++it) {
+                    const auto& each = *it;
+                    const auto d = uint32_t(it - graph.decls.data());
+                    if (!is_method(each) || graph.scopes[each.scope].kind != ScopeKind::Class)
+                        continue;
+                    const auto cls = opening({i, each.scope});
+                    if (cls != scope)
+                        others.push_back({{i, d}, Type{Type::Class, cls, 0, {}, {}, {}}});
+                }
+            }
+            const Type own{Type::Class, scope, 0, {}, {}, {}};
+            // Virtual from the first declaration that says so on.
+            std::vector<DeclRef> above, below;
+            for (const auto& [each, cls] : others) {
+                if (derives(own, {cls.scope})) {
+                    if (project_.decl(each).is_virtual) {
+                        is_virtual = true;
+                        above.push_back(each);
+                    }
+                } else if (derives(cls, {scope})) {
+                    below.push_back(each);
+                }
+            }
+            if (is_virtual) {
+                todo.insert(todo.end(), above.begin(), above.end());
+                todo.insert(todo.end(), below.begin(), below.end());
+            }
+        }
+    }
+    return family;
+}
+
+/// The types @p parameter is given anywhere in the project, and its default.
+std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
+    if (const auto it = possible_.find(parameter); it != possible_.end())
+        return it->second;
+    const Question key{parameter, {}, false};
+    if (!working_.insert(key).second) {
+        asked_again_.insert(key);
+        return {};
+    }
+    const auto& decl = project_.decl(parameter);
+    const auto cls = opening({parameter.shard, decl.scope});
+    std::vector<Type> types;
+    const auto name = project_.graph(cls.shard).text(project_.scope(cls).name);
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto id = graph.find(name);
+        if (id == kNone)
+            continue;
+        for (const auto& each : graph.specialized) {
+            const auto& base = graph.exprs[graph.exprs[each.expr].base];
+            if (base.name != id)
+                continue;
+            const auto of = type({i, each.scope, {}, 0, 0}, each.expr);
+            if (of.kind == Type::Class && of.scope == cls)
+                types.push_back(named_type(parameter, of.env));
+        }
+    }
+    if (decl.type != kNone)
+        types.push_back(named_type(parameter, env(cls, nullptr, kNone, {})));
+    working_.erase(key);
+    asked_again_.erase(key);
+    if (asked_again_.empty())
+        possible_[parameter] = types;
+    return types;
+}
+
+Resolver::References Resolver::references(const std::vector<DeclRef>& target,
+                                         std::string_view only) {
+    References result;
+    if (target.empty())
+        return result;
+    const std::string name(project_.name(target.front()));
+    result.family = family(target);
+    const auto ours = [&](DeclRef decl) { return result.family.contains(decl); };
+
+    // `input data;` in a clocking block is the signal and the block's variable.
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t i = 0; i < project_.shards().size() && !again; ++i) {
+            const auto& graph = project_.graph(i);
+            const auto id = graph.find(name);
+            const auto [first, last] = graph.declared(id);
+            for (const auto* decl = first; decl != last && !again; ++decl) {
+                if (decl->kind != DeclKind::ClockVar)
+                    continue;
+                const DeclRef variable{i, uint32_t(decl - graph.decls.data())};
+                std::vector<DeclRef> both{variable};
+                const auto [use, end] = graph.used(id);
+                for (const auto* each = use; each != end; ++each)
+                    if (each->line == decl->line && each->col == decl->col)
+                        for (const auto& signal : resolve(i, *each).decls)
+                            both.push_back(signal);
+                const auto shared = std::ranges::count_if(both, ours);
+                if (shared == 0 || size_t(shared) == both.size())
+                    continue;
+                both.insert(both.end(), result.family.begin(), result.family.end());
+                result.family = family(both);
+                again = true;
+            }
+        }
+    }
+
+    // One place can be read more than once: a macro's argument, a file that is
+    // `include`d twice.  It is changed once, so it has to mean one thing.
+    struct Place {
+        const Use* use{nullptr};
+        uint32_t shard{0};
+        bool again{false}, ours{false}, other{false};
+        std::string why;
+    };
+    std::map<std::tuple<std::string_view, int, int, Form>, Place> places;
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& file = project_.file(i);
+        if (!only.empty() && file.uri != only)
+            continue;
+        const auto id = file.graph->find(name);
+        if (id == kNone)
+            continue;
+        const auto [first, last] = file.graph->used(id);
+        for (const auto* use = first; use != last; ++use) {
+            auto& place = places[{file.uri, use->line, use->col, use->form}];
+            if (place.use && place.again != file.again) {
+                if (file.again)
+                    continue;
+                place = {};
+            }
+            const auto answer = resolve(i, *use);
+            if (!place.use || (use->macro == kNone && place.use->macro != kNone && !place.ours)) {
+                place.use = use;
+                place.shard = i;
+            }
+            place.again = file.again;
+            if (answer.kind == Meaning::Unknown)
+                place.why = answer.why;
+            for (const auto& decl : answer.decls) {
+                const bool is_ours = ours(decl);
+                if (is_ours && use->macro != kNone) { // the one that cannot change
+                    place.use = use;
+                    place.shard = i;
+                }
+                (is_ours ? place.ours : place.other) = true;
+            }
+        }
+    }
+    for (auto& [at, place] : places) {
+        if (place.why.empty() && place.ours && place.other)
+            place.why = "it can also mean another `" + name + "`";
+        if (!place.why.empty())
+            result.doubts.push_back({place.shard, place.use, std::move(place.why)});
+        else if (place.ours)
+            result.places.push_back({place.shard, place.use, nullptr});
+    }
+    // `.*` connects by name what is not connected otherwise.
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        if (!only.empty() && project_.file(i).uri != only)
+            continue;
+        const auto [first, last] = graph.used(graph.find(""));
+        for (const auto* use = first; use != last; ++use) {
+            if (use->role != Role::Wildcard)
+                continue;
+            const auto& call = graph.exprs[use->qualifier];
+            bool named = false;
+            for (auto arg = call.args; arg != kNone && !named; arg = graph.exprs[arg].args)
+                named = graph.text(graph.exprs[arg].name) == name;
+            if (named)
+                continue;
+            const Context at{i, use->scope, {}, use->line, use->col};
+            bool port = false, own_port = false;
+            for (const auto& module : this->named(at, call.base).decls)
+                if (const auto inner = project_.decl(module).inner; inner != kNone)
+                    for (const auto& each :
+                         this->declared(opening({module.shard, inner}), name, false, nullptr).decls)
+                        if (project_.decl(each).kind == DeclKind::Port) {
+                            port = true;
+                            own_port |= ours(each);
+                        }
+            if (port && own_port != std::ranges::any_of(lookup(at, name, false).decls, ours))
+                result.doubts.push_back({i, use, "`.*` connects it by its name"});
+        }
+    }
+    std::set<std::tuple<std::string_view, int, int>> declared;
+    for (const auto& ref : result.family) {
+        const auto& decl = project_.decl(ref);
+        if ((only.empty() || project_.uri(ref) == only) &&
+            declared.emplace(project_.uri(ref), decl.line, decl.col).second)
+            result.places.push_back({ref.shard, nullptr, &decl});
+    }
+    return result;
+}
+
+} // namespace names

@@ -1,4 +1,5 @@
 #include "index_cache.hpp"
+#include "name_graph.hpp"
 
 #include "string_utils.hpp"
 
@@ -49,7 +50,7 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 29: was on main with nothing of its own.
 // 30: classes carry the interface classes they implement.
 // 31: names a file writes that no occurrence lists.
-constexpr uint32_t kFormatVersion = 31;
+constexpr uint32_t kFormatVersion = 32;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -212,6 +213,13 @@ public:
         return out;
     }
 
+    /// A number that is mostly small, or ~0 for none.
+    void small(uint32_t v) {
+        for (++v; v >= 0x80; v >>= 7)
+            u8(uint8_t(v | 0x80));
+        u8(uint8_t(v));
+    }
+
     void raw(const void* data, size_t size) {
         buffer_.append(static_cast<const char*>(data), size);
     }
@@ -254,6 +262,29 @@ public:
         d.hi = u64();
         return d;
     }
+
+    /// As Writer::small() wrote it.
+    uint32_t small() {
+        uint32_t v = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            const auto byte = u8();
+            v |= uint32_t(byte & 0x7f) << shift;
+            if (!(byte & 0x80))
+                return v - 1;
+        }
+        failed_ = true;
+        return 0;
+    }
+    void fail() { failed_ = true; }
+    /// The number the next u32() reads.
+    uint32_t peek_u32() {
+        const auto at = offset_;
+        const auto v = u32();
+        if (!failed_)
+            offset_ = at;
+        return v;
+    }
+    size_t file_table_size() const { return file_table_size_; }
 
     /// A length-prefixed string written outside the string table.
     std::string_view raw_str() {
@@ -842,7 +873,13 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 // sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
 // hand; the assert catches a layout change, not every field change.
 static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 856, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 192, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1346,6 +1383,181 @@ void IndexCache::store(std::string_view uri, const Key& key, const SyntaxIndex& 
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The name graph.  Its tables refer to each other and to its strings by index;
+/// read_names() lets through no index that is out of range.
+static void write_names(Writer& w, const names::Graph& g) {
+    w.seq(g.strings, [&](const std::string& s) { w.str(s); });
+    w.seq(g.exprs, [&](const names::Expr& e) {
+        w.u8(uint8_t(e.kind));
+        w.small(e.name);
+        w.small(e.base);
+        w.small(e.args);
+    });
+    w.seq(g.scopes, [&](const names::Scope& s) {
+        w.u8(uint8_t(s.kind));
+        w.small(s.name);
+        w.small(s.parent);
+        w.small(s.base);
+        w.small(s.implements);
+    });
+    w.seq(g.decls, [&](const names::Decl& d) {
+        w.u8(uint8_t(d.kind));
+        w.small(d.name);
+        w.small(d.scope);
+        w.small(d.type);
+        w.small(d.inner);
+        w.u8(d.dims);
+        w.small(d.keys);
+        w.u8(uint8_t((d.is_virtual ? 1 : 0) | (d.is_static ? 2 : 0)));
+        w.u8(d.place);
+        w.small(d.macro);
+        w.u32(d.file);
+        w.small(uint32_t(d.line));
+        w.small(uint32_t(d.col));
+    });
+    w.seq(g.uses, [&](const names::Use& u) {
+        w.u8(uint8_t(uint8_t(u.role) << 2 | uint8_t(u.form)));
+        w.small(u.name);
+        w.small(u.scope);
+        w.small(u.qualifier);
+        w.small(u.macro);
+        w.small(uint32_t(u.line));
+        w.small(uint32_t(u.col));
+    });
+    w.seq(g.imports, [&](const names::Import& i) {
+        w.small(i.scope);
+        w.small(i.package);
+        w.small(i.item);
+        w.boolean(i.exported);
+        w.small(uint32_t(i.line));
+        w.small(uint32_t(i.col));
+    });
+    w.seq(g.specialized, [&](const names::Specialized& s) {
+        w.small(s.expr);
+        w.small(s.scope);
+    });
+    w.seq(g.includes, [&](const names::Included& i) {
+        w.u32(i.file);
+        w.small(i.scope);
+    });
+}
+
+static std::shared_ptr<const names::Graph> read_names(Reader& r) {
+    auto graph = std::make_shared<names::Graph>();
+    auto& g = *graph;
+    const auto below = [&](size_t size, bool optional) {
+        const auto id = r.small();
+        if (id >= size && !(optional && id == names::kNone))
+            r.fail();
+        return id;
+    };
+    const auto kind = [&](auto last) {
+        const auto value = r.u8();
+        if (value > uint8_t(last))
+            r.fail();
+        return static_cast<decltype(last)>(value);
+    };
+    const auto file = [&] {
+        const auto id = r.file_id();
+        if (id == kInvalidSourceFileID)
+            r.fail();
+        return id;
+    };
+    g.strings = r.seq<std::string>([&] { return std::string(r.str()); });
+    const auto text = [&](bool optional) { return below(g.strings.size(), optional); };
+    const auto count = [&](size_t& size) { // of the table that is read next
+        size = r.peek_u32();
+    };
+    size_t exprs = 0, scopes = 0;
+    count(exprs);
+    // What an entry refers to in its own table stands before it: no cycle.
+    size_t at = 0;
+    g.exprs = r.seq<names::Expr>([&] {
+        names::Expr e;
+        e.kind = kind(names::ExprKind::Other);
+        e.name = text(true);
+        // Of a Scope expression a scope, whose table is not read yet.
+        e.base = e.kind == names::ExprKind::Scope ? r.small() : below(at, true);
+        e.args = below(at, true);
+        ++at;
+        return e;
+    });
+    count(scopes);
+    if (scopes == 0)
+        r.fail();
+    at = 0;
+    g.scopes = r.seq<names::Scope>([&] {
+        names::Scope s;
+        s.kind = kind(names::ScopeKind::Elsewhere);
+        s.name = text(true);
+        s.parent = below(at++, true);
+        s.base = below(exprs, true);
+        s.implements = below(exprs, true);
+        return s;
+    });
+    for (const auto& e : g.exprs)
+        if (e.kind == names::ExprKind::Scope && e.base >= scopes)
+            r.fail();
+    g.decls = r.seq<names::Decl>([&] {
+        names::Decl d;
+        d.kind = kind(names::DeclKind::Iterator);
+        d.name = text(false);
+        d.scope = below(scopes, false);
+        d.type = below(exprs, true);
+        d.inner = below(scopes, true);
+        d.dims = r.u8();
+        d.keys = below(exprs, true);
+        const auto flags = r.u8();
+        d.is_virtual = flags & 1;
+        d.is_static = flags & 2;
+        d.place = r.u8();
+        d.macro = text(true);
+        d.file = file();
+        d.line = int(r.small());
+        d.col = int(r.small());
+        return d;
+    });
+    g.uses = r.seq<names::Use>([&] {
+        names::Use u;
+        const auto how = r.u8();
+        if ((how >> 2) > uint8_t(names::Role::Unhandled) ||
+            (how & 3) > uint8_t(names::Form::ImplicitPortValue))
+            r.fail();
+        u.role = names::Role(how >> 2);
+        u.form = names::Form(how & 3);
+        u.name = text(false);
+        u.scope = below(scopes, false);
+        u.qualifier = below(exprs, u.role != names::Role::Wildcard);
+        u.macro = text(true);
+        u.line = int(r.small());
+        u.col = int(r.small());
+        return u;
+    });
+    g.imports = r.seq<names::Import>([&] {
+        names::Import i;
+        i.scope = below(scopes, false);
+        i.package = text(false);
+        i.item = text(true);
+        i.exported = r.boolean();
+        i.line = int(r.small());
+        i.col = int(r.small());
+        return i;
+    });
+    g.specialized = r.seq<names::Specialized>([&] {
+        names::Specialized s;
+        s.expr = below(exprs, false);
+        s.scope = below(scopes, false);
+        return s;
+    });
+    g.includes = r.seq<names::Included>([&] {
+        names::Included i;
+        i.file = file();
+        i.scope = below(scopes, false);
+        return i;
+    });
+    return graph;
+}
+
 std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex& index,
                                   bool stands_alone) {
     std::string header;
@@ -1408,6 +1620,10 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.references, [&](const ReferenceEntry& e) { write_reference(w, e); });
     w.boolean(index.lists_unlisted_names);
     w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
+
+    w.boolean(index.names != nullptr);
+    if (index.names)
+        write_names(w, *index.names);
 
     // The scoped-lookup maps are stored, not re-derived.  Deriving them needs
     // the whole-tree knowledge the build had -- which scopes are packages, and
@@ -1501,6 +1717,9 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.references = r.seq<ReferenceEntry>([&] { return read_reference(r); });
     index.lists_unlisted_names = r.boolean();
     index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
+
+    if (r.boolean())
+        index.names = read_names(r);
 
     if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name) ||
         !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name) ||

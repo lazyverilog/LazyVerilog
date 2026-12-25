@@ -482,6 +482,10 @@ struct SkippedModuleEntry {
     bool operator==(const SkippedModuleEntry&) const = default;
 };
 
+namespace names {
+struct Graph;
+}
+
 struct SyntaxIndex {
     // Per-index file table.  All source-backed entries store SourceFileID
     // instead of repeating URI strings.  IDs are local to this index's table.
@@ -552,6 +556,11 @@ struct SyntaxIndex {
     // use this compact occurrence index until a richer resolved-reference index
     // is available.
     std::vector<ReferenceEntry> references;
+
+    /// The scopes, declarations and uses this file writes, for find-references and
+    /// rename; see docs/dev/name-resolution.md.  File ids are of this index.
+    /// Null in an index of an open buffer, whose graph its DocumentState keeps.
+    std::shared_ptr<const names::Graph> names;
 
     /// Names this file writes that `references` has no occurrence of here: in the
     /// arguments of a macro nothing expanded, or switched off.  Sorted.  A search

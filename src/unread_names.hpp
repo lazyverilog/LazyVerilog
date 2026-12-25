@@ -1,0 +1,46 @@
+#pragma once
+
+#include "name_graph.hpp"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// Names a file writes where the parse did not look: switched off by an `ifdef,
+/// or an argument of a macro that was not expanded or does not use it.
+namespace names {
+
+struct UnreadName {
+    std::string_view name;
+    size_t offset{0};
+    int line{0}; ///< 1-based, as in Graph
+    int col{0};
+    /// Of the macro call it is an argument of, the innermost; and the backtick
+    /// of the outermost.  Empty and npos outside a call.
+    std::string_view macro;
+    size_t argument{0};
+    size_t call{std::string_view::npos};
+};
+
+/// The identifiers of @p text @p graph has no declaration or use of at their
+/// place, @p only that name if not empty.  Not those of comments, strings and
+/// directives, nor the text of a `define.
+std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
+                                     std::string_view only = {});
+
+/// @p text written so that a parse reads more of it, line for line.
+struct Rewritten {
+    std::string text;
+    /// Text put in before what follows on its line, to take off its columns.
+    struct Inserted {
+        int line{0}, col{0}, size{0};
+    };
+    std::vector<Inserted> inserted;
+};
+
+/// Ways to write @p text that together read @p unread: with the calls as calls
+/// of a system task, with every branch of its conditionals, and with a call
+/// between the members of a class in a method.  Ask until all are read.
+std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread);
+
+} // namespace names

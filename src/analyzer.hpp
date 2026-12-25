@@ -337,6 +337,10 @@ struct IdentifierAtPosition {
     int end_col{0};
 };
 
+/// The identifier at a position of this snapshot; see Analyzer::identifier_at().
+std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& state,
+                                                        const std::string& uri, int line, int col);
+
 struct ExtraFileInfo {
     std::string path;
     std::string uri;
@@ -641,15 +645,9 @@ class Analyzer {
                                                       const std::string& uri, int line, int col,
                                                       std::string_view name) const;
 
-    /// find_references() for one declaration: an argument of an `extern` method
-    /// has two.  @p asked_in is @p uri parsed, when it is not open.
-    /// @p may_be_argument is set when the declaration is a subroutine's argument.
-    std::vector<Location>
-    find_references_of_declaration(const std::string& uri, int line, int col,
-                                   bool include_declaration, bool this_file_only,
-                                   std::string* rename_refusal,
-                                   std::shared_ptr<const DocumentState> asked_in = nullptr,
-                                   bool* may_be_argument = nullptr) const;
+    /// The uses of macro @p name, and its definitions when @p include_declaration.
+    std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
+                                                bool this_file_only) const;
 
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a

@@ -12,6 +12,10 @@
 #include <slang/text/SourceManager.h>
 
 // Forward declarations from slang
+namespace names {
+struct File;
+}
+
 namespace slang::syntax {
 class SyntaxTree;
 }
@@ -189,6 +193,11 @@ struct DocumentState {
     // Analyzer::callee_formals() for the calls last asked about in this text.
     mutable std::mutex callee_formals_mutex_;
     mutable std::shared_ptr<const struct CalleeFormalsCache> callee_formals_cache_;
+
+    // The name graphs of this text and of the files it `include`s, for
+    // find-references; built on first use.  See get_document_names().
+    mutable std::once_flag names_once_;
+    mutable std::shared_ptr<const std::vector<names::File>> names_cache_;
 
     mutable std::once_flag typedef_targets_once_;
     mutable std::unordered_map<std::string, std::pair<std::string, std::string>>

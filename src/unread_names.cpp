@@ -1,0 +1,321 @@
+#include "unread_names.hpp"
+
+#include "string_utils.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
+#include <unordered_set>
+
+#include <slang/parsing/LexerFacts.h>
+
+namespace names {
+
+namespace {
+
+bool is_word(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+}
+
+/// Past the logical line @p at is in: a backslash carries it on.
+size_t past_line(std::string_view text, size_t at) {
+    while (at < text.size()) {
+        const auto end = text.find('\n', at);
+        if (end == std::string_view::npos)
+            return text.size();
+        auto last = end;
+        if (last > at && text[last - 1] == '\r')
+            --last;
+        if (last == at || text[last - 1] != '\\')
+            return end;
+        at = end + 1;
+    }
+    return at;
+}
+
+/// Past the comment or string at @p at, or @p at.
+size_t past_quiet(std::string_view text, size_t at) {
+    if (text[at] == '"') {
+        for (++at; at < text.size() && text[at] != '"' && text[at] != '\n'; ++at)
+            at += text[at] == '\\';
+        return std::min(at + 1, text.size());
+    }
+    if (text.compare(at, 2, "//") == 0)
+        return std::min(text.find('\n', at), text.size());
+    if (text.compare(at, 2, "/*") == 0) {
+        const auto end = text.find("*/", at + 2);
+        return end == std::string_view::npos ? text.size() : end + 2;
+    }
+    return at;
+}
+
+enum class Directive { None, If, Else, End, Name, Line, Define };
+
+Directive directive(std::string_view word) {
+    if (word == "ifdef" || word == "ifndef")
+        return Directive::If;
+    if (word == "elsif" || word == "else")
+        return Directive::Else;
+    if (word == "endif")
+        return Directive::End;
+    if (word == "undef")
+        return Directive::Name;
+    if (word == "define")
+        return Directive::Define;
+    static const std::unordered_set<std::string_view> lines{
+        "include",     "timescale",     "default_nettype",     "pragma",
+        "line",        "begin_keywords", "end_keywords",       "resetall",
+        "celldefine",  "endcelldefine", "unconnected_drive",   "nounconnected_drive",
+        "undefineall", "protect",       "endprotect",          "default_decay_time",
+        "default_trireg_strength"};
+    return lines.contains(word) ? Directive::Line : Directive::None;
+}
+
+size_t past_word(std::string_view text, size_t at) {
+    while (at < text.size() && is_word(text[at]))
+        ++at;
+    return at;
+}
+size_t past_space(std::string_view text, size_t at) {
+    while (at < text.size() && std::isspace(static_cast<unsigned char>(text[at])))
+        ++at;
+    return at;
+}
+
+} // namespace
+
+std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
+                                     std::string_view only) {
+    std::unordered_set<uint64_t> read;
+    const auto key = [](int line, int col) {
+        return (uint64_t(uint32_t(line)) << 32) | uint32_t(col);
+    };
+    const auto wanted = only.empty() ? kNone : graph.find(only);
+    if (only.empty())
+        read.reserve(graph.uses.size() + graph.decls.size());
+    for (const auto& use : graph.uses)
+        if (use.macro == kNone && (only.empty() || use.name == wanted))
+            read.insert(key(use.line, use.col));
+    for (const auto& decl : graph.decls)
+        if (only.empty() || decl.name == wanted)
+            read.insert(key(decl.line, decl.col));
+
+    const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
+        slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
+    struct Call {
+        std::string_view macro;
+        size_t tick, depth, argument{0};
+    };
+    std::vector<Call> calls;
+    size_t depth = 0;
+    std::vector<UnreadName> found;
+    int line = 1;
+    size_t line_start = 0, counted = 0;
+    const auto add = [&](std::string_view name, size_t start) {
+        if (!only.empty() && name != only)
+            return;
+        for (; counted < start; ++counted)
+            if (text[counted] == '\n') {
+                ++line;
+                line_start = counted + 1;
+            }
+        const auto col = lsp_column_width(text.substr(line_start, start - line_start));
+        if (read.contains(key(line, col)))
+            return;
+        UnreadName each{name, start, line, col, {}};
+        if (!calls.empty()) {
+            each.macro = calls.back().macro;
+            each.argument = calls.back().argument;
+            each.call = calls.front().tick;
+        }
+        found.push_back(each);
+    };
+    for (size_t at = 0; at < text.size();) {
+        const char c = text[at];
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+        } else if (c == '`') {
+            const auto end = past_word(text, at + 1);
+            const auto name = text.substr(at + 1, end - at - 1);
+            if (name.empty()) {
+                ++at;
+                continue;
+            }
+            const auto tick = at;
+            at = end;
+            switch (directive(name)) {
+            case Directive::If:
+            case Directive::Name:
+                at = past_word(text, past_space(text, at));
+                break;
+            case Directive::Else:
+                if (name == "elsif")
+                    at = past_word(text, past_space(text, at));
+                break;
+            case Directive::End:
+                break;
+            case Directive::Line:
+            case Directive::Define:
+                at = past_line(text, at);
+                break;
+            case Directive::None:
+                if (const auto open = past_space(text, at); open < text.size() && text[open] == '(') {
+                    calls.push_back({name, tick, ++depth});
+                    at = open + 1;
+                }
+                break;
+            }
+        } else if (c == '\\') {
+            const auto start = at;
+            while (at < text.size() && !std::isspace(static_cast<unsigned char>(text[at])))
+                ++at;
+            add(text.substr(start + 1, at - start - 1), start);
+        } else if (is_word(c)) {
+            const auto start = at;
+            at = past_word(text, at);
+            const auto name = text.substr(start, at - start);
+            if (!std::isdigit(static_cast<unsigned char>(c)) && c != '$' &&
+                (start == 0 || text[start - 1] != '\'') && (!keywords || !keywords->contains(name)))
+                add(name, start);
+        } else {
+            if (c == '(' || c == '[' || c == '{') {
+                ++depth;
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (!calls.empty() && calls.back().depth == depth)
+                    calls.pop_back();
+                depth -= depth > 0;
+            } else if (c == ',' && !calls.empty() && calls.back().depth == depth) {
+                ++calls.back().argument;
+            }
+            ++at;
+        }
+    }
+    return found;
+}
+
+std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread) {
+    std::string base(text);
+    std::set<size_t> calls;
+    for (const auto& each : unread)
+        if (each.call != std::string_view::npos)
+            calls.insert(each.call);
+    for (const auto tick : calls)
+        base[tick] = '$';
+
+    // Where each branch of each conditional is.
+    struct Chain {
+        std::vector<std::pair<size_t, size_t>> branches;
+    };
+    std::vector<Chain> chains;
+    std::vector<size_t> open;
+    std::vector<std::pair<size_t, size_t>> directives;
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        if (text[at] != '`') {
+            ++at;
+            continue;
+        }
+        const auto tick = at;
+        at = past_word(text, at + 1);
+        const auto name = text.substr(tick + 1, at - tick - 1);
+        switch (directive(name)) {
+        case Directive::If:
+            at = past_word(text, past_space(text, at));
+            open.push_back(chains.size());
+            chains.push_back({{{at, text.size()}}});
+            directives.emplace_back(tick, at);
+            break;
+        case Directive::Else:
+            if (name == "elsif")
+                at = past_word(text, past_space(text, at));
+            if (!open.empty()) {
+                auto& branches = chains[open.back()].branches;
+                branches.back().second = tick;
+                branches.emplace_back(at, text.size());
+                directives.emplace_back(tick, at);
+            }
+            break;
+        case Directive::End:
+            if (!open.empty()) {
+                chains[open.back()].branches.back().second = tick;
+                open.pop_back();
+                directives.emplace_back(tick, at);
+            }
+            break;
+        case Directive::Define:
+            at = past_line(text, at);
+            break;
+        default:
+            at = std::max(at, tick + 1);
+            break;
+        }
+    }
+    const auto blank = [](std::string& in, size_t start, size_t end) {
+        for (auto i = start; i < end; ++i)
+            if (in[i] != '\n' && in[i] != '\r')
+                in[i] = ' ';
+    };
+
+    std::vector<Rewritten> result;
+    if (!calls.empty())
+        result.push_back({base, {}});
+    size_t most = 0;
+    for (const auto& chain : chains)
+        most = std::max(most, chain.branches.size());
+    auto all = base;
+    for (const auto& [start, end] : directives)
+        blank(all, start, end);
+    for (size_t pick = 0; pick < most && most > 1; ++pick) {
+        auto one = all;
+        for (const auto& chain : chains)
+            for (size_t i = 0; i < chain.branches.size(); ++i)
+                if (i != std::min(pick, chain.branches.size() - 1))
+                    blank(one, chain.branches[i].first, chain.branches[i].second);
+        result.push_back({std::move(one), {}});
+    }
+    if (!chains.empty())
+        result.push_back({all, {}});
+    if (!calls.empty()) {
+        // `$m(a)` is no member of a class: `function void f(); $m(a); endfunction`.
+        constexpr std::string_view before = "function void unread_names__; ", after = "; endfunction ";
+        Rewritten methods;
+        size_t from = 0;
+        for (const auto tick : calls) {
+            if (tick < from)
+                continue;
+            auto end = past_space(all, past_word(all, tick));
+            size_t depth = 0;
+            for (; end < all.size(); ++end) {
+                if (const auto past = past_quiet(all, end); past != end) {
+                    end = past - 1;
+                    continue;
+                }
+                depth += all[end] == '(';
+                if (all[end] == ')' && --depth == 0) {
+                    ++end;
+                    break;
+                }
+            }
+            const auto insert = [&](size_t at, std::string_view what) {
+                methods.text.append(all, from, at - from);
+                const auto line_start = methods.text.rfind('\n') + 1;
+                methods.inserted.push_back(
+                    {int(std::ranges::count(std::string_view(all).substr(0, at), '\n')) + 1,
+                     lsp_column_width(std::string_view(methods.text).substr(line_start)),
+                     int(what.size())});
+                methods.text += what;
+                from = at;
+            };
+            insert(tick, before);
+            insert(std::min(end, all.size()), after);
+        }
+        methods.text.append(all, from);
+        result.push_back(std::move(methods));
+    }
+    return result;
+}
+
+} // namespace names

@@ -1,0 +1,235 @@
+#pragma once
+
+#include "name_graph.hpp"
+
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+/// What a written name means, over the name graphs of a project.  See
+/// docs/dev/name-resolution.md.
+namespace names {
+
+/// One file's graph.  @p files maps its file ids to uris.
+struct File {
+    std::string uri;
+    std::string path;
+    std::shared_ptr<const Graph> graph;
+    std::shared_ptr<const std::vector<std::string>> files;
+    /// The file read again with the other branches of its conditionals: only
+    /// what the first reading did not see counts.
+    bool again{false};
+};
+
+/// A file, or a file at one of the places that `include` it.
+struct Shard {
+    uint32_t file{0};
+    /// The scope its text goes into, or none.
+    uint32_t by{0};
+    Id scope{kNone};
+};
+
+struct DeclRef {
+    uint32_t shard{0};
+    uint32_t decl{0};
+    auto operator<=>(const DeclRef&) const = default;
+};
+struct ScopeRef {
+    uint32_t shard{0};
+    Id scope{kNone};
+    explicit operator bool() const { return scope != kNone; }
+    auto operator<=>(const ScopeRef&) const = default;
+};
+
+/// The graphs of a project, with what no single file knows: which files a scope
+/// is spread over, and what is declared outside any design unit.  Immutable.
+class Project {
+  public:
+    explicit Project(std::vector<File> files);
+
+    const std::vector<Shard>& shards() const { return shards_; }
+    const File& file(uint32_t shard) const { return files_[shards_[shard].file]; }
+    const Graph& graph(uint32_t shard) const { return *file(shard).graph; }
+    const Decl& decl(DeclRef ref) const { return graph(ref.shard).decls[ref.decl]; }
+    const Scope& scope(ScopeRef ref) const { return graph(ref.shard).scopes[ref.scope]; }
+    std::string_view name(DeclRef ref) const { return graph(ref.shard).text(decl(ref).name); }
+    std::string_view uri(DeclRef ref) const {
+        return (*file(ref.shard).files)[decl(ref).file];
+    }
+    /// The shards of @p uri, one for each place it is `include`d at.
+    std::span<const uint32_t> shards_of(std::string_view uri) const;
+
+    /// @p scope, or what it is a part of: the scope a file is `include`d in.
+    ScopeRef whole(ScopeRef scope) const;
+    /// @p scope, a whole one, and scope 0 of each file `include`d in it.
+    std::span<const ScopeRef> parts(const ScopeRef& scope) const;
+    /// Declarations of @p name outside any design unit, in every file.
+    std::span<const DeclRef> unit(std::string_view name) const;
+    /// Shards with an `import` outside any design unit.
+    std::span<const uint32_t> unit_imports() const { return unit_imports_; }
+
+  private:
+    std::vector<File> files_;
+    std::vector<Shard> shards_;
+    std::unordered_map<std::string_view, std::vector<uint32_t>> by_uri_;
+    std::map<ScopeRef, std::vector<ScopeRef>> parts_;
+    std::unordered_map<std::string_view, std::vector<DeclRef>> unit_;
+    std::vector<uint32_t> unit_imports_;
+};
+
+/// The answer for one use.
+struct Meaning {
+    enum Kind : uint8_t {
+        Found,   ///< `decls`, one or the several spellings of one
+        Foreign, ///< nothing the project declares
+        Unknown, ///< `why`
+    } kind{Foreign};
+    std::vector<DeclRef> decls;
+    std::string why;
+};
+
+class Resolver {
+  public:
+    explicit Resolver(const Project& project) : project_(project) {}
+
+    /// Of a use of a type parameter's member, the members of every type the
+    /// project gives it: `decls` can hold several that are unrelated.
+    Meaning resolve(uint32_t shard, const Use& use);
+
+    /// The declarations that are one name with @p decls: they change together.
+    std::set<DeclRef> family(const std::vector<DeclRef>& decls);
+
+    struct Reference {
+        uint32_t shard{0};
+        const Use* use{nullptr};   ///< or
+        const Decl* decl{nullptr}; ///< a declaration
+    };
+    struct Doubt {
+        uint32_t shard{0};
+        const Use* use{nullptr};
+        std::string why;
+    };
+    struct References {
+        std::set<DeclRef> family;
+        std::vector<Reference> places;
+        std::vector<Doubt> doubts; ///< uses of the name that could mean it
+    };
+    /// @p only: the uses in this file.
+    References references(const std::vector<DeclRef>& target, std::string_view only = {});
+
+  private:
+    struct Env;
+    /// One object for equal specializations, owned by `envs_`.
+    using EnvPtr = const Env*;
+    /// Where an expression is read.
+    struct Context {
+        uint32_t shard{0};
+        Id scope{0};
+        EnvPtr env{nullptr};
+        int line{0}; ///< of the use, or 0: everything in a block is visible
+        int col{0};
+        /// In what a class extends: its parameters are seen, what it inherits not.
+        bool header{false};
+        auto operator<=>(const Context&) const = default;
+    };
+    /// A specialization: what the parameters of `cls` are given.
+    struct Env {
+        ScopeRef cls;
+        EnvPtr outer{nullptr}; ///< of the class `cls` is nested in
+        Id args{kNone};        ///< chain of Arg, read in `at`
+        Context at;
+        auto operator<=>(const Env&) const = default;
+    };
+    struct Type {
+        enum Kind : uint8_t {
+            Unknown,
+            Foreign, ///< built in, or not declared in the project
+            Class,
+            Space, ///< members are the declarations of `scope`
+            Any,   ///< one of `types`
+            Open,  ///< a type parameter: any type the project gives it
+        } kind{Unknown};
+        ScopeRef scope;
+        int dims{0};
+        EnvPtr env{nullptr};
+        std::string why;
+        DeclRef parameter{}; ///< of Open
+        std::vector<Type> types;
+        /// What indexes each dimension, when one is indexed by a type.
+        std::vector<std::pair<Context, Id>> keys;
+
+        void drop_dimension() {
+            --dims;
+            if (!keys.empty())
+                keys.erase(keys.begin());
+        }
+    };
+    /// Declarations with the environment their types are read in.
+    struct Found {
+        Meaning::Kind kind{Meaning::Foreign};
+        std::vector<DeclRef> decls;
+        EnvPtr env{nullptr};
+        std::string why;
+        /// Of a type parameter: some type it is given has no such member.
+        bool maybe{false};
+    };
+
+    Found lookup(const Context& at, std::string_view name, bool type_only, bool skip_with = false);
+    Found declared(ScopeRef scope, std::string_view name, bool type_only, const Context* before) const;
+    Found member(const Type& type, std::string_view name, bool type_only = false);
+    Found imported(ScopeRef scope, std::string_view name, bool type_only, const Context& at);
+    Found in_package(std::string_view package, std::string_view name, bool type_only,
+                     const Context& at, std::set<ScopeRef>& seen);
+    Found in_unit(const Context& at, std::string_view name, bool type_only) const;
+    Found scoped(const Context& at, Id base, std::string_view name, bool type_only);
+    Found named(const Context& at, Id expr);
+    Type value(const Context& at, Id expr);
+    Type type(const Context& at, Id expr);
+    Type type_of(const Found& found, const Context& at);
+    Type named_type(DeclRef decl, const EnvPtr& env);
+    Type base_of(const Type& cls);
+    Type this_type(const Context& at);
+    Found class_member(const Type& cls, std::string_view name, bool type_only);
+    EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
+    /// What is known of the specialization of @p cls, given @p env.
+    static EnvPtr env_of(ScopeRef cls, EnvPtr env);
+    /// The part of @p env that says something about what encloses @p scope.
+    EnvPtr around(ScopeRef scope, EnvPtr env) const;
+    Type find_type(const Context& at, Id expr);
+    Type find_value(const Context& at, Id expr);
+    Type find_base(const Type& cls);
+    Type member_call(const Type& of, std::string_view name) const;
+    ScopeRef parent(ScopeRef scope) const;
+    ScopeRef opening(ScopeRef scope) const { return project_.whole(scope); }
+    Meaning meaning(Found&& found) const;
+    Meaning argument(const Context& at, const Use& use, std::string_view name);
+    /// @p name in each of @p types.
+    Found member_of_any(const std::vector<Type>& types, std::string_view name, bool type_only);
+    /// @p name in the types the project gives @p parameter.
+    Found open_member(DeclRef parameter, std::string_view name, bool type_only);
+    std::vector<Type> possible(DeclRef parameter);
+    bool derives(const Type& cls, const std::set<ScopeRef>& from);
+
+    const Project& project_;
+    int depth_{0};
+    std::set<Env> envs_;
+    std::map<std::pair<Context, Id>, Type> types_;
+    std::map<std::pair<Context, Id>, Type> values_;
+    std::map<std::pair<ScopeRef, EnvPtr>, Type> bases_;
+    std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
+    std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
+    std::map<DeclRef, std::vector<Type>> possible_;
+    /// Questions being answered that were asked again meanwhile.  What was found
+    /// with one of them open is not kept.
+    using Question = std::tuple<DeclRef, std::string_view, bool>;
+    std::set<Question> asked_again_;
+    std::set<Question> working_;
+};
+
+} // namespace names

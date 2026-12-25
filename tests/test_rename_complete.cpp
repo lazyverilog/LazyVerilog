@@ -912,6 +912,24 @@ TEST_CASE("rename complete: a member of what an interface holds", "[rename][rena
                         "    $display(vif.px.id, vif.req.id, vif.<id>);\n  endtask\nendclass\nendpackage\n"}}));
 }
 
+TEST_CASE("rename complete: a step of a path is no argument or local of that name",
+          "[rename][rename-complete]") {
+    // `this.parent.get_default_door()` next to `input uvm_sequence_base parent`, uvm_vreg.svh.
+    const auto text = [](const std::string& block, const std::string& seq) {
+        return "package p;\nclass seq;\n  virtual function int " + seq +
+               "(); return 1; endfunction\nendclass\nclass blk;\n  virtual function int " + block +
+               "(); return 2; endfunction\nendclass\nclass holder;\n  blk parent;\nendclass\nendpackage\n";
+    };
+    const auto use = [](const std::string& block, const std::string& seq) {
+        return "package u;\nimport p::*;\nclass vreg;\n  blk parent;\n  holder h;\n"
+               "  function int f(seq parent);\n    return this.parent." + block + "() + h.parent." +
+               block + "() + parent." + seq + "() + this.h.parent." + block +
+               "();\n  endfunction\nendclass\nendpackage\n";
+    };
+    check_complete(Project("m", {{"a.sv", text("<m>", "m")}, {"b.sv", use("<m>", "m")}}));
+    check_complete(Project("m", {{"a.sv", text("m", "<m>")}, {"b.sv", use("m", "<m>")}}));
+}
+
 TEST_CASE("rename complete: a signal next to a file that does not parse",
           "[rename][rename-complete]") {
     // `ref` names an instance: Verilog, but no SystemVerilog.
