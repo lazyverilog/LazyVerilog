@@ -260,8 +260,11 @@ class MacroDefinitions {
                 continue;
             const auto best =
                 std::ranges::min_element(it->second, [&](const Definition& a, const Definition& b) {
-                    return path_proximity_score(file.path, a.path) >
-                           path_proximity_score(file.path, b.path);
+                    // A tie goes by path: which file is open must not decide it.
+                    const auto near_a = path_proximity_score(file.path, a.path);
+                    const auto near_b = path_proximity_score(file.path, b.path);
+                    return near_a == near_b ? std::tie(a.path, a.line) < std::tie(b.path, b.line)
+                                            : near_a > near_b;
                 });
             result.parts.push_back({result.lines + 1, best->line, best->uri});
             result.text += best->text;

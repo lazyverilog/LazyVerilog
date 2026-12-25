@@ -302,6 +302,9 @@ SourceFileID SourceFileIdResolver::for_location(SyntaxIndex& index, const slang:
     auto uri = uri_from_source_location(sm, location);
     const auto file_id = uri.empty() ? kInvalidSourceFileID
                                      : index.intern_source_file(std::move(uri));
+    // The includer's macros are one buffer, whose `line directives name a file each.
+    if (sm.getRawFileName(expanded_buffer).starts_with("<unnamed_buffer"))
+        return file_id;
     by_buffer_.emplace(buffer_id, file_id);
     by_expanded_buffer_.emplace(expanded_buffer.getId(), file_id);
     return file_id;

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "analyzer.hpp"
+#include "dynamic_file_index.hpp"
 #include "string_utils.hpp"
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 static const std::string kUri = "file:///test.sv";
 static const std::string kSrc1 = "module foo; endmodule\n";
@@ -928,3 +930,24 @@ TEST_CASE("doc sync: an unconvertible `line file name does not abort the parse",
     CHECK(state->tree->sourceManager().getLineNumber(loc) == 100);
 }
 
+
+TEST_CASE("the macros an open header is handed are each of the file that defines them",
+          "[sync][includer-context]") {
+    HeaderTree tree("filter-files");
+    tree.write("inc/one.svh", "`define ONE(n) logic n;\n");
+    tree.write("inc/two.svh", "\n\n`define TWO(n) logic n;\n");
+    const auto item = tree.write("inc/item.svh", "class item;\n  `ONE(a)\n  `TWO(b)\nendclass\n");
+    tree.write("src/pkg.sv", "package pkg;\n`include \"one.svh\"\n`include \"two.svh\"\n"
+                             "`include \"item.svh\"\nendpackage\n");
+    Analyzer a;
+    tree.index(a);
+    a.open(tree.uri("inc/item.svh"), item);
+    const auto state = a.get_state(tree.uri("inc/item.svh"));
+    REQUIRE(state != nullptr);
+    const auto& index = get_dynamic_index(*state);
+    std::map<std::string, std::pair<std::string, int>> at;
+    for (const auto& macro : index.macros)
+        at[macro.name] = {index.source_uri(macro.file_id), macro.line};
+    CHECK(at["ONE"] == std::pair{tree.uri("inc/one.svh"), 1});
+    CHECK(at["TWO"] == std::pair{tree.uri("inc/two.svh"), 3});
+}
