@@ -2823,7 +2823,12 @@ private:
     size_t footer(size_t i) {
         const size_t m = closed_block(open_frames_, kind(i));
         size_t e = kind(i) == TK::MacroUsage ? invocation_end(i) : past_block_name(i);
-        if (kind(i) == TK::CloseBrace) {
+        // A `;` after the closer is the closer's own, unless what it closes is
+        // a statement: a `}`'s, and the one ending a property or a production
+        // whose expression is a `case`.
+        const SyntaxFacts& s = t_[i].immutable.syntax;
+        if (kind(i) == TK::CloseBrace ||
+            (kind(i) == TK::EndCaseKeyword && (s.in_property_expr || s.in_production))) {
             const size_t semi = next_code(e + 1);
             if (semi != npos && kind(semi) == TK::Semicolon)
                 e = semi;

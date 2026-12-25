@@ -3242,8 +3242,11 @@ public:
                 kind_is(t, TK::CloseBrace) && !closes_statement_block && next_i != npos &&
                 (kind_is(tokens[next_i], TK::Identifier) || kind_is(tokens[next_i], TK::SystemIdentifier) ||
                  kind_is(tokens[next_i], TK::OpenBracket));
-            bool close_brace_before_semicolon =
-                kind_is(t, TK::CloseBrace) && next_i != npos && kind_is(tokens[next_i], TK::Semicolon);
+            // The closer's own `;` (`};`, a property's `endcase;`) follows it on
+            // its line; one that is an item, a null statement, does not.
+            bool closer_before_own_semicolon = next_i != npos &&
+                                               kind_is(tokens[next_i], TK::Semicolon) &&
+                                               !tokens[next_i].immutable.syntax.starts_item;
             // `end else begin` / `} else {` -- with wrap_end_else_clauses off the
             // `else` shares the line of the block it follows, whichever kind of
             // block that is.
@@ -3251,30 +3254,22 @@ public:
                 (kind_is(t, TK::CloseBrace) || kind_is(t, TK::EndKeyword)) && next_i != npos &&
                 kind_is(tokens[next_i], TK::ElseKeyword) &&
                 !opts_.statement.wrap_end_else_clauses;
-            // `endcase;` -- a property's `case` is an expression, and the
-            // `;` that ends the property follows it on its line.
-            bool property_endcase_before_semicolon =
-                kind_is(t, TK::EndCaseKeyword) &&
-                (t.immutable.syntax.in_property_expr || t.immutable.syntax.in_production) && next_i != npos &&
-                kind_is(tokens[next_i], TK::Semicolon);
             bool end_before_do_while =
                 kind_is(t, TK::EndKeyword) && next_i != npos &&
                 tokens[next_i].immutable.syntax.role == TokenRole::DoWhileWhile;
             if (block_keyword_in_argument) {
                 // stays on the argument's line
             } else if ((kind_is(t, TK::BeginKeyword) && !followed_by_label_colon) ||
-                (fork_block && !followed_by_label_colon) ||
-                (is_outer_close(t.lex.kind) && !followed_by_label_colon) ||
-                (is_close_block(t.lex.kind) && !followed_by_label_colon && !property_keyword &&
-                 !end_before_do_while &&
-                 !property_endcase_before_semicolon &&
-                 !close_brace_before_decl_name &&
-                 !close_brace_before_semicolon &&
-                 !close_before_inline_else &&
-                 !(kind_is(t, TK::CloseBrace) &&
-                   (!at_statement_level(tokens, i) ||
-                    (t.immutable.syntax.matching_token != npos &&
-                     t.immutable.syntax.role != TokenRole::ScopeClose))))) {
+                       (fork_block && !followed_by_label_colon) ||
+                       (is_outer_close(t.lex.kind) && !followed_by_label_colon) ||
+                       (is_close_block(t.lex.kind) && !followed_by_label_colon &&
+                        !property_keyword && !end_before_do_while &&
+                        !close_brace_before_decl_name && !closer_before_own_semicolon &&
+                        !close_before_inline_else &&
+                        !(kind_is(t, TK::CloseBrace) &&
+                          (!at_statement_level(tokens, i) ||
+                           (t.immutable.syntax.matching_token != npos &&
+                            t.immutable.syntax.role != TokenRole::ScopeClose))))) {
                 t.mutable_.wrap.must_break_after = true;
             }
             // The name after `begin :` / `end :` ends the line its keyword

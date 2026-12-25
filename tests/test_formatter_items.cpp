@@ -759,6 +759,25 @@ TEST_CASE("items: macro rows in an expression", "[formatter][items]") {
     CHECK(tok(v, ")", 0).role == TokenRole::MacroLineBreak);
 }
 
+TEST_CASE("items: the ; after a property's or a production's case is its footer's",
+          "[formatter][items]") {
+    auto v = items(in_module("property p;\ncase (s)\n1: case (t) 2: a; endcase // c\n;\ndefault: "
+                             "b;\nendcase // d\n;\nendproperty"));
+    for (const int nth : {2, 4}) { // after `a;`, and after `b;`
+        const auto& semi = tok(v, ";", nth + 1);
+        INFO(nth);
+        CHECK_FALSE(semi.starts);
+        CHECK(semi.kind == ItemKind::BlockFooter);
+        CHECK(semi.block == tok(v, "endcase", nth / 2 - 1).block);
+    }
+    v = items(in_module(
+        "initial begin\nrandsequence (m)\nm: case (s) 1: x; endcase // c\n;\nendsequence\nend"));
+    CHECK_FALSE(tok(v, ";", 2).starts);
+    // After a statement's `case` it is a null statement.
+    v = items(in_module("initial begin\ncase (s) 1: x = 1; endcase;\nend"));
+    CHECK(tok(v, ";", 2).starts);
+}
+
 TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") {
     using svfmt::TokenRole;
     auto starts = [](const std::vector<ItemFacts>& v, const std::string& text, int nth = 0) {
