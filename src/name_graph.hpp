@@ -39,7 +39,7 @@ enum class ExprKind : uint8_t {
     Scope,        ///< the struct or union written here; `base` is its scope
     AnyInterface, ///< of a port `interface p`: which is said where it is connected
     Builtin,      ///< `int`, `logic [3:0]`, a literal
-    This,
+    This,         ///< `base` is Local for `local::this`
     Super,
     Unit,  ///< `$unit`
     Root,  ///< `$root`
@@ -140,6 +140,7 @@ struct Decl {
 
 enum class Role : uint8_t {
     Plain,
+    Path, ///< the first name of `a.b`, which can be an instance further up
     Type, ///< where only a type or a design unit can stand
     Member,
     Scoped,
@@ -178,8 +179,8 @@ struct Use {
 
 struct Import {
     Id scope{kNone};
-    Id package{kNone};
-    Id item{kNone}; ///< kNone: `*`
+    Id package{kNone}; ///< kNone: `export *::*`, of all that is imported here
+    Id item{kNone};    ///< kNone: `*`
     bool exported{false};
     int line{0};
     int col{0};

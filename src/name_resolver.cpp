@@ -173,6 +173,16 @@ bool is_array_method(std::string_view name) {
     return std::ranges::find(methods, name) != methods.end();
 }
 
+/// Methods of a string, an enum, an event.
+bool is_value_method(std::string_view name) {
+    static constexpr std::array methods{"len",     "putc",     "getc",    "toupper", "tolower",
+                                        "compare", "icompare", "substr",  "atoi",    "atohex",
+                                        "atooct",  "atobin",   "atoreal", "itoa",    "hextoa",
+                                        "octtoa",  "bintoa",   "realtoa", "first",   "last",
+                                        "next",    "prev",     "num",     "name",    "triggered"};
+    return std::ranges::find(methods, name) != methods.end();
+}
+
 /// Methods and members every object, covergroup or coverpoint has.
 bool is_object_method(std::string_view name) {
     static constexpr std::array methods{"new",
@@ -219,7 +229,8 @@ Resolver::EnvPtr Resolver::env_of(ScopeRef cls, EnvPtr env) {
 
 Resolver::EnvPtr Resolver::around(ScopeRef scope, EnvPtr env) const {
     for (; env && scope; scope = parent(scope))
-        if (project_.scope(scope).kind == ScopeKind::Class)
+        if (const auto kind = project_.scope(scope).kind;
+            kind == ScopeKind::Class || kind == ScopeKind::Module || kind == ScopeKind::Interface)
             if (const auto own = env_of(scope, env))
                 return own;
     return nullptr;
@@ -275,11 +286,17 @@ Resolver::Found Resolver::in_package(std::string_view package, std::string_view 
             const auto& graph = project_.graph(part.shard);
             const auto [first, last] = graph.imported(part.scope);
             for (const auto* import = first; import != last; ++import)
-                if (import->exported && (import->item == kNone || graph.text(import->item) == name))
-                    if (auto found =
-                            in_package(graph.text(import->package), name, type_only, at, seen);
-                        found.kind == Meaning::Found)
-                        return found;
+                if (const bool all = import->package == kNone;
+                    import->exported &&
+                    (all || import->item == kNone || graph.text(import->item) == name))
+                    for (const auto* from = all ? first : import; from != (all ? last : import + 1);
+                         ++from)
+                        if (from->package != kNone &&
+                            (from->item == kNone || graph.text(from->item) == name))
+                            if (auto found = in_package(graph.text(from->package), name, type_only,
+                                                        at, seen);
+                                found.kind == Meaning::Found)
+                                return found;
         }
     }
     return {};
@@ -350,6 +367,8 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
     std::vector<DeclRef> maybe;
     // An unknown type can have the name; an answer further out is a guess then.
     std::string doubt;
+    // A class outside the project can declare it, and is given these.
+    std::vector<Type> given;
     bool in_point = false;
     Found found;
     for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
@@ -415,6 +434,7 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
                 }
             }
         }
+        given.insert(given.end(), found.given.begin(), found.given.end());
         if (found.kind == Meaning::Unknown)
             doubt = found.why;
         else if (found.maybe)
@@ -429,6 +449,8 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
         found.kind = Meaning::Found;
         found.decls.insert(found.decls.end(), maybe.begin(), maybe.end());
     }
+    if (found.kind == Meaning::Foreign)
+        found.given = std::move(given);
     return found;
 }
 
@@ -447,7 +469,7 @@ Resolver::Type Resolver::base_of(const Type& cls) {
 Resolver::Type Resolver::find_base(const Type& cls) {
     const auto& scope = project_.scope(cls.scope);
     if (scope.base == kNone)
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+        return {Type::Builtin, {}, 0, {}, {}, {}};
     // Its own parameters come first; what it inherits cannot be asked, or this
     // would not end.
     const auto& graph = project_.graph(cls.scope.shard);
@@ -464,9 +486,26 @@ Resolver::Type Resolver::find_base(const Type& cls) {
                          ? declared(cls.scope, graph.text(graph.exprs[id].name), true, nullptr)
                          : Found{};
     base = own.kind == Meaning::Found ? named_type(own.decls.front(), cls.env) : type(outside, id);
-    if (args != kNone && base.kind == Type::Class)
-        base.env = env(base.scope, base.env ? base.env->outer : nullptr, args, inside);
-    return base;
+    return args == kNone ? base : with_arguments(std::move(base), args, inside);
+}
+
+/// @p of `#(args)`.
+Resolver::Type Resolver::with_arguments(Type of, Id args, const Context& at) {
+    if (of.kind == Type::Class || of.kind == Type::Space)
+        of.env = env(of.scope, of.env ? of.env->outer : nullptr, args, at);
+    if (of.kind != Type::Outside)
+        return of;
+    const auto& graph = project_.graph(at.shard);
+    for (auto arg = args; arg != kNone; arg = graph.exprs[arg].args) {
+        if (graph.exprs[graph.exprs[arg].base].kind == ExprKind::Other)
+            continue; // a value
+        auto one = type(at, graph.exprs[arg].base);
+        if (one.kind == Type::Outside || one.kind == Type::Given)
+            of.types.insert(of.types.end(), one.types.begin(), one.types.end());
+        else if (one.kind != Type::Builtin)
+            of.types.push_back(std::move(one));
+    }
+    return of;
 }
 
 Resolver::Found Resolver::member(const Type& of, std::string_view name, bool type_only) {
@@ -478,11 +517,29 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     if (of.kind == Type::Any && of.dims > 0)
         return is_array_method(name) ? Found{} : unknown("the number of dimensions is not clear");
     if (of.dims > 0) // of an array or a queue
-        return is_array_method(name) || of.kind == Type::Foreign
+        return is_array_method(name) || of.foreign()
                    ? Found{}
                    : unknown("the number of dimensions is not clear");
-    if (of.kind == Type::Foreign)
-        return {};
+    if (of.kind == Type::Builtin) {
+        Found nothing;
+        nothing.missing = !is_value_method(name);
+        return nothing;
+    }
+    if (of.kind == Type::Outside) {
+        Found theirs;
+        theirs.given = of.types;
+        return theirs;
+    }
+    if (of.kind == Type::Given) {
+        auto found = member_of_any(of.types, name, type_only);
+        if (found.kind != Meaning::Foreign) {
+            found.kind = Meaning::Unknown;
+            found.why = "it is reached through a class or a module that the project does not have";
+        }
+        found.missing = false;
+        found.given = of.types;
+        return found;
+    }
     if (of.kind == Type::Any)
         return member_of_any(of.types, name, type_only);
     if (of.kind == Type::Open)
@@ -514,7 +571,7 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
                     found = lookup({loop.shard, loop.scope, {}, 0, 0}, name, type_only);
             }
         found.env = of.env;
-        found.missing = found.kind != Meaning::Found;
+        found.missing = found.kind != Meaning::Found && !is_object_method(name);
         return found;
     }
     const std::tuple key{of.scope, of.env, name, type_only};
@@ -531,13 +588,17 @@ Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::str
     Found result;
     std::set<DeclRef> decls;
     std::optional<EnvPtr> env;
+    std::string doubt;
+    result.missing = true;
     for (const auto& each : types) {
         const auto one = member(each, name, type_only);
+        if (one.kind == Meaning::Unknown && one.decls.empty())
+            return one;
         if (one.kind == Meaning::Unknown) {
-            result = one;
-            decls.clear();
-            break;
+            doubt = one.why;
+            decls.insert(one.decls.begin(), one.decls.end());
         }
+        result.missing &= one.kind == Meaning::Foreign && one.missing;
         result.maybe |= one.kind == Meaning::Foreign || one.maybe;
         if (one.kind == Meaning::Found) {
             decls.insert(one.decls.begin(), one.decls.end());
@@ -547,9 +608,13 @@ Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::str
     if (!decls.empty()) {
         result.kind = Meaning::Found;
         result.decls.assign(decls.begin(), decls.end());
-        result.env = *env;
+        result.env = env.value_or(nullptr);
     } else {
         result.maybe = false;
+    }
+    if (!doubt.empty()) {
+        result.kind = Meaning::Unknown;
+        result.why = doubt;
     }
     return result;
 }
@@ -592,11 +657,11 @@ Resolver::Found Resolver::class_member(const Type& of, std::string_view name, bo
                     return inherited;
         }
         if (scope.base == kNone) {
-            found.missing = true;
+            found.missing = !is_object_method(name);
             return found;
         }
         cls = base_of(cls);
-        if (cls.kind == Type::Unknown || cls.kind == Type::Open)
+        if (cls.kind != Type::Class)
             return member(cls, name, type_only);
     }
     return {};
@@ -627,7 +692,7 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
             if (project_.decl(each).kind != DeclKind::ForwardTypedef &&
                 is_type(project_.decl(each).kind))
                 return named_type(each, env);
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+        return {Type::Outside, {}, 0, {}, {}, {}};
     }
     case DeclKind::TypeParameter: {
         if (const auto of = env_of(scope, env)) {
@@ -647,8 +712,10 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
         break;
     }
     if (decl.type == kNone)
-        return {Type::Foreign, {}, decl.dims, {}, {}, {}};
-    const Context at{ref.shard, decl.scope, around(scope, env), 0, 0};
+        return {Type::Builtin, {}, decl.dims, {}, {}, {}};
+    // What a clocking block's variable stands for is of the scope around the block.
+    const auto from = decl.kind == DeclKind::ClockVar ? graph.scopes[decl.scope].parent : kNone;
+    const Context at{ref.shard, from == kNone ? decl.scope : from, around(scope, env), 0, 0};
     auto of = type(at, decl.type);
     if (decl.keys != kNone || !of.keys.empty()) {
         std::vector<std::pair<Context, Id>> keys;
@@ -663,10 +730,15 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
 }
 
 Resolver::Type Resolver::type_of(const Found& found, const Context&) {
-    if (found.kind == Meaning::Unknown)
+    if (found.kind == Meaning::Unknown && found.given.empty())
         return {Type::Unknown, {}, 0, {}, found.why, {}};
-    if (found.kind == Meaning::Foreign || found.decls.empty())
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+    if (found.kind != Meaning::Found) {
+        Type of{found.given.empty() ? Type::Outside : Type::Given, {}, 0, {}, {}, {}, {}, {}};
+        of.types = found.given;
+        for (const auto& each : found.decls)
+            of.types.push_back(named_type(each, found.env));
+        return of;
+    }
     // `input a; wire a;`: the one that says more.
     std::optional<Type> type;
     std::vector<Type> others;
@@ -675,10 +747,9 @@ Resolver::Type Resolver::type_of(const Found& found, const Context&) {
             type)
             continue;
         auto one = named_type(each, found.env);
-        if (!type ||
-            (type->kind == Type::Foreign && project_.decl(each).kind != DeclKind::ForwardTypedef))
+        if (!type || (type->foreign() && project_.decl(each).kind != DeclKind::ForwardTypedef))
             type = std::move(one);
-        else if (one.kind != Type::Foreign && (one.scope != type->scope || one.dims != type->dims))
+        else if (!one.foreign() && (one.scope != type->scope || one.dims != type->dims))
             others.push_back(std::move(one));
     }
     // Members of a type parameter, one of each type it is given.
@@ -691,9 +762,11 @@ Resolver::Type Resolver::type_of(const Found& found, const Context&) {
     return *type;
 }
 
-Resolver::Type Resolver::this_type(const Context& at) {
+Resolver::Type Resolver::this_type(const Context& at, bool skip_with) {
     for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope)) {
         const auto& here = project_.scope(scope);
+        if (here.kind == ScopeKind::With && !skip_with)
+            return value({scope.shard, here.parent, {}, at.line, at.col}, here.base);
         if (here.kind == ScopeKind::Class)
             return {Type::Class, scope, 0, env_of(scope, at.env), {}, {}};
         if (here.kind == ScopeKind::Subroutine && here.base != kNone) {
@@ -714,12 +787,12 @@ Resolver::Type Resolver::member_call(const Type& of, std::string_view name) cons
         else if (name.starts_with("find") || name == "min" || name == "max" || name == "unique")
             result.dims = name.ends_with("index") ? 0 : of.dims;
         else
-            result = {Type::Foreign, {}, 0, {}, {}, {}};
+            result = {Type::Builtin, {}, 0, {}, {}, {}};
         if (name.ends_with("index"))
-            result = {Type::Foreign, {}, 1, {}, {}, {}};
+            result = {Type::Builtin, {}, 1, {}, {}, {}};
         return result;
     }
-    return {Type::Foreign, {}, 0, {}, {}, {}};
+    return {Type::Builtin, {}, 0, {}, {}, {}};
 }
 
 /// The declarations an expression names.
@@ -730,20 +803,73 @@ Resolver::Found Resolver::named(const Context& at, Id id) {
     const auto& graph = project_.graph(at.shard);
     const auto& expr = graph.exprs[id];
     switch (expr.kind) {
-    case ExprKind::Name:
-        return lookup(at, graph.text(expr.name), false);
+    case ExprKind::Name: {
+        auto found = lookup(at, graph.text(expr.name), false);
+        return found.kind == Meaning::Foreign && found.given.empty() ? upward(graph.text(expr.name))
+                                                                     : found;
+    }
     case ExprKind::TypeName:
         return lookup(at, graph.text(expr.name), true);
     case ExprKind::Member:
-        return settled(member(value(at, expr.base), graph.text(expr.name)), graph.text(expr.name));
+        return settled(member_of(at, expr.base, graph.text(expr.name)));
     case ExprKind::Scoped:
-        return settled(scoped(at, expr.base, graph.text(expr.name), false), graph.text(expr.name));
+        return settled(scoped(at, expr.base, graph.text(expr.name), false));
     case ExprKind::Select:
     case ExprKind::Specialize:
         return named(at, expr.base);
     default:
         return {Meaning::Unknown, {}, {}, "what is called is not a name"};
     }
+}
+
+Resolver::Found Resolver::upward(std::string_view name) {
+    if (const auto it = upward_.find(name); it != upward_.end())
+        return it->second;
+    Found found;
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.declared(graph.find(name));
+        for (const auto* decl = first; decl != last; ++decl)
+            if (decl->kind == DeclKind::Instance ||
+                (decl->kind == DeclKind::Block && decl->inner != kNone &&
+                 graph.scopes[decl->inner].kind == ScopeKind::Generate))
+                found.decls.push_back({i, uint32_t(decl - graph.decls.data())});
+    }
+    project_.prefer_first_reading(found.decls);
+    if (!found.decls.empty())
+        found.kind = Meaning::Found;
+    return upward_.emplace(name, std::move(found)).first->second;
+}
+
+Resolver::Found Resolver::member_of(const Context& at, Id base, std::string_view name) {
+    if (base != kNone && project_.graph(at.shard).exprs[base].kind == ExprKind::Root) {
+        auto found = in_unit(at, name, false);
+        found.missing = found.kind != Meaning::Found;
+        return found;
+    }
+    return member(receiver(at, base), name);
+}
+
+Resolver::Type Resolver::receiver(const Context& at, Id id) {
+    auto of = value(at, id);
+    if (id == kNone)
+        return of;
+    const auto kind = project_.graph(at.shard).exprs[id].kind;
+    if (kind != ExprKind::Name && kind != ExprKind::Member)
+        return of;
+    // `u.f.x`: `x` of the function, or of what a call without `()` returns.
+    Type any{Type::Any, {}, 0, {}, {}, {}, {}, {}};
+    for (const auto& each : named(at, id).decls) {
+        const auto& decl = project_.decl(each);
+        if (decl.kind == DeclKind::Subroutine && decl.inner != kNone &&
+            project_.scope(opening({each.shard, decl.scope})).kind != ScopeKind::Class)
+            any.types.push_back(
+                {Type::Space, opening({each.shard, decl.inner}), 0, {}, {}, {}, {}, {}});
+    }
+    if (any.types.empty())
+        return of;
+    any.types.push_back(std::move(of));
+    return any;
 }
 
 Resolver::Found Resolver::scoped(const Context& at, Id base, std::string_view name,
@@ -796,10 +922,11 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
         const auto of = value(at, expr.base);
         if (graph.text(expr.name) == "new")
             return of;
-        auto found = settled(member(of, graph.text(expr.name)), graph.text(expr.name));
-        if (found.kind == Meaning::Foreign)
-            return member_call(of, graph.text(expr.name));
-        return type_of(found, at);
+        const auto name = graph.text(expr.name);
+        const auto found = settled(member_of(at, expr.base, name));
+        return found.kind == Meaning::Foreign && found.given.empty() && of.kind != Type::Outside
+                   ? member_call(of, name)
+                   : type_of(found, at);
     }
     case ExprKind::Call:
         return value(at, expr.base);
@@ -821,7 +948,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
         const auto of = value(at, expr.base);
         if (of.kind == Type::Unknown)
             return of;
-        return of.keys.empty() ? Type{Type::Foreign, {}, 0, {}, {}, {}, {}}
+        return of.keys.empty() ? Type{Type::Builtin, {}, 0, {}, {}, {}, {}}
                                : type(of.keys.front().first, of.keys.front().second);
     }
     case ExprKind::Object:
@@ -834,7 +961,7 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
             if (auto of = value(at, callee.base); of.dims > 0 && of.kind != Type::Any) {
                 if (!(name == "#0" && (method == "push_back" || method == "push_front")) &&
                     !(name == "#1" && method == "insert"))
-                    return {Type::Foreign, {}, 0, {}, {}, {}};
+                    return {Type::Outside, {}, 0, {}, {}, {}};
                 of.drop_dimension();
                 return of;
             }
@@ -860,10 +987,10 @@ Resolver::Type Resolver::find_value(const Context& at, Id id) {
             formal.env = callee.env;
             return type_of(formal, at);
         }
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+        return {Type::Outside, {}, 0, {}, {}, {}};
     }
     case ExprKind::This:
-        return this_type(at);
+        return this_type(at, expr.base != kNone);
     case ExprKind::Super: {
         const auto cls = this_type(at);
         return cls.kind == Type::Class ? base_of(cls) : cls;
@@ -895,7 +1022,7 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
     if (deeper.too_deep())
         return {Type::Unknown, {}, 0, {}, "its type is nested too deeply", {}};
     if (id == kNone)
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+        return {Type::Builtin, {}, 0, {}, {}, {}};
     const auto& graph = project_.graph(at.shard);
     const auto& expr = graph.exprs[id];
     switch (expr.kind) {
@@ -912,20 +1039,15 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
             at);
     case ExprKind::Scoped:
         return type_of(scoped(at, expr.base, graph.text(expr.name), true), at);
-    case ExprKind::Specialize: {
-        auto of = type(at, expr.base);
-        if (of.kind != Type::Class)
-            return of;
-        of.env = env(of.scope, of.env ? of.env->outer : nullptr, expr.args, at);
-        return of;
-    }
+    case ExprKind::Specialize:
+        return with_arguments(type(at, expr.base), expr.args, at);
     case ExprKind::TypeOf:
     case ExprKind::Key:
         return value(at, expr.kind == ExprKind::Key ? id : expr.base);
     case ExprKind::Scope:
         return {Type::Space, opening({at.shard, expr.base}), 0, at.env, {}, {}};
     case ExprKind::Builtin:
-        return {Type::Foreign, {}, 0, {}, {}, {}};
+        return {Type::Builtin, {}, 0, {}, {}, {}};
     case ExprKind::AnyInterface: {
         Type any{Type::Any, {}, 0, {}, {}, {}};
         for (const auto& each : project_.interfaces())
@@ -941,8 +1063,8 @@ Resolver::Type Resolver::find_type(const Context& at, Id id) {
 
 // ── one use ─────────────────────────────────────────────────────────────────
 
-Resolver::Found Resolver::settled(Found&& found, std::string_view name) {
-    if (found.kind == Meaning::Foreign && found.missing && !is_object_method(name))
+Resolver::Found Resolver::settled(Found&& found) {
+    if (found.kind == Meaning::Foreign && found.missing)
         return {Meaning::Unknown, {}, {}, "no declaration of it was found where it has to be"};
     return std::move(found);
 }
@@ -994,28 +1116,31 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     switch (use.role) {
     case Role::Plain:
         return meaning(lookup(at, name, false));
+    case Role::Path: {
+        auto found = lookup(at, name, false);
+        return meaning(found.kind == Meaning::Foreign && found.given.empty() ? upward(name)
+                                                                             : std::move(found));
+    }
     case Role::Type:
         return meaning(lookup(at, name, true));
     case Role::Member:
-        result = meaning(settled(member(value(at, use.qualifier), name), name));
+        result = meaning(settled(member_of(at, use.qualifier, name)));
         break;
     case Role::Scoped:
-        return meaning(settled(scoped(at, use.qualifier, name, false), name));
+        return meaning(settled(scoped(at, use.qualifier, name, false)));
     case Role::Argument:
         result = argument(at, use, name);
         break;
     case Role::Port:
     case Role::Parameter: {
         const auto of = type(at, use.qualifier);
-        if (of.kind == Type::Open)
-            return meaning(open_member(of.parameter, name, false));
-        if (of.kind == Type::Unknown)
-            return {Meaning::Unknown, {}, of.why};
-        if (of.kind == Type::Foreign)
-            return {};
+        if (of.kind == Type::Outside)
+            return {}; // its own
+        if (of.kind != Type::Class && of.kind != Type::Space)
+            return meaning(member(of, name));
         auto found = declared(of.scope, name, false, nullptr);
         found.missing = found.kind != Meaning::Found;
-        return meaning(settled(std::move(found), name));
+        return meaning(settled(std::move(found)));
     }
     case Role::EndLabel: {
         const auto scope = opening({shard, use.scope});
@@ -1037,7 +1162,10 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
                 ? Type{Type::Unknown, {}, 0, {}, "what the pattern fills is not known", {}}
                 : value(at, use.qualifier);
         if (of.dims == 0 && (of.kind == Type::Space || of.kind == Type::Class))
-            return meaning(settled(member(of, name), name));
+            return meaning(settled(member(of, name)));
+        if (of.kind == Type::Given)
+            if (auto found = member(of, name); found.kind != Meaning::Foreign)
+                return meaning(std::move(found));
         auto index = lookup(at, name, false);
         if (of.kind == Type::Unknown || of.kind == Type::Open) {
             index.kind = Meaning::Unknown;
@@ -1135,6 +1263,46 @@ const std::map<ScopeRef, std::vector<ScopeRef>>& Resolver::overrides(std::string
     return it->second;
 }
 
+const std::vector<ScopeRef>& Resolver::twins(ScopeRef scope) {
+    if (const auto it = twins_.find(scope); it != twins_.end())
+        return it->second;
+    std::vector<ScopeRef> found{scope};
+    const auto add = [&](ScopeRef each) {
+        if (std::ranges::find(found, each) == found.end())
+            found.push_back(each);
+    };
+    const auto& own = project_.graph(scope.shard);
+    if (scope.scope == 0) {
+        for (const auto shard : project_.shards_of(project_.file(scope.shard).uri))
+            add(opening({shard, 0}));
+    } else {
+        // The scope a declaration opens: its own, or of the struct it names.
+        const auto opened = [](const Graph& graph, const Decl& decl) {
+            if (decl.inner != kNone || decl.kind != DeclKind::Typedef || decl.type == kNone)
+                return decl.inner;
+            const auto& type = graph.exprs[decl.type];
+            return type.kind == ExprKind::Scope ? type.base : kNone;
+        };
+        for (const auto& decl : own.decls) {
+            if (opened(own, decl) != scope.scope)
+                continue;
+            const auto name = own.text(decl.name);
+            const auto around = twins(opening({scope.shard, decl.scope}));
+            for (const auto& twin : around)
+                for (const auto& part : project_.parts(twin)) {
+                    const auto& graph = project_.graph(part.shard);
+                    const auto [first, last] = graph.declared(part.scope, graph.find(name));
+                    for (const auto* each = first; each != last; ++each)
+                        if (const auto inner = opened(graph, *each);
+                            inner != kNone && each->kind == decl.kind)
+                            add(opening({part.shard, inner}));
+                }
+            break;
+        }
+    }
+    return twins_[scope] = std::move(found);
+}
+
 std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool everywhere) {
     std::set<DeclRef> family;
     std::vector<DeclRef> todo = decls;
@@ -1161,6 +1329,17 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
         // `input a; wire a;`, `typedef class c; class c;`, one label in two branches.
         for (const auto& each : declared(scope, name, false, nullptr).decls)
             todo.push_back(each);
+        // The same in the other branch of an `ifdef or of a generate `if`.  Two
+        // bodies of a subroutine have only their arguments in common.
+        if (decl.kind != DeclKind::Local)
+            for (const auto& twin : twins(scope))
+                for (const auto& part : project_.parts(twin)) {
+                    const auto& graph = project_.graph(part.shard);
+                    const auto [first, last] = graph.declared(part.scope, graph.find(name));
+                    for (const auto* each = first; each != last; ++each)
+                        if (each->kind != DeclKind::Local)
+                            todo.push_back({part.shard, uint32_t(each - graph.decls.data())});
+                }
         if (scope.scope == 0 && is_type(decl.kind))
             for (const auto& each : project_.unit(name))
                 if ((project_.decl(each).kind == DeclKind::ForwardTypedef) !=
@@ -1240,7 +1419,7 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
             if (base.name != id)
                 continue;
             const auto of = type({i, each.scope, {}, 0, 0}, each.expr);
-            if (of.kind == Type::Class && of.scope == cls)
+            if ((of.kind == Type::Class || of.kind == Type::Space) && of.scope == cls)
                 types.push_back(named_type(parameter, of.env));
         }
     }
@@ -1412,20 +1591,28 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
             const auto [first, last] = file.graph->used(id);
             for (const auto* use = first; use != last; ++use) {
                 auto& place = places[{file.uri, use->line, use->col, use->form}];
+                const auto answer = resolve(i, *use);
+                auto& meant = place.meant[project_.read_again(i)];
+                if (answer.kind == Meaning::Found)
+                    meant.insert(meant.end(), answer.decls.begin(), answer.decls.end());
                 if (place.use && place.again != file.again) {
                     if (file.again)
                         continue;
+                    auto both = std::move(place.meant);
                     place = {};
+                    place.meant = std::move(both);
                 }
-                const auto answer = resolve(i, *use);
                 if (!place.use ||
                     (use->macro == kNone && place.use->macro != kNone && !place.ours)) {
                     place.use = use;
                     place.shard = i;
                 }
                 place.again = file.again;
-                if (answer.kind == Meaning::Unknown)
-                    place.why = answer.why;
+                if (answer.kind == Meaning::Unknown) {
+                    if (answer.decls.empty() || std::ranges::any_of(answer.decls, ours))
+                        place.why = answer.why;
+                    continue;
+                }
                 place.undeclared |= answer.undeclared;
                 for (const auto& decl : answer.decls) {
                     const bool is_ours = ours(decl);
@@ -1434,14 +1621,13 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
                         place.shard = i;
                     }
                     (is_ours ? place.ours : place.other) = true;
-                    place.meant[project_.read_again(i)].push_back(decl);
                 }
             }
         }
         // One is the name in one branch of an `ifdef, the other in the other.
         for (const auto& [at, place] : places) {
             const auto& [first, second] = place.meant;
-            if (!place.ours || !place.other || first.empty() || second.empty())
+            if (first.empty() || second.empty())
                 continue;
             const bool one = std::ranges::all_of(first, ours),
                        two = std::ranges::all_of(second, ours);

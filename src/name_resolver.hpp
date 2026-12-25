@@ -100,7 +100,8 @@ struct Meaning {
     enum Kind : uint8_t {
         Found,   ///< `decls`, one or the several spellings of one
         Foreign, ///< nothing the project declares
-        Unknown, ///< `why`
+        /// `why`.  With `decls`: one of them, or something the project does not declare.
+        Unknown,
     } kind{Foreign};
     std::vector<DeclRef> decls;
     std::string why;
@@ -168,11 +169,14 @@ class Resolver {
     struct Type {
         enum Kind : uint8_t {
             Unknown,
-            Foreign, ///< built in, or not declared in the project
+            Builtin,
+            Outside, ///< not declared in the project; `types` is what it is given
             Class,
             Space, ///< members are the declarations of `scope`
             Any,   ///< one of `types`
-            Open,  ///< a type parameter: any type the project gives it
+            /// Of a member of an Outside: what that is given, or something else.
+            Given,
+            Open, ///< a type parameter: any type the project gives it
         } kind{Unknown};
         ScopeRef scope;
         int dims{0};
@@ -183,6 +187,8 @@ class Resolver {
         /// What indexes each dimension, when one is indexed by a type.
         std::vector<std::pair<Context, Id>> keys;
 
+        /// Nothing the project declares.
+        bool foreign() const { return kind == Builtin || kind == Outside; }
         void drop_dimension() {
             --dims;
             if (!keys.empty())
@@ -199,6 +205,8 @@ class Resolver {
         bool maybe{false};
         /// Foreign, though all that could declare it is in the project.
         bool missing{false};
+        /// Foreign, and declared by an Outside: what that is given.
+        std::vector<Type> given{};
     };
 
     Found lookup(const Context& at, std::string_view name, bool type_only, bool skip_with = false);
@@ -211,12 +219,19 @@ class Resolver {
     Found in_unit(const Context& at, std::string_view name, bool type_only) const;
     Found scoped(const Context& at, Id base, std::string_view name, bool type_only);
     Found named(const Context& at, Id expr);
+    /// @p name of what the expression @p base stands for.
+    Found member_of(const Context& at, Id base, std::string_view name);
+    /// What stands before a dot: a subroutine there is its scope as well.
+    Type receiver(const Context& at, Id expr);
+    /// The instances and generate blocks @p name can be when nothing around the
+    /// use declares it: hierarchical names are looked for further up.
+    Found upward(std::string_view name);
     Type value(const Context& at, Id expr);
     Type type(const Context& at, Id expr);
     Type type_of(const Found& found, const Context& at);
     Type named_type(DeclRef decl, const EnvPtr& env);
     Type base_of(const Type& cls);
-    Type this_type(const Context& at);
+    Type this_type(const Context& at, bool skip_with = false);
     Found class_member(const Type& cls, std::string_view name, bool type_only);
     EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
     /// What is known of the specialization of @p cls, given @p env.
@@ -226,13 +241,14 @@ class Resolver {
     Type find_type(const Context& at, Id expr);
     Type find_value(const Context& at, Id expr);
     Type find_base(const Type& cls);
+    Type with_arguments(Type of, Id args, const Context& at);
     Type member_call(const Type& of, std::string_view name) const;
     ScopeRef parent(ScopeRef scope) const;
     ScopeRef opening(ScopeRef scope) const { return project_.whole(scope); }
     Meaning meaning(Found&& found) const;
     /// @p found, of the member @p name of something.  A legal name that nothing
     /// declares is one this resolver has no rule for: not known, instead of foreign.
-    static Found settled(Found&& found, std::string_view name);
+    static Found settled(Found&& found);
     /// What a call of the expression @p callee calls.
     Found called(const Context& at, uint32_t callee);
     Meaning argument(const Context& at, const Use& use, std::string_view name);
@@ -243,6 +259,9 @@ class Resolver {
     std::vector<Type> possible(DeclRef parameter);
     /// Whether the first name of @p expr is declared nowhere.
     bool undeclared(const Context& at, Id expr);
+    /// The scopes that are @p scope in another reading of the file or another
+    /// branch: `begin : g` after an `if` and after its `else`.
+    const std::vector<ScopeRef>& twins(ScopeRef scope);
     /// Why @p family cannot be told to be all that has to change.
     void incomplete(References& result, std::string_view name);
     /// The classes above @p cls that declare a virtual @p name.
@@ -260,6 +279,8 @@ class Resolver {
     std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
     std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
+    std::map<std::string, Found, std::less<>> upward_;
+    std::map<ScopeRef, std::vector<ScopeRef>> twins_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.

@@ -287,7 +287,7 @@ struct Builder : SyntaxVisitor<Builder> {
         homes.uses.push_back(home(token));
     }
     static bool role_in_call(const Use& use) {
-        return use.role == Role::Plain && use.macro == kNone;
+        return (use.role == Role::Plain || use.role == Role::Path) && use.macro == kNone;
     }
 
     /// See build(): by where they start; what is given to each; uses in them.
@@ -372,6 +372,15 @@ struct Builder : SyntaxVisitor<Builder> {
             use(label->name, Role::EndLabel);
     }
 
+    /// What an attribute is given is read, whatever it stands before.
+    template <typename T> void visit(const T& node) {
+        if constexpr (requires {
+                          node.attributes.begin();
+                          (*this).handle(node);
+                      })
+            walk_all(node.attributes);
+        SyntaxVisitor<Builder>::visit(node);
+    }
     template <typename T> void walk(const T* node) {
         if (node)
             node->visit(*this);
@@ -463,7 +472,10 @@ struct Builder : SyntaxVisitor<Builder> {
             return expr(ExprKind::Specialize, kNone, of(right->identifier),
                         arguments(right->parameters));
         if (const auto* right = name.right->as_if<KeywordNameSyntax>())
-            return right->keyword.kind == TokenKind::ThisKeyword ||
+            return right->keyword.kind == TokenKind::ThisKeyword &&
+                           graph.exprs[left].kind == ExprKind::Local
+                       ? expr(ExprKind::This, kNone, left)
+                   : right->keyword.kind == TokenKind::ThisKeyword ||
                            right->keyword.kind == TokenKind::SuperKeyword
                        ? keyword(right->keyword)
                        : of(right->keyword);
@@ -607,8 +619,10 @@ struct Builder : SyntaxVisitor<Builder> {
         const auto left = value(node.left);
         if (const auto* name = node.left->as_if<IdentifierNameSyntax>(); name && scope_operator)
             use(name->identifier, Role::Type);
-        else
+        else if (scope_operator)
             walk(node.left.get());
+        else
+            head(*node.left);
         const auto role = scope_operator ? Role::Scoped : Role::Member;
         if (const auto* right = node.right->as_if<IdentifierNameSyntax>()) {
             use(right->identifier, role, left);
@@ -623,8 +637,19 @@ struct Builder : SyntaxVisitor<Builder> {
                                   string(cls->identifier.valueText()), left));
         }
     }
+    /// What stands before a dot.
+    void head(const SyntaxNode& node) {
+        if (const auto* name = node.as_if<IdentifierNameSyntax>()) {
+            use(name->identifier, Role::Path);
+        } else if (const auto* select = node.as_if<IdentifierSelectNameSyntax>()) {
+            use(select->identifier, Role::Path);
+            walk_all(select->selectors);
+        } else {
+            node.visit(*this);
+        }
+    }
     void handle(const MemberAccessExpressionSyntax& node) {
-        walk(node.left.get());
+        head(*node.left);
         use(node.name, Role::Member, value(node.left));
     }
     /// The type of an interface @p of seen through @p modport.
@@ -689,7 +714,6 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const InvocationExpressionSyntax& node) {
         walk(node.left.get());
-        walk_all(node.attributes);
         call_arguments(node.arguments, value(node.left));
         if (calls.empty() || !node.arguments)
             return;
@@ -732,7 +756,6 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const BinaryExpressionSyntax& node) {
         walk(node.left.get());
-        walk_all(node.attributes);
         if (node.kind == SyntaxKind::AssignmentExpression ||
             node.kind == SyntaxKind::NonblockingAssignmentExpression ||
             node.kind == SyntaxKind::EqualityExpression ||
@@ -908,7 +931,6 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     Token struct_name;
     void handle(const StructUnionMemberSyntax& node) {
-        walk_all(node.attributes);
         declarators(node.declarators, node.type, DeclKind::Variable);
     }
     void handle(const EnumTypeSyntax& node) {
@@ -919,7 +941,11 @@ struct Builder : SyntaxVisitor<Builder> {
             around = graph.scopes[around].parent;
         inside(around, [&] {
             for (const auto* each : node.members) {
-                declare(each->name, DeclKind::EnumMember, expr(ExprKind::Builtin, string("enum")));
+                auto* decl = declare(each->name, DeclKind::EnumMember,
+                                     expr(ExprKind::Builtin, string("enum")));
+                // `A[3]` is A0, A1 and A2: the language writes those.
+                if (decl && !each->dimensions.empty())
+                    decl->macro = decl->name;
                 walk_all(each->dimensions);
                 walk(each->initializer);
             }
@@ -982,6 +1008,14 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const PackageImportDeclarationSyntax& node) { import_items(node.items, false); }
     void handle(const PackageExportDeclarationSyntax& node) { import_items(node.items, true); }
+    void handle(const PackageExportAllDeclarationSyntax& node) {
+        Import import;
+        import.scope = scope;
+        import.exported = true;
+        std::tie(import.line, import.col) = token_pos_line1_col0(sm, node.keyword);
+        graph.imports.push_back(import);
+        homes.imports.push_back(home(node.keyword));
+    }
 
     // --- design units -----------------------------------------------------------------
 
@@ -998,7 +1032,6 @@ struct Builder : SyntaxVisitor<Builder> {
                 : interface ? DeclKind::Interface
                             : DeclKind::Module,
                 kNone, 0, inner);
-        walk_all(node.attributes);
         inside(inner, [&] {
             walk_all(header.imports);
             walk(header.parameters);
@@ -1046,7 +1079,6 @@ struct Builder : SyntaxVisitor<Builder> {
         port_packed = packed_dims(type);
     }
     void handle(const ImplicitAnsiPortSyntax& node) {
-        walk_all(node.attributes);
         port_header(*node.header);
         declarator(*node.declarator, port_type, port_packed, DeclKind::Port);
     }
@@ -1108,10 +1140,13 @@ struct Builder : SyntaxVisitor<Builder> {
         add(each, star);
     }
     void handle(const HierarchyInstantiationSyntax& node) {
-        walk_all(node.attributes);
         use(node.type, Role::Type);
-        const auto of = expr(ExprKind::TypeName, string(node.type.valueText()));
+        auto of = expr(ExprKind::TypeName, string(node.type.valueText()));
         named_parameters(node.parameters, of);
+        if (node.parameters && is_name(node.type)) {
+            of = expr(ExprKind::Specialize, kNone, of, arguments(node.parameters));
+            specialized(of, node.type);
+        }
         instances(node.instances, of);
     }
     void handle(const PrimitiveInstantiationSyntax& node) {
@@ -1484,10 +1519,8 @@ struct Builder : SyntaxVisitor<Builder> {
     void label(const StatementSyntax& node) {
         if (node.label)
             declare(node.label->name, DeclKind::Block, expr(ExprKind::Builtin));
-        walk_all(node.attributes);
     }
     void handle(const BlockStatementSyntax& node) {
-        walk_all(node.attributes);
         const auto name = node.blockName ? node.blockName->name
                           : node.label   ? node.label->name
                                          : Token{};
@@ -1584,7 +1617,10 @@ struct Builder : SyntaxVisitor<Builder> {
 
     // --- names of no object ---------------------------------------------------------------
 
-    void handle(const AttributeSpecSyntax& node) { walk(node.value); }
+    void handle(const AttributeSpecSyntax& node) {
+        use(node.name, Role::Foreign);
+        walk(node.value);
+    }
     void handle(const ConfigDeclarationSyntax&) {}
     void handle(const UdpDeclarationSyntax& node) {
         const auto inner = open(ScopeKind::Module, node.name, node);

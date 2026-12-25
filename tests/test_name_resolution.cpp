@@ -18,58 +18,70 @@ namespace {
 using Place = std::tuple<std::string, int, int>; // file, 1-based line, 0-based column
 
 /// Sources in which `name@x` says that this `name` is the one called x; the mark
-/// is taken out.  Every place of x must be found from its declaration, and
-/// nothing else of the name.
-void check_names(std::map<std::string, std::string> sources) {
-    std::map<std::string, std::set<Place>> marked;
+/// is taken out.
+struct Marked {
+    std::map<std::string, std::set<Place>> places;
     std::vector<names::File> files;
-    for (auto& [name, source] : sources) {
-        std::string text;
-        int line = 1, col = 0, word = 0;
-        const auto is_word = [](char c) {
-            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-        };
-        for (size_t i = 0; i < source.size(); ++i) {
-            const char c = source[i];
-            if (c == '@' && i > 0 && is_word(source[i - 1]) && i + 1 < source.size() &&
-                is_word(source[i + 1])) {
-                std::string label;
-                while (i + 1 < source.size() && is_word(source[i + 1]))
-                    label += source[++i];
-                marked[label].emplace(name, line, word);
-                continue;
+
+    explicit Marked(const std::map<std::string, std::string>& sources) {
+        for (const auto& [name, source] : sources) {
+            std::string text;
+            int line = 1, col = 0, word = 0;
+            const auto is_word = [](char c) {
+                return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+            };
+            for (size_t i = 0; i < source.size(); ++i) {
+                const char c = source[i];
+                if (c == '@' && i > 0 && is_word(source[i - 1]) && i + 1 < source.size() &&
+                    is_word(source[i + 1])) {
+                    std::string label;
+                    while (i + 1 < source.size() && is_word(source[i + 1]))
+                        label += source[++i];
+                    places[label].emplace(name, line, word);
+                    continue;
+                }
+                if (is_word(c) && (text.empty() || !is_word(text.back())))
+                    word = col;
+                text += c;
+                ++col;
+                if (c == '\n') {
+                    ++line;
+                    col = 0;
+                }
             }
-            if (is_word(c) && (text.empty() || !is_word(text.back())))
-                word = col;
-            text += c;
-            ++col;
-            if (c == '\n') {
-                ++line;
-                col = 0;
-            }
+            const auto tree = slang::syntax::SyntaxTree::fromText(text, std::string_view(name));
+            REQUIRE(tree != nullptr);
+            auto graphs = names::build(*tree);
+            REQUIRE(graphs.size() == 1);
+            // Known by the file's name, whatever the graph calls a text without a path.
+            files.push_back({name, name, graphs.front().graph});
         }
-        const auto tree = slang::syntax::SyntaxTree::fromText(text, std::string_view(name));
-        REQUIRE(tree != nullptr);
-        auto graphs = names::build(*tree);
-        REQUIRE(graphs.size() == 1);
-        files.push_back({name, name, graphs.front().graph});
     }
-    // Known by the file's name, whatever the graph calls a text without a path.
-    const names::Project project(std::move(files));
+};
+
+names::Resolver::References references_of(const names::Project& project, names::Resolver& resolver,
+                                          const std::set<Place>& places) {
+    for (uint32_t shard = 0; shard < project.shards().size(); ++shard) {
+        const auto& graph = project.graph(shard);
+        for (uint32_t i = 0; i < graph.decls.size(); ++i)
+            if (places.contains({project.file(shard).uri, graph.decls[i].line, graph.decls[i].col}))
+                return resolver.references({{shard, i}});
+    }
+    FAIL("nothing is declared there");
+    return {};
+}
+
+/// Every place of each mark must be found from its declaration, and nothing else
+/// of the name.
+void check_names(const std::map<std::string, std::string>& sources) {
+    Marked marked(sources);
+    const names::Project project(std::move(marked.files));
     names::Resolver resolver(project);
-    for (const auto& [label, places] : marked) {
+    for (const auto& [label, places] : marked.places) {
         INFO("the one called " << label);
-        std::vector<names::DeclRef> target;
-        for (uint32_t shard = 0; shard < project.shards().size(); ++shard) {
-            const auto& graph = project.graph(shard);
-            for (uint32_t i = 0; i < graph.decls.size(); ++i)
-                if (places.contains(
-                        {project.file(shard).uri, graph.decls[i].line, graph.decls[i].col}))
-                    target.push_back({shard, i});
-        }
-        REQUIRE_FALSE(target.empty());
-        const auto found = resolver.references({target.front()});
-        CHECK(found.doubts.empty());
+        const auto found = references_of(project, resolver, places);
+        for (const auto& doubt : found.doubts)
+            FAIL_CHECK("line " << (doubt.use ? doubt.use->line : 0) << ": " << doubt.why);
         std::set<Place> at;
         for (const auto& each : found.places)
             at.emplace(project.file(each.shard).uri, each.use ? each.use->line : each.decl->line,
@@ -79,6 +91,20 @@ void check_names(std::map<std::string, std::string> sources) {
                        project.decl(decl).col);
         CHECK(at == places);
     }
+}
+
+/// `name@x` is declared once, and `name@doubt` can be it or something else.
+void check_doubt(const std::map<std::string, std::string>& sources) {
+    Marked marked(sources);
+    const names::Project project(std::move(marked.files));
+    names::Resolver resolver(project);
+    const auto found = references_of(project, resolver, marked.places.at("x"));
+    std::set<Place> at;
+    for (const auto& doubt : found.doubts)
+        at.emplace(project.file(doubt.shard).uri, doubt.use->line, doubt.use->col);
+    for (const auto& [file, line, col] : at)
+        UNSCOPED_INFO("in doubt: " << line << ":" << col);
+    CHECK(at == marked.places["doubt"]);
 }
 
 } // namespace
@@ -492,5 +518,168 @@ module gen #(parameter type D@d = logic, parameter D@d INIT@i = 0) (output D@d q
     initial q = INIT@i;
 endmodule
 module top; int q; gen #(.D@d(int), .INIT@i(3)) g(.q(q)); endmodule
+)"}});
+}
+
+TEST_CASE("names: a member of something a class outside the project declares", "[names]") {
+    // `req` comes from `lib_driver`, which can make it of what it is given.
+    check_doubt({{"a.sv", R"(
+package p;
+class my_item; int addr@x; endclass
+class other; int addr; endclass
+class my_drv extends lib_driver #(my_item);
+    lib_fifo #(lib_pair #(my_item)) fifo;
+    other o;
+    task run(); req.addr@doubt = 1; this.req.addr@doubt = 1; super.req.addr@doubt = 1; endtask
+    task get(); fifo.head().addr@doubt = 1; o.addr = 2; endtask
+endclass
+endpackage
+)"}});
+    // It is not given an `other`, so that is not in doubt.
+    check_names({{"a.sv", R"(
+package p;
+class my_item; int addr; endclass
+class other; int addr@o; endclass
+class my_drv extends lib_driver #(my_item);
+    other o;
+    task run(); req.addr = 1; o.addr@o = 2; endtask
+endclass
+endpackage
+)"}});
+}
+
+TEST_CASE("names: a member that nothing declares", "[names]") {
+    check_doubt({{"a.sv", R"(
+module leaf; logic d@x; endmodule
+interface bus; logic q; endinterface
+module top; bus b(); assign b.d@doubt = 1; endmodule
+)"}});
+}
+
+TEST_CASE("names: a type an instance is given", "[names]") {
+    check_names({{"a.sv", R"(
+package p;
+    typedef struct packed { logic v@rv; logic [3:0] d; } req_t;
+    typedef struct packed { logic v@sv; } rsp_t;
+    class item; int m@m; endclass
+    class box #(type T = int);
+        T t;
+        function void f(); t.m@m = 1; endfunction
+    endclass
+endpackage
+module leaf #(parameter type T@T = logic) (input T@T i@i, output logic o);
+    assign o = i@i.v@rv;
+endmodule
+module holder #(parameter type U = int);
+    p::box #(U) b;
+    initial b.t.m@m = 2;
+endmodule
+module top;
+    p::req_t r;
+    p::rsp_t s;
+    logic a;
+    leaf #(.T@T(p::req_t)) u(.i@i(r), .o(a));
+    holder #(p::item) h();
+    initial begin a = r.v@rv; a = s.v@sv; a = u.i@i.v@rv; end
+endmodule
+)"}});
+    // Nothing says what `T` is.
+    check_doubt({{"a.sv", R"(
+package p; typedef struct packed { logic v@x; } req_t; endpackage
+module leaf #(parameter type T = logic) (input T i, output logic o); assign o = i.v@doubt; endmodule
+)"}});
+}
+
+TEST_CASE("names: up from an instance", "[names]") {
+    check_names({{"a.sv", R"(
+module dut_t; logic x@x; if (1) begin : g@g logic y@y; end endmodule
+)"},
+                 {"mon.sv", R"(
+module mon; initial $display(dut@d.x@x, dut@d.g@g.y@y, tb@tb.dut@d.x@x, $root.tb@tb.dut@d.x@x); endmodule
+)"},
+                 {"tb.sv", R"(
+module tb@tb; dut_t dut@d(); mon m(); endmodule
+)"}});
+}
+
+TEST_CASE("names: this in a randomize with", "[names]") {
+    check_names({{"a.sv", R"(
+class Item; rand int addr@i; endclass
+class Seq;
+    int addr@s;
+    function void go(Item it);
+        void'(it.randomize() with { this.addr@i < 5; addr@i > local::addr@s; });
+        void'(it.randomize() with { addr@i > local::this.addr@s; });
+        this.addr@s = 1;
+    endfunction
+endclass
+)"}});
+}
+
+TEST_CASE("names: a path through a subroutine", "[names]") {
+    check_names({{"a.sv", R"(
+package p; typedef struct packed { logic v@v; } s_t; endpackage
+module leaf;
+    function automatic p::s_t f@f(int arg@a);
+        static int loc@l;
+        loc@l = arg@a;
+        f@f.v@v = 1;
+    endfunction
+    task t@t(); static int n@n; n@n = 1; endtask
+    initial t@t.n@n = 2;
+endmodule
+module top;
+    leaf u();
+    initial $display(u.f@f.loc@l, u.f@f.arg@a, u.f@f(1).v@v, u.t@t.n@n);
+endmodule
+)"}});
+}
+
+TEST_CASE("names: a package that exports all it imports", "[names]") {
+    check_names({{"a.sv", R"(
+package a; function int f@f(); return 1; endfunction endpackage
+package b; import a::*; export *::*; function int g(); return f@f(); endfunction endpackage
+module top; import b::*; int x = f@f(); int y = b::f@f(); endmodule
+)"}});
+}
+
+TEST_CASE("names: generate alternatives of one name", "[names]") {
+    check_names({{"a.sv", R"(
+module sub; logic s@s; endmodule
+module m #(parameter P = 0)(input logic a, output logic y);
+    if (P) begin : g@g logic t@t; sub u@u(); assign t@t = a; end
+    else   begin : g@g logic t@t; sub u@u(); assign t@t = ~a; end
+    assign y = g@g.t@t & g@g.u@u.s@s;
+endmodule
+)"}});
+}
+
+TEST_CASE("names: a field through a clocking variable", "[names]") {
+    check_names({{"a.sv", R"(
+package p; typedef struct packed { logic valid@v; } req_t; endpackage
+interface bus(input logic clk);
+    p::req_t req@r;
+    clocking cb @(posedge clk); output req@r; endclocking
+endinterface
+module m(bus b); initial b.cb.req@r.valid@v <= 1; endmodule
+)"}});
+}
+
+TEST_CASE("names: attributes", "[names]") {
+    check_names({{"a.sv", R"(
+module m #(parameter P@p = "block")(input logic keep@k);
+    (* ram_style = P@p, keep *) logic w;
+    (* mark = P@p *) wire n;
+    (* keep = P@p *) sub #(1) u(.a(keep@k));
+    always_comb (* full_case = P@p *) case (keep@k) default: w = 1; endcase
+endmodule
+)"}});
+}
+
+TEST_CASE("names: a type parameter of a virtual interface", "[names]") {
+    check_names({{"a.sv", R"(
+package p; typedef struct packed { logic v@v; } s_t; endpackage
+interface bus #(type T = logic); T d@d; endinterface
+class c; virtual bus #(p::s_t) vif; function void f(); vif.d@d.v@v = 1; endfunction endclass
 )"}});
 }

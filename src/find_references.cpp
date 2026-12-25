@@ -702,7 +702,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         const bool implied = each.decl && macro == each.decl->name;
         if (implied) // `item` of `q.find with (item)`, a covergroup's `sample`
             refuse("the language gives `" + name + "` its name");
-        if (implied && file.graph->scopes[each.decl->scope].kind != names::ScopeKind::Covergroup)
+        if (implied && each.decl->kind != names::DeclKind::EnumMember &&
+            file.graph->scopes[each.decl->scope].kind != names::ScopeKind::Covergroup)
             continue; // not written there
         if (macro != names::kNone)
             refuse("the macro `" + std::string(file.graph->text(macro)) + "`, used at " +
@@ -747,10 +748,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 continue;
             using names::Role;
             if (each.use &&
-                !can_mean(file.uri, each.use->role != Role::Plain && each.use->role != Role::Type &&
-                                        each.use->role != Role::PatternKey &&
-                                        each.use->role != Role::Given &&
-                                        each.use->role != Role::Skipped))
+                !can_mean(file.uri,
+                          each.use->role != Role::Plain && each.use->role != Role::Path &&
+                              each.use->role != Role::Type && each.use->role != Role::PatternKey &&
+                              each.use->role != Role::Given && each.use->role != Role::Skipped))
                 continue;
             if (each.stated)
                 refuse(each.why);
