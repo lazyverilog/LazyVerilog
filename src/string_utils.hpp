@@ -389,69 +389,6 @@ inline size_t lsp_position_to_byte_offset(std::string_view text, int line, int c
     return lsp_col_to_byte_offset(text, lsp_line_start_offset(text, line), character);
 }
 
-/// @p at moved back over white space and comments: a comment that ends in a
-/// period is no `.` before what follows it.
-inline size_t skip_blanks_and_comments_back(std::string_view text, size_t at) {
-    at = std::min(at, text.size());
-    for (;;) {
-        bool new_line = false;
-        while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1])))
-            new_line |= text[--at] == '\n';
-        if (at >= 4 && text.substr(at - 2, 2) == "*/") {
-            const auto open = text.rfind("/*", at - 4);
-            if (open == std::string_view::npos)
-                return at;
-            at = open;
-            continue;
-        }
-        if (!new_line || at == 0)
-            return at;
-        const auto end_of_last = text.rfind('\n', at - 1);
-        size_t i = end_of_last == std::string_view::npos ? 0 : end_of_last + 1;
-        for (bool quoted = false; i < at; ++i) {
-            if (text[i] == '\\' && quoted)
-                ++i;
-            else if (text[i] == '"')
-                quoted = !quoted;
-            else if (!quoted && text.substr(i, 2) == "//")
-                break;
-            else if (!quoted && text.substr(i, 2) == "/*") {
-                const auto close = text.find("*/", i + 2);
-                i = close == std::string_view::npos ? at : close + 1;
-            }
-        }
-        if (i >= at)
-            return at;
-        at = i;
-    }
-}
-
-/// Step @p i back over a `[...]` select that ends at it, and the blanks before
-/// the select.  No-op when no `]` ends there; false when the brackets do not
-/// balance.
-inline bool skip_select_backward(std::string_view source, size_t& i) {
-    if (i == 0 || source[i - 1] != ']')
-        return true;
-    size_t depth = 0;
-    size_t j = i;
-    while (j > 0) {
-        const char c = source[j - 1];
-        if (c == ']')
-            ++depth;
-        else if (c == '[' && --depth == 0) {
-            --j;
-            break;
-        }
-        --j;
-    }
-    if (depth != 0)
-        return false;
-    i = j;
-    while (i > 0 && std::isspace(static_cast<unsigned char>(source[i - 1])))
-        --i;
-    return true;
-}
-
 /// UTF-16 column of a byte offset that is known to lie on @p line_start's line.
 ///
 /// The outgoing half of the boundary above, for positions the server computed

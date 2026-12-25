@@ -138,7 +138,6 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
             edit.newText = ident->name + "(" + params.newName + ")";
             break;
         case RefForm::Plain:
-        case RefForm::ViaInterface: // find_references() reports it as Plain
             edit.newText = params.newName;
             break;
         }

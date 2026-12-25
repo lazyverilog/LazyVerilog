@@ -765,6 +765,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_document_highlight.cpp
     tests/test_selection_range.cpp
     tests/test_rename.cpp
+    tests/test_name_resolution.cpp
     tests/test_rename_complete.cpp
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp

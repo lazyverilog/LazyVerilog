@@ -332,15 +332,13 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(a.imports[i].end_col == b.imports[i].end_col);
     }
 
-    REQUIRE(a.references.size() == b.references.size());
-    for (size_t i = 0; i < a.references.size(); ++i) {
-        const auto& x = a.references[i];
-        const auto& y = b.references[i];
+    REQUIRE(a.macro_references.size() == b.macro_references.size());
+    for (size_t i = 0; i < a.macro_references.size(); ++i) {
+        const auto& x = a.macro_references[i];
+        const auto& y = b.macro_references[i];
         INFO("reference " << x.name << " @" << x.line << ":" << x.col);
         CHECK(x.name == y.name);
         CHECK(x.file_id == y.file_id);
-        CHECK(x.symbol_id == y.symbol_id);
-        CHECK(x.symbol_debug == y.symbol_debug);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
         CHECK(x.end_col == y.end_col);
@@ -390,7 +388,7 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     REQUIRE(!original.typedefs.empty());
     REQUIRE(!original.values.empty());
     REQUIRE(!original.instances.empty());
-    REQUIRE(!original.references.empty());
+    REQUIRE(!original.macro_references.empty());
     REQUIRE(!original.package_names.empty());
     REQUIRE(!original.interface_names.empty());
     REQUIRE(!original.package_symbols.empty());
@@ -631,7 +629,7 @@ TEST_CASE("index cache: a truncated or corrupt shard is a miss, not a crash", "[
             if (!loaded)
                 continue;
             const auto& index = loaded->index;
-            for (const auto& reference : index.references)
+            for (const auto& reference : index.macro_references)
                 CHECK((reference.file_id == kInvalidSourceFileID ||
                        reference.file_id < index.source_files.size()));
             for (const auto& [key, at] : index.package_class_by_scoped_name)
@@ -713,12 +711,12 @@ TEST_CASE("index cache: an out-of-range file id is rejected, whichever entry hol
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macros) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.values) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.imports) mark(e); }));
-    CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.references) mark(e); }));
+    CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macro_references) mark(e); }));
 
     // kInvalidSourceFileID is not out of range -- it is how an entry says it has
     // no file, and rejecting it would make every such shard a permanent miss.
     CHECK_FALSE(rejects_with([&](SyntaxIndex& i) {
-        for (auto& reference : i.references)
+        for (auto& reference : i.macro_references)
             reference.file_id = kInvalidSourceFileID;
     }));
 }
@@ -2127,8 +2125,8 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
             add("import " + i.package_name + "::" + (i.wildcard ? "*" : i.symbol_name) + " in " +
                 i.parent_scope + " " + std::to_string(i.start_line) + "-" +
                 std::to_string(i.end_line));
-        for (const auto& r : x.references)
-            add("ref " + r.name + " " + r.symbol_debug + " " + file(r.file_id) + ":" +
+        for (const auto& r : x.macro_references)
+            add("macro use " + r.name + " " + file(r.file_id) + ":" +
                 std::to_string(r.line) + ":" + std::to_string(r.col));
         for (const auto& [key, at] : x.package_type_by_scoped_name)
             add("scoped-type " + key + " -> " +

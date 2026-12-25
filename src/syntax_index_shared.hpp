@@ -295,7 +295,6 @@ std::string base_class_lookup_name(std::string_view base_class);
 void index_class_params(const slang::syntax::ClassDeclarationSyntax& cls,
                         const slang::SourceManager& sm, ClassEntry& entry);
 
-std::string symbol_canonical(std::string_view kind, std::string_view scope, std::string_view name);
 bool is_module_value_kind(std::string_view kind);
 std::string canonical_type_name_from_text(std::string_view type);
 
@@ -352,22 +351,8 @@ void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
 std::unordered_set<std::string_view> collect_mentioned_names(
     std::string_view source, const slang::syntax::SyntaxTree& tree);
 
-/// Collects reference and macro-reference occurrences in one SyntaxTree
-/// traversal, by composing the macro-expansion visitToken() and the
-/// reference-resolution visitToken() into a single CombinedVisitor.
-/// The SubroutineDeclarationCollector pre-pass still runs as a separate walk
-/// because its output (declared_subroutines) is consumed by the main visitor.
-/// @param restrict_to_uri  when non-empty, record only occurrences originating
-///        in that file, so an `include`d header's occurrences are collected once
-///        into the header's own shard instead of once per including file.
-/// @param mentioned_names  when non-null, the words the scoped file can mention
-///        (see collect_mentioned_names).  Declarations whose name is absent are
-///        left out of the lookup tables, which no in-scope token could have
-///        matched anyway.
-/// @param declarations_only  leave out what a walk of the tree finds: the uses,
-///        and the generate block a declaration is in.
-void collect_combined_occurrences(
-    const slang::syntax::SyntaxTree& tree, const slang::syntax::SyntaxNode& root,
-    SyntaxIndex& index, const slang::SourceManager& sm, std::string_view restrict_to_uri = {},
-    const std::unordered_set<std::string_view>* mentioned_names = nullptr,
-    bool declarations_only = false);
+/// Where the macros of @p tree are defined, used and `undef'd, for the references
+/// of a macro.  With @p restrict_to_uri only in that file: what an `include`d
+/// header writes is its own shard's.
+void collect_macro_references(const slang::syntax::SyntaxTree& tree, SyntaxIndex& index,
+                              std::string_view restrict_to_uri = {});

@@ -1140,8 +1140,7 @@ static void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& ind
     // resulting entry: typedefs and classes through process_typedef() /
     // process_class(), and functions, variables, and parameters as ValueEntry.
     // Re-processing them here would duplicate each one in index.typedefs /
-    // index.classes / index.values, which in turn duplicates the synthetic
-    // reference occurrences built from index.values.
+    // index.classes / index.values.
     std::vector<std::string> symbols;
     for (const auto* member : pkg.members) {
         if (!member)
@@ -1374,14 +1373,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
 
     add_skipped_modules(port_orders, index, resolver, sm);
 
-    // Only filter the tables when collection already found something foreign to
-    // drop.  If it did not, every value in the index is this file's own and
-    // there is nothing the filter could remove.
-    {
-        const perf_trace::ScopedPhase occurrences(perf_trace::Phase::Occurrences);
-        collect_combined_occurrences(tree, root, index, sm, restrict_to_uri,
-                                     mentions_ready ? &mentioned_names : nullptr);
-    }
+    collect_macro_references(tree, index, restrict_to_uri);
     if (!index.source_files.empty()) {
         const perf_trace::ScopedPhase includes(perf_trace::Phase::IncludeDependencyUris);
         index.include_dependencies = collect_include_dependency_uris(sm, index.source_files.front());
@@ -1675,13 +1667,13 @@ SyntaxIndex::split_by_source_file(const std::vector<std::string>& uris) const {
         copy.file_id = map_id(slot, copy.file_id);
         shards[slot].imports.push_back(std::move(copy));
     }
-    for (const auto& reference : references) {
+    for (const auto& reference : macro_references) {
         const auto slot = slot_of(reference.file_id);
         if (slot == kNoSlot)
             continue;
         auto copy = reference;
         copy.file_id = map_id(slot, copy.file_id);
-        shards[slot].references.push_back(std::move(copy));
+        shards[slot].macro_references.push_back(std::move(copy));
     }
 
     return shards;

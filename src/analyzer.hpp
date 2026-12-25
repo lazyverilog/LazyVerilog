@@ -467,7 +467,6 @@ struct RtlTreeNode {
 
 struct DefinitionTreeQueries;
 struct FormalArgument;
-struct OverrideClassTable;
 
 /// The class declarations one request asks about, in the asking file, the other
 /// open buffers and the published snapshot.  A class is followed to the
@@ -636,18 +635,6 @@ class Analyzer {
                                           bool include_declaration = true,
                                           bool this_file_only = false,
                                           std::string* rename_refusal = nullptr) const;
-
-    /// @p uri as it is open, or read and parsed for this request.
-    std::shared_ptr<const DocumentState> open_or_parsed(const std::string& uri) const;
-
-    /// The subroutine that is called with its name at @p callee.
-    std::optional<Location> called_subroutine(const DocumentState& state, const std::string& uri,
-                                              const Location& callee) const;
-
-    /// Where the argument @p name written `.name(...)` at a position is declared.
-    std::optional<Location> named_argument_definition(const DocumentState& state,
-                                                      const std::string& uri, int line, int col,
-                                                      std::string_view name) const;
 
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
@@ -834,13 +821,6 @@ class Analyzer {
     /// philosophy: current file uses AST, project files use index.
     std::shared_ptr<const std::vector<ExtraIndexInfo>> extra_index_snapshot_ptr() const;
 
-    /// Classes of @p extra by name and by base, for the override-chain walk.
-    /// Built once per published snapshot, not per request; kept across a
-    /// snapshot that differs only in shards of @p open_uris.
-    std::shared_ptr<const OverrideClassTable>
-    override_class_table(const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-                         const std::unordered_set<std::string>& open_uris) const;
-
     /// The published shard snapshot, ordered nearest-first against @p state's
     /// own path -- the order every by-name scan over the project has to run in,
     /// see by_path_proximity().
@@ -964,11 +944,9 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
-    /// What a definition is for: see callee_definition() for a callee.  A member
-    /// is what its receiver's type declares, never a same-named declaration the
-    /// receiver does not lead to; find_references() asks so of `handle.name`.
-    /// A click also takes a guess when nothing better is found.
-    enum class DefinitionUse { Navigation, Click, Callee, Member };
+    /// What a definition is for: see callee_definition() for a callee.  A click
+    /// also takes a guess when nothing better is found.
+    enum class DefinitionUse { Click, Callee };
 
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
@@ -981,7 +959,7 @@ class Analyzer {
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr,
                         DefinitionTreeQueries* tree_queries = nullptr,
-                        DefinitionUse use = DefinitionUse::Navigation) const;
+                        DefinitionUse use = DefinitionUse::Click) const;
 
     struct ExtraFileCacheEntry {
         std::string path;
@@ -1224,12 +1202,6 @@ class Analyzer {
                        const std::vector<ExtraIndexInfo>& extra) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
-    mutable std::mutex override_class_table_mutex_;
-    mutable std::shared_ptr<const OverrideClassTable> override_class_table_;
-    // The last snapshot checked against the table, and the shards in which
-    // they differ (each open when checked, so hidden from the view).
-    mutable std::weak_ptr<const std::vector<ExtraIndexInfo>> override_class_table_checked_;
-    mutable std::vector<std::string> override_class_table_stale_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
     mutable std::function<void()> project_index_publish_callback_;
     /// reparse_open_headers_missing_includer(), for the background loop: it

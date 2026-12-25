@@ -392,8 +392,8 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
     std::vector<Location> result;
     std::unordered_set<std::string> open;
     const auto add = [&](const SyntaxIndex& index, const std::string& file, const auto& wanted) {
-        for (const auto& ref : index.references) {
-            if (ref.name != name || !ref.symbol_debug.starts_with("macro::"))
+        for (const auto& ref : index.macro_references) {
+            if (ref.name != name)
                 continue;
             auto at = index.source_uri(ref.file_id);
             if (at.empty())
@@ -438,9 +438,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     if (!target)
         return {};
     const auto& name = target->name;
-    for (const auto& ref : get_dynamic_index(*state).references)
-        if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col &&
-            ref.symbol_debug.starts_with("macro::"))
+    for (const auto& ref : get_dynamic_index(*state).macro_references)
+        if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col)
             return find_macro_references(uri, name, include_declaration, this_file_only);
 
     // A buffer being parsed again has no tree yet.
@@ -777,4 +776,74 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     sort_places(result);
     return result;
+}
+
+std::vector<Location> Analyzer::rename_locations(const std::string& uri, int line, int col,
+                                                 std::string& refusal) const {
+    // An answer from before a file was parsed again, by the indexing of what
+    // `include`s it, is asked for again.
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        bool changed = false;
+        auto locations = rename_locations_now(uri, line, col, refusal, changed);
+        if (!changed)
+            return locations;
+        refusal.clear();
+        if (!wait_until_read(uri))
+            break;
+    }
+    refusal = "the project is still being read; try the rename again in a moment";
+    return {};
+}
+
+std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int line, int col,
+                                                     std::string& refusal, bool& changed) const {
+    const auto state = get_state(uri);
+    changed = state && !state->tree && !parse_failed(uri);
+    const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
+    if (!name)
+        return {};
+    const auto extra = extra_index_snapshot_ptr();
+    const auto open_now = [&] {
+        std::map<std::string, std::shared_ptr<const DocumentState>> open;
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        for (const auto& [open_uri, open_state] : docs_)
+            open.emplace(open_uri, open_state);
+        return open;
+    };
+    const auto open = open_now();
+    const auto same_open = [&](const auto& states) {
+        return states.size() == open.size() &&
+               std::all_of(states.begin(), states.end(), [&](const auto& entry) {
+                   const auto it = open.find(entry.first);
+                   return it != open.end() && it->second && it->second == entry.second.lock();
+               });
+    };
+    {
+        std::lock_guard<std::mutex> lock(last_rename_mutex_);
+        if (last_rename_.uri == uri && last_rename_.line == name->line &&
+            last_rename_.col == name->col && last_rename_.extra.lock() == extra &&
+            std::chrono::steady_clock::now() - last_rename_.at < std::chrono::seconds(30) &&
+            same_open(last_rename_.open)) {
+            refusal = last_rename_.refusal;
+            return last_rename_.locations;
+        }
+    }
+    auto locations = find_references(uri, line, col, true, false, &refusal);
+    if (open_now() != open || extra_index_snapshot_ptr() != extra) {
+        changed = true;
+        return {};
+    }
+    LastRename last{.uri = uri,
+                    .line = name->line,
+                    .col = name->col,
+                    .open = {},
+                    .extra = extra,
+                    .at = std::chrono::steady_clock::now(),
+                    .locations = locations,
+                    .refusal = refusal};
+    for (const auto& [open_uri, open_state] : open)
+        last.open.emplace(open_uri, open_state);
+    std::lock_guard<std::mutex> lock(last_rename_mutex_);
+    last_rename_ = std::move(last);
+    return locations;
 }

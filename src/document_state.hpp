@@ -155,9 +155,6 @@ struct DocumentState {
     // memo exists to remove.  Analyzer::remember_parsed_digests() hashes only
     // what its memo does not already hold.
     std::unordered_map<std::string, std::string_view> parsed_texts;
-    // Parsed to answer one request about a closed file: its indexes list the
-    // declarations and leave the uses out, which its shard has.
-    bool declarations_only{false};
     // Derived syntax index built once per immutable document snapshot.
     SyntaxIndex index;
     // Lazy structural index cache — populated on first call to get_structural_index().

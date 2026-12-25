@@ -22,58 +22,6 @@ using SourceFileID = uint32_t;
 inline constexpr SourceFileID kInvalidSourceFileID =
     std::numeric_limits<SourceFileID>::max();
 
-/// Compact deterministic identity for a semantic-ish SystemVerilog symbol.
-///
-/// The project index stores this instead of using raw names as identities.  The
-/// canonical spelling is still kept next to references for diagnostics/tests,
-/// but hot lookup and equality are two integer comparisons.
-///
-/// This is intentionally a syntactic semantic ID, not an elaborated design ID:
-///
-///   module_signal::memory_top::state
-///   module::memory
-///   port::memory::clk
-///
-/// That makes it usable while code is partially broken and avoids keeping full
-/// project ASTs alive.  The hashing routine is local and deterministic; it can
-/// be replaced by XXH3_128 later without changing the data model.
-struct SymbolID {
-    uint64_t lo{0};
-    uint64_t hi{0};
-
-    constexpr bool empty() const { return lo == 0 && hi == 0; }
-    constexpr explicit operator bool() const { return !empty(); }
-    constexpr bool operator==(const SymbolID&) const = default;
-
-    static SymbolID from_canonical(std::string_view canonical) {
-        if (canonical.empty())
-            return {};
-
-        // Two seeded FNV-1a streams.  FNV is not chosen as the final hash
-        // recommendation; it is a tiny deterministic bootstrap so the index can
-        // move from string identity to compact 128-bit identity immediately.
-        // Performance-wise this is already far below parse/index walking cost.
-        uint64_t h1 = 14695981039346656037ull;
-        uint64_t h2 = 1099511628211ull ^ 0x9e3779b97f4a7c15ull;
-        for (unsigned char c : canonical) {
-            h1 ^= c;
-            h1 *= 1099511628211ull;
-            h2 ^= static_cast<unsigned char>(c + 0x9d);
-            h2 *= 14029467366897019727ull;
-        }
-        if (h1 == 0 && h2 == 0)
-            h2 = 1;
-        return SymbolID{h1, h2};
-    }
-};
-
-struct SymbolIDHash {
-    size_t operator()(const SymbolID& id) const {
-        return static_cast<size_t>(id.lo ^ (id.hi + 0x9e3779b97f4a7c15ull +
-                                            (id.lo << 6) + (id.lo >> 2)));
-    }
-};
-
 struct PortEntry {
     std::string name;
     SourceFileID file_id{kInvalidSourceFileID};
@@ -277,9 +225,6 @@ struct ClassEntry {
     std::vector<ClassParamEntry> params;
     /// The arguments of this class's own `extends X #(...)`, in order.
     std::vector<ClassParamEntry> base_args;
-    /// Bare names of the interface classes it `implements`, or an interface
-    /// class `extends`.
-    std::vector<std::string> implements;
 };
 
 struct EnumMemberEntry {
@@ -380,68 +325,16 @@ enum class RefForm : uint8_t {
     Plain,
     ImplicitPortName,  ///< `.p,` reached as the instantiated module's port
     ImplicitPortValue, ///< `.p,` reached as the enclosing module's signal
-    /// A `name:` member reached through a virtual interface handle
-    /// (`vif.cb.addr`): an interface item, never a class member.  Spelled like
-    /// Plain in the source; find_references() reports it as Plain.
-    ViaInterface,
 };
 
-struct ReferenceEntry {
+/// A place that defines, uses or `undef's a macro.
+struct MacroReference {
     std::string name;
-    // Actual source file for this occurrence when the token came from another
-    // file via `include`.
-    //
-    // A project index shard is keyed by the file that was parsed, but slang's
-    // SyntaxTree may contain tokens from included headers:
-    //
-    //     a.sv        `include "defs.svh"
-    //     defs.svh    task add_number; endtask
-    //
-    // If we report the shard URI (`a.sv`) for every occurrence, the line/column
-    // from `defs.svh` points at unrelated text in `a.sv`.  Keep the actual URI
-    // here as a compact FileID so reference results can jump to the real
-    // header location. Invalid means "use the shard/open-document URI" for
-    // older/synthesized entries.
+    /// The file it is written in; invalid means the shard's own.
     SourceFileID file_id{kInvalidSourceFileID};
-    // Stable-enough syntactic semantic identity used by the project index.
-    //
-    // References in closed project files cannot be re-resolved through a live
-    // AST on every request.  A plain name match is too broad:
-    //
-    //     module cpu(input clk); endmodule
-    //     module uart(input clk); endmodule
-    //
-    // Searching references to cpu.clk must not return uart.clk just because the
-    // spelling is the same.  `symbol_id` therefore stores the compact hash of
-    // a resolved canonical owner path when parser context makes it available,
-    // for example:
-    //
-    //     module:memory
-    //     port:memory:clk
-    //     param:memory:DEPTH
-    //
-    // Some identifiers are still not semantically resolved by the lightweight
-    // index.  Those keep the conservative fallback form `name:<identifier>`.
-    SymbolID symbol_id;
-    // Debug / migration spelling for `symbol_id`.
-    //
-    // Keep this non-authoritative string while the codebase migrates away from
-    // string IDs.  It makes tests and logs understandable and lets us recognize
-    // unresolved fallback IDs (`name:<identifier>`) without reversing a hash.
-    std::string symbol_debug;
-    int line{0};    // 1-based, 0 if unknown
-    int col{0};     // 0-based
-    int end_col{0}; // 0-based exclusive
-    // How the occurrence spells the symbol.  `.p,` in a port connection list is
-    // shorthand for `.p(p)`: one token that is both a port name and a
-    // same-spelled signal reference.  A rename changes one of those meanings, so
-    // the token has to be rewritten as the expanded `port(net)` form rather than
-    // replaced -- after the rename the two halves no longer spell alike.
-    //
-    // Deciding this in the index rather than by looking at source text is what
-    // keeps closed files working: rename must emit edits for files that were
-    // never parsed, and a shard retains no source text.
-    RefForm form{RefForm::Plain};
+    int line{0}; ///< 1-based
+    int col{0};  ///< 0-based, past the backtick
+    int end_col{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -550,19 +443,14 @@ struct SyntaxIndex {
     std::unordered_map<std::string, size_t> package_type_by_scoped_name;
     std::unordered_map<std::string, size_t> package_class_by_scoped_name;
 
-    // Identifier occurrences for scalable cross-file references / rename.
-    // These are syntactic occurrences, not a full semantic xref graph.  Current
-    // and open files still validate through AST resolution; closed project files
-    // use this compact occurrence index until a richer resolved-reference index
-    // is available.
-    std::vector<ReferenceEntry> references;
+    std::vector<MacroReference> macro_references;
 
     /// The scopes, declarations and uses this file writes, for find-references and
     /// rename; see docs/dev/name-resolution.md.  File ids are of this index.
     /// Null in an index of an open buffer, whose graph its DocumentState keeps.
     std::shared_ptr<const names::Graph> names;
 
-    /// Names this file writes that `references` has no occurrence of here: in the
+    /// Names this file writes that `names` has no use of here: in the
     /// arguments of a macro nothing expanded, or switched off.  Sorted.  A search
     /// for a name reads the files that write it, and no other.
     std::vector<std::string> unlisted_names;

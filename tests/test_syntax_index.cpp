@@ -1,4 +1,5 @@
 #include "analyzer.hpp"
+#include "name_resolver.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
 #include <iostream>
@@ -36,6 +37,34 @@ module top (
     );
 endmodule
 )";
+
+/// Whether each use of @p name in the closed file @p from means one declaration, in
+/// @p uri, as the name graphs of the project's shards have it.
+static bool resolves_to(const Analyzer& analyzer, const std::filesystem::path& from,
+                        std::string_view name, const std::string& uri) {
+    const auto shards = analyzer.extra_index_snapshot_ptr();
+    std::vector<names::File> files;
+    for (const auto& shard : *shards)
+        if (shard.index && shard.index->names)
+            files.push_back({shard.uri, shard.path, shard.index->names});
+    const names::Project project(std::move(files));
+    names::Resolver resolver(project);
+    bool used = false;
+    for (const auto shard : project.shards_of(uri_from_path(from))) {
+        const auto& graph = project.graph(shard);
+        const auto id = graph.find(name);
+        if (id == names::kNone)
+            continue;
+        const auto [begin, end] = graph.used(id);
+        for (const auto* use = begin; use != end; ++use) {
+            const auto meaning = resolver.resolve(shard, *use);
+            if (meaning.decls.size() != 1 || project.uri(meaning.decls.front()) != uri)
+                return false;
+            used = true;
+        }
+    }
+    return used;
+}
 
 TEST_CASE("syntax_index: finds memory module and its ports", "[index]") {
     auto tree = slang::syntax::SyntaxTree::fromText(kMemory);
@@ -164,224 +193,6 @@ endmodule
     // (inlay hints, stale-instance lint) see the whole instantiation.
     CHECK(inst.start_line < inst.connections[0].line - 1);
     CHECK(inst.end_line >= inst.connections[1].line - 1);
-}
-
-TEST_CASE("syntax_index: reference occurrences carry owner-qualified symbol IDs", "[index]") {
-    const std::string text = R"(
-module memory #(parameter WIDTH = 8) (input logic clk);
-endmodule
-
-module uart #(parameter WIDTH = 8) (input logic clk);
-endmodule
-
-module top(input logic clk);
-    memory #(.WIDTH(16)) u_mem(.clk(clk));
-    uart   #(.WIDTH(32)) u_uart(.clk(clk));
-endmodule
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    auto has_ref = [&](std::string_view name, std::string_view symbol_id) {
-        return std::find_if(idx.references.begin(), idx.references.end(), [&](const ReferenceEntry& ref) {
-                   return ref.name == name && ref.symbol_debug == symbol_id &&
-                          ref.symbol_id == SymbolID::from_canonical(symbol_id);
-               }) != idx.references.end();
-    };
-
-    // Same spelling, different owner.  Closed-file references can now match
-    // memory.clk without also returning uart.clk.
-    CHECK(has_ref("clk", "module_port::memory::clk"));
-    CHECK(has_ref("clk", "module_port::uart::clk"));
-    CHECK(has_ref("WIDTH", "module_param::memory::WIDTH"));
-    CHECK(has_ref("WIDTH", "module_param::uart::WIDTH"));
-
-    // Module declarations and hierarchy type uses also share a module-level
-    // identity instead of relying on plain text.
-    CHECK(has_ref("memory", "module::memory"));
-    CHECK(has_ref("uart", "module::uart"));
-}
-
-TEST_CASE("syntax_index: symbol IDs include module, package, class, and typedef scopes",
-          "[index]") {
-    const std::string text = R"(
-package p1;
-    parameter int WIDTH = 8;
-    typedef logic [3:0] data_t;
-    class packet;
-        bit valid;
-        function bit is_valid();
-            return valid;
-        endfunction
-    endclass
-endpackage
-
-module top;
-    logic state;
-    assign state = 1'b0;
-    data_t d;
-endmodule
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    auto has_ref = [&](std::string_view name, std::string_view symbol_id) {
-        return std::find_if(idx.references.begin(), idx.references.end(), [&](const ReferenceEntry& ref) {
-                   return ref.name == name && ref.symbol_debug == symbol_id &&
-                          ref.symbol_id == SymbolID::from_canonical(symbol_id);
-               }) != idx.references.end();
-    };
-
-    CHECK(has_ref("WIDTH", "package_value::p1::WIDTH"));
-    CHECK(has_ref("data_t", "typedef::p1::data_t"));
-    CHECK(has_ref("packet", "class::p1::packet"));
-    CHECK(has_ref("valid", "class_field::p1::packet::valid"));
-    CHECK(has_ref("state", "module_signal::top::state"));
-}
-
-TEST_CASE("syntax_index: typedef struct fields have typedef-scoped SymbolIDs", "[index]") {
-    const std::string text = R"(
-typedef struct {
-    logic [7:0] addr;
-    logic       valid;
-} packet_wo_data_t;
-
-typedef struct {
-    logic signed [7:0] addr;
-    logic        [31:0] data;
-    logic               valid;
-} packet_ta;
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    auto has_ref = [&](std::string_view name, std::string_view symbol_id) {
-        return std::find_if(idx.references.begin(), idx.references.end(), [&](const ReferenceEntry& ref) {
-                   return ref.name == name && ref.symbol_debug == symbol_id &&
-                          ref.symbol_id == SymbolID::from_canonical(symbol_id);
-               }) != idx.references.end();
-    };
-
-    CHECK(has_ref("addr", "typedef_field::packet_wo_data_t::addr"));
-    CHECK(has_ref("addr", "typedef_field::packet_ta::addr"));
-    CHECK(has_ref("valid", "typedef_field::packet_wo_data_t::valid"));
-    CHECK(has_ref("valid", "typedef_field::packet_ta::valid"));
-    CHECK(SymbolID::from_canonical("typedef_field::packet_wo_data_t::addr") !=
-          SymbolID::from_canonical("typedef_field::packet_ta::addr"));
-}
-
-TEST_CASE("syntax_index: SymbolID separates same names in different semantic scopes",
-          "[index]") {
-    const std::string text = R"(
-package p1;
-    parameter int WIDTH = 8;
-    typedef logic [7:0] data_t;
-    class packet;
-        bit valid;
-    endclass
-endpackage
-
-package p2;
-    parameter int WIDTH = 16;
-    typedef logic [15:0] data_t;
-    class packet;
-        bit valid;
-    endclass
-endpackage
-
-module top_a;
-    logic state;
-    assign state = 1'b0;
-endmodule
-
-module top_b;
-    logic state;
-    assign state = 1'b1;
-endmodule
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    auto count_refs = [&](std::string_view name, std::string_view canonical) {
-        return std::count_if(idx.references.begin(), idx.references.end(),
-                             [&](const ReferenceEntry& ref) {
-                                 return ref.name == name && ref.symbol_debug == canonical &&
-                                        ref.symbol_id == SymbolID::from_canonical(canonical);
-                             });
-    };
-
-    // Same spelling, different package.
-    CHECK(count_refs("WIDTH", "package_value::p1::WIDTH") >= 1);
-    CHECK(count_refs("WIDTH", "package_value::p2::WIDTH") >= 1);
-    CHECK(SymbolID::from_canonical("package_value::p1::WIDTH") !=
-          SymbolID::from_canonical("package_value::p2::WIDTH"));
-
-    // Same typedef and class names, different package scopes.
-    CHECK(count_refs("data_t", "typedef::p1::data_t") >= 1);
-    CHECK(count_refs("data_t", "typedef::p2::data_t") >= 1);
-    CHECK(count_refs("packet", "class::p1::packet") >= 1);
-    CHECK(count_refs("packet", "class::p2::packet") >= 1);
-
-    // Same field name, same class name, different package-qualified classes.
-    CHECK(count_refs("valid", "class_field::p1::packet::valid") >= 1);
-    CHECK(count_refs("valid", "class_field::p2::packet::valid") >= 1);
-    CHECK(SymbolID::from_canonical("class_field::p1::packet::valid") !=
-          SymbolID::from_canonical("class_field::p2::packet::valid"));
-
-    // Same module signal name, different module scopes.
-    CHECK(count_refs("state", "module_signal::top_a::state") >= 2);
-    CHECK(count_refs("state", "module_signal::top_b::state") >= 2);
-    CHECK(SymbolID::from_canonical("module_signal::top_a::state") !=
-          SymbolID::from_canonical("module_signal::top_b::state"));
-}
-
-TEST_CASE("syntax_index: ambiguous type names do not get unique use-site SymbolIDs",
-          "[index]") {
-    const std::string text = R"(
-package p1;
-    typedef logic [7:0] data_t;
-endpackage
-
-package p2;
-    typedef logic [15:0] data_t;
-endpackage
-
-module top;
-    data_t value;
-endmodule
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    const auto p1_count = std::count_if(
-        idx.references.begin(), idx.references.end(), [](const ReferenceEntry& ref) {
-            return ref.name == "data_t" && ref.symbol_debug == "typedef::p1::data_t";
-        });
-    const auto p2_count = std::count_if(
-        idx.references.begin(), idx.references.end(), [](const ReferenceEntry& ref) {
-            return ref.name == "data_t" && ref.symbol_debug == "typedef::p2::data_t";
-        });
-    const auto fallback_count = std::count_if(
-        idx.references.begin(), idx.references.end(), [](const ReferenceEntry& ref) {
-            return ref.name == "data_t" && ref.symbol_debug == "name:data_t";
-        });
-
-    // Each typedef declaration itself is identified, but the ambiguous use in
-    // `module top` is deliberately left unresolved instead of choosing p1 or p2
-    // by name only.
-    CHECK(p1_count >= 1);
-    CHECK(p2_count >= 1);
-    CHECK(fallback_count >= 1);
 }
 
 TEST_CASE("syntax_index: standalone package root preserves package symbols", "[index]") {
@@ -599,47 +410,6 @@ endpackage
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_f")));
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "dup_v")));
     CHECK(idx.package_value_by_scoped_name.contains(package_scoped_key("dup_pkg", "DUP_P")));
-}
-
-TEST_CASE("syntax_index: qualified package value uses share the declaration SymbolID",
-          "[index]") {
-    const std::string text = R"(package p1;
-    parameter int WIDTH = 8;
-endpackage
-
-module top;
-    logic [p1::WIDTH-1:0] data;
-endmodule
-)";
-    auto tree = slang::syntax::SyntaxTree::fromText(text);
-    REQUIRE(tree != nullptr);
-
-    auto idx = SyntaxIndex::build(*tree, text);
-
-    const auto matching = std::count_if(idx.references.begin(), idx.references.end(),
-                                        [](const ReferenceEntry& r) {
-                                            return r.name == "WIDTH" &&
-                                                   r.symbol_debug == "package_value::p1::WIDTH";
-                                        });
-    // Distinct source locations carrying the package_value ID: the declaration
-    // and the qualified use.  Counting locations rather than raw entries keeps
-    // this independent of the pre-existing duplicate occurrence emitted for a
-    // package parameter declaration.
-    std::set<std::pair<int, int>> locations;
-    for (const auto& r : idx.references) {
-        if (r.name == "WIDTH" && r.symbol_debug == "package_value::p1::WIDTH")
-            locations.emplace(r.line, r.col);
-    }
-    CHECK(locations.size() == 2);
-    CHECK(matching >= 2);
-
-    // No occurrence may fall back to the unresolved form.
-    const auto unresolved = std::count_if(idx.references.begin(), idx.references.end(),
-                                          [](const ReferenceEntry& r) {
-                                              return r.name == "WIDTH" &&
-                                                     r.symbol_debug == "name:WIDTH";
-                                          });
-    CHECK(unresolved == 0);
 }
 
 TEST_CASE("header text cache: a new generation drops previously cached text", "[index]") {
@@ -1029,10 +799,10 @@ TEST_CASE("project index: header occurrences are scoped without losing includer 
 
     // Occurrences physically located in the header, counted per shard.  Anything
     // other than the header's own shard would be a duplicate copy.
-    auto header_located = [&](const ProjectIndexSnapshot::Shard& shard, std::string_view symbol_debug) {
+    auto header_located = [&](const ProjectIndexSnapshot::Shard& shard, std::string_view macro) {
         size_t count = 0;
-        for (const auto& ref : shard.index->references) {
-            if (ref.symbol_debug == symbol_debug &&
+        for (const auto& ref : shard.index->macro_references) {
+            if (ref.name == macro &&
                 shard.index->source_uri(ref.file_id) == header_uri)
                 ++count;
         }
@@ -1041,42 +811,30 @@ TEST_CASE("project index: header occurrences are scoped without losing includer 
 
     // `HDR_ONE is defined in the header and expanded once there; both belong to
     // the header's shard and to no other.
-    CHECK(header_located(*header_shard, "macro::HDR_ONE") >= 2);
-    CHECK(header_located(*top_shard, "macro::HDR_ONE") == 0);
-    CHECK(header_located(*other_shard, "macro::HDR_ONE") == 0);
-    CHECK(header_located(*top_shard, "macro::HDR_TWO") == 0);
-    CHECK(header_located(*other_shard, "macro::HDR_TWO") == 0);
+    CHECK(header_located(*header_shard, "HDR_ONE") >= 2);
+    CHECK(header_located(*top_shard, "HDR_ONE") == 0);
+    CHECK(header_located(*other_shard, "HDR_ONE") == 0);
+    CHECK(header_located(*top_shard, "HDR_TWO") == 0);
+    CHECK(header_located(*other_shard, "HDR_TWO") == 0);
 
     // The expansion inside top.sv is attributed to top.sv even though the macro
     // body comes from the header.  Scoping on the expansion site rather than on
     // the raw buffer is what keeps this correct.
-    auto own_file_macro_uses = [&](const ProjectIndexSnapshot::Shard& shard, std::string_view symbol_debug) {
+    auto own_file_macro_uses = [&](const ProjectIndexSnapshot::Shard& shard, std::string_view macro) {
         size_t count = 0;
-        for (const auto& ref : shard.index->references) {
-            if (ref.symbol_debug == symbol_debug &&
+        for (const auto& ref : shard.index->macro_references) {
+            if (ref.name == macro &&
                 shard.index->source_uri(ref.file_id) == shard.uri)
                 ++count;
         }
         return count;
     };
-    CHECK(own_file_macro_uses(*top_shard, "macro::HDR_ONE") == 1);
-    CHECK(own_file_macro_uses(*other_shard, "macro::HDR_ONE") == 0);
+    CHECK(own_file_macro_uses(*top_shard, "HDR_ONE") == 1);
+    CHECK(own_file_macro_uses(*other_shard, "HDR_ONE") == 0);
 
-    // Header declarations still resolve for includer tokens: an unresolved token
-    // degrades to the "name:" fallback, so these must not be that.
-    auto resolved_symbol = [&](const ProjectIndexSnapshot::Shard& shard, std::string_view name) {
-        for (const auto& ref : shard.index->references) {
-            if (ref.name == name && shard.index->source_uri(ref.file_id) == shard.uri)
-                return ref.symbol_debug;
-        }
-        return std::string{};
-    };
-    const auto top_lp = resolved_symbol(*top_shard, "HDR_LP");
-    CHECK_FALSE(top_lp.empty());
-    CHECK(top_lp != "name:HDR_LP");
-    const auto top_call = resolved_symbol(*top_shard, "hdr_add");
-    CHECK_FALSE(top_call.empty());
-    CHECK(top_call != "name:hdr_add");
+    // Header declarations still resolve for includer tokens.
+    CHECK(resolves_to(analyzer, top_path, "HDR_LP", header_uri));
+    CHECK(resolves_to(analyzer, top_path, "hdr_add", header_uri));
 
     fs::remove_all(dir);
 }
@@ -1147,48 +905,16 @@ TEST_CASE("project index: a header-heavy file still resolves every name it can r
     auto snapshot = analyzer.project_index_snapshot();
     REQUIRE(snapshot);
 
-    // Resolution of a token located in the shard's own file.  An unresolved
-    // token degrades to the "name:" fallback, which is what a wrongly dropped
-    // lookup entry would produce.
-    auto resolved_in = [&](const std::string& uri, std::string_view name) {
-        for (const auto& shard : snapshot->shards) {
-            if (!shard.index || shard.uri != uri)
-                continue;
-            for (const auto& ref : shard.index->references) {
-                if (ref.name == name && shard.index->source_uri(ref.file_id) == uri)
-                    return ref.symbol_debug;
-            }
-        }
-        return std::string{};
-    };
-
     const auto user_uri = uri_from_path(user_path);
     const auto scoped_uri = uri_from_path(scoped_path);
-
-    const auto pad = resolved_in(user_uri, "PAD7");
-    CHECK_FALSE(pad.empty());
-    CHECK(pad != "name:PAD7");
-
-    // SECRET is spelled nowhere in scoped.sv -- only inside the body of a macro
-    // defined in the header.  It reaches the package-value table through the
-    // scoped-name handler after `GET_SECRET expands.
-    const auto secret = resolved_in(scoped_uri, "SECRET");
-    CHECK_FALSE(secret.empty());
-    CHECK(secret != "name:SECRET");
-
-    // slang reports \esc.sig as "esc.sig"; scanning user.sv as plain words would
-    // only ever yield "esc" and "sig".
-    const auto escaped = resolved_in(user_uri, "esc.sig");
-    CHECK_FALSE(escaped.empty());
-    CHECK(escaped != "name:esc.sig");
-
-    const auto state_type = resolved_in(scoped_uri, "hdr_state_t");
-    CHECK_FALSE(state_type.empty());
-    CHECK(state_type != "name:hdr_state_t");
-
-    const auto enum_member = resolved_in(scoped_uri, "HDR_IDLE");
-    CHECK_FALSE(enum_member.empty());
-    CHECK(enum_member != "name:HDR_IDLE");
+    const auto pkgdefs_uri = uri_from_path(dir / "pkgdefs.svh");
+    CHECK(resolves_to(analyzer, user_path, "PAD7", uri_from_path(dir / "bigdefs.svh")));
+    CHECK(resolves_to(analyzer, user_path, "esc.sig", uri_from_path(dir / "bigdefs.svh")));
+    CHECK(resolves_to(analyzer, scoped_path, "hdr_state_t", pkgdefs_uri));
+    CHECK(resolves_to(analyzer, scoped_path, "HDR_IDLE", pkgdefs_uri));
+    // SECRET is spelled nowhere in scoped.sv, only in the body of a macro that
+    // the header defines.
+    CHECK(resolves_to(analyzer, scoped_path, "SECRET", pkgdefs_uri));
 
     // Where the header's declarations end up.  A name user.sv resolves against
     // is kept in user.sv's shard; the rest of the header's bulk lives only in

@@ -158,11 +158,9 @@ uint64_t xxhash64(std::string_view data, uint64_t seed) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Writer
 //
-// Strings go through a table.  A shard's reference entries carry a `name` and a
-// `symbol_debug` each, and both repeat heavily — an OpenTitan-sized project has
-// millions of reference entries drawn from tens of thousands of distinct names,
-// so writing them inline would make the cache larger than the sources it
-// indexes and slower to read than the parse it replaces.
+// Strings go through a table: the names, types and scopes of a shard's entries
+// repeat heavily, and writing them inline would make the cache larger and slower
+// to read.
 class Writer {
 public:
     void u8(uint8_t v) { raw(&v, sizeof(v)); }
@@ -624,7 +622,6 @@ void write_class(Writer& w, const ClassEntry& c) {
     };
     w.seq(c.params, write_param);
     w.seq(c.base_args, write_param);
-    w.seq(c.implements, [&](const std::string& name) { w.str(name); });
 }
 
 ClassEntry read_class(Reader& r) {
@@ -645,7 +642,6 @@ ClassEntry read_class(Reader& r) {
     };
     c.params = r.seq<ClassParamEntry>(read_param);
     c.base_args = r.seq<ClassParamEntry>(read_param);
-    c.implements = r.seq<std::string>([&] { return std::string(r.str()); });
     return c;
 }
 
@@ -773,29 +769,21 @@ ImportEntry read_import(Reader& r) {
     return i;
 }
 
-void write_reference(Writer& w, const ReferenceEntry& e) {
+void write_macro_reference(Writer& w, const MacroReference& e) {
     w.str(e.name);
     w.u32(e.file_id);
-    w.u64(e.symbol_id.lo);
-    w.u64(e.symbol_id.hi);
-    w.str(e.symbol_debug);
     w.i32(e.line);
     w.i32(e.col);
     w.i32(e.end_col);
-    w.u8(static_cast<uint8_t>(e.form));
 }
 
-ReferenceEntry read_reference(Reader& r) {
-    ReferenceEntry e;
+MacroReference read_macro_reference(Reader& r) {
+    MacroReference e;
     e.name = r.str();
     e.file_id = r.file_id();
-    e.symbol_id.lo = r.u64();
-    e.symbol_id.hi = r.u64();
-    e.symbol_debug = r.str();
     e.line = r.i32();
     e.col = r.i32();
     e.end_col = r.i32();
-    e.form = static_cast<RefForm>(r.u8());
     return e;
 }
 
@@ -861,17 +849,15 @@ static_assert(sizeof(InstanceEntry) == 136, "InstanceEntry changed: update codec
 static_assert(sizeof(FieldEntry) == 80, "FieldEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MethodEntry) == 112, "MethodEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ClassParamEntry) == 64, "ClassParamEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(ClassEntry) == 232, "ClassEntry changed: update codec + kFormatVersion");
+static_assert(sizeof(ClassEntry) == 208, "ClassEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(EnumMemberEntry) == 48, "EnumMemberEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ValueEntry) == 248, "ValueEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + kFormatVersion");
-// ReferenceEntry::form fits in the padding that already followed end_col, so
-// this guard does NOT fire for it -- a field added into existing padding leaves
-// sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
-// hand; the assert catches a layout change, not every field change.
-static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
+// A field added into existing padding leaves sizeof() unchanged: the asserts
+// catch a layout change, not every field change.
+static_assert(sizeof(MacroReference) == 48, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
@@ -1617,7 +1603,8 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.macros, [&](const MacroEntry& m) { write_macro(w, m); });
     w.seq(index.values, [&](const ValueEntry& v) { write_value(w, v); });
     w.seq(index.imports, [&](const ImportEntry& i) { write_import(w, i); });
-    w.seq(index.references, [&](const ReferenceEntry& e) { write_reference(w, e); });
+    w.seq(index.macro_references,
+          [&](const MacroReference& e) { write_macro_reference(w, e); });
     w.boolean(index.lists_unlisted_names);
     w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
 
@@ -1714,7 +1701,8 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.macros = r.seq<MacroEntry>([&] { return read_macro(r); });
     index.values = r.seq<ValueEntry>([&] { return read_value(r); });
     index.imports = r.seq<ImportEntry>([&] { return read_import(r); });
-    index.references = r.seq<ReferenceEntry>([&] { return read_reference(r); });
+    index.macro_references =
+        r.seq<MacroReference>([&] { return read_macro_reference(r); });
     index.lists_unlisted_names = r.boolean();
     index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
 
