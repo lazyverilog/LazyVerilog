@@ -387,7 +387,10 @@ private:
         case TK::UniqueKeyword:
         case TK::Unique0Keyword:
         case TK::PriorityKeyword: return true;
-        case TK::InterfaceKeyword: return role(i) != TokenRole::DesignUnitOpen;
+        case TK::InterfaceKeyword: {
+            const size_t next = next_code(i + 1);
+            return next != npos && kind(next) == TK::ClassKeyword;
+        }
         default: return false;
         }
     }

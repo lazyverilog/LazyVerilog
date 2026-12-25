@@ -878,6 +878,37 @@ TEST_CASE("items: an extern module's header lines stand as a module's do", "[for
           "extern // c\n    module m\n      // own\n      import p::*;\n    (\n      input a\n    );\n");
 }
 
+TEST_CASE("items: an extern interface's or program's header is one item too", "[formatter][items][block-level]") {
+    // `interface` qualifies an item only before `class`.
+    const std::string lines[] = {"\nimport p::*;\n(input a);\n",
+                                 "\n// own\nimport p::*;\n// two\nimport q::*;\n// three\n#(int A = 1)\n// four\n"
+                                 "(input a) // five\n;\n",
+                                 " import p::*; #(int A = 1) (input a);\n", " (input a);\n", " #(int A = 1) (input a);\n",
+                                 ";\n"};
+    const auto renamed = [](std::string text, const std::string& unit) {
+        const size_t at = text.find("module");
+        return text.replace(at, 6, unit);
+    };
+    for (const std::string prefix : {"extern ", "extern // c\n"})
+        for (const std::string& line : lines)
+            for (const std::string unit : {"interface", "program"}) {
+                const std::string source = prefix + "module m" + line;
+                INFO(renamed(source, unit));
+                CHECK(format_source(renamed(source, unit), FormatOptions{}) ==
+                      renamed(format_source(source, FormatOptions{}), unit));
+            }
+    const auto v = items("extern interface i import p::*; #(int A = 1) (input a);\ninterface class c;\nint x;\nendclass\n"
+                         "interface // c\nclass d;\nint y;\nendclass\n");
+    CHECK_FALSE(tok(v, "#").starts);
+    CHECK_FALSE(tok(v, "(").starts);
+    CHECK(tok(v, "interface", 1).starts);
+    CHECK_FALSE(tok(v, "class").starts);
+    CHECK_FALSE(tok(v, "class", 1).starts);
+    CHECK(tok(v, "int", 1).block == 1);
+    CHECK(tok(v, "int", 2).block == 1);
+    CHECK(tok(v, "endclass").block == 0);
+}
+
 TEST_CASE("items: an extern module's header is one item", "[formatter][items]") {
     const auto v = items("extern module m import p::*; import q::b; #(int A = 1) (input a);\nextern interface i;\n");
     CHECK(tok(v, "import").role == svfmt::TokenRole::HeaderImport);
