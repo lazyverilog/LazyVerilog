@@ -314,14 +314,14 @@ private:
     // A design unit's opener: a module, an interface, a program, a package,
     // a class, a checker, a config, a primitive.
     static bool opens_unit(TK k) { return has_trait(k, OuterOpen) || has_trait(k, BlockDesignUnitOpen); }
+    static bool closes_unit(TK k) { return has_trait(k, OuterClose) || has_trait(k, ClosesDesignUnit); }
     // Does a closer of kind `c` look for its opener no further than a frame
     // `opener` opened?  A statement block's (`end`, `join*`, `endcase`, `}`,
     // a block macro) stops at a design unit and at a subroutine; `endgroup`,
     // `endproperty`, ... at a design unit; a unit's and a subroutine's own
     // end keywords look as far as needed.
     static bool bounded_by(TK c, TK opener) {
-        if (has_trait(c, OuterClose) || has_trait(c, ClosesDesignUnit) || c == TK::EndFunctionKeyword ||
-            c == TK::EndTaskKeyword)
+        if (closes_unit(c) || c == TK::EndFunctionKeyword || c == TK::EndTaskKeyword)
             return false;
         if (opens_unit(opener))
             return true;
@@ -1708,6 +1708,26 @@ private:
 
     // ---- the stack -----------------------------------------------------------
 
+    // The frame a closer of kind `c` closes, with every frame left open
+    // inside it: the innermost one it answers, up to a frame that bounds it.
+    // A design unit's end keyword that names no open unit (`interface c;` /
+    // `endclass`) closes the innermost open one, so that a wrong keyword
+    // moves nothing after it.  npos: none.
+    size_t closed_frame(TK c) const {
+        size_t unit = npos;
+        for (size_t j = frames_.size(); j-- > 1;) {
+            const Frame& f = frames_[j];
+            if (f.scope == Scope::Body)
+                continue;
+            if (closes(c, f.opener))
+                return j;
+            if (bounded_by(c, f.opener))
+                return npos;
+            if (unit == npos && opens_unit(f.opener))
+                unit = j;
+        }
+        return closes_unit(c) ? unit : npos;
+    }
     // An item ended before `pos`.  A brace-less body it was the whole of is
     // done, and with it the construct that owns the body, which is an item
     // of the frame below -- unless an `else` or a do-while's `while`
@@ -1795,13 +1815,8 @@ private:
         bool opened = false;
         for (const TK k : t_[i].lex.disabled_region_scope_keywords) {
             if (has_trait(k, ClosesBlock) || has_trait(k, OuterClose)) {
-                // Pop to the frame it closes, if one is open.
-                for (size_t j = frames_.size(); j-- > 1;) {
-                    if (frames_[j].scope == Scope::Body || !closes(k, frames_[j].opener))
-                        continue;
-                    frames_.resize(j);
-                    break;
-                }
+                if (const size_t m = closed_frame(k); m != npos)
+                    frames_.resize(m);
                 opened = false;
             } else {
                 push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
@@ -1835,7 +1850,7 @@ private:
             set_role(i, TokenRole::DoWhileWhile);
             return statement(i);
         }
-        if (pending == Follow::None && frames_.back().scope == Scope::Case)
+        if (pending == Follow::None && frames_.back().scope == Scope::Case && !starts_unlabelled_statement(i))
             return case_item(i);
         const size_t k = prefixes(i);
         if (k == npos)
@@ -1843,6 +1858,17 @@ private:
         return main_part(k);
     }
 
+    // Where a case item's label belongs, a keyword no label can start with:
+    // a block's, a process's, `else`, `if`, a loop, a (`unique`) `case`.  The
+    // statement it starts is read as one, so the blocks in it still pair with
+    // their closers.
+    bool starts_unlabelled_statement(size_t i) const {
+        size_t k = i;
+        while (k != npos && (kind(k) == TK::UniqueKeyword || kind(k) == TK::Unique0Keyword ||
+                             kind(k) == TK::PriorityKeyword))
+            k = next_code(k + 1);
+        return k != npos && kind(k) != TK::MacroUsage && (stops_item(k) || starts_controlled_statement(k));
+    }
     // `(* attr *)` and `l1:` before an item: its prefix parts.  Returns the
     // first token after them (npos at the end).
     size_t prefixes(size_t i) {
@@ -2419,25 +2445,14 @@ private:
     // through `: name` (and a statement block `}`'s `;`), at its header's
     // level.  A closer with nothing open to close is a footer of its own.
     size_t footer(size_t i) {
-        size_t m = frames_.size();
-        for (size_t j = frames_.size(); j-- > 1;) {
-            const Frame& f = frames_[j];
-            if (f.scope == Scope::Body)
-                continue;
-            if (closes(kind(i), f.opener)) {
-                m = j;
-                break;
-            }
-            if (bounded_by(kind(i), f.opener))
-                break;
-        }
+        const size_t m = closed_frame(kind(i));
         size_t e = kind(i) == TK::MacroUsage ? invocation_end(i) : past_block_name(i);
         if (kind(i) == TK::CloseBrace) {
             const size_t semi = next_code(e + 1);
             if (semi != npos && kind(semi) == TK::Semicolon)
                 e = semi;
         }
-        if (m == frames_.size()) {
+        if (m == npos) {
             open(i, inner());
             return finish(e, ItemKind::BlockFooter);
         }

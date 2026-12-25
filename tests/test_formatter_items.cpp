@@ -860,6 +860,45 @@ TEST_CASE("items: block_level recovers from broken code", "[formatter][items][bl
     CHECK(tok(v, "wire").block == 1);
 }
 
+TEST_CASE("items: a unit end keyword that names no open unit closes the innermost one",
+          "[formatter][items][block-level]") {
+    auto v = items("interface c;\nwire a;\nendclass\nmodule m;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endclass").block == 0);
+    CHECK(tok(v, "module").block == 0);
+    CHECK(tok(v, "wire", 1).block == 1);
+    CHECK(tok(v, "endmodule").block == 0);
+    // What was left open in the unit is closed with it.
+    v = items("package p;\nmodule m;\nif (a) begin\nendinterface\nwire w;\nendpackage\n");
+    CHECK(tok(v, "endinterface").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    CHECK(tok(v, "endpackage").block == 0);
+    // One that names an open unit closes that one, whatever is open inside.
+    v = items("module m;\nclass c;\nint i;\nendmodule\nwire w;\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "wire").block == 0);
+    // The same from a format-off region.
+    v = items("interface c;\n// verilog_format: off\nendclass\n// verilog_format: on\nmodule m;\nendmodule\n");
+    CHECK(tok(v, "module").block == 0);
+}
+
+TEST_CASE("items: a statement where a case item's label belongs is a statement", "[formatter][items][block-level]") {
+    // No label starts with a statement or block keyword.
+    auto v = items(in_module("initial case (s)\n1: x = 1;\nunique case (t)\ndefault: y = 1;\n2: y = 2;\nendcase\n"
+                             "3: z = 1;\nendcase\nwire w;"));
+    check_start(tok(v, "unique"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "default"), ItemKind::CaseItem, 4, "unique");
+    check_start(tok(v, "2"), ItemKind::CaseItem, 4, "unique");
+    CHECK(tok(v, "endcase").block == 3);
+    check_start(tok(v, "3"), ItemKind::CaseItem, 3, "case");
+    CHECK(tok(v, "endcase", 1).block == 2);
+    CHECK(tok(v, "wire").block == 1);
+    v = items(in_module("initial case (s)\nif (a) begin x = 1; end else y = 1;\n2: z = 2;\nendcase"));
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "x"), ItemKind::Statement, 4, "if");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "2"), ItemKind::CaseItem, 3, "case");
+}
+
 // The parser's level against the one IndentPass works out from its own scope
 // stack, token by token.  It goes with that stack.
 TEST_CASE("items: block_level is IndentPass's block indent", "[formatter][items][block-level]") {
