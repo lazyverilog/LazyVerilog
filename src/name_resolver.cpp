@@ -1730,7 +1730,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
         /// What it means in the first reading of the project, and in others.
         std::array<std::vector<DeclRef>, 2> meant;
     };
-    std::map<std::tuple<std::string_view, int, int, Form>, Place> places;
+    std::map<std::tuple<std::string_view, int, int, Form, bool>, Place> places;
     for (bool more = true; more;) {
         more = false;
         places.clear();
@@ -1741,7 +1741,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
                 continue;
             const auto [first, last] = file.graph->used(id);
             for (const auto* use = first; use != last; ++use) {
-                auto& place = places[{file.uri, use->line, use->col, use->form}];
+                auto& place = places[{file.uri, use->line, use->col, use->form, use->made}];
                 const auto answer = resolve(i, *use);
                 auto& meant = place.meant[project_.read_again(i)];
                 if (answer.kind == Meaning::Found)
@@ -1849,26 +1849,60 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     return result;
 }
 
-std::optional<Resolver::Reference> Resolver::left_behind(std::string_view made, bool declared,
-                                                         const Changes& changes) {
-    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+Resolver::Made Resolver::made(std::string_view name, const Changes& changes) {
+    Made result;
+    const auto declared = [&](DeclRef ref) {
+        const auto& decl = project_.decl(ref);
+        return decl.call_line != 0 && changes(project_.file(ref.shard).uri, decl.call());
+    };
+    const auto used = [&](uint32_t shard, const Use& use) {
+        return use.made && changes(project_.file(shard).uri, {use.line, use.col});
+    };
+    std::vector<DeclRef> target;
+    const auto count = uint32_t(project_.shards().size());
+    for (uint32_t i = 0; i < count; ++i) {
         const auto& graph = project_.graph(i);
-        const auto [first, last] = graph.used(graph.find(made));
-        for (const auto* use = first; use != last; ++use) {
-            const auto answer = resolve(i, *use);
-            if (answer.kind == Meaning::Foreign)
-                continue;
-            const auto by_macro = [&](DeclRef ref) { return project_.decl(ref).macro != kNone; };
-            const bool changed =
-                use->macro != kNone && changes(project_.file(i).uri, {use->line, use->col});
-            if (changed ? !declared || answer.decls.empty() ||
-                              !std::ranges::all_of(answer.decls, by_macro)
-                        : declared &&
-                              (answer.decls.empty() || std::ranges::any_of(answer.decls, by_macro)))
-                return Reference{i, use, nullptr};
-        }
+        const auto [first, last] = graph.declared(graph.find(name));
+        for (const auto* decl = first; decl != last; ++decl)
+            if (const DeclRef ref{i, uint32_t(decl - graph.decls.data())}; declared(ref))
+                target.push_back(ref);
     }
-    return std::nullopt;
+    result.found = references(target);
+    const auto& family = result.found.family;
+    for (const auto& ref : family)
+        if (!declared(ref)) {
+            result.left = {ref.shard, nullptr, &project_.decl(ref)};
+            return result;
+        }
+    for (const auto& place : result.found.places)
+        if (place.use && !used(place.shard, *place.use)) {
+            result.left = place;
+            return result;
+        }
+    // What is read again counts where nothing else reads it.
+    std::set<std::tuple<std::string_view, int, int>> read;
+    for (const bool again : {false, true})
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& file = project_.file(i);
+            if (file.again != again)
+                continue;
+            const auto [first, last] = file.graph->used(file.graph->find(name));
+            for (const auto* use = first; use != last; ++use) {
+                const std::tuple at{std::string_view(file.uri), use->line, use->col};
+                if (!used(i, *use) || (again && read.contains(at)))
+                    continue;
+                if (!again)
+                    read.insert(at);
+                const auto answer = resolve(i, *use);
+                if (answer.kind != Meaning::Found ||
+                    !std::ranges::all_of(answer.decls,
+                                         [&](DeclRef ref) { return family.contains(ref); })) {
+                    result.left = {i, use, nullptr};
+                    return result;
+                }
+            }
+        }
+    return result;
 }
 
 int Resolver::distance(const Context& at, const std::vector<DeclRef>& decls) {

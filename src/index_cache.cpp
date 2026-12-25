@@ -868,7 +868,8 @@ static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + k
 static_assert(sizeof(MacroReference) == 48, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Decl) == 56, "names::Decl changed: update codec + kFormatVersion");
+static_assert(uint8_t(names::Role::Unhandled) < 32, "names::Role no longer fits its bits");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
@@ -1411,9 +1412,11 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(d.file);
         w.small(uint32_t(d.line));
         w.small(uint32_t(d.col));
+        w.small(uint32_t(d.call_line));
+        w.small(uint32_t(d.call_col));
     });
     w.seq(g.uses, [&](const names::Use& u) {
-        w.u8(uint8_t(uint8_t(u.role) << 2 | uint8_t(u.form)));
+        w.u8(uint8_t((u.made ? 128 : 0) | uint8_t(u.role) << 2 | uint8_t(u.form)));
         w.small(u.name);
         w.small(u.scope);
         w.small(u.qualifier);
@@ -1444,7 +1447,7 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(p.name);
         w.small(uint32_t(p.call_line));
         w.small(uint32_t(p.call_col));
-        w.boolean(p.declared);
+        w.small(p.offset);
     });
 }
 
@@ -1519,11 +1522,15 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         d.file = file();
         d.line = int(r.small());
         d.col = int(r.small());
+        d.call_line = int(r.small());
+        d.call_col = int(r.small());
         return d;
     });
     g.uses = r.seq<names::Use>([&] {
         names::Use u;
-        const auto how = r.u8();
+        const auto made_and_how = r.u8();
+        const auto how = made_and_how & 127;
+        u.made = made_and_how & 128;
         if ((how >> 2) > uint8_t(names::Role::Unhandled) ||
             (how & 3) > uint8_t(names::Form::ImplicitPortValue))
             r.fail();
@@ -1567,7 +1574,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         p.name = text(true);
         p.call_line = int(r.small());
         p.call_col = int(r.small());
-        p.declared = r.boolean();
+        p.offset = r.small();
         return p;
     });
     return graph;

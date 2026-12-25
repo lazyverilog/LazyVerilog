@@ -26,7 +26,7 @@ buffer alike, and stored in the shard:
 | exprs | the types and receivers above as small shared trees: name, member, scoped, select, call, specialization, `this`, `super` |
 | includes, imports | the scope each stands in |
 | unexpanded | macros the file calls that its parse had no definition of |
-| pasted | arguments a macro makes a part of another token (`` get_``A ``, `` 8'h``A ``), with the name that is made: no use of what they spell, unless there is one as well, and then a rename is refused if the made name is used elsewhere; slang is patched to tell (`PreprocessorMetadata::pasted`, in `CMakeLists.txt`) |
+| pasted | arguments a macro makes a part of another token (`` get_``A ``, `` 8'h``A ``), with the name that is made: no use of what they spell, unless there is one as well. Then the made name changes too (`Resolver::made()`): it is checked like the name itself, and the rename is refused unless every use and declaration of it is made by a call that changes; slang is patched to tell (`PreprocessorMetadata::pasted`, in `CMakeLists.txt`) |
 
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its

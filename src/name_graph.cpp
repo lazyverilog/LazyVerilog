@@ -246,10 +246,9 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     /// Of each part of a token that a macro put together, that token; and the
     /// name such a token is.
-    std::set<std::pair<slang::SourceLocation, slang::SourceLocation>> pasted;
+    std::set<slang::parsing::PreprocessorMetadata::Pasted> pasted;
     std::set<slang::SourceLocation> wholes;
     std::map<slang::SourceLocation, std::string> whole_names;
-    std::set<slang::SourceLocation> declared_wholes;
     /// Where what a macro put together as @p token stands, if it did.
     std::optional<slang::SourceLocation> whole_of(const Token& token) const {
         for (auto at = token.location();; at = sm.getOriginalLoc(at)) {
@@ -290,6 +289,7 @@ struct Builder : SyntaxVisitor<Builder> {
         each.role = role;
         each.form = form;
         each.macro = macro_writing(token);
+        each.made = whole_of(token).has_value();
         add(each, token);
     }
     void add(Use& each, const Token& token) {
@@ -356,8 +356,11 @@ struct Builder : SyntaxVisitor<Builder> {
         if (kind == DeclKind::Formal)
             decl.place = formals_of[scope]++;
         decl.macro = macro_writing(token);
-        if (const auto whole = whole_of(token))
-            declared_wholes.insert(*whole);
+        if (whole_of(token)) {
+            const auto call = sm.getFullyExpandedLoc(token.location());
+            decl.call_line = int(sm.getFileLineNumber(call));
+            decl.call_col = lsp_column(sm, call);
+        }
         decl.file = files.for_declaration_token(index, sm, token);
         std::tie(decl.line, decl.col) = token_pos_line1_col0(sm, token);
         graph.decls.push_back(decl);
@@ -1694,8 +1697,9 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
-    for (const auto& [part, whole] : tree.getPreprocessorMetadata().pasted) {
-        builder.pasted.emplace(part, whole);
+    for (const auto& each : tree.getPreprocessorMetadata().pasted) {
+        const auto& [part, whole, offset] = each;
+        builder.pasted.insert(each);
         if (whole.valid())
             builder.wholes.insert(whole);
     }
@@ -1768,7 +1772,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     }
 
     std::vector<std::vector<std::pair<Pasted, std::string_view>>> pasted(index.source_files.size());
-    for (auto [at, whole] : builder.pasted) {
+    for (auto [at, whole, offset] : builder.pasted) {
         const auto call = sm.getFullyExpandedLoc(at);
         while (sm.isMacroArgLoc(at))
             at = sm.getOriginalLoc(at);
@@ -1780,8 +1784,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         const auto made = builder.whole_names.find(whole);
         pasted[home].push_back(
             {{int(sm.getFileLineNumber(at)), lsp_column(sm, at), kNone,
-              int(sm.getFileLineNumber(call)), lsp_column(sm, call),
-              builder.declared_wholes.contains(whole)},
+              int(sm.getFileLineNumber(call)), lsp_column(sm, call), uint32_t(offset)},
              made == builder.whole_names.end() ? std::string_view{} : made->second});
     }
 

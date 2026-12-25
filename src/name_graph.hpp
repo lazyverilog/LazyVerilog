@@ -137,6 +137,9 @@ struct Decl {
     uint32_t file{0};      ///< of the position; of the macro's text when `macro`
     int line{0};           ///< 1-based
     int col{0};
+    /// The macro call that put the name together, see Pasted; 0 of another name.
+    int call_line{0}, call_col{0};
+    std::pair<int, int> call() const { return {call_line, call_col}; }
     bool operator==(const Decl&) const = default;
 };
 
@@ -173,8 +176,9 @@ struct Use {
     Id qualifier{kNone};
     Role role{Role::Plain};
     Form form{Form::Plain};
-    Id macro{kNone}; ///< the macro whose own text writes it; the position is the call's
-    int line{0};     ///< 1-based
+    bool made{false}; ///< put together by the macro call it is at, see Pasted
+    Id macro{kNone};  ///< the macro whose own text writes it; the position is the call's
+    int line{0};      ///< 1-based
     int col{0};
     bool operator==(const Use&) const = default;
 };
@@ -209,7 +213,7 @@ struct Pasted {
     int col{0};
     Id name{kNone}; ///< the name that is made, or kNone for what is no name
     int call_line{0}, call_col{0};
-    bool declared{false}; ///< the name is declared by that call
+    uint32_t offset{0}; ///< of the argument in the name
     auto operator<=>(const Pasted&) const = default;
     std::pair<int, int> at() const { return {line, col}; }
     std::pair<int, int> call() const { return {call_line, call_col}; }

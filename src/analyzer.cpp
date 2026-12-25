@@ -7314,7 +7314,7 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
             return false;
         if (!wholes) {
             wholes.emplace();
-            for (const auto& [part, whole] : tree.getPreprocessorMetadata().pasted)
+            for (const auto& [part, whole, offset] : tree.getPreprocessorMetadata().pasted)
                 wholes->insert(whole);
         }
         for (auto at = token.location();; at = sm.getOriginalLoc(at)) {

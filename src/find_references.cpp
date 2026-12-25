@@ -382,6 +382,8 @@ void take_off(names::Graph& graph, const std::string& own, const MacroDefinition
         place.call_line -= before.lines;
     }
     for (auto& decl : graph.decls) {
+        if (decl.call_line != 0)
+            decl.call_line -= before.lines;
         if (graph.files[decl.file] != own)
             continue; // in what a macro of that file says
         if (decl.macro == names::kNone || decl.line > before.lines) {
@@ -470,8 +472,10 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
         if (each.left.empty())
             break;
     }
-    for (auto& at : each.left)
-        at.name = at.macro = {}; // of a text that goes
+    for (auto& at : each.left) {
+        at.dotted |= !at.macro.empty(); // the macro can write `pkg::` before it
+        at.name = at.macro = {};        // of a text that goes
+    }
 }
 
 } // namespace
@@ -564,6 +568,13 @@ struct Analyzer::RenameTarget {
     /// What `found` points into.
     std::shared_ptr<ProjectNames> names;
     names::Resolver::References found;
+    /// What macros make of the name, and where in that it stands.
+    struct Made {
+        std::string name;
+        std::vector<uint32_t> offsets;
+        names::Resolver::References found;
+    };
+    std::vector<Made> made;
 };
 
 std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
@@ -738,9 +749,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto place = [&](std::string_view file, int at) {
         return path_from_file_uri(opened_as(file)) + ":" + std::to_string(at);
     };
-    const auto cannot_tell = [&](std::string_view file, int at, const std::string& why) {
+    const auto cannot_tell = [&](const std::string& called, std::string_view file, int at,
+                                 const std::string& why) {
         if (rename_refusal && rename_refusal->empty())
-            *rename_refusal = "cannot tell whose `" + name + "` is used at " + place(file, at) +
+            *rename_refusal = "cannot tell whose `" + called + "` is used at " + place(file, at) +
                               " (" + why +
                               "); not renaming it, because that use may have to change too";
     };
@@ -785,7 +797,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     written = true;
                     const auto answer = resolver.resolve(shard, *use);
                     if (answer.kind == names::Meaning::Unknown || answer.undeclared)
-                        cannot_tell(own_uri, use->line,
+                        cannot_tell(name, own_uri, use->line,
                                     answer.undeclared ? undeclared : answer.why);
                     meant.insert(meant.end(), answer.decls.begin(), answer.decls.end());
                 }
@@ -804,7 +816,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     add_twins(meant, name, project, filter);
     const auto found = resolver.references(meant, this_file_only ? own_uri : std::string_view{});
     if (renamed)
-        *renamed = std::make_shared<RenameTarget>(RenameTarget{names_of_all, found});
+        *renamed = std::make_shared<RenameTarget>(RenameTarget{names_of_all, found, {}});
 
     auto projects = filter.projects_of(own_uri);
     for (const auto& decl : meant) {
@@ -831,13 +843,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     for (const auto& ref : found.family)
         classes.insert(project.whole({ref.shard, project.decl(ref).scope}));
     const auto asking = filter.home(state->normalized_path);
-    std::set<std::string> owners; // the classes and design units `name` is of
     for (const auto& ref : found.family) {
         const auto& decl = project.decl(ref);
         const auto scope = project.whole({ref.shard, decl.scope});
         const auto owner = project.graph(scope.shard).text(project.scope(scope).name);
-        if (!owner.empty())
-            owners.emplace(owner);
         if (project.scope(scope).kind == names::ScopeKind::Class && !asking.empty() &&
             classes.size() > 1 &&
             (decl.kind == names::DeclKind::Subroutine || decl.kind == names::DeclKind::Prototype) &&
@@ -846,13 +855,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                    std::string(owner) + "::" + name + "`, declared outside this project at " +
                    place(project.uri(ref), decl.line));
     }
-    // `M(a)` of `define M(E) int E, get_``E: get_a changes with a.
-    struct Made {
-        std::set<std::pair<std::string, std::pair<int, int>>> calls;
-        bool declared{false};
-        std::string where;
-    };
-    std::map<std::string, Made> made;
+    // `M(a)` of `define M(E) int E, get_``E: get_a changes with a.  Of each name
+    // that is made, by call, where in it the argument stands.
+    using Call = std::pair<std::string, std::pair<int, int>>;
+    std::map<std::string, std::map<Call, std::set<uint32_t>>> made;
+    std::string made_at;
     for (const auto& each : found.places) {
         const auto& file = project.file(each.shard);
         const std::string at(each.use ? file.uri : file.graph->files[each.decl->file]);
@@ -877,11 +884,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (macro == names::kNone && at == file.uri)
             for (const auto& each_made : std::ranges::equal_range(
                      file.graph->pasted, std::pair{at_line, at_col}, {}, &names::Pasted::at)) {
-                auto& of = made[std::string(file.graph->text(each_made.name))];
-                of.calls.emplace(at, each_made.call());
-                of.declared |= each_made.declared;
-                if (of.where.empty())
-                    of.where = place(at, at_line);
+                made[std::string(file.graph->text(each_made.name))][{at, each_made.call()}].insert(
+                    each_made.offset);
+                if (made_at.empty())
+                    made_at = place(at, at_line);
             }
         if (each.decl && !include_declaration)
             continue;
@@ -889,90 +895,118 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                           at_col + lsp_column_width(name),
                           each.use ? ref_form(each.use->form) : RefForm::Plain});
     }
-    for (const auto& [whole, of] : made) {
-        if (!rename_refusal || !rename_refusal->empty())
-            break;
-        const auto what = "a macro makes " +
-                          (whole.empty() ? "a part of something else" : "`" + whole + "`") +
-                          " of the `" + name + "` at " + of.where;
-        if (whole.empty()) {
-            refuse(what);
-            break;
+    // What a name in doubt or read by nobody can mean, from where it stands.
+    struct Seen {
+        std::set<std::string_view> own_files;
+        names::Project::Reach reach{names::Project::Reach::Never};
+        bool from(std::string_view file, bool dotted) const {
+            return own_files.contains(file) || reach == names::Project::Reach::Anywhere ||
+                   (reach == names::Project::Reach::Dotted && dotted);
         }
-        const auto changes = [&](std::string_view file, std::pair<int, int> call) {
-            return of.calls.contains({std::string(file), call});
-        };
-        if (const auto left = resolver.left_behind(whole, of.declared, changes))
-            refuse(what + ", which is used at " +
-                   place(project.file(left->shard).uri, left->use->line));
-        for (const auto& file : project.files())
-            if (of.declared && !file.again && filter.admits(file.uri, projects) &&
-                writes_unread(file, whole)) {
-                refuse(what + ", which " + path_from_file_uri(opened_as(file.uri)) +
-                       " also writes where it is not read");
-                break;
-            }
-    }
-    if (rename_refusal && rename_refusal->empty()) {
+    };
+    /// Refuses for what can be one of @p of, of the name @p called, and is not known.
+    const auto rule_out = [&](const names::Resolver::References& of, const std::string& called) {
+        Seen seen;
+        std::set<std::string> owners; // the classes and design units it is of
+        for (const auto& ref : of.family) {
+            const auto scope = project.whole({ref.shard, project.decl(ref).scope});
+            if (const auto owner = project.graph(scope.shard).text(project.scope(scope).name);
+                !owner.empty())
+                owners.emplace(owner);
+            seen.reach = std::max(seen.reach, project.reach(ref));
+            seen.own_files.insert(project.uri(ref));
+            for (const auto& part : project.parts(scope))
+                seen.own_files.insert(project.file(part.shard).uri);
+        }
         // `x.name` where nothing declares `x`: a macro that was not expanded can
         // have, and one that is given the class has declared one of it.
-        for (const auto& each : found.undeclared) {
+        for (const auto& each : of.undeclared) {
             const auto& file = project.file(each.shard);
             const auto names_owner = [&](const std::string& owner) {
                 return writes_unread(file, owner);
             };
             if (filter.admits(file.uri, projects) && std::ranges::any_of(owners, names_owner))
-                cannot_tell(file.uri, each.use->line, undeclared);
+                cannot_tell(called, file.uri, each.use->line, undeclared);
         }
-        // What a name in doubt or read by nobody can mean, from where it stands.
-        std::set<std::string_view> own_files;
-        auto reach = names::Project::Reach::Never;
-        for (const auto& ref : found.family) {
-            reach = std::max(reach, project.reach(ref));
-            own_files.insert(project.uri(ref));
-            for (const auto& part :
-                 project.parts(project.whole({ref.shard, project.decl(ref).scope})))
-                own_files.insert(project.file(part.shard).uri);
-        }
-        const auto can_mean = [&](std::string_view file, bool dotted) {
-            return own_files.contains(file) || reach == names::Project::Reach::Anywhere ||
-                   (reach == names::Project::Reach::Dotted && dotted);
-        };
-        for (const auto& each : found.doubts) {
+        for (const auto& each : of.doubts) {
             const auto& file = project.file(each.shard);
             if (!filter.admits(file.uri, projects))
                 continue;
             using names::Role;
             if (each.use &&
-                !can_mean(file.uri,
-                          each.use->role != Role::Plain && each.use->role != Role::Path &&
-                              each.use->role != Role::Type && each.use->role != Role::PatternKey &&
-                              each.use->role != Role::Given && each.use->role != Role::Skipped))
+                !seen.from(file.uri,
+                           each.use->role != Role::Plain && each.use->role != Role::Path &&
+                               each.use->role != Role::Type && each.use->role != Role::PatternKey &&
+                               each.use->role != Role::Given && each.use->role != Role::Skipped))
                 continue;
             if (each.stated)
                 refuse(each.why);
             else if (each.use->role == names::Role::Wildcard)
-                refuse("`.*` at " + place(file.uri, each.use->line) + " connects `" + name +
+                refuse("`.*` at " + place(file.uri, each.use->line) + " connects `" + called +
                        "` by its name");
             else
-                cannot_tell(file.uri, each.use->line, each.why);
+                cannot_tell(called, file.uri, each.use->line, each.why);
             break;
         }
+        return seen;
+    };
+    if (rename_refusal && rename_refusal->empty()) {
+        const auto seen = rule_out(found, name);
         for (const auto& each : unread) {
             if (!filter.admits(each.uri, projects))
                 continue;
-            if (each.failed && can_mean(each.uri, true))
+            if (each.failed && seen.from(each.uri, true))
                 refuse("`" + name + "` is also written in " + path_from_file_uri(each.uri) +
                        ", which cannot be read");
             const auto left = std::ranges::find_if(
-                each.left, [&](const auto& at) { return can_mean(each.uri, at.dotted); });
+                each.left, [&](const auto& at) { return seen.from(each.uri, at.dotted); });
             if (left != each.left.end()) {
-                cannot_tell(each.uri, left->line, "this part of the file cannot be read");
+                cannot_tell(name, each.uri, left->line, "this part of the file cannot be read");
                 break;
             }
         }
-        if (too_many && reach != names::Project::Reach::Never)
+        if (too_many && seen.reach != names::Project::Reach::Never)
             refuse("too many files write the name `" + name + "` where it is not read");
+    }
+    for (const auto& [whole, calls] : made) {
+        if (!rename_refusal || !rename_refusal->empty())
+            break;
+        const auto what = "a macro makes " +
+                          (whole.empty() ? "a part of something else" : "`" + whole + "`") +
+                          " of the `" + name + "` at " + made_at;
+        if (whole.empty()) {
+            refuse(what);
+            break;
+        }
+        const auto& offsets = calls.begin()->second;
+        if (std::ranges::any_of(offsets, [&](auto at) {
+                return !whole.substr(std::min<size_t>(at, whole.size())).starts_with(name);
+            })) {
+            refuse(what); // written `\\like this `
+            break;
+        }
+        if (std::ranges::any_of(calls, [&](const auto& each) { return each.second != offsets; })) {
+            refuse(what + ", and in another way elsewhere");
+            break;
+        }
+        const auto of = resolver.made(whole, [&](std::string_view file, std::pair<int, int> call) {
+            return calls.contains({std::string(file), call});
+        });
+        if (of.left)
+            refuse(what + ", which is " + (of.left->use ? "used" : "declared") + " at " +
+                   (of.left->use ? place(project.file(of.left->shard).uri, of.left->use->line)
+                                 : place(project.graph(of.left->shard).files[of.left->decl->file],
+                                         of.left->decl->line)));
+        const auto seen = rule_out(of.found, whole);
+        for (const auto& file : project.files())
+            if (!file.again && seen.from(file.uri, true) && filter.admits(file.uri, projects) &&
+                writes_unread(file, whole)) {
+                refuse(what + ", which " + path_from_file_uri(opened_as(file.uri)) +
+                       " also writes where it is not read");
+                break;
+            }
+        if (renamed)
+            (*renamed)->made.push_back({whole, {offsets.begin(), offsets.end()}, of.found});
     }
     sort_places(result);
     return result;
@@ -1063,7 +1097,17 @@ std::string Analyzer::clash(const RenameTarget* target, const std::string& name,
     if (!target || name == new_name)
         return {};
     const std::lock_guard<std::mutex> one_at_a_time(target->names->mutex);
-    const auto found = target->names->resolver.clash(target->found, new_name);
+    auto found = target->names->resolver.clash(target->found, new_name);
+    for (const auto& each : target->made) {
+        if (found)
+            break;
+        if (each.found.family.empty())
+            continue;
+        auto made = each.name;
+        for (const auto offset : each.offsets | std::views::reverse)
+            made.replace(offset, name.size(), new_name);
+        found = target->names->resolver.clash(each.found, made);
+    }
     if (!found)
         return {};
     return found->why + " at " +

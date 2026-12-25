@@ -162,10 +162,13 @@ class Resolver {
     std::optional<Clash> clash(const References& target, std::string_view name);
     /// Of some macro calls, whose argument changes: whether one is at a place of a file.
     using Changes = std::function<bool(std::string_view uri, std::pair<int, int> call)>;
-    /// A use that is left with the wrong name when those calls make another one than
-    /// @p made: theirs, of what stays, or one that stays, of what they declare.
-    std::optional<Reference> left_behind(std::string_view made, bool declared,
-                                         const Changes& changes);
+    /// A name some calls make, which changes with their argument.
+    struct Made {
+        References found; ///< of what those calls declare with it
+        /// One the calls make of what stays, or that stays, of what they make.
+        std::optional<Reference> left;
+    };
+    Made made(std::string_view name, const Changes& changes);
     /// @p only: the uses in this file.
     References references(const std::vector<DeclRef>& target, std::string_view only = {});
 

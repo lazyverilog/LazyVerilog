@@ -41,6 +41,8 @@ struct Project {
     std::vector<Source> files;
     /// Macros of a library, which slang is told of and the server is not.
     std::vector<std::string> library;
+    /// Its design units, likewise.
+    std::string outside;
     /// slang reads each file with the macros of those before it.
     bool carries_macros{false};
 
@@ -162,6 +164,9 @@ struct Project {
         slang::parsing::PreprocessorOptions macros;
         macros.predefines = library;
         slang::syntax::SyntaxTree::MacroList carried;
+        if (!outside.empty())
+            compilation.addSyntaxTree(
+                slang::syntax::SyntaxTree::fromText(outside, sm, "outside", "outside.sv"));
         for (const auto& file : files)
             if (file.listed) {
                 auto buffer = sm.readSource((out / file.name).string(), nullptr);
@@ -231,6 +236,7 @@ void check_complete(const Project& project, const std::string& from = {}, bool r
 
 /// From every marked name: refused, by prepareRename too, with @p why.
 void check_refused(const Project& project, const std::string& why) {
+    REQUIRE(std::ranges::any_of(project.files, [](const auto& each) { return !each.marks.empty(); }));
     REQUIRE(project.errors(project.expected(project.symbol)) == "");
     for (const bool all_open : {false, true})
         for (const auto& file : project.files) {
@@ -2287,4 +2293,60 @@ TEST_CASE("references: what a macro of another file declares, after the text of 
             found.emplace(fs::path(each.uri).filename().string(), each.line);
         CHECK(found == std::set<std::pair<std::string, int>>{{"defs.svh", 8}, {"m.sv", 4}});
     }
+}
+
+TEST_CASE("rename complete: a name a macro makes is a name that changes", "[rename-complete][names]") {
+    const auto module = [](const std::string& before, const std::string& text) {
+        return Project("address", {{"m.sv", "`define DCL(E) logic E, E``_q;\n"
+                                            "`define DQ(E) logic E``_q;\n"
+                                            "`define SET(E) assign E``_q = E;\n" +
+                                                before + "module m;\n" + text + "endmodule\n"}});
+    };
+    // Each call declares its own.
+    check_complete(module("module n;\n  `DCL(address)\n  `SET(address)\nendmodule\n",
+                          "  `DCL(<address>)\n  `SET(<address>)\n"));
+    // A nearer one that stays.
+    check_refused(module("", "  `DCL(<address>)\n  if (1) begin : g\n    `DQ(address)\n"
+                             "    `SET(address)\n  end\n"),
+                  "a macro makes `address_q`");
+    check_refused(Project("count", {{"m.sv",
+                                     "`define FIELD(E) int E; function int get_``E(); return E; "
+                                     "endfunction\n"
+                                     "`define GQ(E) function int get_``E(); return 7; endfunction\n"
+                                     "`define USE(E) (get_``E() + E)\n"
+                                     "class base;\n  `FIELD(<count>)\nendclass\n"
+                                     "class der extends base;\n  `GQ(count)\n"
+                                     "  function int f(); return `USE(count); endfunction\n"
+                                     "endclass\n"}}),
+                  "a macro makes `get_count`");
+    // The macro writes it as well, whatever it is given.
+    check_refused(module("`define MIX(E) assign E``_q = E; assign other = address_q;\n",
+                         "  logic other;\n  `DCL(<address>)\n  `MIX(address)\n"),
+                  "a macro makes `address_q`");
+    // Of what the project does not declare.
+    auto cell = module("`define INST(E) E``_buf u_``E (.o(E));\n",
+                       "  logic <address>;\n  `INST(address)\n");
+    cell.outside = "module address_buf(output logic o);\nendmodule\n";
+    check_refused(cell, "a macro makes `address_buf`");
+    auto member = module("`define GET(E) cfg.get_``E(E)\n",
+                         "  logic <address>, x;\n  lib::outside_cfg cfg;\n"
+                         "  initial x = `GET(address);\n");
+    member.outside = "package lib;\nclass outside_cfg;\n  function logic get_address(logic i); return i; "
+                     "endfunction\nendclass\nendpackage\n";
+    check_refused(member, "a macro makes `get_address`");
+    check_refused(module("module sub(input i);\nendmodule\n",
+                         "  logic <address>;\n  `SET(address)\n  sub u(.i(address_q));\n"),
+                  "a macro makes `address_q`");
+    // `.*` connects it.
+    check_refused(module("module sub(input logic address_q);\nendmodule\n",
+                         "  `DCL(<address>)\n  sub u(.*);\n"),
+                  "`.*` at");
+    // What it makes of the new name is taken.
+    const auto taken = module("", "  logic renamed_one_q;\n  `DCL(<address>)\n");
+    Analyzer analyzer;
+    taken.load(analyzer, "m.sv", false);
+    const auto at = Project::position(taken.files[0].text, taken.files[0].marks[0]);
+    CHECK_NOTHROW(prepare_rename(analyzer, position_params(taken.uri("m.sv"), at)));
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(taken.uri("m.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("`renamed_one_q` is declared"));
 }

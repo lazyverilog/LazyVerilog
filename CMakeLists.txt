@@ -209,13 +209,13 @@ function(lazyverilog_splice_before file anchor text)
 endfunction()
 lazyverilog_splice_before("include/slang/parsing/PreprocessorMetadata.h"
     "    /// The macros that were defined at the end of preprocessing."
-    "    /// lazyverilog patch: a token that became a part of another, and that one's place.\n    std::vector<std::pair<SourceLocation, SourceLocation>> pasted;\n\n")
+    "    /// lazyverilog patch: a token that became a part of another, at an offset in it.\n    struct Pasted {\n        SourceLocation part, whole;\n        size_t offset;\n        auto operator<=>(const Pasted&) const = default;\n    };\n    std::vector<Pasted> pasted;\n\n")
 lazyverilog_splice_before("source/parsing/Preprocessor_macros.cpp"
     "        targetBuf.pop_back();\n\n        for (auto& newToken : results) {"
-    "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            const auto whole = targetBuf.back().location();\n            pp.metadata.pasted.emplace_back(whole, whole);\n            pp.metadata.pasted.emplace_back(right.location(), whole);\n        }\n\n")
+    "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            const auto whole = targetBuf.back().location();\n            pp.metadata.pasted.push_back({whole, whole, 0});\n            pp.metadata.pasted.push_back(\n                {right.location(), whole, targetBuf.back().rawText().size()});\n        }\n\n")
 lazyverilog_splice_before("include/slang/parsing/NumberParser.h"
     "            int index = append(next, count == 1);\n"
-    "            // lazyverilog patch: tell what is no name but digits.\n            if constexpr (!RequireSameLine) {\n                auto& pp = stream.getPP();\n                if (next.kind == TokenKind::Identifier &&\n                    (!next.trivia().empty() || pp.sourceManager.isMacroLoc(next.location())))\n                    pp.metadata.pasted.emplace_back(next.location(), SourceLocation());\n            }\n")
+    "            // lazyverilog patch: tell what is no name but digits.\n            if constexpr (!RequireSameLine) {\n                auto& pp = stream.getPP();\n                if (next.kind == TokenKind::Identifier &&\n                    (!next.trivia().empty() || pp.sourceManager.isMacroLoc(next.location())))\n                    pp.metadata.pasted.push_back({next.location(), SourceLocation(), 0});\n            }\n")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Patch: implicit nets in a port connection.  slang v12.2 searched the whole
