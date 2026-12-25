@@ -340,6 +340,10 @@ struct IdentifierAtPosition {
 /// The identifier at a position of this snapshot; see Analyzer::identifier_at().
 std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& state,
                                                         const std::string& uri, int line, int col);
+/// The same, or a name the parse did not look at: switched off by an `ifdef, or an
+/// argument of a macro that was not expanded.
+std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
+                                                  const std::string& uri, int line, int col);
 
 struct ExtraFileInfo {
     std::string path;

@@ -278,10 +278,15 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
     }
     if (!chains.empty())
         result.push_back({all, {}});
-    if (!calls.empty()) {
-        // `$m(a)` is no member of a class: `function void f(); $m(a); endfunction`.
-        constexpr std::string_view before = "function void unread_names__; ", after = "; endfunction ";
-        Rewritten methods;
+    // `$m(a)` is no member of a class, nor of a covergroup.
+    struct Around {
+        std::string_view before, after;
+    };
+    for (const auto& around : {Around{"function void unread_names__; ", "; endfunction "},
+                               Around{"coverpoint ", "; "}}) {
+        if (calls.empty())
+            break;
+        Rewritten wrapped;
         size_t from = 0;
         for (const auto tick : calls) {
             if (tick < from)
@@ -300,20 +305,20 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
                 }
             }
             const auto insert = [&](size_t at, std::string_view what) {
-                methods.text.append(all, from, at - from);
-                const auto line_start = methods.text.rfind('\n') + 1;
-                methods.inserted.push_back(
+                wrapped.text.append(all, from, at - from);
+                const auto line_start = wrapped.text.rfind('\n') + 1;
+                wrapped.inserted.push_back(
                     {int(std::ranges::count(std::string_view(all).substr(0, at), '\n')) + 1,
-                     lsp_column_width(std::string_view(methods.text).substr(line_start)),
+                     lsp_column_width(std::string_view(wrapped.text).substr(line_start)),
                      int(what.size())});
-                methods.text += what;
+                wrapped.text += what;
                 from = at;
             };
-            insert(tick, before);
-            insert(std::min(end, all.size()), after);
+            insert(tick, around.before);
+            insert(std::min(end, all.size()), around.after);
         }
-        methods.text.append(all, from);
-        result.push_back(std::move(methods));
+        wrapped.text.append(all, from);
+        result.push_back(std::move(wrapped));
     }
     return result;
 }

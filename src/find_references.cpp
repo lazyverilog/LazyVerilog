@@ -49,6 +49,35 @@ std::shared_ptr<const std::vector<names::File>> document_names(const DocumentSta
     return state.names_cache_;
 }
 
+} // namespace
+
+std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
+                                                  const std::string& uri, int line, int col) {
+    if (auto found = identifier_in_state(state, uri, line, col); found || !state.tree)
+        return found;
+    static const names::Graph nothing;
+    const auto own = uri_from_path(state.normalized_path);
+    const auto files = document_names(state);
+    const auto it = std::ranges::find(*files, own, &names::File::uri);
+    const auto& graph = it == files->end() ? nothing : *it->graph;
+    const auto covers = [&](int at_line, int at_col, std::string_view name) {
+        return at_line == line + 1 && at_col <= col && col <= at_col + lsp_column_width(name);
+    };
+    const auto answer = [&](int at_col, std::string_view name) {
+        return IdentifierAtPosition{std::string(name), line, at_col,
+                                    at_col + lsp_column_width(name)};
+    };
+    for (const auto& use : graph.uses) // next to a syntax error
+        if (covers(use.line, use.col, graph.text(use.name)) && use.macro == names::kNone)
+            return answer(use.col, graph.text(use.name));
+    for (const auto& each : names::unread_names(state.text, graph))
+        if (covers(each.line, each.col, each.name))
+            return answer(each.col, each.name);
+    return std::nullopt;
+}
+
+namespace {
+
 /// work(0) ... work(count - 1), on as many threads as there are processors.
 void in_parallel(size_t count, const std::function<void(size_t)>& work) {
     std::atomic<size_t> next{0};
@@ -230,7 +259,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                                                 bool include_declaration, bool this_file_only,
                                                 std::string* rename_refusal) const {
     const auto state = get_state(uri);
-    const auto target = state ? identifier_in_state(*state, uri, line, col) : std::nullopt;
+    const auto target = state ? name_in_state(*state, uri, line, col) : std::nullopt;
     if (!target)
         return {};
     const auto& name = target->name;
@@ -534,12 +563,24 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 cannot_tell(file.uri, each.use->line);
             break;
         }
+        // The files whose text can mean it.
+        std::set<std::string_view> readers;
+        const bool confined = std::ranges::all_of(
+            found.family, [&](names::DeclRef ref) { return project.confined(ref); });
+        if (confined)
+            for (const auto& ref : found.family) {
+                readers.insert(project.uri(ref));
+                const auto own_scope = project.whole({ref.shard, project.decl(ref).scope});
+                for (const auto& part : project.parts(own_scope))
+                    readers.insert(project.file(part.shard).uri);
+            }
         for (const auto& each : unread)
-            if (!each.left.empty() && filter.admits(path_from_file_uri(each.uri), projects)) {
+            if (!each.left.empty() && (!confined || readers.contains(each.uri)) &&
+                filter.admits(path_from_file_uri(each.uri), projects)) {
                 cannot_tell(each.uri, each.left.front().line);
                 break;
             }
-        if (too_many)
+        if (too_many && !confined)
             refuse("too many files write the name `" + name + "` where it is not read");
     }
     sort_places(result);

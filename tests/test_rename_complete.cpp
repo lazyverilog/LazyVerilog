@@ -39,6 +39,8 @@ struct Project {
     fs::path dir;
     std::string symbol;
     std::vector<Source> files;
+    /// Macros of a library, which slang is told of and the server is not.
+    std::vector<std::string> library;
 
     /// @p files are (name, text) with `<symbol>` marked; an `.svh` is not listed.
     Project(std::string name, const std::vector<std::pair<std::string, std::string>>& sources)
@@ -155,9 +157,12 @@ struct Project {
             std::ofstream(out / name, std::ios::binary) << text;
         }
         slang::ast::Compilation compilation;
+        slang::parsing::PreprocessorOptions macros;
+        macros.predefines = library;
         for (const auto& file : files)
             if (file.listed) {
-                auto tree = slang::syntax::SyntaxTree::fromFile((out / file.name).string(), sm);
+                auto tree = slang::syntax::SyntaxTree::fromFile((out / file.name).string(), sm,
+                                                                slang::Bag(macros));
                 REQUIRE(tree.has_value());
                 compilation.addSyntaxTree(*tree);
             }
@@ -1717,4 +1722,58 @@ TEST_CASE("rename complete: a use in the arguments of a macro the server cannot 
     // Not a use: a comment, a string, a macro's body, code that is switched off.
     CHECK(run("  // limit\n  initial $display(\"limit\"); /* limit */\n").changes->size() == 1);
     CHECK(run("`ifdef NEVER\n  assign limit = 1;\n`endif\n").changes->size() == 1);
+}
+
+TEST_CASE("rename complete: a field macro that is not expanded, after an `include`",
+          "[rename][rename-complete]") {
+    // The two readings of cfg.sv number its files in another order.
+    Project project(
+        "depth", {{"defs.svh", "`ifndef DEFS\n`define DEFS\npackage defs;\n  typedef int unsigned count_t;\nendpackage\n`endif\n"},
+                  {"cfg.sv", "`include \"defs.svh\"\npackage p;\nclass cfg;\n  defs::count_t <depth>;\n"
+                             "  `lib_begin(cfg);\n    `lib_field(<depth>, ALL);\n  `lib_end;\nendclass\nendpackage\n"},
+                  {"use.sv", "package u;\nimport p::*;\nclass user;\n  cfg c;\n"
+                             "  function int f(); return c.<depth>; endfunction\nendclass\nendpackage\n"}});
+    project.library = {"lib_begin(T)=function void show()",
+                       "lib_field(F, W)=$display(\"%0d\", F)", "lib_end=endfunction"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a macro of a covergroup that is not expanded",
+          "[rename][rename-complete]") {
+    Project project(
+        "imm", {{"i.sv", "package p;\nclass instr;\n  function int <imm>(); return 1; endfunction\n"
+                         "endclass\nendpackage\n"},
+                {"j.sv", "package q;\nimport p::*;\ncovergroup cg with function sample(instr i);\n  a: coverpoint i.<imm>();\n"
+                         "  `LIB_BITS(cp_imm, i.<imm>(), 1)\nendgroup\nendpackage\n"}});
+    project.library = {"LIB_BITS(N, V, C)=N: coverpoint (V) iff (C);"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a loop variable is nobody else's",
+          "[rename][rename-complete]") {
+    // What b.sv writes cannot be read, and cannot mean the `i` of a.sv.
+    Project project(
+        "i", {{"a.sv", "module a;\n  int q[4];\n  initial foreach (q[<i>]) q[<i>] = <i>;\nendmodule\n"},
+              {"b.sv", "module b;\n  int q[];\n  initial begin\n"
+                       "    `LIB_RANDOMIZE(q, foreach (q[i]) { q[i] inside {[1:4]}; })\n  end\nendmodule\n"}});
+    project.library = {"LIB_RANDOMIZE(V, C)=void'(std::randomize(V) with { C });"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: the C name of an imported function is another name",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "rs1", {{"i.sv", "package d;\n  import \"DPI-C\" rs1 = function int dasm_rs1(int code);\nendpackage\n"},
+                {"c.sv", "package p;\nclass instr;\n  int <rs1>;\n"
+                         "  function int f(); return <rs1>; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a macro gives a name of its own to another",
+          "[rename][rename-complete]") {
+    check_refused(Project(
+                      "count", {{"m.svh", "`define SHOW(V) $display(\"%0d\", V);\n"
+                                          "`define SHOW_ALL `SHOW(count)\n"},
+                                {"m.sv", "`include \"m.svh\"\nmodule m;\n  int <count>;\n"
+                                         "  initial begin\n    `SHOW_ALL\n  end\nendmodule\n"}}),
+                  "the macro `SHOW_ALL`, used at");
 }

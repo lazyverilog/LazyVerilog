@@ -8012,7 +8012,7 @@ std::optional<IdentifierAtPosition> Analyzer::identifier_at(const std::string& u
     auto state = get_state(uri);
     if (!state)
         return std::nullopt;
-    return identifier_in_state(*state, uri, line, col);
+    return name_in_state(*state, uri, line, col);
 }
 
 static std::optional<Location> include_target_at(const DocumentState& state, int line) {
@@ -11824,7 +11824,7 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
                                                      std::string& refusal, bool& changed) const {
     const auto state = get_state(uri);
     changed = state && !state->tree && !parse_failed(uri);
-    const auto name = state ? identifier_in_state(*state, uri, line, col) : std::nullopt;
+    const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
     if (!name)
         return {};
     const auto extra = extra_index_snapshot_ptr();

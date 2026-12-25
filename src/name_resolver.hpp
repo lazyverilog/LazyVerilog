@@ -71,6 +71,9 @@ class Project {
     ScopeRef whole(ScopeRef scope) const;
     /// @p scope, a whole one, and scope 0 of each file `include`d in it.
     std::span<const ScopeRef> parts(const ScopeRef& scope) const;
+    /// Whether @p decl is in a block that has no name, which nothing outside of
+    /// it can name: only the text of the block can use it.
+    bool confined(DeclRef decl) const;
     /// Declarations of @p name outside any design unit, in every file.
     std::span<const DeclRef> unit(std::string_view name) const;
     /// What a second reading of a file declares as well is the first one's.

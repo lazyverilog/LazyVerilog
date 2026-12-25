@@ -146,7 +146,10 @@ enum class Role : uint8_t {
     /// `.*`; `name` is empty and `qualifier` a Call of the module, with an Arg for
     /// each port connected by name.
     Wildcard,
-    Unhandled,  ///< a place the builder has no rule for
+    Foreign,    ///< a name of C: `import "DPI-C" name = function int f();`
+    /// Skipped by the parser after a syntax error: what it means is a guess.
+    Skipped,
+    Unhandled, ///< a place the builder has no rule for
 };
 
 /// How the use spells the name; see RefForm.

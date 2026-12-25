@@ -90,6 +90,11 @@ std::span<const ScopeRef> Project::parts(const ScopeRef& scope) const {
     return it == parts_.end() ? std::span(&scope, 1) : std::span(it->second);
 }
 
+bool Project::confined(DeclRef ref) const {
+    const auto at = whole({ref.shard, decl(ref).scope});
+    return scope(at).kind == ScopeKind::Block && graph(at.shard).text(scope(at).name).starts_with('#');
+}
+
 std::span<const DeclRef> Project::unit(std::string_view name) const {
     const auto it = unit_.find(name);
     return it == unit_.end() ? std::span<const DeclRef>{} : std::span(it->second);
@@ -890,7 +895,12 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
         return meaning(std::move(index));
     }
     case Role::Wildcard:
+    case Role::Foreign:
         return {};
+    case Role::Skipped:
+        if (auto found = lookup(at, name, false); found.kind == Meaning::Found)
+            return meaning(std::move(found));
+        [[fallthrough]];
     case Role::Unhandled:
         return {Meaning::Unknown, {}, "this way of writing it is not known"};
     }

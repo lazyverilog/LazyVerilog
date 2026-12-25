@@ -245,11 +245,13 @@ struct Builder : SyntaxVisitor<Builder> {
         return token && token.kind == TokenKind::Identifier && token.location().valid() &&
                !token.valueText().empty();
     }
-    /// Whether a macro's own text writes @p token.
+    /// The macro whose own text writes @p token: that of `a` too, which gives it
+    /// on, in `define M `N(a).
     Id macro_writing(const Token& token) {
-        return sm.isMacroLoc(token.location()) && !sm.isMacroArgLoc(token.location())
-                   ? string(sm.getMacroName(token.location()))
-                   : kNone;
+        auto at = token.location();
+        while (sm.isMacroArgLoc(at))
+            at = sm.getOriginalLoc(at);
+        return sm.isMacroLoc(at) ? string(sm.getMacroName(at)) : kNone;
     }
     uint32_t home(const Token& token) { return files.for_token(index, sm, token); }
 
@@ -269,8 +271,7 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void add(Use& each, const Token& token) {
         // An argument is where it is typed; a macro's own text at the call.
-        const auto at = sm.isMacroArgLoc(token.location())
-                            ? sm.getFullyOriginalLoc(token.location())
+        const auto at = each.macro == kNone ? sm.getFullyOriginalLoc(token.location())
                             : sm.getFullyExpandedLoc(token.location());
         each.line = int(sm.getFileLineNumber(at));
         each.col = lsp_column(sm, at);
@@ -1493,8 +1494,14 @@ struct Builder : SyntaxVisitor<Builder> {
         const auto inner = open(ScopeKind::Module, node.name, node);
         declare(node.name, DeclKind::Module, kNone, 0, inner);
     }
-    void handle(const DPIExportSyntax& node) { use(node.name, Role::Plain); }
-    void handle(const DPIImportSyntax& node) { walk(node.method.get()); }
+    void handle(const DPIExportSyntax& node) {
+        use(node.c_identifier, Role::Foreign);
+        use(node.name, Role::Plain);
+    }
+    void handle(const DPIImportSyntax& node) {
+        use(node.c_identifier, Role::Foreign);
+        walk(node.method.get());
+    }
     void handle(const IdWithExprCoverageBinInitializerSyntax& node) {
         use(node.id, Role::Plain);
         walk(node.withClause.get());
@@ -1574,7 +1581,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
                 builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
                 builder.use(token, before == TokenKind::Dot || before == TokenKind::DoubleColon
                                        ? Role::Unhandled
-                                       : Role::Plain);
+                                       : Role::Skipped);
             }
             before = token.kind;
         }
