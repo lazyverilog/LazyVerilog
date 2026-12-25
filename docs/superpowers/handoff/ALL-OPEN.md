@@ -37,7 +37,7 @@ reject a patch that only hides the symptom, even when its output is right.
 
 1. ~~#303 macro-role code action~~ done: merged as 96ed77f, all platforms green (2026-12-24).
 2. ~~#304 line-breaker backlog~~ done: merged as b957237, all platforms green, independent re-review READY (2026-12-24).
-3. (in progress, local branch part-b; all 5 tasks done, final review running) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
+3. (in progress, local branch part-b; refactor is PR #305; the behaviour changes of task 5 are separate PRs after a root-cause design) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
    past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
    "break before an inline `/* */` like clang" if it fits.
 4. (in progress, branch refactor/block-indent-items; all 5 tasks done, final review running) Part C, block indent from items (C1, C2).
