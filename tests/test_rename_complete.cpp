@@ -550,16 +550,25 @@ TEST_CASE("rename complete: an interface's signal that a clocking block lists",
                  {"top.sv", "module top; bit clk; bus b(clk); bus2 b2(clk); endmodule\n"}}),
         "bus.sv");
     // The handle is another class's, and both interfaces have the name.
-    check_refused(
+    check_complete(
         Project("valid",
                 {{"bus.sv", "interface bus2(input bit clk);\n  logic valid;\n"
                             "  clocking cb @(posedge clk); output valid; endclocking\nendinterface\n"
                             "interface bus(input bit clk);\n  logic <valid>;\n"
-                            "  clocking cb @(posedge clk); output valid; endclocking\nendinterface\n"},
+                            "  clocking cb @(posedge clk); output <valid>; endclocking\nendinterface\n"},
                  {"p.sv", "package p;\nclass cfg; virtual bus h; endclass\nclass drv;\n  cfg c;\n"
-                          "  task run(); c.h.cb.valid <= 1; endtask\nendclass\nendpackage\n"},
+                          "  task run(); c.h.cb.<valid> <= 1; endtask\nendclass\nendpackage\n"},
                  {"top.sv", "module top; bit clk; bus b(clk); bus2 b2(clk); endmodule\n"}}),
-        "p.sv:5");
+        "bus.sv");
+    // An interface in the interface: whose `valid` that is, is not followed.
+    check_refused(
+        Project("valid",
+                {{"bus.sv", "interface sub;\n  logic valid;\nendinterface\n"
+                            "interface bus;\n  logic <valid>;\n  sub s();\nendinterface\n"},
+                 {"p.sv", "package p;\nclass drv;\n  virtual bus h;\n"
+                          "  task run(); h.s.valid = 1; endtask\nendclass\nendpackage\n"},
+                 {"top.sv", "module top; bus b(); endmodule\n"}}),
+        "p.sv:4");
 }
 
 TEST_CASE("rename complete: a field through a typedef of its class", "[rename][rename-complete]") {
@@ -780,6 +789,66 @@ TEST_CASE("rename complete: a member at the end of a path", "[rename][rename-com
                            "  function int i(); return this.g.c[0].get().<width>() + h.c[1].get().width(); endfunction\n"
                            "endclass\nendpackage\n"}}),
         "a.sv");
+}
+
+TEST_CASE("rename complete: a parameter of a class, of a specialization",
+          "[rename][rename-complete]") {
+    // Also through a class that inherits it; `other` has one of its own.
+    check_complete(Project(
+        "W1", {{"a.sv", "package a;\nclass entry #(int MODE = 3);\n  parameter int <W1> = MODE == 1 ? 12 : 9;\n"
+                        "  bit [<W1>-1:0] x;\nendclass\nclass more extends entry #(1);\nendclass\n"
+                        "class other #(int MODE = 3);\n  parameter int W1 = 2;\nendclass\nendpackage\n"},
+               {"b.sv", "package b;\nimport a::*;\nclass list #(int MODE = 3);\n"
+                        "  function int f(); return 5 >> (entry#(MODE)::<W1>); endfunction\n"
+                        "  function int g(); return other#(MODE)::W1 + entry#(1)::<W1> + more::<W1>; endfunction\n"
+                        "endclass\nendpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a signal through fields of fields", "[rename][rename-complete]") {
+    check_complete(Project(
+        "clk", {{"a.sv", "interface clk_if; logic <clk>; endinterface\n"
+                         "interface st_if; logic clk; endinterface\n"},
+                {"p.sv", "package p;\nclass ck_cntxt;\n  virtual clk_if vif;\nendclass\n"
+                         "class cs_cntxt;\n  virtual st_if vif;\nendclass\n"
+                         "class env_cntxt;\n  ck_cntxt ck;\n  cs_cntxt cs;\nendclass\n"
+                         "class base;\n  env_cntxt cntxt;\nendclass\nendpackage\n"},
+                {"q.sv", "package q;\nimport p::*;\nclass vseq extends base;\n  extern task body();\nendclass\n"
+                         "task vseq::body();\n  cntxt.ck.vif.<clk> = 0;\n  cntxt.cs.vif.clk = 0;\nendtask\n"
+                         "endpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a signal of an instance the project does not declare",
+          "[rename][rename-complete]") {
+    const Project project(
+        "clk", {{"a.sv", "interface csr_if(input logic <clk>);\n  logic q;\n  assign q = <clk>;\nendinterface\n"},
+                {"m.sv", "module wrap(csr_if c);\n  missing_if e();\n  assign e.clk = 1;\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto edits = provide_rename(
+        analyzer, rename_params(project.uri("a.sv"),
+                                Project::position(project.files[0].text, project.files[0].marks[0])));
+    REQUIRE(edits.changes);
+    CHECK(edits.changes->size() == 1);
+    CHECK(edits.changes->begin()->second.size() == 2);
+}
+
+TEST_CASE("rename complete: a signal next to a file that does not parse",
+          "[rename][rename-complete]") {
+    // `ref` names an instance: Verilog, but no SystemVerilog.
+    const Project project("clk", {
+        {"a.sv", "interface st_if(input logic <clk>);\n  logic q;\n  assign q = <clk>;\nendinterface\n"},
+        {"m.sv", "module miter(input logic clk, output logic o);\nlogic v;\n  alu ref (\n"
+                 "    .mutsel (1'b0),\n    .Clk_CI (clk),\n    .Out (o)\n  );\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto edits = provide_rename(
+        analyzer, rename_params(project.uri("a.sv"),
+                                Project::position(project.files[0].text, project.files[0].marks[0])));
+    REQUIRE(edits.changes);
+    CHECK(edits.changes->size() == 1);
+    CHECK(edits.changes->begin()->second.size() == 2);
 }
 
 TEST_CASE("rename complete: a handle passed on after a comma", "[rename][rename-complete]") {
