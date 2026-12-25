@@ -352,7 +352,8 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
         if (calls.empty())
             break;
         Rewritten wrapped;
-        size_t from = 0;
+        size_t from = 0, counted = 0;
+        int line = 1;
         for (const auto tick : calls) {
             if (tick < from)
                 continue;
@@ -360,9 +361,11 @@ std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadN
             const auto insert = [&](size_t at, std::string_view what) {
                 wrapped.text.append(all, from, at - from);
                 const auto line_start = wrapped.text.rfind('\n') + 1;
+                line += int(
+                    std::ranges::count(std::string_view(all).substr(counted, at - counted), '\n'));
+                counted = at;
                 wrapped.inserted.push_back(
-                    {int(std::ranges::count(std::string_view(all).substr(0, at), '\n')) + 1,
-                     lsp_column_width(std::string_view(wrapped.text).substr(line_start)),
+                    {line, lsp_column_width(std::string_view(wrapped.text).substr(line_start)),
                      int(what.size())});
                 wrapped.text += what;
                 from = at;

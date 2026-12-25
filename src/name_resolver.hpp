@@ -140,6 +140,14 @@ class Resolver {
         /// Uses that mean nothing the project declares; see Meaning::undeclared.
         std::vector<Reference> undeclared;
     };
+    /// Where @p name would mean something else than it does, or what @p target is,
+    /// were @p target called so.
+    struct Clash {
+        uint32_t shard{0};
+        int line{0};
+        std::string why;
+    };
+    std::optional<Clash> clash(const References& target, std::string_view name);
     /// @p only: the uses in this file.
     References references(const std::vector<DeclRef>& target, std::string_view only = {});
 
@@ -259,6 +267,8 @@ class Resolver {
     std::vector<Type> possible(DeclRef parameter);
     /// Whether the first name of @p expr is declared nowhere.
     bool undeclared(const Context& at, Id expr);
+    /// How many scopes out from @p at the first is that one of @p decls is seen in.
+    int distance(const Context& at, const std::vector<DeclRef>& decls);
     /// The scopes that are @p scope in another reading of the file or another
     /// branch: `begin : g` after an `if` and after its `else`.
     const std::vector<ScopeRef>& twins(ScopeRef scope);

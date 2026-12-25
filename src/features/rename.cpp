@@ -2,8 +2,10 @@
 #include "../string_utils.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <fstream>
+#include <slang/parsing/LexerFacts.h>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -37,6 +39,21 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
 }
 
 namespace {
+
+/// Whether @p name can be declared: letters, digits, `_` and `$`, and no keyword.
+bool is_free_identifier(std::string_view name) {
+    const auto letter = [](char c) {
+        return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+    };
+    if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char c) {
+            return letter(c) || std::isdigit(static_cast<unsigned char>(c)) || c == '$';
+        }))
+        return false;
+    using slang::parsing::LexerFacts;
+    return !LexerFacts::getKeywordTable(
+                LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default))
+                ->contains(name);
+}
 
 /// Text of the file a rename edit lands in: the open buffer's snapshot when the
 /// file is open, otherwise the file on disk.  Read once per file per request.
@@ -110,9 +127,11 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
         }
     }
 
+    if (!is_free_identifier(params.newName))
+        throw RenameRefused("`" + params.newName + "` is not an identifier");
     std::string refusal;
     auto refs = analyzer.rename_locations(params.textDocument.uri.raw_uri_, params.position.line,
-                                          params.position.character, refusal);
+                                          params.position.character, params.newName, refusal);
     if (!refusal.empty())
         throw RenameRefused(refusal);
     std::map<std::string, std::vector<lsTextEdit>> changes;

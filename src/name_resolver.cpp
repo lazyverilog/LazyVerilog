@@ -628,6 +628,8 @@ Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, 
         return {};
     }
     auto result = member_of_any(possible(parameter), name, type_only);
+    // Given no type that has it: nothing in the project uses this code.
+    result.missing = false;
     working_.erase(key);
     asked_again_.erase(key);
     if (asked_again_.empty())
@@ -1696,6 +1698,81 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
             result.places.push_back({ref.shard, nullptr, &decl});
     }
     return result;
+}
+
+int Resolver::distance(const Context& at, const std::vector<DeclRef>& decls) {
+    int out = 0;
+    for (auto scope = opening({at.shard, at.scope}); scope; scope = parent(scope), ++out) {
+        const auto& here = project_.scope(scope);
+        const bool inherits = here.kind == ScopeKind::Class || here.kind == ScopeKind::With;
+        for (const auto& each : decls) {
+            const auto holder = opening({each.shard, project_.decl(each).scope});
+            if (holder == scope)
+                return out;
+            const auto kind = project_.scope(holder).kind;
+            if (inherits && (kind == ScopeKind::Class || kind == ScopeKind::Struct) &&
+                (here.kind == ScopeKind::With ||
+                 std::ranges::count(
+                     member({Type::Class, scope, 0, {}, {}, {}}, project_.name(each)).decls, each)))
+                return out;
+        }
+    }
+    return out; // imported, or of another file
+}
+
+std::optional<Resolver::Clash> Resolver::clash(const References& target, std::string_view name) {
+    const auto told = [&](uint32_t shard, int line, std::string why) {
+        return Clash{shard, line, std::move(why)};
+    };
+    const std::string quoted = "`" + std::string(name) + "`";
+    const auto other = [&](DeclRef ref) { return !target.family.contains(ref); };
+    // The scope it is declared in, what that inherits and the unit.
+    for (const auto& ref : target.family) {
+        const auto scope = opening({ref.shard, project_.decl(ref).scope});
+        auto there = project_.scope(scope).kind == ScopeKind::Class
+                         ? member({Type::Class, scope, 0, {}, {}, {}}, name)
+                         : declared(scope, name, false, nullptr);
+        if (scope.scope == 0)
+            std::ranges::copy(project_.unit(name), std::back_inserter(there.decls));
+        for (const auto& each : there.decls)
+            if (other(each))
+                return told(each.shard, project_.decl(each).line, quoted + " is declared");
+    }
+    const std::vector<DeclRef> family(target.family.begin(), target.family.end());
+    const auto plain = [](Role role) {
+        return role == Role::Plain || role == Role::Path || role == Role::Type;
+    };
+    // A nearer declaration of the new name takes a use of the old one.
+    for (const auto& place : target.places) {
+        if (!place.use || !(plain(place.use->role) || place.use->role == Role::Member))
+            continue;
+        const auto& use = *place.use;
+        const Context at{place.shard, use.scope, {}, use.line, use.col};
+        const bool member = use.role == Role::Member;
+        const auto found =
+            member ? member_of(at, use.qualifier, name) : lookup(at, name, use.role == Role::Type);
+        if (found.kind == Meaning::Found && other(found.decls.front()) &&
+            (member || distance(at, found.decls) <= distance(at, family)))
+            return told(place.shard, use.line, quoted + " means something else");
+    }
+    // It takes a use of the new name from what is declared further out.
+    const std::string old(project_.name(family.front()));
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.used(graph.find(name));
+        for (const auto* use = first; use != last; ++use) {
+            if (!plain(use->role))
+                continue;
+            const Context at{i, use->scope, {}, use->line, use->col};
+            const auto taken = lookup(at, old, use->role == Role::Type);
+            if (taken.kind != Meaning::Found || other(taken.decls.front()))
+                continue;
+            const auto now = resolve(i, *use);
+            if (now.kind != Meaning::Found || distance(at, family) <= distance(at, now.decls))
+                return told(i, use->line, quoted + " would mean it");
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace names

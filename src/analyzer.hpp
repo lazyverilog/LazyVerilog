@@ -622,6 +622,9 @@ class Analyzer {
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
                                                       int col) const;
 
+    /// What a rename is about, to ask whether a new name is free.
+    struct RenameTarget;
+
     /// Find references to the symbol under a position by walking SyntaxTrees and
     /// verifying candidate tokens resolve to the same definition.
     /// @p this_file_only skips every other file (documentHighlight).
@@ -634,7 +637,8 @@ class Analyzer {
     std::vector<Location> find_references(const std::string& uri, int line, int col,
                                           bool include_declaration = true,
                                           bool this_file_only = false,
-                                          std::string* rename_refusal = nullptr) const;
+                                          std::string* rename_refusal = nullptr,
+                                          std::shared_ptr<RenameTarget>* renamed = nullptr) const;
 
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
@@ -644,10 +648,12 @@ class Analyzer {
     /// asks twice, to offer the rename and to do it: the answer is kept until a
     /// buffer or the index changes.
     std::vector<Location> rename_locations(const std::string& uri, int line, int col,
+                                           const std::string& new_name,
                                            std::string& refusal) const;
     /// One attempt of rename_locations(); @p changed when a file was read again
     /// meanwhile, and the answer is not to be used.
     std::vector<Location> rename_locations_now(const std::string& uri, int line, int col,
+                                               const std::string& new_name,
                                                std::string& refusal, bool& changed) const;
 
     /// Call f(uri, state) for every open document snapshot.
@@ -1184,7 +1190,11 @@ class Analyzer {
         std::chrono::steady_clock::time_point at{};
         std::vector<Location> locations;
         std::string refusal;
+        std::shared_ptr<RenameTarget> target;
     };
+    /// Why @p target cannot be called @p new_name, or nothing.
+    static std::string clash(const RenameTarget* target, const std::string& name,
+                             const std::string& new_name);
     /// What find_references() reads, kept until a buffer or the index changes.
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;

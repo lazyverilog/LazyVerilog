@@ -385,6 +385,12 @@ struct Analyzer::ProjectNames {
     names::Resolver resolver{project};
 };
 
+struct Analyzer::RenameTarget {
+    /// What `found` points into.
+    std::shared_ptr<ProjectNames> names;
+    names::Resolver::References found;
+};
+
 std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
                                                       const std::string& name,
                                                       bool include_declaration,
@@ -432,7 +438,8 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
 
 std::vector<Location> Analyzer::find_references(const std::string& uri, int line, int col,
                                                 bool include_declaration, bool this_file_only,
-                                                std::string* rename_refusal) const {
+                                                std::string* rename_refusal,
+                                                std::shared_ptr<RenameTarget>* renamed) const {
     const auto state = get_state(uri);
     const auto target = state ? name_in_state(*state, uri, line, col) : std::nullopt;
     if (!target)
@@ -551,8 +558,9 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 auto graph = std::make_shared<names::Graph>(*file.graph);
                 const auto move_back = [&](auto& at) {
                     int shift = 0;
-                    for (const auto& put : reading.inserted)
-                        if (put.line == at.line && put.col < at.col)
+                    for (const auto& put : std::ranges::equal_range(
+                             reading.inserted, at.line, {}, &names::Rewritten::Inserted::line))
+                        if (put.col < at.col)
                             shift += put.size;
                     at.col -= shift;
                 };
@@ -560,9 +568,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 std::ranges::for_each(graph->decls, move_back);
                 std::erase_if(each.left,
                               [&, still = names::unread_names(text, *graph, name)](const auto& at) {
-                                  return std::ranges::none_of(still, [&](const auto& other) {
-                                      return other.offset == at.offset;
-                                  });
+                                  return !std::ranges::binary_search(still, at.offset, {},
+                                                                     &names::UnreadName::offset);
                               });
                 file.graph = std::move(graph);
                 file.again = true;
@@ -590,11 +597,14 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto place = [&](std::string_view file, int at) {
         return path_from_file_uri(opened_as(file)) + ":" + std::to_string(at);
     };
-    const auto cannot_tell = [&](std::string_view file, int at) {
+    const auto cannot_tell = [&](std::string_view file, int at, const std::string& why) {
         if (rename_refusal && rename_refusal->empty())
             *rename_refusal = "cannot tell whose `" + name + "` is used at " + place(file, at) +
-                              "; not renaming it, because that use may have to change too";
+                              " (" + why +
+                              "); not renaming it, because that use may have to change too";
     };
+
+    const std::string undeclared = "no file declares what stands before it";
 
     // What the name under the cursor means.
     std::vector<names::DeclRef> meant;
@@ -634,7 +644,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                     written = true;
                     const auto answer = resolver.resolve(shard, *use);
                     if (answer.kind == names::Meaning::Unknown || answer.undeclared)
-                        cannot_tell(own_uri, use->line);
+                        cannot_tell(own_uri, use->line,
+                                    answer.undeclared ? undeclared : answer.why);
                     meant.insert(meant.end(), answer.decls.begin(), answer.decls.end());
                 }
             }
@@ -657,8 +668,36 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 if (project.decl(twin).kind == project.decl(meant[i]).kind &&
                     filter.project_of(path_of(twin)) == filter.project_of(path_of(meant[i])))
                     meant.push_back(twin);
+    // So is what others see of it: a port, a name of a package.
+    for (size_t i = 0, count = meant.size(); i < count; ++i) {
+        const auto& decl = project.decl(meant[i]);
+        const auto scope = project.whole({meant[i].shard, decl.scope});
+        const auto kind = project.scope(scope).kind;
+        const auto unit = project.graph(scope.shard).text(project.scope(scope).name);
+        if (kind != names::ScopeKind::Package && kind != names::ScopeKind::Interface &&
+            !(kind == names::ScopeKind::Module &&
+              (decl.kind == names::DeclKind::Port || decl.kind == names::DeclKind::Parameter ||
+               decl.kind == names::DeclKind::TypeParameter)))
+            continue;
+        for (const auto& twin : project.unit(unit)) {
+            const auto inner = project.decl(twin).inner;
+            if (inner == names::kNone || project.scope({twin.shard, inner}).kind != kind ||
+                filter.project_of(path_of(twin)) != filter.project_of(path_of(meant[i])))
+                continue;
+            for (const auto& part : project.parts(project.whole({twin.shard, inner}))) {
+                const auto& graph = project.graph(part.shard);
+                const auto [first, last] = graph.declared(part.scope, graph.find(name));
+                for (const auto* each = first; each != last; ++each)
+                    if (const names::DeclRef ref{part.shard, uint32_t(each - graph.decls.data())};
+                        std::ranges::find(meant, ref) == meant.end())
+                        meant.push_back(ref);
+            }
+        }
+    }
 
     const auto found = resolver.references(meant, this_file_only ? own_uri : std::string_view{});
+    if (renamed)
+        *renamed = std::make_shared<RenameTarget>(RenameTarget{names_of_all, found});
 
     std::unordered_set<std::string> projects{filter.project_of(state->normalized_path)};
     for (const auto& decl : meant)
@@ -726,7 +765,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 return lists_unread(file.uri, owner);
             };
             if (filter.admits(file.path, projects) && std::ranges::any_of(owners, names_owner))
-                cannot_tell(file.uri, each.use->line);
+                cannot_tell(file.uri, each.use->line, undeclared);
         }
         // What a name in doubt or read by nobody can mean, from where it stands.
         std::set<std::string_view> own_files;
@@ -759,7 +798,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                 refuse("`.*` at " + place(file.uri, each.use->line) + " connects `" + name +
                        "` by its name");
             else
-                cannot_tell(file.uri, each.use->line);
+                cannot_tell(file.uri, each.use->line, each.why);
             break;
         }
         for (const auto& each : unread) {
@@ -768,7 +807,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             const auto left = std::ranges::find_if(
                 each.left, [&](const auto& at) { return can_mean(each.uri, at.dotted); });
             if (left != each.left.end()) {
-                cannot_tell(each.uri, left->line);
+                cannot_tell(each.uri, left->line, "this part of the file cannot be read");
                 break;
             }
         }
@@ -780,12 +819,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 }
 
 std::vector<Location> Analyzer::rename_locations(const std::string& uri, int line, int col,
+                                                 const std::string& new_name,
                                                  std::string& refusal) const {
     // An answer from before a file was parsed again, by the indexing of what
     // `include`s it, is asked for again.
     for (int attempt = 0; attempt < 5; ++attempt) {
         bool changed = false;
-        auto locations = rename_locations_now(uri, line, col, refusal, changed);
+        auto locations = rename_locations_now(uri, line, col, new_name, refusal, changed);
         if (!changed)
             return locations;
         refusal.clear();
@@ -797,6 +837,7 @@ std::vector<Location> Analyzer::rename_locations(const std::string& uri, int lin
 }
 
 std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int line, int col,
+                                                     const std::string& new_name,
                                                      std::string& refusal, bool& changed) const {
     const auto state = get_state(uri);
     changed = state && !state->tree && !parse_failed(uri);
@@ -826,10 +867,13 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
             std::chrono::steady_clock::now() - last_rename_.at < std::chrono::seconds(30) &&
             same_open(last_rename_.open)) {
             refusal = last_rename_.refusal;
+            if (refusal.empty())
+                refusal = clash(last_rename_.target.get(), name->name, new_name);
             return last_rename_.locations;
         }
     }
-    auto locations = find_references(uri, line, col, true, false, &refusal);
+    std::shared_ptr<RenameTarget> target;
+    auto locations = find_references(uri, line, col, true, false, &refusal, &target);
     if (open_now() != open || extra_index_snapshot_ptr() != extra) {
         changed = true;
         return {};
@@ -841,10 +885,28 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
                     .extra = extra,
                     .at = std::chrono::steady_clock::now(),
                     .locations = locations,
-                    .refusal = refusal};
+                    .refusal = refusal,
+                    .target = target};
     for (const auto& [open_uri, open_state] : open)
         last.open.emplace(open_uri, open_state);
-    std::lock_guard<std::mutex> lock(last_rename_mutex_);
-    last_rename_ = std::move(last);
+    {
+        std::lock_guard<std::mutex> lock(last_rename_mutex_);
+        last_rename_ = std::move(last);
+    }
+    if (refusal.empty())
+        refusal = clash(target.get(), name->name, new_name);
     return locations;
+}
+
+std::string Analyzer::clash(const RenameTarget* target, const std::string& name,
+                            const std::string& new_name) {
+    if (!target || name == new_name)
+        return {};
+    const std::lock_guard<std::mutex> one_at_a_time(target->names->mutex);
+    const auto found = target->names->resolver.clash(target->found, new_name);
+    if (!found)
+        return {};
+    return found->why + " at " +
+           path_from_file_uri(std::string(target->names->project.file(found->shard).uri)) + ":" +
+           std::to_string(found->line) + "; not renaming `" + name + "` to it";
 }

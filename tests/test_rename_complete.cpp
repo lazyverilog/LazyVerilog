@@ -1936,3 +1936,106 @@ TEST_CASE("rename complete: a package changed on disk since it was indexed",
     CHECK(project.apply(provide_rename(analyzer, rename_params(project.uri("m.sv"), at))) ==
           project.expected("renamed_one"));
 }
+
+TEST_CASE("rename complete: declared in each branch of an ifdef", "[rename][rename-complete]") {
+    check_complete(Project("clk_g", {{"m.sv", "module m(input logic clk, en, output logic q);\n"
+                                              "`ifdef SYNTHESIS\n  wire <clk_g> = clk;\n"
+                                              "`else\n  wire <clk_g> = clk & en;\n`endif\n"
+                                              "  always @(posedge <clk_g>) q <= en;\nendmodule\n"}}));
+    // Nothing uses it: the two are one name all the same.
+    check_complete(Project("cnt", {{"m.sv", "module m;\n`ifdef FAST\n  logic [7:0] <cnt>;\n"
+                                            "`else\n  logic [15:0] <cnt>;\n`endif\nendmodule\n"}}));
+    check_complete(Project("clk_i", {{"m.sv", "`ifdef SIM\nmodule leaf(input wire <clk_i>); endmodule\n"
+                                              "`else\nmodule leaf(input logic <clk_i>); endmodule\n`endif\n"},
+                                     {"t.sv", "module top; logic clk;\n  leaf u(.<clk_i>(clk));\nendmodule\n"}}));
+    check_complete(Project("a", {{"p.sv", "package p;\n`ifdef WIDE\n"
+                                          "  typedef struct packed { logic <a>; logic b; } s_t;\n"
+                                          "`else\n  typedef struct packed { logic <a>; } s_t;\n`endif\n"
+                                          "  function automatic logic f(s_t s); return s.<a>; endfunction\n"
+                                          "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused for a name that stands for others", "[rename][rename-complete]") {
+    check_refused(Project("A", {{"m.sv", "module m;\n  typedef enum {<A>[3], B} e_t;\n  e_t x;\n"
+                                         "  initial x = A1;\nendmodule\n"}}),
+                  "gives `A` its name");
+}
+
+TEST_CASE("rename complete: the reason of a refusal is told", "[rename][rename-complete]") {
+    check_refused(Project("addr", {{"p.sv", "`define LIB_DRIVER lib_driver\npackage p;\n"
+                                            "class item; int <addr>; endclass\n"
+                                            "class lib #(type T = int); T req; endclass\n"
+                                            "class drv #(type B = lib #(item)) extends B;\n"
+                                            "endclass\nclass other; int addr; endclass\n"
+                                            "class box #(type T = item);\n  T t;\n"
+                                            "  function int f(); return t.addr; endfunction\nendclass\n"
+                                            "class user; box #(other) o; box b; endclass\nendpackage\n"}}),
+                  "(it can also mean another `addr`)");
+}
+
+TEST_CASE("rename complete: the port of a module two files declare", "[rename][rename-complete]") {
+    Project project("c", {{"t.sv", "module top; logic w; leaf u(.<c>(w)); endmodule\n"},
+                          {"x.sv", "module leaf(input logic <c>); endmodule\n"},
+                          {"y.sv", "module leaf(input logic <c>); logic d; assign d = <c>; endmodule\n"}});
+    for (const auto& file : project.files) {
+        Analyzer analyzer;
+        project.load(analyzer, file.name, false);
+        const auto at = Project::position(file.text, file.marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri(file.name), at));
+        for (const auto& [name, text] : project.apply(edit))
+            CHECK(text == project.expected("renamed_one").at(name));
+        CHECK(edit.changes->size() == 3);
+    }
+}
+
+TEST_CASE("rename complete: a new name that is taken", "[rename][rename-complete]") {
+    const auto rename = [](const std::string& source, const std::string& new_name) -> std::string {
+        Project project("sig", {{"m.sv", source}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        auto params = rename_params(project.uri("m.sv"), Project::position(project.files[0].text,
+                                                                           project.files[0].marks[0]));
+        params.newName = new_name;
+        try {
+            provide_rename(analyzer, params);
+            return "done";
+        } catch (const RenameRefused& refused) {
+            return refused.what();
+        }
+    };
+    using Catch::Matchers::ContainsSubstring;
+    const std::string plain = "module m; logic <sig>; assign <sig> = 1; endmodule\n";
+    CHECK(rename(plain, "zz") == "done");
+    CHECK(rename(plain, "sig") == "done");
+    for (const std::string bad : {"module", "9 bad-name", "", "a.b"})
+        CHECK_THAT(rename(plain, bad), ContainsSubstring("is not an identifier"));
+    // In the same scope.
+    CHECK_THAT(rename("module m; logic <sig>;\n  logic zz;\nendmodule\n", "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    CHECK_THAT(rename("module zz; endmodule\nmodule <sig>; endmodule\n", "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    // Between the declaration and a use.
+    CHECK_THAT(rename("module m; logic <sig>;\n  function logic f(logic zz);\n"
+                      "    return <sig> & zz;\n  endfunction\nendmodule\n",
+                      "zz"),
+               ContainsSubstring("`zz` means something else at"));
+    // One further out is hidden from its use.
+    CHECK_THAT(rename("package p; parameter zz = 1; endpackage\nmodule m; import p::*;\n"
+                      "  logic <sig>;\n  int w = zz;\nendmodule\n",
+                      "zz"),
+               ContainsSubstring("`zz` would mean it at"));
+    // What a class inherits, and what one that extends it declares.
+    CHECK_THAT(rename("package p; class b; int zz; endclass\nclass d extends b;\n  int <sig>;\n"
+                      "endclass endpackage\n",
+                      "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    CHECK_THAT(rename("package p; class b; int <sig>; endclass\nclass d extends b; int zz;\n"
+                      "  function int f(); return <sig>; endfunction\nendclass endpackage\n",
+                      "zz"),
+               ContainsSubstring("`zz` means something else at"));
+    // The same name of something else.
+    CHECK(rename("module n; logic zz; assign zz = 1; endmodule\nmodule m; logic <sig>;\n"
+                 "  typedef struct packed { logic zz; } s_t; s_t s; assign s.zz = <sig>;\n"
+                 "  function logic f(logic zz); return zz; endfunction\nendmodule\n",
+                 "zz") == "done");
+}

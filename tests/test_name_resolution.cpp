@@ -583,10 +583,10 @@ module top;
     initial begin a = r.v@rv; a = s.v@sv; a = u.i@i.v@rv; end
 endmodule
 )"}});
-    // Nothing says what `T` is.
-    check_doubt({{"a.sv", R"(
-package p; typedef struct packed { logic v@x; } req_t; endpackage
-module leaf #(parameter type T = logic) (input T i, output logic o); assign o = i.v@doubt; endmodule
+    // Nothing gives `T` a type that has a `v`.
+    check_names({{"a.sv", R"(
+package p; typedef struct packed { logic v@v; } req_t; endpackage
+module leaf #(parameter type T = logic) (input T i, output logic o); assign o = i.v; endmodule
 )"}});
 }
 
