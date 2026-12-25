@@ -1773,11 +1773,12 @@ private:
     // ---- the stack -----------------------------------------------------------
 
     // The frame a closer of kind `c` closes, with every frame left open
-    // inside it: the innermost one it answers, up to a frame that bounds it.
-    // A design unit's end keyword that names no open unit (`interface c;` /
-    // `endclass`) closes the innermost open one, so that a wrong keyword
-    // moves nothing after it.  With no unit open it closes the innermost
-    // block macro ([format.macros]), which opened what it ends.  npos: none.
+    // inside it.  A block a written keyword opened is closed by its own end
+    // keyword, found through what is left open inside it as far as a frame
+    // that bounds it.  What a block macro ([format.macros]) opened is not
+    // written, so a unit's end keyword with no opener of its own may be the
+    // macro's: it closes the macro's block where that is the innermost open
+    // one.  Else it misspells the innermost open unit's own.  npos: none.
     size_t closed_frame(TK c) const {
         const size_t own = open_frames_.innermost([&](TK o) { return closes(c, o); });
         const size_t bound = open_frames_.innermost([&](TK o) { return bounded_by(c, o); });
@@ -1785,8 +1786,9 @@ private:
             return own;
         if (!closes_unit(c))
             return npos;
-        const size_t unit = open_frames_.innermost(opens_unit);
-        return unit != npos ? unit : open_frames_.innermost([](TK o) { return o == TK::MacroUsage; });
+        const size_t innermost = open_frames_.innermost([](TK) { return true; });
+        return innermost != npos && frames_[innermost].opener == TK::MacroUsage ? innermost
+                                                                               : open_frames_.innermost(opens_unit);
     }
     void cut_frames(size_t size) {
         frames_.resize(size);

@@ -287,8 +287,9 @@ unit-level keyword drops unclosed braces too. The item parser closes blocks by
 kind (`StructureParser::closed_frame()`): `endfunction` also closes a `begin`
 left open inside the function, an extra `end` with no `begin` to close closes
 nothing, a unit's end keyword that names no open unit (`endclass` in a module)
-closes the innermost unit, and with no unit open the innermost block macro of
-`[format.macros]`, else nothing, standing at column 0. The
+closes a `[format.macros]` block macro's block where that is the innermost open
+one, else the innermost unit, and with no unit open nothing, standing at column
+0. The
 levels it leaves are `block_level`; `IndentPass` recovers nothing of its own.
 Guard:
 "broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.

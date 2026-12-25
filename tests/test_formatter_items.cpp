@@ -1051,6 +1051,18 @@ TEST_CASE("items: a unit end keyword with no unit open stands at the file's leve
           "if (A) begin\n  `CLASS_BEGIN(foo)\n    int i;\n    if (b)\n      x = 1;\n  endclass: foo\n  wire w;\nend\nwire z;\n");
 }
 
+TEST_CASE("items: an end keyword ends a block macro only as the innermost open block", "[formatter][items][block-level]") {
+    // The macro may have written the opener; a `begin` was written, and its
+    // `end` closes it.
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"PKG"};
+    CHECK(format_source("`PKG(x)\nif (A) begin\n`UNK_CLASS(foo)\nint i;\nendclass\nwire w;\nend\nwire u;\n", opts) ==
+          "`PKG(x)\n  if (A) begin\n    `UNK_CLASS(foo)\n    int i;\nendclass\n    wire w;\n  end\n  wire u;\n");
+    // In an open unit too: the macro's block ends, not the unit.
+    CHECK(format_source("module m;\n`PKG(x)\nint i;\nendclass\nwire w;\nendmodule\n", opts) ==
+          "module m;\n  `PKG(x)\n    int i;\n  endclass\n  wire w;\nendmodule\n");
+}
+
 TEST_CASE("items: a statement where a case item's label belongs is a statement", "[formatter][items][block-level]") {
     // No label starts with a statement or block keyword.
     auto v = items(in_module("initial case (s)\n1: x = 1;\nunique case (t)\ndefault: y = 1;\n2: y = 2;\nendcase\n"
