@@ -255,10 +255,18 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
 /// the definition: a tool gives a file what the files before it have defined.
 class MacroDefinitions {
   public:
-    /// @p files: those of the project; @p lacking: of those that lack a macro.
-    MacroDefinitions(const std::vector<names::File>& files, std::span<const names::File> lacking,
+    /// Of a project, whose parts it is given have to outlive it.
+    MacroDefinitions(const std::vector<names::File>& files,
                      const std::vector<std::shared_ptr<const DocumentState>>& states,
-                     const std::vector<ExtraIndexInfo>& extra) {
+                     const std::vector<ExtraIndexInfo>& extra)
+        : states_(states), extra_(extra) {
+        for (const auto& file : files)
+            projects_.emplace(file.uri, file.projects);
+        for (const auto& state : states)
+            open_.emplace(state->uri, state);
+    }
+    /// Finds the macros @p lacking lack, and what those call.
+    void find(std::span<const names::File> lacking) {
         std::vector<std::string> todo;
         const auto want = [&](const std::string& macro) {
             if (by_name_.try_emplace(macro).second)
@@ -268,17 +276,10 @@ class MacroDefinitions {
             std::ranges::for_each(file.graph->unexpanded, want);
         if (todo.empty())
             return;
-        std::unordered_map<std::string_view, std::vector<std::string_view>> projects;
-        for (const auto& file : files)
-            projects.emplace(file.uri, file.projects);
-        std::unordered_map<std::string_view, std::shared_ptr<const DocumentState>> open;
-        for (const auto& state : states)
-            open.emplace(state->uri, state);
-        std::unordered_map<std::string, std::string> texts;
         const auto text_of = [&](const std::string& uri) -> const std::string& {
-            if (const auto it = open.find(uri); it != open.end())
+            if (const auto it = open_.find(uri); it != open_.end())
                 return it->second->text;
-            const auto [it, added] = texts.try_emplace(uri);
+            const auto [it, added] = texts_.try_emplace(uri);
             if (added)
                 it->second = read_file_text_optional(path_from_file_uri(uri)).value_or("");
             return it->second;
@@ -303,16 +304,16 @@ class MacroDefinitions {
                         continue;
                     auto calls = names::macros_called(text);
                     names::File at{uri, {}};
-                    if (const auto it = projects.find(uri); it != projects.end())
+                    if (const auto it = projects_.find(uri); it != projects_.end())
                         at.projects = it->second;
                     all.push_back({std::move(at), macro.line, std::move(text), calls});
                     std::ranges::for_each(calls, want);
                 }
             };
-            for (const auto& state : states)
+            for (const auto& state : states_)
                 look(get_dynamic_index(*state), state->uri);
-            for (const auto& each : extra)
-                if (!open.contains(each.uri))
+            for (const auto& each : extra_)
+                if (!open_.contains(each.uri))
                     look(each.index_ref(), each.uri);
         }
     }
@@ -362,6 +363,11 @@ class MacroDefinitions {
         std::string text;
         std::vector<std::string> calls;
     };
+    const std::vector<std::shared_ptr<const DocumentState>>& states_;
+    const std::vector<ExtraIndexInfo>& extra_;
+    std::unordered_map<std::string, std::vector<std::string_view>> projects_;
+    std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open_;
+    std::unordered_map<std::string, std::string> texts_;
     std::unordered_map<std::string, std::vector<Definition>> by_name_;
 };
 
@@ -471,7 +477,8 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
 void Analyzer::expand_macros(std::vector<names::File>& files,
                              const std::vector<std::shared_ptr<const DocumentState>>& states,
                              const std::vector<ExtraIndexInfo>& extra) const {
-    const MacroDefinitions definitions(files, files, states, extra);
+    MacroDefinitions definitions(files, states, extra);
+    definitions.find(files);
     std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
     for (const auto& state : states)
         open.emplace(uri_from_path(state->normalized_path), state);
@@ -700,15 +707,17 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
     }
     std::mutex defining;
+    std::optional<MacroDefinitions> definitions;
     in_parallel(unread.size(), [&](size_t i) {
         read_again(
             unread[i], name,
             [&](const std::string& of, const std::string& text) { return make_state(of, text); },
             [&](const names::File& file) {
                 const std::lock_guard<std::mutex> one_at_a_time(defining);
-                return MacroDefinitions(names_of_all->project.files(), std::span(&file, 1), states,
-                                        *extra)
-                    .of(file);
+                if (!definitions)
+                    definitions.emplace(names_of_all->project.files(), states, *extra);
+                definitions->find(std::span(&file, 1));
+                return definitions->of(file);
             });
     });
     if (std::ranges::any_of(unread, [](const Unread& each) { return !each.again.empty(); })) {
@@ -805,6 +814,11 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (projects.empty())
             break;
     }
+    const auto writes_unread = [&](const names::File& file, const std::string& wanted) {
+        if (const auto it = open.find(file.uri); it != open.end())
+            return !names::unread_names(it->second->text, *file.graph, wanted).empty();
+        return lists_unread(file.uri, wanted);
+    };
     std::vector<Location> result;
     const auto refuse = [&](const std::string& why) {
         if (rename_refusal && rename_refusal->empty())
@@ -830,6 +844,13 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                    std::string(owner) + "::" + name + "`, declared outside this project at " +
                    place(project.uri(ref), decl.line));
     }
+    // `M(a)` of `define M(E) int E, get_``E: get_a changes with a.
+    struct Made {
+        std::set<std::pair<std::string, std::pair<int, int>>> calls;
+        bool declared{false};
+        std::string where;
+    };
+    std::map<std::string, Made> made;
     for (const auto& each : found.places) {
         const auto& file = project.file(each.shard);
         const std::string at(each.use ? file.uri : file.graph->files[each.decl->file]);
@@ -851,20 +872,14 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
             refuse("the macro `" + std::string(file.graph->text(macro)) + "`, used at " +
                    place(at, at_line) + ", writes `" + name +
                    "` itself, which a rename cannot change");
-        // `M(a)` of `define M(E) int E, get_``E: get_a changes with a.
-        if (macro == names::kNone && at == file.uri && rename_refusal && rename_refusal->empty())
-            for (const auto& made : std::ranges::equal_range(
+        if (macro == names::kNone && at == file.uri)
+            for (const auto& each_made : std::ranges::equal_range(
                      file.graph->pasted, std::pair{at_line, at_col}, {}, &names::Pasted::at)) {
-                const std::string whole(file.graph->text(made.name));
-                const auto of = "a macro makes " +
-                                (whole.empty() ? "a part of something else" : "`" + whole + "`") +
-                                " of the `" + name + "` at " + place(at, at_line);
-                if (whole.empty())
-                    refuse(of);
-                else if (const auto use =
-                             resolver.relies_on(whole, at, {made.call_line, made.call_col}))
-                    refuse(of + ", which is used at " +
-                           place(project.file(use->shard).uri, use->use->line));
+                auto& of = made[std::string(file.graph->text(each_made.name))];
+                of.calls.emplace(at, each_made.call());
+                of.declared |= each_made.declared;
+                if (of.where.empty())
+                    of.where = place(at, at_line);
             }
         if (each.decl && !include_declaration)
             continue;
@@ -872,15 +887,37 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
                           at_col + lsp_column_width(name),
                           each.use ? ref_form(each.use->form) : RefForm::Plain});
     }
+    for (const auto& [whole, of] : made) {
+        if (!rename_refusal || !rename_refusal->empty())
+            break;
+        const auto what = "a macro makes " +
+                          (whole.empty() ? "a part of something else" : "`" + whole + "`") +
+                          " of the `" + name + "` at " + of.where;
+        if (whole.empty()) {
+            refuse(what);
+            break;
+        }
+        const auto changes = [&](std::string_view file, std::pair<int, int> call) {
+            return of.calls.contains({std::string(file), call});
+        };
+        if (const auto left = resolver.left_behind(whole, of.declared, changes))
+            refuse(what + ", which is used at " +
+                   place(project.file(left->shard).uri, left->use->line));
+        for (const auto& file : project.files())
+            if (of.declared && !file.again && filter.admits(file.uri, projects) &&
+                writes_unread(file, whole)) {
+                refuse(what + ", which " + path_from_file_uri(opened_as(file.uri)) +
+                       " also writes where it is not read");
+                break;
+            }
+    }
     if (rename_refusal && rename_refusal->empty()) {
         // `x.name` where nothing declares `x`: a macro that was not expanded can
         // have, and one that is given the class has declared one of it.
         for (const auto& each : found.undeclared) {
             const auto& file = project.file(each.shard);
             const auto names_owner = [&](const std::string& owner) {
-                if (const auto it = open.find(file.uri); it != open.end())
-                    return !names::unread_names(it->second->text, *file.graph, owner).empty();
-                return lists_unread(file.uri, owner);
+                return writes_unread(file, owner);
             };
             if (filter.admits(file.uri, projects) && std::ranges::any_of(owners, names_owner))
                 cannot_tell(file.uri, each.use->line, undeclared);

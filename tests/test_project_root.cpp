@@ -1978,6 +1978,50 @@ TEST_CASE("rename: a header two projects share, with a package of one name in ea
     CHECK(renamed_from(analyzer, tree, "a/a.sv", "alone") == std::set<std::string>{"a/a.sv"});
 }
 
+TEST_CASE("rename: a listed file two projects share, with units of one name in each",
+          "[rename][rename-complete]") {
+    TempTree tree("shared-listed");
+    const std::string package = "package p;\n typedef struct { int fld, both; } s_t;\n"
+                                " function int pf(int arg); return arg; endfunction\n"
+                                " class base;\n  virtual function void vf(); endfunction\n"
+                                " endclass\nendpackage\n";
+    const std::string sub = "module sub #(parameter int W = 1) (input logic clk);\n"
+                            " logic sig;\nendmodule\n";
+    for (const std::string dir : {"a/", "b/"}) {
+        tree.write(dir + "p.sv", package);
+        tree.write(dir + "sub.sv", sub);
+    }
+    tree.write("common/x.sv", "module x;\n logic clk; int fld, W, sig, arg; p::s_t v;\n"
+                              " sub #(.W(2)) u(.clk(clk));\n"
+                              " class c extends p::base;\n"
+                              "  virtual function void vf(); endfunction\n endclass\n"
+                              " initial begin\n  v.fld = fld; v = '{fld: 1, both: 2};\n"
+                              "  u.sig = sig; W = p::pf(.arg(arg));\n end\nendmodule\n");
+    Analyzer analyzer;
+    load_projects(analyzer, tree,
+                  {{"a", {"a/p.sv", "a/sub.sv", "common/x.sv"}},
+                   {"b", {"b/p.sv", "b/sub.sv", "common/x.sv"}}});
+    using Files = std::set<std::string>;
+    // Its own names are not in doubt, whichever `sub` it has.
+    for (const std::string own : {"clk", "fld", "W", "sig", "arg"}) {
+        INFO(own);
+        CHECK(renamed_from(analyzer, tree, "common/x.sv", own) == Files{"common/x.sv"});
+    }
+    // What each project has one of cannot change in one alone.
+    for (const auto& [file, name] : std::vector<std::pair<std::string, std::string>>{
+             {"sub.sv", "clk"}, {"sub.sv", "W"}, {"sub.sv", "sig"},
+             {"p.sv", "fld"},   {"p.sv", "arg"}, {"p.sv", "both"}})
+        for (const std::string dir : {"a/", "b/"}) {
+            const auto answer = renamed_from(analyzer, tree, dir + file, name);
+            INFO(dir << file << ' ' << name << ": " << *answer.begin());
+            CHECK(answer.begin()->find("cannot tell whose") != std::string::npos);
+        }
+    const auto answer = renamed_from(analyzer, tree, "a/p.sv", "vf");
+    INFO(*answer.begin());
+    CHECK((answer == Files{"a/p.sv", "b/p.sv", "common/x.sv"} ||
+           answer.begin()->find("not renaming it") != std::string::npos));
+}
+
 TEST_CASE("rename: a listed file is of the project around it as well", "[rename][rename-complete]") {
     // app lists lib/m.sv; lib/n.sv, which only lib has, uses it too.
     TempTree tree("rename-around");

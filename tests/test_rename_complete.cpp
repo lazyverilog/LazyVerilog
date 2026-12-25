@@ -1154,6 +1154,31 @@ TEST_CASE("rename complete: a macro that uses its argument and makes a name of i
     };
     check_complete(declared("<address> = 1;"));
     check_refused(declared("address = get_address();"), "a macro makes `get_address`");
+    // An open file is parsed twice when it has more than one design unit.
+    check_complete(Project(
+        "address", {{"m.sv", "class c;\n  int <address>;\n"
+                             "`define G(E) function int get_``E(); return E; endfunction\n"
+                             "  `G(<address>)\nendclass\nclass d;\nendclass\n"}}));
+    // A name that is made is used by the same call, and declared elsewhere:
+    const auto module = [](const std::string& text) {
+        return Project("address", {{"m.sv", "`define DCL(E) logic E, E``_q;\n"
+                                            "`define SET(E) assign E``_q = E;\n"
+                                            "`define CLR(E) assign E``_q = 0;\n"
+                                            "`define CON(E) .E``_i(E)\n"
+                                            "module s(input address_i);\nendmodule\n"
+                                            "module m;\n  logic x;\n" +
+                                                text + "  assign x = <address>;\nendmodule\n"}});
+    };
+    check_refused(module("  logic address, address_q;\n  `SET(address)\n"),
+                  "a macro makes `address_q`");
+    check_refused(module("  logic address;\n  s u(`CON(address));\n"),
+                  "a macro makes `address_i`");
+    // by another that changes with it,
+    check_complete(module("  `DCL(<address>)\n  `SET(<address>)\n"));
+    // or one that does not.
+    check_refused(module("  `DCL(address)\n  `CLR(address)\n"), "a macro makes `address_q`");
+    check_refused(module("  `DCL(address)\n`ifdef NOPE\n  assign address_q = 1;\n`endif\n"),
+                  "a macro makes `address_q`");
 }
 
 TEST_CASE("rename complete: what a class implements gives it no names",

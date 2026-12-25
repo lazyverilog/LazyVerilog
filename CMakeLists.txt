@@ -187,17 +187,12 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Patch: tell which tokens a `` joined into another one; see
-# cmake/slang/SourceManagerPasted.cpp.  In `define M(E) int get_``E; the argument
-# of `M(a) is no use of a, and get_a is written by the macro.
+# Patch: tell which tokens became a part of another one, and where that one stands.
+# In `define M(E) int get_``E; the argument of `M(a) is no use of a, and get_a is
+# written by the macro; so is one that a number takes for its digits, `define H(N)
+# 8'h N.  A `` gives what it joins the location of the first part, and nothing else
+# says that the others were not used as they are; digits have no such place.
 # ──────────────────────────────────────────────────────────────────────────────
-# So does a name that a number takes for its digits: `define H(N) 8'h N.
-set(_line_decl "size_t getLineNumber(SourceLocation location) const;")
-set(_line_def "size_t SourceManager::getColumnNumber(SourceLocation location) const {")
-set(_member "    // Stores information specified in a `line directive, which alters the")
-set(_concat "        targetBuf.pop_back();\n\n        for (auto& newToken : results) {")
-set(_digits "            int index = append(next, count == 1);\n")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/slang/SourceManagerPasted.cpp" _pasted_def)
 # splice_before(<file> <anchor> <text>): once, however often this is configured.
 function(lazyverilog_splice_before file anchor text)
     file(READ "${slang_SOURCE_DIR}/${file}" _source)
@@ -212,15 +207,15 @@ function(lazyverilog_splice_before file anchor text)
     string(REPLACE "${anchor}" "${text}${anchor}" _source "${_source}")
     file(WRITE "${slang_SOURCE_DIR}/${file}" "${_source}")
 endfunction()
-lazyverilog_splice_before("include/slang/text/SourceManager.h" "${_line_decl}"
-    "/// lazyverilog patch: see cmake/slang/SourceManagerPasted.cpp.\n    void addPasted(SourceLocation part, SourceLocation whole);\n    std::vector<std::pair<SourceLocation, SourceLocation>> getPasted() const;\n\n    ")
-lazyverilog_splice_before("include/slang/text/SourceManager.h" "${_member}"
-    "    std::vector<std::pair<SourceLocation, SourceLocation>> pasted; // lazyverilog patch\n\n")
-lazyverilog_splice_before("source/text/SourceManager.cpp" "${_line_def}" "${_pasted_def}")
-lazyverilog_splice_before("source/parsing/Preprocessor_macros.cpp" "${_concat}"
-    "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            const auto whole = targetBuf.back().location();\n            pp.sourceManager.addPasted(whole, whole);\n            pp.sourceManager.addPasted(right.location(), whole);\n        }\n\n")
-lazyverilog_splice_before("include/slang/parsing/NumberParser.h" "${_digits}"
-    "            // lazyverilog patch: tell what is no name but digits.\n            if constexpr (!RequireSameLine) {\n                auto& sm = stream.getPP().getSourceManager();\n                if (next.kind == TokenKind::Identifier &&\n                    (!next.trivia().empty() || sm.isMacroLoc(next.location())))\n                    sm.addPasted(next.location(), SourceLocation());\n            }\n")
+lazyverilog_splice_before("include/slang/parsing/PreprocessorMetadata.h"
+    "    /// The macros that were defined at the end of preprocessing."
+    "    /// lazyverilog patch: a token that became a part of another, and that one's place.\n    std::vector<std::pair<SourceLocation, SourceLocation>> pasted;\n\n")
+lazyverilog_splice_before("source/parsing/Preprocessor_macros.cpp"
+    "        targetBuf.pop_back();\n\n        for (auto& newToken : results) {"
+    "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            const auto whole = targetBuf.back().location();\n            pp.metadata.pasted.emplace_back(whole, whole);\n            pp.metadata.pasted.emplace_back(right.location(), whole);\n        }\n\n")
+lazyverilog_splice_before("include/slang/parsing/NumberParser.h"
+    "            int index = append(next, count == 1);\n"
+    "            // lazyverilog patch: tell what is no name but digits.\n            if constexpr (!RequireSameLine) {\n                auto& pp = stream.getPP();\n                if (next.kind == TokenKind::Identifier &&\n                    (!next.trivia().empty() || pp.sourceManager.isMacroLoc(next.location())))\n                    pp.metadata.pasted.emplace_back(next.location(), SourceLocation());\n            }\n")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Patch: implicit nets in a port connection.  slang v12.2 searched the whole

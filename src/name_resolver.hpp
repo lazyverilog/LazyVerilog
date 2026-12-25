@@ -3,6 +3,7 @@
 #include "name_graph.hpp"
 #include "syntax_index.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -159,10 +160,12 @@ class Resolver {
         std::string why;
     };
     std::optional<Clash> clash(const References& target, std::string_view name);
-    /// A use of what a macro makes as @p made of the argument of its call at
-    /// @p at in @p uri, that is not of the same call.
-    std::optional<Reference> relies_on(std::string_view made, std::string_view uri,
-                                       std::pair<int, int> at);
+    /// Of some macro calls, whose argument changes: whether one is at a place of a file.
+    using Changes = std::function<bool(std::string_view uri, std::pair<int, int> call)>;
+    /// A use that is left with the wrong name when those calls make another one than
+    /// @p made: theirs, of what stays, or one that stays, of what they declare.
+    std::optional<Reference> left_behind(std::string_view made, bool declared,
+                                         const Changes& changes);
     /// @p only: the uses in this file.
     References references(const std::vector<DeclRef>& target, std::string_view only = {});
 
@@ -196,7 +199,9 @@ class Resolver {
             Outside, ///< not declared in the project; `types` is what it is given
             Class,
             Space, ///< members are the declarations of `scope`
-            Any,   ///< one of `types`
+            /// One of `types`.  With `why`: which of them is not known, else it
+            /// is each of them in turn.
+            Any,
             /// Of a member of an Outside: what that is given, or something else.
             Given,
             Open, ///< a type parameter: any type the project gives it

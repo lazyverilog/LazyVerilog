@@ -209,8 +209,10 @@ struct Pasted {
     int col{0};
     Id name{kNone}; ///< the name that is made, or kNone for what is no name
     int call_line{0}, call_col{0};
+    bool declared{false}; ///< the name is declared by that call
     auto operator<=>(const Pasted&) const = default;
     std::pair<int, int> at() const { return {line, col}; }
+    std::pair<int, int> call() const { return {call_line, call_col}; }
 };
 
 /// One file.  Scope 0 is where its text stands: outside everything, or in the

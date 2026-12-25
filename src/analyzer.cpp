@@ -7291,6 +7291,7 @@ std::optional<SymbolInfo> Analyzer::symbol_at(const std::string& uri, int line, 
 
 /// The Identifier token under each of a set of cursors; see identifier_tokens_at().
 struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTokenVisitor> {
+    const slang::syntax::SyntaxTree& tree;
     const slang::SourceManager& sm;
     const std::string& uri;
     const std::vector<std::pair<int, int>>& cursors;
@@ -7301,9 +7302,10 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
     size_t unanswered;
     CursorSubtreeFilter filter;
 
-    IdentifierTokenVisitor(const slang::SourceManager& sm, const std::string& uri,
+    IdentifierTokenVisitor(const slang::syntax::SyntaxTree& tree, const std::string& uri,
                            const std::vector<std::pair<int, int>>& cursors)
-        : sm(sm), uri(uri), cursors(cursors), results(cursors.size()), made(cursors.size()),
+        : tree(tree), sm(tree.sourceManager()), uri(uri), cursors(cursors),
+          results(cursors.size()), made(cursors.size()),
           unanswered(cursors.size()), filter(sm, uri) {}
 
     /// Whether a macro put @p token together, which has the place of its first part.
@@ -7312,7 +7314,7 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
             return false;
         if (!wholes) {
             wholes.emplace();
-            for (const auto& [part, whole] : sm.getPasted())
+            for (const auto& [part, whole] : tree.getPreprocessorMetadata().pasted)
                 wholes->insert(whole);
         }
         for (auto at = token.location();; at = sm.getOriginalLoc(at)) {
@@ -7367,7 +7369,7 @@ struct IdentifierTokenVisitor : public slang::syntax::SyntaxVisitor<IdentifierTo
 static std::vector<std::optional<IdentifierAtPosition>>
 identifier_tokens_at(const slang::syntax::SyntaxTree& tree, const std::string& uri,
                      const std::vector<std::pair<int, int>>& cursors) {
-    IdentifierTokenVisitor visitor(tree.sourceManager(), uri, cursors);
+    IdentifierTokenVisitor visitor(tree, uri, cursors);
     visitor.filter.enabled = !cursors_in_define(tree, cursors);
     tree.root().visit(visitor);
     for (size_t i = 0; i < cursors.size(); ++i)

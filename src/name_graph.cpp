@@ -249,6 +249,16 @@ struct Builder : SyntaxVisitor<Builder> {
     std::set<std::pair<slang::SourceLocation, slang::SourceLocation>> pasted;
     std::set<slang::SourceLocation> wholes;
     std::map<slang::SourceLocation, std::string> whole_names;
+    std::set<slang::SourceLocation> declared_wholes;
+    /// Where what a macro put together as @p token stands, if it did.
+    std::optional<slang::SourceLocation> whole_of(const Token& token) const {
+        for (auto at = token.location();; at = sm.getOriginalLoc(at)) {
+            if (wholes.contains(at))
+                return at;
+            if (!sm.isMacroArgLoc(at))
+                return std::nullopt;
+        }
+    }
 
     static bool is_name(const Token& token) {
         return token && token.kind == TokenKind::Identifier && token.location().valid() &&
@@ -257,16 +267,13 @@ struct Builder : SyntaxVisitor<Builder> {
     /// The macro whose own text writes @p token: that of `a` too, which gives it
     /// on, in `define M `N(a).
     Id macro_writing(const Token& token) {
-        auto at = token.location();
-        while (true) {
-            if (wholes.contains(at)) { // `a``_b` of an argument has the place of that
-                whole_names.try_emplace(at, token.valueText());
-                return string(sm.getMacroName(at));
-            }
-            if (!sm.isMacroArgLoc(at))
-                break;
-            at = sm.getOriginalLoc(at);
+        if (const auto whole = whole_of(token)) { // `a``_b` has the place of the argument
+            whole_names.try_emplace(*whole, token.valueText());
+            return string(sm.getMacroName(*whole));
         }
+        auto at = token.location();
+        while (sm.isMacroArgLoc(at))
+            at = sm.getOriginalLoc(at);
         return sm.isMacroLoc(at) ? string(sm.getMacroName(at)) : kNone;
     }
     uint32_t home(const Token& token) { return files.for_token(index, sm, token); }
@@ -349,6 +356,8 @@ struct Builder : SyntaxVisitor<Builder> {
         if (kind == DeclKind::Formal)
             decl.place = formals_of[scope]++;
         decl.macro = macro_writing(token);
+        if (const auto whole = whole_of(token))
+            declared_wholes.insert(*whole);
         decl.file = files.for_declaration_token(index, sm, token);
         std::tie(decl.line, decl.col) = token_pos_line1_col0(sm, token);
         graph.decls.push_back(decl);
@@ -1685,7 +1694,7 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     const perf_trace::ScopedPhase phase(perf_trace::Phase::Names);
     const auto& sm = tree.sourceManager();
     Builder builder(sm);
-    for (const auto& [part, whole] : sm.getPasted()) {
+    for (const auto& [part, whole] : tree.getPreprocessorMetadata().pasted) {
         builder.pasted.emplace(part, whole);
         if (whole.valid())
             builder.wholes.insert(whole);
@@ -1769,9 +1778,11 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         if (home >= pasted.size())
             pasted.resize(home + 1);
         const auto made = builder.whole_names.find(whole);
-        pasted[home].push_back({{int(sm.getFileLineNumber(at)), lsp_column(sm, at), kNone,
-                                 int(sm.getFileLineNumber(call)), lsp_column(sm, call)},
-                                made == builder.whole_names.end() ? std::string_view{} : made->second});
+        pasted[home].push_back(
+            {{int(sm.getFileLineNumber(at)), lsp_column(sm, at), kNone,
+              int(sm.getFileLineNumber(call)), lsp_column(sm, call),
+              builder.declared_wholes.contains(whole)},
+             made == builder.whole_names.end() ? std::string_view{} : made->second});
     }
 
     const auto& whole = builder.graph;

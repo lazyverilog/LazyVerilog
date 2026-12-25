@@ -631,8 +631,14 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
         found.given = of.types;
         return found;
     }
-    if (of.kind == Type::Any)
-        return member_of_any(of.types, name, type_only);
+    if (of.kind == Type::Any) {
+        auto found = member_of_any(of.types, name, type_only);
+        if (!of.why.empty() && found.kind != Meaning::Foreign) {
+            found.kind = Meaning::Unknown;
+            found.why = of.why;
+        }
+        return found;
+    }
     if (of.kind == Type::Open)
         return open_member(of.parameter, name, type_only);
     if (of.kind == Type::Space) {
@@ -854,8 +860,14 @@ Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
 }
 
 Resolver::Type Resolver::type_of(const Found& found, const Context&) {
-    if (found.kind == Meaning::Unknown && found.given.empty())
-        return {Type::Unknown, {}, 0, {}, found.why, {}};
+    if (found.kind == Meaning::Unknown && found.given.empty()) {
+        if (found.decls.empty())
+            return {Type::Unknown, {}, 0, {}, found.why, {}};
+        Type any{Type::Any, {}, 0, {}, found.why, {}, {}, {}};
+        for (const auto& each : found.decls)
+            any.types.push_back(named_type(each, found.env));
+        return any;
+    }
     if (found.kind != Meaning::Found) {
         Type of{found.given.empty() ? Type::Outside : Type::Given, {}, 0, {}, {}, {}, {}, {}};
         of.types = found.given;
@@ -1220,7 +1232,7 @@ Meaning Resolver::argument(const Context& at, const Use& use, std::string_view n
     if (use.qualifier == kNone)
         return {Meaning::Unknown, {}, "what is called is not known"};
     auto called = this->called(at, use.qualifier);
-    if (called.kind != Meaning::Found)
+    if (called.kind == Meaning::Foreign || called.decls.empty())
         return meaning(std::move(called));
     Meaning result;
     for (const auto& each : called.decls)
@@ -1228,7 +1240,8 @@ Meaning Resolver::argument(const Context& at, const Use& use, std::string_view n
             for (const auto& formal : declared({each.shard, inner}, name, false, nullptr).decls)
                 if (project_.decl(formal).kind == DeclKind::Formal)
                     result.decls.push_back(formal);
-    result.kind = result.decls.empty() ? Meaning::Foreign : Meaning::Found;
+    result.kind = result.decls.empty() ? Meaning::Foreign : called.kind;
+    result.why = called.why;
     return result;
 }
 
@@ -1287,7 +1300,7 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
                 : value(at, use.qualifier);
         if (of.dims == 0 && (of.kind == Type::Space || of.kind == Type::Class))
             return meaning(settled(member(of, name)));
-        if (of.kind == Type::Given)
+        if (of.kind == Type::Given || of.kind == Type::Any)
             if (auto found = member(of, name); found.kind != Meaning::Foreign)
                 return meaning(std::move(found));
         auto index = lookup(at, name, false);
@@ -1836,19 +1849,22 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
     return result;
 }
 
-std::optional<Resolver::Reference> Resolver::relies_on(std::string_view made, std::string_view uri,
-                                                       std::pair<int, int> at) {
+std::optional<Resolver::Reference> Resolver::left_behind(std::string_view made, bool declared,
+                                                         const Changes& changes) {
     for (uint32_t i = 0; i < project_.shards().size(); ++i) {
         const auto& graph = project_.graph(i);
         const auto [first, last] = graph.used(graph.find(made));
         for (const auto* use = first; use != last; ++use) {
-            if (use->macro != kNone && std::pair{use->line, use->col} == at &&
-                project_.file(i).uri == uri)
-                continue;
             const auto answer = resolve(i, *use);
-            if ((answer.kind == Meaning::Unknown && answer.decls.empty()) ||
-                std::ranges::any_of(answer.decls,
-                                    [&](DeclRef ref) { return project_.decl(ref).macro != kNone; }))
+            if (answer.kind == Meaning::Foreign)
+                continue;
+            const auto by_macro = [&](DeclRef ref) { return project_.decl(ref).macro != kNone; };
+            const bool changed =
+                use->macro != kNone && changes(project_.file(i).uri, {use->line, use->col});
+            if (changed ? !declared || answer.decls.empty() ||
+                              !std::ranges::all_of(answer.decls, by_macro)
+                        : declared &&
+                              (answer.decls.empty() || std::ranges::any_of(answer.decls, by_macro)))
                 return Reference{i, use, nullptr};
         }
     }
