@@ -696,6 +696,29 @@ TEST_CASE("rename complete: an escaped new name", "[rename][rename-complete]") {
     }
 }
 
+TEST_CASE("rename complete: a class that adds to its parameter, applied twice",
+          "[rename][rename-complete]") {
+    const std::string base = "class base2;\n  int <f>;\nendclass\n"
+                             "class w #(type B = int) extends B;\nendclass\n";
+    // Through a type parameter, in one another, and with a class between.
+    check_complete(Project("f", {{"m.sv", base + "class v #(type T = int);\n  w #(T) h;\n"
+                                                 "  function void g(); h.<f> = 1; endfunction\nendclass\n"
+                                                 "module m;\n  v #(w #(base2)) x;\nendmodule\n"}}));
+    check_complete(Project("f", {{"m.sv", base + "module m;\n  w #(w #(base2)) x = new;\n"
+                                                 "  initial x.<f> = 1;\nendmodule\n"}}));
+    check_complete(Project("f", {{"m.sv", base + "class mid extends w #(base2);\nendclass\n"
+                                                 "class top extends w #(mid);\n"
+                                                 "  function void g(); <f> = 1; endfunction\nendclass\n"
+                                                 "module m;\n  top x = new;\n  initial x.<f> = 1;\nendmodule\n"}}));
+    // An override chain through both.
+    check_complete(Project(
+        "f", {{"m.sv", "class base2;\n  virtual function void <f>(); endfunction\nendclass\n"
+                       "class w #(type B = int) extends B;\nendclass\n"
+                       "class mid extends w #(base2);\nendclass\nclass top extends w #(mid);\n"
+                       "  virtual function void <f>(); super.<f>(); endfunction\nendclass\n"
+                       "module m;\n  top x = new;\n  initial x.<f>();\nendmodule\n"}}));
+}
+
 TEST_CASE("rename complete: classes that inherit from each other", "[rename][rename-complete]") {
     // While it is typed: any answer, but an answer.
     for (const std::string text :

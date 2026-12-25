@@ -9833,7 +9833,7 @@ void Analyzer::set_project_compilation_inputs(std::vector<ProjectCompilationInpu
         const auto root = project.root.string();
         for (auto& file : project.files) {
             file = normalize_filesystem_path(file).string();
-            auto& roots = (*explicit_files)[file];
+            auto& roots = (*explicit_files)[uri_from_path(file)];
             if (const auto at = std::ranges::lower_bound(roots, root);
                 at == roots.end() || *at != root)
                 roots.insert(at, root);

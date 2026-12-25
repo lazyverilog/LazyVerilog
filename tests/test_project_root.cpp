@@ -1832,6 +1832,110 @@ TEST_CASE("rename: a file is of the projects that list what includes it", "[rena
     CHECK(edit_starts(edit, uri_from_path(b)) == Places{{0, 19}});
 }
 
+namespace {
+
+/// Projects given as root and filelist, over the files of @p tree.
+void load_projects(Analyzer& analyzer, const TempTree& tree,
+                   const std::vector<std::pair<std::string, std::vector<std::string>>>& projects) {
+    std::vector<ProjectCompilationInputs> inputs;
+    std::vector<std::string> all;
+    for (const auto& [root, listed] : projects) {
+        const auto toml = tree.write(root + "/lazyverilog.toml", "[design]\n");
+        inputs.push_back({toml.parent_path(), {}, false});
+        for (const auto& file : listed) {
+            inputs.back().files.push_back((tree.root / file).string());
+            all.push_back(inputs.back().files.back());
+        }
+    }
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+    analyzer.set_project_compilation_inputs(inputs);
+    analyzer.set_extra_files(all);
+    analyzer.wait_for_background_index_idle();
+}
+
+/// The files that renaming @p name at its first place in @p file changes, or why not.
+std::set<std::string> renamed_from(Analyzer& analyzer, const TempTree& tree,
+                                   const std::string& file, const std::string& name) {
+    const auto path = tree.root / file;
+    std::ifstream in(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    const auto at = text.find(name);
+    REQUIRE(at != std::string::npos);
+    const auto line = int(std::count(text.begin(), text.begin() + long(at), '\n'));
+    const auto start = text.rfind('\n', at);
+    analyzer.open(uri_from_path(path), text);
+    analyzer.wait_for_background_index_idle();
+    std::set<std::string> files;
+    try {
+        const auto edit = provide_rename(
+            analyzer, rename_run_at(uri_from_path(path), line,
+                                    int(at - (start == std::string::npos ? 0 : start + 1))));
+        for (const auto& [uri, edits] : *edit.changes)
+            files.insert(std::filesystem::path(path_from_file_uri(uri))
+                             .lexically_relative(tree.root)
+                             .generic_string());
+    } catch (const RenameRefused& refused) {
+        files.insert(refused.what());
+    }
+    return files;
+}
+
+} // namespace
+
+TEST_CASE("rename: what a listed file `include`s outside any package is of its project",
+          "[rename][rename-complete]") {
+    using Files = std::set<std::string>;
+    const std::string package = "package p;\nint knob;\nendpackage\n";
+    const auto use = [](const std::string& module) {
+        return "module " + module + "; import p::*; initial knob = 1; endmodule\n";
+    };
+    SECTION("and no other project's package of that name is") {
+        TempTree tree("include-unit");
+        tree.write("lib/lazyverilog.toml", "[design]\n");
+        tree.write("lib/all.sv", "`include \"p.svh\"\n");
+        tree.write("lib/p.svh", package);
+        tree.write("x/a/a.sv", use("a"));
+        tree.write("x/b/b.sv", use("b"));
+        tree.write("x/b/p.sv", package);
+        Analyzer analyzer;
+        load_projects(analyzer, tree,
+                      {{"x/a", {"lib/all.sv", "x/a/a.sv"}}, {"x/b", {"x/b/p.sv", "x/b/b.sv"}}});
+        CHECK(renamed_from(analyzer, tree, "x/a/a.sv", "knob") == Files{"lib/p.svh", "x/a/a.sv"});
+        CHECK(renamed_from(analyzer, tree, "x/b/b.sv", "knob") == Files{"x/b/b.sv", "x/b/p.sv"});
+        CHECK(renamed_from(analyzer, tree, "lib/p.svh", "knob") == Files{"lib/p.svh", "x/a/a.sv"});
+    }
+    SECTION("at every step, asked from either project") {
+        TempTree tree("include-steps");
+        tree.write("s/top2.sv", "`include \"top.sv\"\n");
+        tree.write("s/top.sv", "package p;\n`include \"x.svh\"\nendpackage\n");
+        tree.write("s/x.svh", "int knob;\n");
+        tree.write("a/a.sv", use("a"));
+        tree.write("b/b.sv", use("b"));
+        Analyzer analyzer;
+        load_projects(analyzer, tree,
+                      {{"a", {"s/top.sv", "a/a.sv"}}, {"b", {"s/top2.sv", "b/b.sv"}}});
+        const Files all{"a/a.sv", "b/b.sv", "s/x.svh"};
+        CHECK(renamed_from(analyzer, tree, "a/a.sv", "knob") == all);
+        CHECK(renamed_from(analyzer, tree, "b/b.sv", "knob") == all);
+        CHECK(renamed_from(analyzer, tree, "s/x.svh", "knob") == all);
+    }
+    SECTION("and so are its macros") {
+        TempTree tree("include-macro");
+        tree.write("lib/lazyverilog.toml", "[design]\n");
+        tree.write("lib/all.sv", "`include \"d.svh\"\n");
+        tree.write("lib/d.svh", "`define SET(n) n = 1;\n");
+        tree.write("x/a/a.sv", "module a;\n int knob, other;\n initial `SET(knob)\nendmodule\n");
+        tree.write("x/b/d.sv", "`define SET(n) other = 1;\n");
+        tree.write("x/b/b.sv", "module b;\n int other;\n initial `SET(q)\nendmodule\n");
+        Analyzer analyzer;
+        load_projects(analyzer, tree,
+                      {{"x/a", {"lib/all.sv", "x/a/a.sv"}}, {"x/b", {"x/b/d.sv", "x/b/b.sv"}}});
+        CHECK(renamed_from(analyzer, tree, "x/a/a.sv", "other") == Files{"x/a/a.sv"});
+        CHECK(renamed_from(analyzer, tree, "x/a/a.sv", "knob") == Files{"x/a/a.sv"});
+    }
+}
+
 TEST_CASE("rename: a listed file is of the project around it as well", "[rename][rename-complete]") {
     // app lists lib/m.sv; lib/n.sv, which only lib has, uses it too.
     TempTree tree("rename-around");

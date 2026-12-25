@@ -13,10 +13,13 @@
 /// How long an offer to rename waits for the project to be read.
 constexpr std::chrono::milliseconds kOfferWait{300};
 
+constexpr const char* kStillReading =
+    "the project is still being read; try the rename again in a moment";
+
 /// A rename before every file is read would miss the uses in the others.
 static void require_everything_read(const Analyzer& analyzer, const std::string& uri) {
     if (!analyzer.wait_until_read(uri))
-        throw RenameRefused("the project is still being read; try the rename again in a moment");
+        throw RenameRefused(kStillReading);
 }
 
 std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
@@ -27,8 +30,11 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
     const bool read = analyzer.wait_until_read(params.textDocument.uri.raw_uri_, kOfferWait);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
-    if (!ident || ident->name.empty())
+    if (!ident || ident->name.empty()) {
+        if (!read)
+            throw RenameRefused(kStillReading);
         return std::nullopt;
+    }
     if (read) {
         // The rename itself, so that what is offered here is not refused there.
         TextDocumentRename::Params rename;

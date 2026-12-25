@@ -46,7 +46,7 @@ static bool resolves_to(const Analyzer& analyzer, const std::filesystem::path& f
     std::vector<names::File> files;
     for (const auto& shard : *shards)
         if (shard.index && shard.index->names)
-            files.push_back({shard.uri, shard.path, shard.index->names});
+            files.push_back({shard.uri, shard.index->names});
     const names::Project project(std::move(files));
     names::Resolver resolver(project);
     bool used = false;

@@ -10,10 +10,35 @@ namespace names {
 // ── the project ─────────────────────────────────────────────────────────────
 
 std::pair<bool, PathProximityScore> File::nearness(const File& other) const {
-    const bool together = std::ranges::any_of(listed_by, [&](const std::string& project) {
-        return std::ranges::binary_search(other.listed_by, project);
+    const bool together = std::ranges::any_of(projects, [&](std::string_view project) {
+        return std::ranges::binary_search(other.projects, project);
     });
-    return {together, path_proximity_score(path, other.path)};
+    return {together, path_proximity_score(uri, other.uri)};
+}
+
+void hand_down_projects(std::vector<File>& files) {
+    std::unordered_map<std::string_view, std::vector<size_t>> by_uri;
+    std::vector<size_t> todo;
+    for (size_t i = 0; i < files.size(); ++i) {
+        by_uri[files[i].uri].push_back(i);
+        if (!files[i].projects.empty())
+            todo.push_back(i);
+    }
+    while (!todo.empty()) {
+        const auto& from = files[todo.back()];
+        todo.pop_back();
+        for (const auto& include : from.graph->includes)
+            if (const auto it = by_uri.find(from.graph->files[include.file]); it != by_uri.end())
+                for (const auto to : it->second) {
+                    auto& theirs = files[to].projects;
+                    if (std::ranges::includes(theirs, from.projects))
+                        continue;
+                    std::vector<std::string_view> all;
+                    std::ranges::set_union(theirs, from.projects, std::back_inserter(all));
+                    theirs = std::move(all);
+                    todo.push_back(to);
+                }
+    }
 }
 
 Project::Project(std::vector<File> files) : files_(std::move(files)) {
@@ -124,6 +149,9 @@ std::span<const DeclRef> Project::unit(std::string_view name) const {
 namespace {
 
 constexpr int kMaxDepth = 200;
+/// Classes one inherits from: `class a #(type T) extends b #(a #(T))` and
+/// `class b #(type T) extends a #(b #(T))` never end.
+constexpr size_t kMaxClasses = 500;
 
 bool is_type(DeclKind kind) {
     switch (kind) {
@@ -347,7 +375,7 @@ Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool
         const auto score =
             decl.shard == at.shard ? std::pair{true, PathProximityScore{~size_t(0), 0}}
             : unit.size() == 1     ? std::pair{false, PathProximityScore{}}
-                                   : project_.top(at.shard).nearness(project_.top(decl.shard));
+                                   : project_.file(at.shard).nearness(project_.file(decl.shard));
         if (best && !(score > *best))
             continue;
         best = score;
@@ -468,7 +496,14 @@ Resolver::Type Resolver::base_of(const Type& cls) {
     const std::pair key{cls.scope, cls.env};
     if (const auto it = bases_.find(key); it != bases_.end())
         return it->second;
+    // `class a extends b::t` and `class b extends a`.
+    if (!working_.insert(key).second) {
+        asked_again_.insert(key);
+        return {Type::Unknown, {}, 0, {}, "a class inherits from itself", {}};
+    }
     auto base = find_base(cls);
+    working_.erase(key);
+    asked_again_.erase(key);
     if (asked_again_.empty())
         bases_[key] = base;
     return base;
@@ -585,15 +620,21 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
     const std::tuple key{of.scope, of.env, name, type_only};
     if (const auto it = members_.find(key); it != members_.end())
         return it->second;
-    // Of a class: `interface class a extends b` and `b extends a` while it is typed.
-    const Question asked{true, {of.scope.shard, of.scope.scope}, name, type_only};
-    if (!working_.insert(asked).second) {
-        asked_again_.insert(asked);
-        return {};
+    const auto all = lineage(of);
+    Found found;
+    for (const auto& cls : all.classes) {
+        found = declared(cls.scope, name, type_only, nullptr);
+        if (found.kind == Meaning::Found) {
+            found.env = cls.env;
+            break;
+        }
     }
-    auto found = class_member(of, name, type_only);
-    working_.erase(asked);
-    asked_again_.erase(asked);
+    if (found.kind != Meaning::Found) {
+        if (all.ends)
+            found.missing = !is_object_method(name);
+        else
+            found = member(all.end, name, type_only);
+    }
     if (asked_again_.empty())
         members_[key] = found;
     return found;
@@ -636,7 +677,7 @@ Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::str
 }
 
 Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, bool type_only) {
-    const Question key{false, parameter, name, type_only};
+    const std::tuple key{parameter, name, type_only};
     if (const auto it = open_members_.find(key); it != open_members_.end())
         return it->second;
     if (!working_.insert(key).second) {
@@ -653,36 +694,52 @@ Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, 
     return result;
 }
 
-Resolver::Found Resolver::class_member(const Type& of, std::string_view name, bool type_only) {
-    std::set<ScopeRef> seen;
-    for (auto cls = of; cls.kind == Type::Class;) {
-        if (!seen.insert(cls.scope).second)
-            return {};
-        auto found = declared(cls.scope, name, type_only, nullptr);
-        if (found.kind == Meaning::Found) {
-            found.env = cls.env;
-            return found;
-        }
+Resolver::Lineage Resolver::lineage(const Type& cls) {
+    const std::pair key{cls.scope, cls.env};
+    if (const auto it = lineages_.find(key); it != lineages_.end())
+        return it->second;
+    auto found = find_lineage(cls);
+    if (asked_again_.empty())
+        lineages_[key] = found;
+    return found;
+}
+
+Resolver::Lineage Resolver::find_lineage(const Type& of) {
+    Lineage result;
+    std::set<std::pair<ScopeRef, EnvPtr>> seen;
+    const auto add = [&](const Type& cls) {
+        if (seen.size() == kMaxClasses || !seen.emplace(cls.scope, cls.env).second)
+            return false;
+        result.classes.push_back(cls);
+        return true;
+    };
+    // `interface class c extends a, b` and an abstract class's `implements`.
+    const auto add_interfaces = [&](const auto& self, const Type& cls) -> void {
         const auto& scope = project_.scope(cls.scope);
         const auto& graph = project_.graph(cls.scope.shard);
-        // `interface class c extends a, b` and an abstract class's `implements`.
-        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args) {
-            const auto base =
-                type({cls.scope.shard, scope.parent, cls.env, 0, 0}, graph.exprs[arg].base);
-            if (base.kind == Type::Class && !seen.contains(base.scope))
-                if (auto inherited = member(base, name, type_only);
-                    inherited.kind == Meaning::Found)
-                    return inherited;
-        }
-        if (scope.base == kNone) {
-            found.missing = !is_object_method(name);
-            return found;
+        for (auto arg = scope.implements; arg != kNone; arg = graph.exprs[arg].args)
+            if (const auto base =
+                    type({cls.scope.shard, scope.parent, cls.env, 0, 0}, graph.exprs[arg].base);
+                base.kind == Type::Class && add(base))
+                self(self, base);
+    };
+    for (auto cls = of; cls.kind == Type::Class;) {
+        if (!add(cls))
+            break;
+        add_interfaces(add_interfaces, cls);
+        if (project_.scope(cls.scope).base == kNone) {
+            result.ends = seen.size() < kMaxClasses;
+            break;
         }
         cls = base_of(cls);
-        if (cls.kind != Type::Class)
-            return member(cls, name, type_only);
+        if (cls.kind != Type::Class) {
+            result.end = cls;
+            return result;
+        }
     }
-    return {};
+    if (!result.ends)
+        result.end = {Type::Unknown, {}, 0, {}, "a class inherits from itself", {}};
+    return result;
 }
 
 Resolver::Type Resolver::named_type(DeclRef ref, const EnvPtr& env) {
@@ -1232,10 +1289,11 @@ bool is_method(const Decl& decl) {
 
 std::vector<ScopeRef> Resolver::virtual_above(ScopeRef cls, std::string_view name) {
     std::vector<ScopeRef> found;
-    std::set<ScopeRef> seen{cls};
+    std::set<std::pair<ScopeRef, EnvPtr>> seen{{cls, nullptr}};
     std::vector<Type> todo{{Type::Class, cls, 0, {}, {}, {}}};
     const auto add = [&](const auto& self, const Type& base) -> void {
-        if (base.kind == Type::Class && seen.insert(base.scope).second)
+        if (base.kind == Type::Class && seen.size() < kMaxClasses &&
+            seen.emplace(base.scope, base.env).second)
             todo.push_back(base);
         for (const auto& each : base.kind == Type::Any    ? base.types
                                 : base.kind == Type::Open ? possible(base.parameter)
@@ -1418,7 +1476,7 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
 std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     if (const auto it = possible_.find(parameter); it != possible_.end())
         return it->second;
-    const Question key{false, parameter, {}, false};
+    const std::tuple key{parameter, std::string_view{}, false};
     if (!working_.insert(key).second) {
         asked_again_.insert(key);
         return {};

@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 /// What a written name means, over the name graphs of a project.  See
@@ -20,17 +21,20 @@ namespace names {
 /// One file's graph.
 struct File {
     std::string uri;
-    std::string path;
     std::shared_ptr<const Graph> graph;
     /// The file read again with the other branches of its conditionals: only
     /// what the first reading did not see counts.
     bool again{false};
-    /// The projects whose filelist names it, sorted; kept by whoever made this.
-    std::span<const std::string> listed_by{};
+    /// The projects whose filelist names it or a file that `include`s it, at any
+    /// depth; sorted, and kept by whoever made this.
+    std::vector<std::string_view> projects{};
     /// How near a declaration in @p other is, of several files that have one: a
     /// filelist both are in decides, then the path, as for go-to-definition.
     std::pair<bool, PathProximityScore> nearness(const File& other) const;
 };
+
+/// Gives what each of @p files `include`s the projects of that file as well.
+void hand_down_projects(std::vector<File>& files);
 
 /// A file, or a file at one of the places that `include` it.
 struct Shard {
@@ -70,13 +74,6 @@ class Project {
     std::string_view uri(DeclRef ref) const { return graph(ref.shard).files[decl(ref).file]; }
     /// The shards of @p uri, one for each place it is `include`d at.
     std::span<const uint32_t> shards_of(std::string_view uri) const;
-
-    /// The file that is read by itself and has @p shard, `include`d at any depth.
-    const File& top(uint32_t shard) const {
-        while (shards_[shard].scope != kNone)
-            shard = shards_[shard].by;
-        return file(shard);
-    }
 
     /// Whether @p shard is a second reading of its file, or `include`d in one.
     bool read_again(uint32_t shard) const;
@@ -253,7 +250,14 @@ class Resolver {
     Type named_type(DeclRef decl, const EnvPtr& env);
     Type base_of(const Type& cls);
     Type this_type(const Context& at, bool skip_with = false);
-    Found class_member(const Type& cls, std::string_view name, bool type_only);
+    /// What a class inherits from.
+    struct Lineage {
+        std::vector<Type> classes; ///< itself first, in the order a name is looked for
+        Type end;                  ///< what the last of them extends that is no class
+        bool ends{false};          ///< whether that says there is nothing more
+    };
+    Lineage lineage(const Type& cls);
+    Lineage find_lineage(const Type& cls);
     EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
     /// What is known of the specialization of @p cls, given @p env.
     static EnvPtr env_of(ScopeRef cls, EnvPtr env);
@@ -299,16 +303,18 @@ class Resolver {
     std::map<std::pair<Context, Id>, Type> types_;
     std::map<std::pair<Context, Id>, Type> values_;
     std::map<std::pair<ScopeRef, EnvPtr>, Type> bases_;
+    std::map<std::pair<ScopeRef, EnvPtr>, Lineage> lineages_;
     std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
-    /// Of a type parameter, or (true) of the class whose scope is written as a DeclRef.
-    using Question = std::tuple<bool, DeclRef, std::string_view, bool>;
-    std::map<Question, Found> open_members_;
+    std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
     std::map<std::string, Found, std::less<>> upward_;
     std::map<ScopeRef, std::vector<ScopeRef>> twins_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
     /// Questions being answered that were asked again meanwhile.  What was found
     /// with one of them open is not kept.
+    /// Of a type parameter: a member of it, or its types.  Of a class: its base.
+    using Question =
+        std::variant<std::tuple<DeclRef, std::string_view, bool>, std::pair<ScopeRef, EnvPtr>>;
     std::set<Question> asked_again_;
     std::set<Question> working_;
 };

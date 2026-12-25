@@ -54,7 +54,7 @@ struct Marked {
             auto graphs = names::build(*tree);
             REQUIRE(graphs.size() == 1);
             // Known by the file's name, whatever the graph calls a text without a path.
-            files.push_back({name, name, graphs.front().graph});
+            files.push_back({name, graphs.front().graph});
         }
     }
 };
@@ -218,7 +218,7 @@ endmodule
 )");
     const auto graphs = names::build(*tree);
     REQUIRE(graphs.size() == 1);
-    const names::Project project({{"a.sv", "a.sv", graphs.front().graph}});
+    const names::Project project({{"a.sv", graphs.front().graph}});
     names::Resolver resolver(project);
     const auto& graph = project.graph(0);
     const auto [begin, end] = graph.used(graph.find("data_t"));

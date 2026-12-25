@@ -1210,8 +1210,7 @@ class Analyzer {
     /// Has each of @p files that calls macros another file defines read with them.
     void expand_macros(std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
-                       const std::vector<ExtraIndexInfo>& extra,
-                       const ProjectParseInputs& inputs) const;
+                       const std::vector<ExtraIndexInfo>& extra) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;

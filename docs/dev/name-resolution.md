@@ -30,7 +30,8 @@ buffer alike, and stored in the shard:
 Nothing in it depends on another file. `names::Project` puts an included file in
 at each scope that `include`s it (a `Shard` for each), so a class file knows its
 package, and two packages that include one file each have its class. A file also
-says which projects' filelists name it (`File::listed_by`): of several files that
+says which projects have it by their filelists (`File::projects`, handed down from a
+file to what it `include`s): of several files that
 declare one unit, one of the same filelist comes first, then the nearest by path.
 
 ## The resolver (`src/name_resolver.hpp`)

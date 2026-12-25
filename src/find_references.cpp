@@ -37,7 +37,7 @@ std::vector<names::File> read_names(const DocumentState& state,
             std::ranges::replace(graph->files, state.uri, own);
             each.graph = std::move(graph);
         }
-        files.push_back({uri, path_from_file_uri(uri), std::move(each.graph)});
+        files.push_back({uri, std::move(each.graph)});
     }
     return files;
 }
@@ -154,8 +154,8 @@ class ProjectFilter {
         if (!added)
             return roots;
         for (const auto shard : project_.shards_of(uri))
-            for (const auto* file : {&project_.file(shard), &project_.top(shard)})
-                roots.insert(file->listed_by.begin(), file->listed_by.end());
+            for (const auto project : project_.file(shard).projects)
+                roots.emplace(project);
         const auto path = path_from_file_uri(it->first);
         if (auto root = home(path); !root.empty())
             roots.insert(std::move(root));
@@ -183,14 +183,14 @@ struct Unread {
     bool failed{true}; ///< until it is read
     std::shared_ptr<const DocumentState> open;
     std::shared_ptr<const names::Graph> graph;
+    std::vector<std::string_view> projects;
 };
 
 /// Reads @p each with other branches of its conditionals, and with what else is
 /// skipped put where it is read, until every @p name in it is.
 using Parse = std::function<std::shared_ptr<const DocumentState>(const std::string& uri,
                                                                  const std::string& text)>;
-void read_again(Unread& each, const std::string& name, const ProjectParseInputs& inputs,
-                const Parse& parse) {
+void read_again(Unread& each, const std::string& name, const Parse& parse) {
     std::string disk;
     if (!each.open) {
         auto text = read_file_text_optional(path_from_file_uri(each.uri));
@@ -228,7 +228,7 @@ void read_again(Unread& each, const std::string& name, const ProjectParseInputs&
                           });
             file.graph = std::move(graph);
             file.again = true;
-            file.listed_by = inputs.projects_listing(file.path);
+            file.projects = each.projects;
             each.again.push_back(std::move(file));
         }
         if (each.left.empty())
@@ -295,7 +295,7 @@ project_files(const std::vector<std::shared_ptr<const DocumentState>>& states,
     files.reserve(files.size() + extra.size());
     for (const auto& each : extra)
         if (each.index && each.index->names && have.insert(each.uri).second)
-            files.push_back({each.uri, each.path, each.index->names});
+            files.push_back({each.uri, each.index->names});
     // A header nothing has indexed yet.
     for (auto& file : included)
         if (have.insert(file.uri).second)
@@ -309,7 +309,7 @@ class MacroDefinitions {
   public:
     MacroDefinitions(const std::vector<names::File>& files,
                      const std::vector<std::shared_ptr<const DocumentState>>& states,
-                     const std::vector<ExtraIndexInfo>& extra, const ProjectParseInputs& inputs) {
+                     const std::vector<ExtraIndexInfo>& extra) {
         std::vector<std::string> todo;
         const auto want = [&](const std::string& macro) {
             if (by_name_.try_emplace(macro).second)
@@ -319,6 +319,9 @@ class MacroDefinitions {
             std::ranges::for_each(file.graph->unexpanded, want);
         if (todo.empty())
             return;
+        std::unordered_map<std::string_view, std::vector<std::string_view>> projects;
+        for (const auto& file : files)
+            projects.emplace(file.uri, file.projects);
         std::unordered_map<std::string_view, std::shared_ptr<const DocumentState>> open;
         for (const auto& state : states)
             open.emplace(state->uri, state);
@@ -350,8 +353,9 @@ class MacroDefinitions {
                     if (text.empty())
                         continue;
                     auto calls = names::macros_called(text);
-                    names::File at{uri, path_from_file_uri(uri), {}};
-                    at.listed_by = inputs.projects_listing(at.path);
+                    names::File at{uri, {}};
+                    if (const auto it = projects.find(uri); it != projects.end())
+                        at.projects = it->second;
                     all.push_back({std::move(at), macro.line, std::move(text), calls});
                     std::ranges::for_each(calls, want);
                 }
@@ -391,7 +395,7 @@ class MacroDefinitions {
                     const auto near_a = file.nearness(a.file);
                     const auto near_b = file.nearness(b.file);
                     return near_a == near_b
-                               ? std::tie(a.file.path, a.line) < std::tie(b.file.path, b.line)
+                               ? std::tie(a.file.uri, a.line) < std::tie(b.file.uri, b.line)
                                : near_a > near_b;
                 });
             result.parts.push_back({result.lines + 1, best->line, best->file.uri});
@@ -437,9 +441,8 @@ void take_off(names::Graph& graph, const MacroDefinitions::Text& before) {
 
 void Analyzer::expand_macros(std::vector<names::File>& files,
                              const std::vector<std::shared_ptr<const DocumentState>>& states,
-                             const std::vector<ExtraIndexInfo>& extra,
-                             const ProjectParseInputs& inputs) const {
-    const MacroDefinitions definitions(files, states, extra, inputs);
+                             const std::vector<ExtraIndexInfo>& extra) const {
+    const MacroDefinitions definitions(files, states, extra);
     std::unordered_map<std::string, std::shared_ptr<const DocumentState>> open;
     for (const auto& state : states)
         open.emplace(uri_from_path(state->normalized_path), state);
@@ -513,7 +516,7 @@ struct Analyzer::ProjectNames {
     /// Of a file by its uri, in `extra`.
     std::shared_ptr<std::unordered_map<std::string, size_t>> place{
         std::make_shared<std::unordered_map<std::string, size_t>>()};
-    std::shared_ptr<const ProjectParseInputs> inputs; ///< `File::listed_by` points into it
+    std::shared_ptr<const ProjectParseInputs> inputs; ///< `File::projects` points into it
     const names::Project project;
     std::mutex mutex; ///< for `resolver`, which remembers
     names::Resolver resolver{project};
@@ -623,8 +626,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         if (!project_names_ || !project_names_->is_of(states, extra, inputs)) {
             auto files = project_files(states, *extra);
             for (auto& file : files)
-                file.listed_by = inputs->projects_listing(file.path);
-            expand_macros(files, states, *extra, *inputs);
+                std::ranges::copy(inputs->projects_listing(file.uri),
+                                  std::back_inserter(file.projects));
+            names::hand_down_projects(files);
+            expand_macros(files, states, *extra);
             project_names_ =
                 std::make_shared<ProjectNames>(std::move(files), states, extra, inputs);
         }
@@ -643,7 +648,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     bool too_many = false;
     {
         const auto add = [&](const names::File& file) {
-            Unread each{file.uri, {}, {}, true, nullptr, file.graph};
+            Unread each{file.uri, {}, {}, true, nullptr, file.graph, file.projects};
             if (const auto it = open.find(file.uri); it != open.end()) {
                 each.open = it->second;
                 if (it->second->text.find(name) == std::string::npos)
@@ -666,7 +671,7 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         }
     }
     in_parallel(unread.size(), [&](size_t i) {
-        read_again(unread[i], name, *inputs, [&](const std::string& of, const std::string& text) {
+        read_again(unread[i], name, [&](const std::string& of, const std::string& text) {
             return make_state(of, text);
         });
     });
