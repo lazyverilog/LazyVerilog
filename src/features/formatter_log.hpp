@@ -58,6 +58,7 @@ inline const char* comment_role_name(CommentRole role) {
     switch (role) {
     case CommentRole::None: return "None";
     case CommentRole::Trailing: return "Trailing";
+    case CommentRole::LineEnd: return "LineEnd";
     case CommentRole::OwnLine: return "OwnLine";
     case CommentRole::Leading: return "Leading";
     }
@@ -261,7 +262,6 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
 
         // CommentFacts: early-frozen comment role.
         out << "  immutable.comment.role: " << comment_role_name(imm.comment.role) << "\n";
-        out << "  immutable.comment.ends_line: " << bool01(imm.comment.ends_line) << "\n";
 
         // InputTriviaFacts: observation of original whitespace only.
         out << "  immutable.input_trivia.original_newlines_before: " << imm.input_trivia.original_newlines_before << "\n";

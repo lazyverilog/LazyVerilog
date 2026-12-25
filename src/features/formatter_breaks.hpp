@@ -13,19 +13,31 @@ namespace svfmt {
 inline bool is_comment(const Tok& t) { return t.lex.comment_kind != CommentLexemeKind::None; }
 inline bool is_block_comment(const Tok& t) { return t.lex.comment_kind == CommentLexemeKind::Block; }
 
+// What a comment is: the role SyntaxPass gave it, or the one it has since the
+// search ended the line after it.
+inline CommentRole comment_role(const Tok& t) {
+    const CommentRole wrapped = t.mutable_.wrap.comment_role;
+    return wrapped != CommentRole::None ? wrapped : t.immutable.comment.role;
+}
+
 // A comment with a line of its own.
 inline bool is_own_line_comment(const Tok& t) {
-    return is_comment(t) && t.immutable.comment.role == CommentRole::OwnLine;
+    return is_comment(t) && comment_role(t) == CommentRole::OwnLine;
+}
+
+// A trailing comment that ends its line, a `//` or not.
+inline bool is_line_end_comment(const Tok& t) {
+    return is_comment(t) && comment_role(t) == CommentRole::LineEnd;
 }
 
 // A comment that stays on the line of the code before it.
 inline bool is_trailing_comment(const Tok& t) {
-    return is_comment(t) && t.immutable.comment.role == CommentRole::Trailing;
+    return is_line_end_comment(t) || (is_comment(t) && comment_role(t) == CommentRole::Trailing);
 }
 
 // A block comment that goes with the code after it.
 inline bool is_leading_comment(const Tok& t) {
-    return is_comment(t) && t.immutable.comment.role == CommentRole::Leading;
+    return is_comment(t) && comment_role(t) == CommentRole::Leading;
 }
 
 // Where the line that starts with the code token `code` starts: at the
@@ -40,36 +52,47 @@ inline size_t line_first(const TokenStream& tokens, size_t code) {
 // A `//` comment, with a line of its own or not.
 inline bool is_line_comment(const Tok& t) { return t.lex.comment_kind == CommentLexemeKind::Line; }
 
-// A trailing `//` comment: it takes the rest of its line, so a token put after
-// it on that line would become comment text.
-inline bool ends_line_comment(const Tok& t) {
-    return is_trailing_comment(t) && is_line_comment(t);
-}
+// Whether the line ends after the comment `t`.
+inline bool comment_must_break_after(const Tok& t) { return is_own_line_comment(t) || is_line_end_comment(t); }
 
 // Whether a comment starts a line at `tokens[i]`: an own-line comment, or
-// whatever follows a trailing `//`.
+// whatever follows a trailing `//`.  (A block comment that ends its line only
+// ends it: a rule may have put that break there, and code after it is placed by
+// that rule.)
 inline bool comment_must_break_before(const TokenStream& tokens, size_t i) {
-    return is_own_line_comment(tokens[i]) || (i > 0 && ends_line_comment(tokens[i - 1]));
-}
-
-// Whether the line ends after the comment `t`.
-inline bool comment_must_break_after(const Tok& t) {
-    return is_own_line_comment(t) || ends_line_comment(t);
+    return is_own_line_comment(tokens[i]) ||
+           (i > 0 && is_line_end_comment(tokens[i - 1]) && is_line_comment(tokens[i - 1]));
 }
 
 // The breaks above, written for every comment: once, before any other break,
 // since the list rules read them.  After this no rule joins a comment to a line
 // it must not share: a list rule may clear must_break_before on the token after
 // a `//`, whose own must_break_after still ends the line.
+inline void write_comment_breaks(TokenStream& tokens, size_t i) {
+    // In a macro argument kept as written, only the `//` breaks its line.
+    if (is_own_line_comment(tokens[i]) ||
+        (!tokens[i].mutable_.macro.suppress_wrapping && comment_must_break_before(tokens, i)))
+        tokens[i].mutable_.wrap.must_break_before = true;
+    if (comment_must_break_after(tokens[i]))
+        tokens[i].mutable_.wrap.must_break_after = true;
+}
 inline void write_comment_breaks(TokenStream& tokens) {
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        // In a macro argument kept as written, only the `//` breaks its line.
-        if (is_own_line_comment(tokens[i]) ||
-            (!tokens[i].mutable_.macro.suppress_wrapping && comment_must_break_before(tokens, i)))
-            tokens[i].mutable_.wrap.must_break_before = true;
-        if (comment_must_break_after(tokens[i]))
-            tokens[i].mutable_.wrap.must_break_after = true;
-    }
+    for (size_t i = 0; i < tokens.size(); ++i)
+        write_comment_breaks(tokens, i);
+}
+
+// The search ends the line after the run of block comments `i` is in, which
+// starts that line or not; `last`: `i` is the last of them.  The comment is laid
+// out from here on as the output reads back.  Returns whether that changed.
+inline bool end_line_after_comment(TokenStream& tokens, size_t i, bool starts_line, bool last) {
+    const CommentRole role = starts_line ? CommentRole::OwnLine
+                             : last      ? CommentRole::LineEnd
+                                         : CommentRole::Trailing;
+    if (comment_role(tokens[i]) == role)
+        return false;
+    tokens[i].mutable_.wrap.comment_role = role;
+    write_comment_breaks(tokens, i);
+    return true;
 }
 
 // Takes back a break after / before one token, but not one the token has for
@@ -125,6 +148,15 @@ inline void join_item(TokenStream& tokens, size_t comma, size_t item) {
 inline bool comment_before_next_code(const TokenStream& tokens, size_t a) {
     for (size_t k = a + 1; k < tokens.size() && !is_code_token(tokens[k]); ++k)
         if (is_comment(tokens[k]))
+            return true;
+    return false;
+}
+
+// Whether the brackets `open` opens hold a `//`, at any depth.
+inline bool holds_line_comment(const TokenStream& tokens, size_t open) {
+    const size_t close = tokens[open].immutable.syntax.matching_token;
+    for (size_t k = open + 1; close != npos && k < close; ++k)
+        if (is_line_comment(tokens[k]))
             return true;
     return false;
 }

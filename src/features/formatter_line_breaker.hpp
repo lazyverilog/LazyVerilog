@@ -1289,10 +1289,16 @@ private:
     // where the input broke, which the formatter does not read), nor after a
     // `//`, which ends its line already; after a block comment at clang's
     // cost for it (split_penalty(): 1000).  A comment that leads code is
-    // where that code's line starts: the break is before it.
+    // where that code's line starts: the break is before it.  Where that one
+    // may be, the line may also end after the comment, at that cost.
     bool can_break_before(size_t p) const {
-        if (p == 0 || s_.line_code(p) == npos || s_.line_comment(p - 1))
+        if (p == 0 || (s_.comment(p) && s_.line_code(p) == npos) || s_.line_comment(p - 1))
             return false;
+        if (s_.line_code(p) == npos) {
+            const size_t start = s_.line_first(p);
+            return s_.fixed_start(start) || label_start_[start] || can_break_before(start) ||
+                   (structural_[start] >= 0 && brackets_allow_break(p));
+        }
         const size_t prev = s_.code_before(p);
         if (prev == npos)
             return false; // only a comment before it: `/* c */ x`
@@ -1450,8 +1456,8 @@ private:
         if (structural_[p] >= 0)
             if (const ParenState* list = list_state(st, structural_[p]))
                 return layout_breaks_at(*list, p); // one item per line, never bin-packed
-        if (!candidate_[p])
-            return false;
+        if (!candidate_[p] || s_.line_code(p) == npos)
+            return false; // after the comments that lead it: only for length
         const ParenState& top = st.stack.back();
         if (s_.conditional(p) && !s_.question(s_.code_before(p)) && top.break_before_parameter)
             return true;
@@ -1518,7 +1524,10 @@ private:
         // directive's line, an item of a broken list) has its own first
         // operand there: its lines line up with it.
         const size_t prev = s_.code_before(p);
-        if (prev != npos && s_.level(prev) == kAssignment)
+        // (Not after a comment that leads the value: the value's level starts
+        // at the comment.)
+        const bool in_value = s_.line_code(p) == npos && top.precedence != kAssignment;
+        if (prev != npos && s_.level(prev) == kAssignment && !in_value)
             return {top.indent + step, top.anchor};
         // An operand with no operator of its own (`` y = `X(a) `` /
         // `` `X(b) ``) has no level of its own: its line takes the
@@ -1578,10 +1587,10 @@ private:
             top.indent = st.column + spaces;
             top.anchor = s_.index(p);
         }
-        // An operand after an operator the line did not break at may not
-        // break inside (unless the operator has two operands); after a
+        // An operand on the line of the operator before it may not break
+        // inside (unless the operator has two operands); after a
         // ternary `:` only if that `:` started its line.
-        if (s_.line_code(p) != npos && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
+        if (!s_.comment(p) && prev != npos && prev >= st.line_first && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
             s_.level(prev) != kAssignment && s_.level(prev) != kRelational && s_.level(prev) != kSpaceship) {
             const bool before_operator = s_.ternary_colon(prev);
             const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&

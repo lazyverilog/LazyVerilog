@@ -623,7 +623,11 @@ struct InputTriviaFacts {
 // when a later pass moves surrounding code.
 enum class CommentRole {
     None,
+    // After code on its line, with code or another comment after it.
     Trailing,
+    // After code, and the last of its source line: a `//`, or a block comment
+    // with nothing after it.  The line ends there in the output too.
+    LineEnd,
     OwnLine,
     // A block comment on the line of the code after it, where a line may end
     // before it: after a separator, an operator or an opener (`a, /* c */ b`,
@@ -634,9 +638,6 @@ enum class CommentRole {
 
 struct CommentFacts {
     CommentRole role{CommentRole::None};
-    // Nothing followed the comment on its source line.  With `role` this is
-    // the whole of what comment placement may know about the original layout.
-    bool ends_line{false};
     // Where an own-line block comment spanning lines began on its source line, in
     // characters.  Its later lines are laid out relative to that column, so
     // when the first line is re-indented they have to move by the same
@@ -696,10 +697,17 @@ struct WrapMetadata {
     // with { a; b; })`): the block is laid out one statement per line, as
     // one outside parentheses is, not kept on its line.
     bool breaks_block{false};
+    // With breaks_block: only a block comment in the block that ends its line
+    // breaks it.  What it holds is laid out as in a block broken for its
+    // length, which may be what ended the line there.
+    bool breaks_for_comment{false};
     // On a statement block's `{` in a macro argument kept as text (one
     // holding statements, kept_macro_arguments()), not the argument itself:
     // the block is text of the argument and stays on its line with it.
     bool block_as_text{false};
+    // On a block comment the search ended the line after: the role the output
+    // reads back with (comment_role()).  None: the one SyntaxPass gave it.
+    CommentRole comment_role{CommentRole::None};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).

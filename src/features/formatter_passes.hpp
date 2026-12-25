@@ -8,6 +8,7 @@
 #include <cctype>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -2494,12 +2495,11 @@ public:
                     i > 0 && tokens[i - 1].lex.comment_kind != CommentLexemeKind::None &&
                     tokens[i - 1].immutable.comment.role == CommentRole::OwnLine &&
                     t.immutable.input_trivia.original_newlines_before == 0;
+                const bool ends_line = t.lex.comment_kind == CommentLexemeKind::Line || i + 1 >= tokens.size() ||
+                                       tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
                 t.immutable.comment.role =
-                    (t.immutable.input_trivia.starts_original_line || continues_own_line_run)
-                    ? CommentRole::OwnLine : CommentRole::Trailing;
-                t.immutable.comment.ends_line =
-                    i + 1 >= tokens.size() ||
-                    tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
+                    (t.immutable.input_trivia.starts_original_line || continues_own_line_run) ? CommentRole::OwnLine
+                    : ends_line ? CommentRole::LineEnd : CommentRole::Trailing;
                 if (t.lex.comment_kind == CommentLexemeKind::Block &&
                     t.immutable.comment.role == CommentRole::OwnLine &&
                     t.lex.text.find('\n') != std::string::npos)
@@ -2980,8 +2980,9 @@ inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
 
 // Whether `brace` sits in a statement block that is kept on its line: an
 // inline constraint inside parentheses, `if (!randomize(x) with { ... })`,
-// holding no comment that forces a line to end, that WrapPass does not lay
-// out one statement per line (WrapMetadata::breaks_block).
+// holding no `//`, that WrapPass does not lay out one statement per line
+// (WrapMetadata::breaks_block) -- or only for a block comment in it that ends
+// its line, as it does for the block's length (breaks_for_comment).
 inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
     if (tokens[brace].immutable.syntax.paren_depth == 0)
         return false;
@@ -2996,10 +2997,9 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0 ||
-            e.mutable_.wrap.breaks_block)
-            return false;
-        return !forces_break_inside(tokens, n - 1, true);
+        return e.immutable.syntax.role == TokenRole::ScopeOpen && e.immutable.syntax.paren_depth > 0 &&
+               (!e.mutable_.wrap.breaks_block || e.mutable_.wrap.breaks_for_comment) &&
+               !holds_line_comment(tokens, n - 1);
     }
     return false;
 }
@@ -3568,6 +3568,18 @@ public:
         // modport bodies, enum and constraint bodies are always laid out by
         // their own options.
         std::vector<ListCandidate> lists;
+        auto decide_searched = [&](size_t open, ListChoice choice) {
+            const WrapListKind kind = broken_list_kind(tokens, open);
+            const bool block = list_kind_is_block(kind);
+            if (choice == ListChoice::MustBreak)
+                apply_list(open, kind, block, block, block);
+            return list_layout(tokens, open, kind, choice);
+        };
+        // A list of the search again, once a comment in it ends its line
+        // (leave_comments()).
+        auto redecide = [&](ListCandidate& list) {
+            list = decide_searched(list.open, classify_list(tokens, opts_, list.open));
+        };
         auto decide_list = [&](size_t open) {
             if (!kind_is(tokens[open], TK::OpenParenthesis) && !kind_is(tokens[open], TK::OpenBrace) &&
                 !kind_is(tokens[open], TK::ApostropheOpenBrace))
@@ -3584,15 +3596,10 @@ public:
                 const ListChoice choice = classify_list(tokens, opts_, open);
                 // `foo(` / `a, b);` under `never`: the user's break after the
                 // opener goes too.
-                if (choice == ListChoice::MustNotBreak) {
+                if (choice == ListChoice::MustNotBreak)
                     kept_breaks[open] = false;
-                    return;
-                }
-                const WrapListKind kind = broken_list_kind(tokens, open);
-                const bool block = list_kind_is_block(kind);
-                if (choice == ListChoice::MustBreak)
-                    apply_list(open, kind, block, block, block);
-                lists.push_back(list_layout(tokens, open, kind, choice));
+                else
+                    lists.push_back(decide_searched(open, choice));
                 return;
             }
             if (kind_is(tokens[open], TK::OpenBrace)) {
@@ -3644,7 +3651,7 @@ public:
             else if (kept_breaks[k])
                 tokens[k].mutable_.wrap.must_break_after = true;
         }
-        break_long_lines(tokens, lists, apply_list, kept_breaks);
+        break_long_lines(tokens, lists, apply_list, redecide, kept_breaks);
         mark_expression_continuations(tokens);
         assign_list_indents(tokens);
     }
@@ -3672,9 +3679,9 @@ private:
     // nothing breaks for length: the search places the lines of a statement
     // its fixed breaks and the user's kept breaks (read_input_breaks())
     // leave.
-    template <class ApplyList>
-    void break_long_lines(TokenStream& tokens, const std::vector<ListCandidate>& lists, ApplyList& apply_list,
-                          std::vector<bool>& kept_breaks) const {
+    template <class ApplyList, class Redecide>
+    void break_long_lines(TokenStream& tokens, std::vector<ListCandidate>& lists, ApplyList& apply_list,
+                          Redecide& redecide, std::vector<bool>& kept_breaks) const {
         if (tokens.empty())
             return;
         std::vector<int> list_of(tokens.size(), -1);
@@ -3762,9 +3769,10 @@ private:
                 note_lists(k, end);
                 k = end + 1;
             }
-            std::vector<size_t> overflow;
+            Again again;
+            std::vector<size_t>& overflow = again.blocks;
             const bool searched =
-                lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list, overflow);
+                lines.size() > 1 && break_statement(tokens, search, lines, skipped, apply_list, again);
             // A statement the search refuses with the user's breaks in it (a
             // break where no layout of the search has one): they are joined
             // and it is searched as the next pass will read it.  Once: a
@@ -3787,7 +3795,21 @@ private:
             }
             if (!searched && opts_.has_line_limit() && overflow.empty())
                 for (const auto& [a, z] : lines)
-                    break_long_line(tokens, search, a, z, apply_list, overflow);
+                    break_long_line(tokens, search, a, z, apply_list, again);
+            if (!again.comments.empty()) {
+                // The lists around them are decided again, outer ones first,
+                // and the statement is searched as the next pass reads it.
+                std::set<int> around;
+                for (const size_t c : again.comments)
+                    for (size_t o = tokens[c].immutable.syntax.enclosing_open; o != npos && o >= first;
+                         o = tokens[o].immutable.syntax.enclosing_open)
+                        if (list_of[o] >= 0)
+                            around.insert(list_of[o]);
+                for (const int c : around)
+                    redecide(lists[static_cast<size_t>(c)]);
+                geo.invalidate(first, lines.back().second);
+                continue;
+            }
             if (!overflow.empty()) {
                 // A statement block kept on a line still past the limit
                 // breaks; the statement is searched again.
@@ -3961,6 +3983,33 @@ private:
         const std::vector<int>& list_of;
     };
 
+    // Why a statement is searched again: statement blocks that must break
+    // (overflowing_blocks()), or comments whose line now ends after them.
+    struct Again {
+        std::vector<size_t> blocks;
+        std::vector<size_t> comments;
+    };
+
+    // The block comments the plan ends a line after: each is from here on what
+    // the output reads back.  Returns the ones that changed.
+    static std::vector<size_t> leave_comments(TokenStream& tokens, const BreakPlan& plan) {
+        std::vector<size_t> changed;
+        const std::vector<PlacedToken>& placed = plan.placed;
+        size_t run = npos; // the first of the block comments right before n, on its line
+        for (size_t n = 0; n < placed.size(); ++n) {
+            const bool comment = is_block_comment(tokens[placed[n].index]);
+            if (placed[n].starts_line && run != npos && !comment)
+                for (size_t m = run; m < n; ++m)
+                    if (end_line_after_comment(tokens, placed[m].index, placed[run].starts_line, m + 1 == n))
+                        changed.push_back(placed[m].index);
+            if (!comment)
+                run = npos;
+            else if (run == npos || placed[n].starts_line)
+                run = n;
+        }
+        return changed;
+    }
+
     // Whether the search can lay out [first, last] (`skipped` aside), whose
     // lines start at `line_starts`: no text the formatter does not lay out
     // (a verbatim region, a directive, a whitespace-sensitive macro), no
@@ -4030,7 +4079,7 @@ private:
     template <class ApplyList>
     bool break_statement(TokenStream& tokens, const Search& s, const std::vector<std::pair<size_t, size_t>>& lines,
                          const std::vector<size_t>& skipped, ApplyList& apply_list,
-                         std::vector<size_t>& overflow) const {
+                         Again& again) const {
         const size_t first = lines.front().first;
         const size_t last = lines.back().second;
         std::vector<size_t> starts;
@@ -4045,8 +4094,10 @@ private:
         const BreakPlan plan = solve_segment(tokens, opts_, s.measure, seg, lists_within(s, first, last));
         if (plan.indents.empty())
             return false;
-        overflowing_blocks(tokens, plan, overflow);
-        if (!overflow.empty())
+        overflowing_blocks(tokens, plan, again.blocks);
+        if (again.blocks.empty())
+            again.comments = leave_comments(tokens, plan);
+        if (!again.blocks.empty() || !again.comments.empty())
             return true;
         apply_plan(tokens, s, first, last, plan, apply_list);
         return true;
@@ -4122,7 +4173,7 @@ private:
     // The line [first, last], if it runs past the limit.
     template <class ApplyList>
     void break_long_line(TokenStream& tokens, const Search& s, size_t first, size_t last, ApplyList& apply_list,
-                         std::vector<size_t>& overflow) const {
+                         Again& again) const {
         // Past the limit with no layout of the search: a statement block
         // kept on the line breaks (overflowing_blocks()).
         auto refused = [&] {
@@ -4130,7 +4181,7 @@ private:
                 return;
             for (size_t k = first; k <= last; ++k)
                 if (opens_kept_block(tokens, k))
-                    overflow.push_back(k);
+                    again.blocks.push_back(k);
         };
         if (!searchable(s, first, last, {}, {first})) {
             refused();
@@ -4159,8 +4210,11 @@ private:
             refused();
             return;
         }
-        overflowing_blocks(tokens, plan, overflow);
-        if (!overflow.empty() || (plan.break_after.empty() && plan.expanded_lists.empty()))
+        overflowing_blocks(tokens, plan, again.blocks);
+        if (again.blocks.empty())
+            for (const size_t c : leave_comments(tokens, plan))
+                again.comments.push_back(c);
+        if (!again.blocks.empty() || !again.comments.empty() || (plan.break_after.empty() && plan.expanded_lists.empty()))
             return;
         apply_plan(tokens, s, first, last, plan, apply_list);
     }
@@ -4617,11 +4671,14 @@ private:
             bool header = false;
             bool user_broke = t.lex.ends_source_line;
             bool broken = t.mutable_.wrap.breaks_block; // a block inside it broke
+            bool comment = false; // a block comment in it ends its line
             size_t last_code = i;
             for (size_t k = i + 1; k < close; ++k) {
                 // A comment or a directive that ends its line: the body
                 // cannot be one line.
-                broken = broken || tokens[k].lex.is_directive || comment_must_break_after(tokens[k]);
+                broken = broken || tokens[k].lex.is_directive ||
+                         (comment_must_break_after(tokens[k]) && !is_block_comment(tokens[k]));
+                comment = comment || (comment_must_break_after(tokens[k]) && is_block_comment(tokens[k]));
                 if (!is_code_token(tokens[k]))
                     continue;
                 last_code = k;
@@ -4647,11 +4704,13 @@ private:
             }
             user_broke = user_broke || tokens[last_code].lex.ends_source_line;
             if (!opts_.has_line_limit()) {
-                broken = broken || user_broke;
+                broken = broken || user_broke || comment;
             } else {
                 // One statement kept on its line, unless the line the
                 // search gives it runs past the limit (overflowing_blocks()).
                 broken = broken || statements > 1 || header;
+                t.mutable_.wrap.breaks_for_comment = comment && !broken;
+                broken = broken || comment;
             }
             t.mutable_.wrap.breaks_block = broken;
             bool direct = false;
@@ -4664,8 +4723,10 @@ private:
                 continue;
             bool direct = false;
             const size_t parent = parent_block(i, direct);
-            if (parent != npos && direct && tokens[parent].mutable_.wrap.breaks_block)
+            if (parent != npos && direct && tokens[parent].mutable_.wrap.breaks_block) {
                 tokens[i].mutable_.wrap.breaks_block = true;
+                tokens[i].mutable_.wrap.breaks_for_comment = false;
+            }
         }
     }
 

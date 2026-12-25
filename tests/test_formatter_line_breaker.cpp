@@ -689,8 +689,9 @@ TEST_CASE("line breaker: a whitespace-sensitive macro's list breaks between its 
 }
 
 // A line that starts with a block comment (`/* c */ parent`, a broken
-// list's item): no code before the comment, so no break after it (this
-// read the position before the segment).
+// list's item): no code before the comment (this read the position before the
+// segment).  Past the limit, the line ends after the comment, as clang-format
+// ends it.
 TEST_CASE("line breaker: a line starting with a block comment", "[formatter][line-breaker]") {
     const FormatOptions opts = limit_options(40);
     const std::string input = "module m;\n"
@@ -702,7 +703,8 @@ TEST_CASE("line breaker: a line starting with a block comment", "[formatter][lin
                                  "  initial begin\n"
                                  "    super.new(\n"
                                  "      name,\n"
-                                 "      /*@1|new(string name, component_c parent)*/ parent\n"
+                                 "      /*@1|new(string name, component_c parent)*/\n"
+                                 "      parent\n"
                                  "    );\n"
                                  "  end\n"
                                  "endmodule\n";

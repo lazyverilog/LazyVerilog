@@ -59,15 +59,20 @@ libraries: macOS once ran other configs than Linux and Windows.
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
 | align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column touches at least one member of its block: some line has only one blank (or its own spacing) before it -- or a line of the block without that column fills the section before it (`input alu_op_e op_i` sets where `[7:0]` starts on the `logic` lines; the longest port name sets where `[16]` starts; the last enum name has no `,`). The lines of one list are one block, up to a line of it still past `column_limit`, as are a statement and its later lines |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
-| comment-role | a comment read back from the output is own-line, or not, as it was formatted (a trailing `/* c */` may read back as leading: a list joined onto one line ends no line after it) |
+| comment-role | a comment read back from the output is own-line, or not, as it was formatted (the inline roles are not told apart) |
 
 SyntaxPass decides a comment's role once; `formatter_breaks.hpp` is the only
 reader among the passes (`formatter.cpp`'s safety net compares the comment
 kinds of input and output). It says what the role means for the lines around the comment: an
-own-line comment starts and ends its line, a trailing `//` ends its line, a
+own-line comment starts and ends its line, a trailing one that ended its input
+line (`LineEnd`: every `//`, and a block comment) ends its line, a
 break after a token goes after the comments that trail it, and a block comment
 that leads the code after it (`a, /* c */ b`, `a + /* c */ b`, `f(/* c */ a)`)
-starts that code's line, in every list and at a limit. WrapPass writes those breaks
+starts that code's line, in every list and at a limit. Where the code does not
+fit after such a comment, the search may end the line after it at clang-format's
+cost (1000). A block comment the search ends a line after takes the role the
+output reads back with (`WrapMetadata::comment_role`), and the statement is
+searched again with it, so one run settles. WrapPass writes those breaks
 before any other. A list rule may take back the break before the token after a
 `//`, never the comment's own: the `//` still ends its line, which is what
 keeps `comment-role` true. Guard: invariant "only the break API reads a comment's

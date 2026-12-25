@@ -4934,7 +4934,7 @@ TEST_CASE("formatter regression: comments after a list comma settle in one run",
     };
     const Case cases[] = {
         {"a, /* e */ b, c, d", "(\n  a, /* e */ b, c,\n  d\n)"},
-        {"a, /* e */\nb, c, d", "(\n  a, /* e */ b, c,\n  d\n)"},
+        {"a, /* e */\nb, c, d", "(\n  a, /* e */\n  b, c,\n  d\n)"},
         {"a,\n/* e */ /* f */ b, c, d", "(\n  a, /* e */ /* f */ b, c,\n  d\n)"},
         {"a, b, c, /* e */ d", "(\n  a, b, c,\n  /* e */ d\n)"},
     };
@@ -4950,6 +4950,50 @@ TEST_CASE("formatter regression: comments after a list comma settle in one run",
             format_source(std::string("module m;\ninitial case (x)\n") + labels + ": y = 1;\nendcase\nendmodule\n", opts);
         INFO(out);
         CHECK(format_source(out, opts) == out);
+    }
+}
+
+// A line may also end after the comments that lead its code, at clang-format's
+// cost for it, where the code does not fit after them.  The comment then ends
+// its line, as it does when the output is read back.
+TEST_CASE("formatter regression: a line may end after a block comment that leads code", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    struct Case {
+        const char* statement;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"x = /* a */ aaaaaaaaaaaaaaaaaaaaaaaaa;", "    x = /* a */\n        aaaaaaaaaaaaaaaaaaaaaaaaa;\n"},
+        {"x = bbbbbbb + /* a long comment */ aaaaaaaaaaaaaaaaaaaaaaaaaaa;",
+         "    x = bbbbbbb + /* a long comment */\n        aaaaaaaaaaaaaaaaaaaaaaaaaaa;\n"},
+        {"if (/* a long comment */ aaaaaaaaaaaaaaaaaaaaaaa) x = 1;",
+         "    if ( /* a long comment */\n        aaaaaaaaaaaaaaaaaaaaaaa)\n      x = 1;\n"},
+        {"foo(/* a long comment */ aaaaaaaaaaaaaaaaaaaaaaa, b);",
+         "    foo(\n      /* a long comment */\n      aaaaaaaaaaaaaaaaaaaaaaa,\n      b\n    );\n"},
+        // It fits after the comment, or before it: no break after it.
+        {"x = /* a */ aaaaaaaaaaaaaa;", "    x = /* a */ aaaaaaaaaaaaaa;\n"},
+        {"x = bbbbbbbbbbbbbb + /* a */ aaaaaaaaaaaaaaaa;",
+         "    x = bbbbbbbbbbbbbb +\n        /* a */ aaaaaaaaaaaaaaaa;\n"},
+        // A trailing one the line ends after too.
+        {"c inside /* e */ { /* e */ 1, /* bbbbbbbb */ 2 };", nullptr},
+        {"y = a ? b : c // c\n ? d /* b */ : /* b */ e;", nullptr},
+        {"void'(r.randomize() with { /* b */ dddddddddd dist { 1 := 2, bb :/ 3 }; });",
+         "    void'(r.randomize() with { /* b */\n      dddddddddd dist {1 := 2, bb :/ 3};\n    });\n"},
+    };
+    for (const char* layout : {"block", "hanging"}) {
+        opts.function_call.layout = layout;
+        for (const Case& c : cases) {
+            const std::string out =
+                format_source(std::string("module m;\ninitial begin\n") + c.statement + "\nend\nendmodule\n", opts);
+            INFO(layout << "\n" << out);
+            if (c.expected && (std::string(layout) == "block" || std::string(c.statement).rfind("foo", 0) != 0))
+                CHECK(out.find(c.expected) != std::string::npos);
+            std::istringstream lines(out);
+            for (std::string line; std::getline(lines, line);)
+                CHECK(line.size() <= 40);
+            CHECK(format_source(out, opts) == out);
+        }
     }
 }
 
@@ -8917,7 +8961,8 @@ endmodule
   );
   sub #(
     .P0(0) // l
-    , /* a */ .P1(1)
+    , /* a */
+    .P1(1)
   ) u_l(
     .c(c)
   );

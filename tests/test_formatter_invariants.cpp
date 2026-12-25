@@ -725,9 +725,8 @@ void check_align_limit(const Rendered& r, const CorpusFile& f, const RunConfig& 
 // line, trailing, or leading the code after it.  The output must give every comment the role it was
 // formatted with; read again, one that moved from a line's end to its start
 // formats differently, which is how comment layouts failed to settle in one
-// run.  Whether a break followed (`ends_line`) may change: a list kept on
-// one line joins `/* c */` and the item after it, which the comment then
-// leads.
+// run.  Among the inline roles it may change: a list kept on one line joins
+// `/* c */` and the item after it, which the comment then leads.
 void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig& c, Report& rep) {
     svfmt::TokenStream again = svfmt::TokenCollector(r.text, c.opts).collect();
     svfmt::SyntaxPass syntax;
@@ -737,15 +736,15 @@ void check_comment_roles(const Rendered& r, const CorpusFile& f, const RunConfig
         return;
     auto name = [](svfmt::CommentRole role) { return role == svfmt::CommentRole::OwnLine ? "own-line" : "inline"; };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
-        const auto& was = r.tokens[i].immutable.comment;
-        const auto& now = again[i].immutable.comment;
+        const svfmt::CommentRole was = svfmt::comment_role(r.tokens[i]);
+        const svfmt::CommentRole now = svfmt::comment_role(again[i]);
         if (r.tokens[i].lex.comment_kind == svfmt::CommentLexemeKind::None || svfmt::is_passthrough(r.tokens[i]))
             continue;
         const int line = std::max(0, r.trace.line[i]);
-        if ((was.role == svfmt::CommentRole::OwnLine) != (now.role == svfmt::CommentRole::OwnLine))
+        if ((was == svfmt::CommentRole::OwnLine) != (now == svfmt::CommentRole::OwnLine))
             rep.add("comment-role", f, c, line,
-                    "`" + r.tokens[i].lex.text + "` formatted " + name(was.role) + ", reads back " +
-                        name(now.role) + ": " + r.lines[line]);
+                    "`" + r.tokens[i].lex.text + "` formatted " + name(was) + ", reads back " +
+                        name(now) + ": " + r.lines[line]);
     }
 }
 
@@ -1406,8 +1405,8 @@ std::string source_line(const std::string& s, size_t pos) {
 } // namespace consumer_guard
 
 // What a comment is and where the lines around it break is decided in
-// formatter_breaks.hpp: no other formatter source reads a comment's role, its
-// ends_line, or whether it is a `//` or a block comment.  Whether a token is a
+// formatter_breaks.hpp: no other formatter source reads a comment's role or
+// whether it is a `//` or a block comment.  Whether a token is a
 // comment at all (`comment_kind` against None) is free to ask.
 TEST_CASE("invariant: only the break API reads a comment's kind and role", "[formatter][invariants]") {
     using namespace consumer_guard;
@@ -1431,7 +1430,7 @@ TEST_CASE("invariant: only the break API reads a comment's kind and role", "[for
     // see an alias of the kind's type, a kind passed in as a value, a pass that
     // looks at the comment's text or at `ends_source_line` on a comment, nor a
     // file outside that name pattern.
-    const std::regex reads("\\bCommentRole\\b|\\bCommentFacts\\b|\\bcomment\\s*\\.\\s*(role|ends_line)\\b|"
+    const std::regex reads("\\bCommentRole\\b|\\bCommentFacts\\b|\\bcomment\\s*\\.\\s*role\\b|"
                            "\\bimmutable\\s*\\.\\s*comment\\b(?!\\s*\\.\\s*source_column\\b)|"
                            "\\bcomment_kind\\b(?!\\s*[!=]=\\s*CommentLexemeKind::None\\b)|"
                            "\\bCommentLexemeKind::(Line|Block)\\b");

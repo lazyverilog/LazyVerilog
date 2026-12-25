@@ -182,7 +182,7 @@ that owns a body (`if`, `for`, `while`) never fits on one line, and neither does
 comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
 Labels that do not fit on the line, through the `:` (and a `begin` after it), take one line
 each at the item's column, the `:` after the last; the statement rule then applies on that line.
-A `//` comment, a comment on its own line or a directive between two labels breaks them all, one per
+A comment at the end of a line or on its own line, or a directive, between two labels breaks them all, one per
 line, and so does, with no limit, a break you write there. An attribute before the statement
 (`L: (* full_case *) case (s)`) changes none of this.
 
@@ -206,8 +206,8 @@ line with the `}` on its own line; a block of one constraint stays on its line u
 `)` and `;` after the `}` included, still runs past the limit once the rest of the statement is
 broken. With no limit, it breaks only if you ended a line right after its `{`, after one of its own
 constraints' `;` or before its `}`; a line you broke elsewhere inside it (in the middle of a
-constraint) does not break it. Either way a block breaks that holds a broken block, a `//` comment, a
-comment on its own line or a directive. A broken block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
+constraint) does not break it. Either way a block breaks that holds a broken block, a comment that
+ends its line or a directive. A broken block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
 `(`), its constraints one indent in, laid out as outside parentheses. A block written inside a
 macro argument that holds statements (`` `DV_CHECK_RANDOMIZE_WITH_FATAL(x, a < 1; if (c) { b < 2; }) ``)
 is text of that argument and stays on its line with it; a block that is the whole argument
@@ -295,7 +295,7 @@ end
   end
 ```
 
-A line break after a `//` comment or around a preprocessor directive always stays, with or without a
+A line break after a comment or around a preprocessor directive always stays, with or without a
 limit. With a limit, a list of more than one item with such a break inside breaks one item per line,
 even when the break is in its last item (clang-format counts it as a line past the limit):
 
@@ -308,7 +308,9 @@ even when the break is in its last item (clang-format counts it as a line past t
 ```
 
 A `/* */` comment with code after it on its line goes with that code: a break after the `,`, operator
-or `(` before it puts the comment on the new line. One at the end of a line stays with the code before it.
+or `(` before it puts the comment on the new line. If the code still runs past `column_limit` there, the line
+may also end after the comment. One at the end of a line stays with the code before it and ends that line, as
+a `//` does.
 
 ```systemverilog
 .a(x), /* next */ .b(y)   // broken: .a(x),
@@ -1329,7 +1331,7 @@ Controls formatting of function/task calls.
 
 Whether a call's arguments may break onto separate lines.
 
-- `"never"` — the call stays on one line; only what cannot share a line still ends one there: a `//` comment, a comment on its own line, a preprocessor directive, and (with `column_limit = 0`) a `{...}` / `'{...}` argument you broke
+- `"never"` — the call stays on one line; only what cannot share a line still ends one there: a comment at the end of a line or on its own line, a preprocessor directive, and (with `column_limit = 0`) a `{...}` / `'{...}` argument you broke
 - `"auto"` — the call breaks where [`column_limit`](#column-limit) calls for it; with no limit, a call
   you broke [stays broken](#without-a-limit)
 
