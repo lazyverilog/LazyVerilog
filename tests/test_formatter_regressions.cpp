@@ -4250,6 +4250,34 @@ endmodule
     CHECK(format_stable(input) == expected);
 }
 
+TEST_CASE("formatter regression: a leading comma after an own-line comment stays with its item", "[formatter][regression]") {
+    // The comment's kind does not matter: its line has ended, so the comma
+    // starts the next one, in every kind of list.
+    struct Case {
+        const char* before;
+        const char* after;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"module m(\ninput a\n", ", input b\n);\nendmodule\n",
+         "module m(\n  input a\n  COMMENT\n  , input b\n);\nendmodule\n"},
+        {"module m;\nsub u(\n.a(a)\n", ", .b(b)\n);\nendmodule\n",
+         "module m;\n  sub u(\n    .a(a)\n    COMMENT\n    , .b(b)\n  );\nendmodule\n"},
+        {"module m;\ntypedef enum {\nA\n", ", B\n} e_t;\nendmodule\n",
+         "module m;\n  typedef enum {\n    A\n    COMMENT\n    , B\n  } e_t;\nendmodule\n"},
+        {"module m;\nassign x = foo(a\n", ", b);\nendmodule\n",
+         "module m;\n  assign x = foo(\n               a\n               COMMENT\n               , b\n             );\nendmodule\n"},
+    };
+    for (const Case& c : cases) {
+        for (const std::string comment : {"// c", "/* c */"}) {
+            CAPTURE(c.before, comment);
+            std::string expected = c.expected;
+            expected.replace(expected.find("COMMENT"), 7, comment);
+            CHECK(format_stable(std::string(c.before) + comment + "\n" + c.after) == expected);
+        }
+    }
+}
+
 TEST_CASE("formatter regression: a second declarator inside a parameter list is not an assignment line", "[formatter][regression]") {
     // P-18: `D2 = 4` continues the `parameter` above it; statement alignment
     // padded its `=` as if it began a statement.
