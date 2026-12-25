@@ -105,11 +105,7 @@ inline bool binds_as_prefix(const Tok& t) {
     return role_of(t) == TokenRole::PrefixOperator && (is_unary_op(t.lex.kind) || is_sign_or_reduction_op(t.lex.kind));
 }
 
-// clang's TT_ConditionalExpr: a conditional's `?` (not a digit of `4'b1?0`)
-// and the `:` answering it, inside `[...]` too.
-inline bool is_conditional(const Tok& t) {
-    return role_of(t) == TokenRole::TernaryQuestion || role_of(t) == TokenRole::TernaryColon;
-}
+inline bool is_conditional(const Tok& t) { return svfmt::is_conditional(role_of(t)); }
 
 // The token is inside the `(...)` of a `for`, at any depth: clang's
 // `Line.startsWith(tok::kw_for)` (TokenAnnotator.cpp:4638), the loop's body
@@ -510,7 +506,7 @@ public:
     int level(size_t p) const { return level_[p]; }
     bool question(size_t p) const { return p != npos && role(p) == TokenRole::TernaryQuestion; }
     bool ternary_colon(size_t p) const { return p != npos && role(p) == TokenRole::TernaryColon; }
-    bool conditional(size_t p) const { return question(p) || ternary_colon(p); }
+    bool conditional(size_t p) const { return p != npos && is_conditional(tok(p)); }
     // clang's TT_BinaryOperator: assignments and `|->` included, `,` and
     // `?:` not.
     bool binary(size_t p) const { return p != npos && !comment(p) && is_binary_level(tok(p), level_[p]); }
@@ -1389,9 +1385,12 @@ private:
     // after a control header's `(`.
     // Only at the segment's own level or inside brackets breaks_inside()
     // takes or a list's items (brackets_allow_break()); a list's own lines
-    // are its layout's (structural_).  Not after a macro: a
-    // line the user ends after an unknown macro keeps its break
-    // (MacroLineBreak), so one placed there would not be found again.
+    // are its layout's (structural_).  A macro ends an operand like any
+    // other token.  Every position must_break() asks for should be one of
+    // these: a break asked for and refused leaves its state without a next
+    // step, and the statement without a layout when every state meets it.
+    // One is not: before a chained conditional that a `/* k */` leads as a
+    // list item (`foo(a, /* k */ c ? x : d ? y : z)`).
     // Never before a comment (clang's canBreakBefore: only
     // where the input broke, which the formatter does not read), nor after a
     // `//`, which ends its line already; after a block comment at clang's
@@ -1429,11 +1428,6 @@ private:
         // user's MacroLineBreak, which keeps the same column.
         if (role_of(l) == TokenRole::ExpressionMacroEnd && r.lex.kind == TK::MacroUsage)
             return true;
-        if (l.lex.kind == TK::MacroUsage)
-            return false;
-        if (l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
-            role_of(t_[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments)
-            return false;
         // After a case item's labels, where its statement may start a line
         // (mark_candidates() decides whether it does).
         return s_.binary(prev) || s_.conditional(p) || for_clause_end(prev) || opens_control_header(prev) ||
@@ -1991,21 +1985,17 @@ private:
 
 // Whether a line break the input has between the code tokens `left` and
 // `right` (only block comments between) may count at all with no column
-// limit: not after a macro (a break the user wrote there is
-// MacroLineBreak's, and a closer after one the formatter's to place), not
-// inside an attribute, a based literal or macro arguments that are no
-// call's (kept_macro_arguments()).  Inside any other macro's arguments it
-// counts as inside a call's.
+// limit: not inside an attribute, a based literal or macro arguments that
+// are no call's (kept_macro_arguments()).  Inside any other macro's arguments
+// it counts as inside a call's, and after a macro as after any operand; one
+// the formatter does not place itself is the parser's there (MacroLineBreak).
 inline bool input_break_counts(const TokenStream& t, size_t left, size_t right) {
     using namespace line_breaker_detail;
     const Tok& l = t[left];
     const Tok& r = t[right];
     if (l.lex.in_attribute_instance || r.lex.in_attribute_instance || r.lex.continues_vector_literal)
         return false;
-    if (l.lex.kind == TK::MacroUsage || in_kept_macro_arguments(t, right))
-        return false;
-    return !(l.lex.kind == TK::CloseParenthesis && l.immutable.syntax.matching_token != npos &&
-             role_of(t[l.immutable.syntax.matching_token]) == TokenRole::MacroArguments);
+    return !in_kept_macro_arguments(t, right);
 }
 
 // With no column limit, whether the line break the input has between the

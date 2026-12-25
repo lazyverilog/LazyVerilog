@@ -483,6 +483,12 @@ constexpr bool opens_loop_header(TokenRole r) { return r == TokenRole::LoopHeade
 // A `,` of either kind: ItemComma or ListComma.
 constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }
 
+// clang's TT_ConditionalExpr: a conditional's `?` (not a digit of `4'b1?0`)
+// and the `:` answering it, inside `[...]` too.
+constexpr bool is_conditional(TokenRole r) {
+    return r == TokenRole::TernaryQuestion || r == TokenRole::TernaryColon;
+}
+
 // What an item is, or the part of one a token is in (StructureParser,
 // formatter_items.hpp).  `l1: x = 1;` is one item: `l1` and its `:` are its
 // Label part, the rest its Statement part.  None only on a token no item owns.

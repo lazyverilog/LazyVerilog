@@ -499,10 +499,10 @@ private:
     // Nothing in the tokens says such a macro ends its item, so it is decided
     // here, once per invocation, in this order:
     //
-    // 1. before a separator or a closer (`,` `;` `)` `]` `}`,
-    //    formatter_places()) no macro ends anything, whatever its role: it
-    //    is an argument or an element there (`` foo(`uvm_error(a, b), c) ``)
-    //    or its own `;` follows;
+    // 1. before a separator, a closer (`,` `;` `)` `]` `}`) or a ternary's
+    //    `?` or `:` (formatter_places()) no macro ends anything, whatever its
+    //    role: it is an argument, an element or an operand there
+    //    (`` foo(`uvm_error(a, b), c) ``) or its own `;` follows;
     // 2. the macro's [format.macros] role: a terminator (`` `define SEMI ; ``)
     //    ends the item it closes, a statement, item or block-end macro its
     //    item; a block-begin macro opens a block, whose first item starts the
@@ -740,17 +740,18 @@ private:
             return false;
         return item_can_start(prefixed_item_start(control));
     }
-    // `,` `;` `)` `]` `}`: a token whose place the formatter decides everywhere.
+    // `,` `;` `)` `]` `}` and a ternary's `?` and `:`: a token whose place the
+    // formatter decides everywhere.
     bool formatter_places(size_t i) const {
         const TK k = kind(i);
         return k == TK::Comma || k == TK::Semicolon || k == TK::CloseParenthesis ||
-               k == TK::CloseBracket || k == TK::CloseBrace;
+               k == TK::CloseBracket || k == TK::CloseBrace || is_conditional(role(i));
     }
     // Whatever the macro at `macro` expands to, the line break after it is
-    // the formatter's to place, not the user's to keep: the next token is a
-    // separator or a closer (`,` `;` `)` `]` `}`), whose place the formatter
-    // decides everywhere, or the macro is a timing control's operand
-    // (`@`EV`, `#`D`), so what follows is the statement it controls.
+    // the formatter's to place, not the user's to keep: the next token is one
+    // whose place it decides everywhere (formatter_places()), or the macro is
+    // a timing control's operand (`@`EV`, `#`D`), so what follows is the
+    // statement it controls.
     bool owns_line_break(size_t macro, size_t next) const {
         if (formatter_places(next))
             return true;

@@ -938,6 +938,151 @@ TEST_CASE("line breaker: a case item's assertion stays on its label line", "[for
     CHECK(once.find("      Q: assert (x) $info(\"p\");\n") != std::string::npos);
 }
 
+TEST_CASE("line breaker: every break the search must take is offered",
+          "[formatter][line-breaker]") {
+    // must_break() implies can_break(): a break asked for but refused leaves a
+    // state without a next step, and with no other state the statement is left
+    // on one line.  A chained conditional's `:` must break, whatever token its
+    // operand ends with.
+    const std::vector<std::string> operands = {
+        "aaaaaaaa",     "8'hff",
+        "32'b1?0z",     "'0",
+        "10",           "1.5",
+        "1ns",          "\"text\"",
+        "a.b",          "p::b",
+        "b[3]",         "b[7:0]",
+        "b[i +: 8]",    "f(a)",
+        "f()",          "obj.f(a).b",
+        "$clog2(a)",    "{a, b}",
+        "{2{a}}",       "{<<8{a}}",
+        "'{a, b}",      "'{default: 0}",
+        "(a + b)",      "int'(a)",
+        "t'{a, b}",     "!a",
+        "&a",           "a++",
+        "null",         "this",
+        "\\esc ",       "`W",
+        "`W(a)",        "`W()",
+        "`P.a",         "`P::a",
+        "a`W",          "`W[3]",
+        "!`W",          "(`W)",
+        "{`W}",         "f(`W)",
+        "`W(`W(a))",    "`X(a) `X(b)",
+        "a + `W",       "b[`W]",
+        "`W'(a)",       "a[`W].b",
+        "a inside {b}",
+    };
+    // `@` is the operand; the other names make the line too long.
+    const std::vector<std::string> statements = {
+        "assign y = (sel == 0) ? @ : (sel == 1) ? data_valid_qqqqqqqqqq : cccccccccccccccc;",
+        "assign y = (sel == 0) ? data_valid_qqqqqqqqqq : (sel == 1) ? @ : cccccccccccccccc;",
+        "assign y = (sel == 0) ? data_valid_qqqqqqqqqq : (sel == 1) ? cccccccccccccccc : @;",
+        "assign y = @ ? data_valid_qqqqqqqqqq : (sel == 1) ? cccccccccccccccc : dddddddddddd;",
+        "assign y = (sel == 0) ? data_valid_qqqqqqqqqq : @ ? cccccccccccccccc : dddddddddddd;",
+    };
+    FormatOptions opts;
+    opts.column_limit = 60;
+    for (const std::string& operand : operands)
+        for (const std::string& statement : statements) {
+            std::string code = statement;
+            code.replace(code.find('@'), 1, operand);
+            CAPTURE(code);
+            const std::string out = format_source("module m;\n" + code + "\nendmodule\n", opts);
+            CAPTURE(out);
+            // Each `:` of the chain starts a line.
+            size_t colons = 0;
+            std::istringstream lines(out);
+            for (std::string line; std::getline(lines, line);) {
+                CHECK(line.size() <= 60);
+                const size_t at = line.find_first_not_of(' ');
+                colons += at != std::string::npos && line.compare(at, 2, ": ") == 0;
+            }
+            CHECK(colons == 2);
+            CHECK(format_source(out, opts) == out);
+        }
+}
+
+TEST_CASE("line breaker: a line end after a macro is read as one after any operand",
+          "[formatter][line-breaker]") {
+    // Before a separator, a closer or a ternary's `?` or `:` the formatter
+    // places the line; what the macro stands for does not count.
+    const std::vector<std::string> statements = {
+        "x = foo(a, @\n);",
+        "x = foo(@\n, a);",
+        "x = foo(a, bar(@\n), c);",
+        "x = {a, @\n};",
+        "x = {2{@\n}};",
+        "x = b[@\n];",
+        "x = '{a: @\n, b: c};",
+        "x = (a + @\n) * c;",
+        "x = @\n? a : b;",
+        "x = c ? @\n: b;",
+        "x = c ? @\n: d ? @\n: b;",
+        "x = (@\n? a : b);",
+        "x = foo(.a(@\n), .b(c));",
+        "`FOO(a, @\n);",
+        "if (a && @\n) y = 1;",
+        "x = c ? a : @\n;",
+        "x = a + @\n;",
+        "x = a inside {@\n, b};",
+        "x = foo(a, @ /* c */\n);",
+        "x = foo(@\n\n, a);",
+    };
+    const auto substituted = [](std::string text, const std::string& from, const std::string& to) {
+        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size())
+            text.replace(at, from.size(), to);
+        return text;
+    };
+    for (const int limit : {0, 20, 40})
+        for (const std::string& statement : statements)
+            for (const char* call : {"", "(q)"}) {
+                FormatOptions opts;
+                opts.column_limit = limit;
+                CAPTURE(limit, statement, call);
+                const auto formatted = [&](const std::string& operand) {
+                    return format_source("module m;\ninitial begin\n" +
+                                             substituted(statement, "@", operand + call) +
+                                             "\nend\nendmodule\n",
+                                         opts);
+                };
+                const std::string out = formatted("`W");
+                CHECK(substituted(out, "`W", "wW") == formatted("wW"));
+                CHECK(format_source(out, opts) == out);
+            }
+    // Nor does the role [format.macros] gives it: the formatter ends no line
+    // there itself, so it reads no break of its own as the user's.
+    // A block macro opens or closes a block even in an expression, so there
+    // only the second run is checked.
+    for (auto list : {&MacroOptions::statement_like, &MacroOptions::declaration_like,
+                      &MacroOptions::block_begin_like, &MacroOptions::block_end_like,
+                      &MacroOptions::statement_terminator_like})
+        for (const std::string& statement : statements)
+            for (const char* call : {"", "(q)"})
+                for (const bool user_break : {false, true}) {
+                    FormatOptions opts;
+                    (opts.macros.*list).push_back("W");
+                    std::string code = substituted(statement, "@", std::string("`W") + call);
+                    if (!user_break)
+                        code = substituted(code, "\n", " ");
+                    CAPTURE(code);
+                    const auto formatted = [&](const std::string& text) {
+                        return format_source(
+                            "module m;\ninitial begin\n" + text + "\nend\nendmodule\n", opts);
+                    };
+                    const std::string out = formatted(code);
+                    if (list != &MacroOptions::block_begin_like &&
+                        list != &MacroOptions::block_end_like)
+                        CHECK(substituted(out, "`W", "wW") ==
+                              formatted(substituted(code, "`W", "wW")));
+                    CHECK(format_source(out, opts) == out);
+                }
+    // Before any other token that carries the expression on, where the
+    // formatter ends no line itself, the user's line end stays.
+    FormatOptions opts;
+    const std::string kept =
+        "module m;\n  initial begin\n    x = `W\n        + b;\n  end\nendmodule\n";
+    CHECK(format_source(kept, opts) == kept);
+}
+
 TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
     // The search is bounded by its state limit, so ten times the operands (or
     // ten times the nesting) costs about ten times the time, not the square or
