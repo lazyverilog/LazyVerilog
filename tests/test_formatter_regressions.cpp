@@ -5022,6 +5022,36 @@ endmodule
     CHECK(format_source(out, opts) == out);
 }
 
+// A format-off region keeps the search from the statement: a statement block in
+// one of its items stands where it does without the region, its body one indent
+// in from the item.
+TEST_CASE("formatter regression: a statement block stands at its item in a list a format-off region breaks",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    auto call = [](const char* between) {
+        return std::string("module m;\n  initial begin\n    y = foo(a, r.randomize() with { x < 1; y < 2; },\n") + between +
+               "      d);\n  end\nendmodule\n";
+    };
+    const std::string region = "// verilog_format: off\n     raw ,\n// verilog_format: on\n";
+    for (const char* layout : {"block", "hanging"}) {
+        opts.function_call.layout = layout;
+        const std::string out = format_source(call(region.c_str()), opts);
+        std::string plain = format_source(call("// raw\n"), opts);
+        INFO(out << plain);
+        const size_t note = plain.rfind('\n', plain.find("// raw")) + 1;
+        plain.replace(note, plain.find('\n', note) + 1 - note, region);
+        CHECK(out == plain);
+        CHECK(format_source(out, opts) == out);
+    }
+    opts.function_call.layout = "block";
+    CHECK(format_source(call(region.c_str()), opts).find("          a,\n"
+                                                         "          r.randomize() with {\n"
+                                                         "            x < 1;\n"
+                                                         "            y < 2;\n"
+                                                         "          },\n") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.

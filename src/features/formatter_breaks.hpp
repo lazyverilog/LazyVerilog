@@ -69,7 +69,8 @@ inline bool comment_must_break_before(const TokenStream& tokens, size_t i) {
 // it must not share: a list rule may clear must_break_before on the token after
 // a `//`, whose own must_break_after still ends the line.
 inline void write_comment_breaks(TokenStream& tokens, size_t i) {
-    // In a macro argument kept as written, only the `//` breaks its line.
+    // In a macro argument kept as written, code after a `//` keeps the line
+    // of the argument; the `//` itself ends it.
     if (is_own_line_comment(tokens[i]) ||
         (!tokens[i].mutable_.macro.suppress_wrapping && comment_must_break_before(tokens, i)))
         tokens[i].mutable_.wrap.must_break_before = true;

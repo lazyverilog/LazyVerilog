@@ -3837,13 +3837,21 @@ private:
             }
             // Each broken block's body stands one indent in from its `}`,
             // which the search placed at the column of the line the block
-            // opens on (indent_shift: the columns from where IndentPass put
+            // opens on, and which stands there too in a statement the search
+            // did not take (an item of a list a format-off region breaks);
+            // the `}` moves with that line (indent_anchor).  (indent_shift: the columns from where IndentPass put
             // the body; a conditional directive's line stays at column 0);
             // then its statements are searched.
             for (const auto& [a, close] : bodies) {
-                const int placed = tokens[close].mutable_.wrap.line_indent;
+                WrapMetadata& end = tokens[close].mutable_.wrap;
+                if (end.line_indent < 0) {
+                    const size_t line = geo.line_start(tokens[close].immutable.syntax.matching_token);
+                    end.line_indent = geo.line_indent(line);
+                    end.indent_anchor = line;
+                }
+                const int placed = end.line_indent;
                 const int scope = tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
-                if (placed >= 0 && placed != scope) {
+                if (placed != scope) {
                     for (size_t j = a; j < close; ++j)
                         if (!is_conditional_preprocessor_directive(tokens[j]))
                             tokens[j].mutable_.wrap.indent_shift += placed - scope;
