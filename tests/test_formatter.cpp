@@ -1609,7 +1609,7 @@ TEST_CASE("formatter: statement-like macro with a source semicolon keeps it on t
     opts.indent_size = 4;
     opts.macros.statement_like.push_back("LOG_INFO");
 
-    // Same regression as above, through the forces_line_break() path: even an
+    // Same regression as above, through the macro's configured role: even an
     // explicitly statement_like-classified macro must not have its own
     // source `;` split onto the next line.
     const std::string src =

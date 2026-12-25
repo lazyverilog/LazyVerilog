@@ -2742,7 +2742,7 @@ public:
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
-        // MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
+        // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
         // DeclarationStart, PackedDimensionOpen, TrailingDimensionOpen, a
         // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
@@ -3098,19 +3098,6 @@ class WrapPass final {
 public:
     explicit WrapPass(const FormatOptions& opts) : opts_(opts) {}
     void run(TokenStream& tokens) {
-        // A macro invocation that already carries its own trailing `;` in
-        // source is an ordinary statement-terminated call, not the
-        // semicolonless UVM/OpenTitan pattern the statement-macro line-break
-        // logic below exists for.  Forcing a break at the macro token or its
-        // invocation's closing parenthesis in that case would split the
-        // statement's own semicolon onto its own line; the semicolon's own
-        // must_break_after handling further down already places the correct
-        // line break after it.
-        auto next_is_source_semicolon = [&](size_t after) {
-            size_t next = layout_next(tokens, after + 1, tokens.size());
-            return next != npos && kind_is(tokens[next], TK::Semicolon);
-        };
-
         mark_broken_blocks(tokens);
         write_comment_breaks(tokens);
         size_t next_i = 0; // the code token after `i`: one look ahead per code token, not per comment
@@ -3134,24 +3121,12 @@ public:
                 t.mutable_.wrap.must_break_before = true;
             }
             if (t.mutable_.macro.suppress_wrapping) continue;
-            // Force line break after statement-/declaration-/block-like macro invocations.
-            // If the macro is followed by '(args)', break after the matching ')'; otherwise
-            // break after the macro token itself.
-            if (forces_line_break(t.lex.macro_role)) {
-                const size_t break_at = macro_invocation_end(tokens, i);
-                if (!next_is_source_semicolon(break_at))
-                    tokens[break_at].mutable_.wrap.must_break_after = true;
-            }
-            // A semicolonless macro statement or item (`` `uvm_info(...) ``,
-            // `` `ASSERT(...) ``) ends here, so the next one starts a line.
-            // Where that is, is decided once, by the item parser
-            // (TokenRole::MacroItemEnd); an invocation followed by its own
-            // `;` never carries it.
-            if (t.immutable.syntax.role == TokenRole::MacroItemEnd && !next_is_source_semicolon(i))
-                t.mutable_.wrap.must_break_after = true;
-            // An unknown macro the user ended a line after, before what
-            // continues its expression: the break stays (MacroLineBreak).
-            if (t.immutable.syntax.role == TokenRole::MacroLineBreak)
+            // Where a macro ends its line is decided once, by the item parser
+            // (StructureParser::decide()): it ends its item, it opens a block,
+            // or the user ended the line there and the item goes on.
+            if (t.immutable.syntax.role == TokenRole::MacroItemEnd ||
+                t.immutable.syntax.role == TokenRole::MacroBlockBegin ||
+                t.immutable.syntax.role == TokenRole::MacroLineBreak)
                 t.mutable_.wrap.must_break_after = true;
             // A struct member's `;` ends its line inside parentheses too:
             // `parameter type t = struct packed { logic a; logic b; }`, as

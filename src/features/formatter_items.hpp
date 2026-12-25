@@ -13,7 +13,7 @@
 // of SyntaxFacts, and the roles that need to know where an item starts: a
 // case item's CaseItemColon, a statement label's LabelColon, a do-while's
 // DoWhileWhile, and where a macro invocation with no `;` ends its item
-// (MacroItemEnd, MacroLineBreak; see "macro item ends" below -- the one
+// (MacroItemEnd, MacroBlockBegin, MacroLineBreak; see "macro item ends" below -- the one
 // place that is decided).  Once the items are known, a second walk
 // (item_roles()) writes the roles and bracket kinds that read them: a `<=`'s,
 // an operator's position, a declarator's unpacked dimension, an instance's
@@ -224,7 +224,7 @@ private:
     std::vector<char> delay_;
     // On a macro invocation's last token: whether it ends its item (see
     // "macro item ends"), and whether its shape alone would.
-    enum class MacroEnd : uint8_t { Undecided, None, Ends, LineBreak };
+    enum class MacroEnd : uint8_t { Undecided, None, Ends, BlockBegin, LineBreak };
     std::vector<MacroEnd> macro_end_;
     std::vector<char> shape_end_;
 
@@ -499,11 +499,16 @@ private:
     // Nothing in the tokens says such a macro ends its item, so it is decided
     // here, once per invocation, in this order:
     //
-    // 1. the macro's [format.macros] role: a terminator (`` `define SEMI ; ``)
-    //    ends the item it closes; a statement, item or block-end macro ends
-    //    its item unless its own `;` follows; an expression, control-flow or
-    //    block-begin macro does not;
-    // 2. else, where the user ended the macro's source line
+    // 1. before a separator or a closer (`,` `;` `)` `]` `}`,
+    //    formatter_places()) no macro ends anything, whatever its role: it
+    //    is an argument or an element there (`` foo(`uvm_error(a, b), c) ``)
+    //    or its own `;` follows;
+    // 2. the macro's [format.macros] role: a terminator (`` `define SEMI ; ``)
+    //    ends the item it closes, a statement, item or block-end macro its
+    //    item; a block-begin macro opens a block, whose first item starts the
+    //    next line (MacroBlockBegin); an expression or control-flow macro does
+    //    not end its item;
+    // 3. else, where the user ended the macro's source line
     //    (LexemeFacts::ends_source_line): a macro that starts an item ends it
     //    unless the next line carries the item on (an operator first,
     //    continues_after_line()); one that does not start an item keeps the
@@ -511,10 +516,9 @@ private:
     //    a keyword that only starts a statement (starts_controlled_statement():
     //    `` st = en `SEMI `` / `if (!rst_n)`) or a token no item runs past
     //    (stops_item(): `` x = `FOO `` / `end`) any such macro ends its item,
-    //    as nothing carries it on.  A `,`
-    //    `;` `)` `]` `}` after it is the formatter's to place, as is the
-    //    statement after a timing control's macro (owns_line_break());
-    // 3. else, on the macro's own line, the shape of what follows
+    //    as nothing carries it on.  The statement after a timing control's
+    //    macro is the formatter's to place (owns_line_break());
+    // 4. else, on the macro's own line, the shape of what follows
     //    (same_line_end()): it must begin a new item.
     //
     // A macro starts an item where one can begin (item_can_start()) -- after
@@ -522,8 +526,8 @@ private:
     // that ends its item -- past a statement label or attributes, after a
     // statement block's or struct body's `{`, after a list's `,`, or after a
     // timing control.
-    // The result is the role of the invocation's last token, MacroItemEnd or
-    // MacroLineBreak.  Where the walk has items (statement level, a case
+    // The result is the role of the invocation's last token, MacroItemEnd,
+    // MacroBlockBegin or MacroLineBreak.  Where the walk has items (statement level, a case
     // body), MacroItemEnd ends the item there: the next token starts one.  In
     // a list, a struct body or an expression it ends the element it is.
     //
@@ -578,16 +582,18 @@ private:
             shape = same_line_end(m, in_case_item, in_case_body);
         }
         const MacroRole r = t_[m].lex.macro_role;
-        bool ends = shape;
-        if (r == MacroRole::StatementTerminatorLike)
-            ends = true;
-        else if (r == MacroRole::ObjectLikeExpr || r == MacroRole::FunctionLikeExpr ||
-                 r == MacroRole::ControlFlowLike || r == MacroRole::BlockBeginLike)
-            ends = false;
-        else if (forces_line_break(r))
-            ends = next == npos || kind(next) != TK::Semicolon;
         shape_end_[e] = shape;
-        macro_end_[e] = ends ? MacroEnd::Ends : line && r == MacroRole::None ? MacroEnd::LineBreak : MacroEnd::None;
+        if (next != npos && formatter_places(next))
+            macro_end_[e] = MacroEnd::None;
+        else if (r == MacroRole::BlockBeginLike)
+            macro_end_[e] = MacroEnd::BlockBegin;
+        else if (r == MacroRole::ObjectLikeExpr || r == MacroRole::FunctionLikeExpr ||
+                 r == MacroRole::ControlFlowLike)
+            macro_end_[e] = MacroEnd::None;
+        else if (r != MacroRole::None || shape)
+            macro_end_[e] = MacroEnd::Ends;
+        else
+            macro_end_[e] = line ? MacroEnd::LineBreak : MacroEnd::None;
         return macro_end_[e];
     }
     // Does the macro invocation ending at `p` end its item?
@@ -611,6 +617,8 @@ private:
             // An invocation's last token carries no other role.
             if (macro_end_[i] == MacroEnd::Ends)
                 set_role(i, TokenRole::MacroItemEnd);
+            else if (macro_end_[i] == MacroEnd::BlockBegin)
+                set_role(i, TokenRole::MacroBlockBegin);
             else if (macro_end_[i] == MacroEnd::LineBreak)
                 set_role(i, TokenRole::MacroLineBreak);
         }
@@ -732,20 +740,20 @@ private:
             return false;
         return item_can_start(prefixed_item_start(control));
     }
+    // `,` `;` `)` `]` `}`: a token whose place the formatter decides everywhere.
+    bool formatter_places(size_t i) const {
+        const TK k = kind(i);
+        return k == TK::Comma || k == TK::Semicolon || k == TK::CloseParenthesis ||
+               k == TK::CloseBracket || k == TK::CloseBrace;
+    }
     // Whatever the macro at `macro` expands to, the line break after it is
     // the formatter's to place, not the user's to keep: the next token is a
     // separator or a closer (`,` `;` `)` `]` `}`), whose place the formatter
     // decides everywhere, or the macro is a timing control's operand
     // (`@`EV`, `#`D`), so what follows is the statement it controls.
     bool owns_line_break(size_t macro, size_t next) const {
-        switch (kind(next)) {
-        case TK::Comma:
-        case TK::Semicolon:
-        case TK::CloseParenthesis:
-        case TK::CloseBracket:
-        case TK::CloseBrace: return true;
-        default: break;
-        }
+        if (formatter_places(next))
+            return true;
         const size_t before = prev_code(macro);
         return before != npos &&
                (kind(before) == TK::At || kind(before) == TK::Hash || kind(before) == TK::DoubleHash);

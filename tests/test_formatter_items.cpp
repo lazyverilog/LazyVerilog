@@ -595,6 +595,46 @@ TEST_CASE("items: instance and gate brackets", "[formatter][items]") {
     CHECK(tok(v, "(", 0).bracket == BracketKind::ParamList);
 }
 
+// A macro that is an argument or an element -- a separator or a closer follows
+// it -- ends no item and no line, whatever its [format.macros] role.
+TEST_CASE("items: a macro before a separator or a closer ends nothing", "[formatter][items]") {
+    const std::vector<std::string> statements = {
+        "initial `CHK(@, c)",      "initial `CHK(c, @)",  "initial foo(@, b);",
+        "initial foo(b, bar(@));", "initial x = {@, b};", "initial x = '{a: @, b: c};",
+        "initial x = b[@];",       "assign y = (@);",     "sub u (.a(@), .b(c));",
+        "sub #(.P(@)) u (.a(b));", "initial @;",          "`CHK(@, c)",
+    };
+    for (auto list : {&MacroOptions::statement_like, &MacroOptions::declaration_like,
+                      &MacroOptions::block_begin_like, &MacroOptions::block_end_like,
+                      &MacroOptions::statement_terminator_like})
+        for (const std::string& statement : statements)
+            for (const char* call : {"", "(q, r)", "()"}) {
+                FormatOptions opts;
+                (opts.macros.*list).push_back("W");
+                const auto formatted = [&](const std::string& name) {
+                    std::string code = statement;
+                    code.replace(code.find('@'), 1, name + call);
+                    return format_source("module m;\n" + code + "\nendmodule\n", opts);
+                };
+                const std::string out = formatted("`W");
+                CAPTURE(statement, call, out);
+                std::string plain = out;
+                plain.replace(plain.find("`W"), 1, "w");
+                CHECK(plain == formatted("wW"));
+                CHECK(format_source(out, opts) == out);
+            }
+    // The built-in UVM macros, with no configuration.
+    CHECK(format_source("module m;\ninitial `CHK(`uvm_error(\"a\", \"b\"), c)\nendmodule\n", {}) ==
+          "module m;\n  initial\n    `CHK(`uvm_error(\"a\", \"b\"), c)\nendmodule\n");
+    // Several statements in one argument still take a line each.
+    CHECK(
+        format_source(
+            "module m;\ninitial begin\n`W(`uvm_info(\"a\", \"b\", UVM_LOW) `uvm_info(\"c\", \"d\", "
+            "UVM_LOW))\nend\nendmodule\n",
+            {}) == "module m;\n  initial begin\n    `W(`uvm_info(\"a\", \"b\", UVM_LOW)\n      "
+                   "`uvm_info(\"c\", \"d\", UVM_LOW))\n  end\nendmodule\n");
+}
+
 // Review Focus 2: an unconfigured macro on its own line keeps the item
 // boundary today's output puts after it (each shape's output checked with the
 // binary before the parser decided macro ends).  The decision is a role on the

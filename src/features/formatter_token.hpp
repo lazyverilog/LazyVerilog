@@ -157,12 +157,6 @@ enum class MacroRole : uint8_t {
     StatementTerminatorLike,
 };
 
-// A statement, item or block macro ends its line.
-constexpr bool forces_line_break(MacroRole r) {
-    return r == MacroRole::StatementLike || r == MacroRole::DeclarationLike || r == MacroRole::BlockBeginLike ||
-           r == MacroRole::BlockEndLike;
-}
-
 // The `[format.macros]` lists, looked up by a macro's spelling.  The lexer
 // asks for each macro's role (LexemeFacts::macro_role); MacroPass asks
 // whether its arguments are whitespace sensitive.
@@ -458,6 +452,8 @@ enum class TokenRole : uint8_t {
                          // `)`) that ends its item with no `;` of its own: `` `uvm_info(...) ``,
                          // `` `NOP `` -- and, in a list, the element it is (`.a(a),` / `` `PORTS `` /
                          // `.c(c)`).  What follows starts a new item (or element).
+    MacroBlockBegin,     // the last token of a block-begin macro's invocation: what follows is the
+                         // block's first item, on a line of its own
     MacroLineBreak,      // the last token of an unconfigured macro the user ended a line after,
                          // before a line that continues its item (`` assign y = `A `` / `+ b;`):
                          // the break stands
