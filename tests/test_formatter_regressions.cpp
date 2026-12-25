@@ -5019,17 +5019,20 @@ TEST_CASE("formatter regression: a statement holding a multi-line own-line comme
           "[formatter][regression]") {
     FormatOptions opts;
     opts.column_limit = 40;
-    const std::string input = "module m;\n  assign y = foo(aaaaaaaa,\n    /* one\n       two */\n"
-                              "    bbb, {ccccccccccccccc, dddddddddddddddd, e});\nendmodule\n";
+    // The comment is in an inner list: the outer one breaks for its length.
+    const std::string input = "module m;\n  assign y = foo(aaaaaaaaaaaaaa, bbbbbbbbbbbbbb, g(cc,\n    /* one\n       two */\n"
+                              "    dd), eeeeeeeeeeeeeeeee);\nendmodule\n";
     const std::string expected = R"SV(module m;
   assign y = foo(
-               aaaaaaaa,
-               /* one
-                  two */
-               bbb,
-               {ccccccccccccccc,
-                dddddddddddddddd,
-                e}
+               aaaaaaaaaaaaaa,
+               bbbbbbbbbbbbbb,
+               g(
+                 cc,
+                 /* one
+                    two */
+                 dd
+               ),
+               eeeeeeeeeeeeeeeee
              );
 endmodule
 )SV";
