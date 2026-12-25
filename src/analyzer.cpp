@@ -1079,14 +1079,14 @@ void Analyzer::stop() {
     if (index_cache_writer_.joinable())
         index_cache_writer_.join();
 
-    if (parse_worker_.joinable()) {
-        {
-            std::lock_guard<std::mutex> lock(parse_mutex_);
-            parse_stop_.store(true);
-        }
-        parse_cv_.notify_all();
-        parse_worker_.join();
+    // With no worker as well: an indexer joined below would start one.
+    {
+        std::lock_guard<std::mutex> lock(parse_mutex_);
+        parse_stop_.store(true);
     }
+    parse_cv_.notify_all();
+    if (parse_worker_.joinable())
+        parse_worker_.join();
     if (!background_indexers_.empty()) {
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
