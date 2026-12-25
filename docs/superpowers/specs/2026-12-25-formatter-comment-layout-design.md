@@ -227,3 +227,17 @@ The break after a leading comment is one term in can_break_before(). It repairs 
 2. Order for K: (B). Row j (comment runs), PR 11 (line-end fact) and the part of PR 12 that keeps chosen and fixed breaks equal
    come first, then K. K is not merged while two comments together stop settling.
 3. No break is offered before `,` `;` `)` `]` after a comment: a comma leads an item only after a line that has to end.
+
+## Order after the row j prototype (2026-12-25)
+
+Row j and PR 11 are one decision: a comment breaks the line where the input did (it starts its
+line, it ends its line). Alone they leave 13 comment cases at limit 40 and up to 31 generated files
+that change on a second run, all because a break the search chose is treated differently once it is
+read back as a fixed one. So that difference goes first:
+
+1. Chosen and fixed breaks are equal inside the search: `read_lists()`, `mark_candidates()`, then
+   `can_break()` (the last changes 32 corpus files at no limit).
+2. A statement with a body inside it is searched around the body instead of line by line
+   (`searchable()`); needs a short design.
+3. Row j with PR 11, without a special rule for a comment after a comma.
+4. K (break after a leading comment), then the multi-line comment search (16c6047).
