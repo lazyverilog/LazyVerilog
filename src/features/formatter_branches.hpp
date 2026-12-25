@@ -238,11 +238,17 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         BracketKind bracket;
         int paren_depth, bracket_depth, brace_depth;
         ItemKind item_kind, member_kind;
-        uint16_t item_level;
+        uint16_t item_level, nested_level;
         ItemBody item_body;
         bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport;
     };
     std::vector<RunFacts> facts(tokens.size());
+    // Every run lays its tokens out from the input's own metadata, not from
+    // what an earlier run wrote to the tokens the two share.
+    std::vector<MutableData> input;
+    input.reserve(tokens.size());
+    for (const Tok& t : tokens)
+        input.push_back(t.mutable_);
     for (size_t r = 0; r < runs.size(); ++r) {
         const std::vector<bool>& present = runs[r];
         TokenStream run;
@@ -251,6 +257,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             if (!present[i])
                 continue;
             run.push_back(tokens[i]);
+            run.back().mutable_ = input[i];
             full.push_back(i);
             if (is_conditional_preprocessor_directive(run.back()))
                 run.back().lex.branch_resolved = true;
@@ -283,8 +290,8 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
             facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
-                        s.member_kind, s.item_level, s.item_body, s.starts_item, s.in_clocking_block,
-                        s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport};
+                        s.member_kind, s.item_level, s.nested_level, s.item_body, s.starts_item,
+                        s.in_clocking_block, s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport};
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
@@ -336,6 +343,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.item_kind = f.item_kind;
         s.member_kind = f.member_kind;
         s.item_level = f.item_level;
+        s.nested_level = f.nested_level;
         s.item_body = f.item_body;
         s.starts_item = f.starts_item;
         s.in_clocking_block = f.in_clocking_block;

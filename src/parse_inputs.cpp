@@ -109,6 +109,12 @@ fs::path ProjectParseInputs::project_root_for(const fs::path& path) const {
     return {};
 }
 
+std::optional<ProjectInfo> ProjectParseInputs::project_info_for(const fs::path& path) const {
+    if (!resolver_)
+        return std::nullopt;
+    return resolver_->project_info(path, ProjectRootResolver::PathKind::File);
+}
+
 const ParseInputs& ProjectParseInputs::for_uri(std::string_view uri) const {
     return for_path(fs::path(path_from_file_uri(std::string(uri))));
 }

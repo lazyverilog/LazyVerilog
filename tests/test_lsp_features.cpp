@@ -4,6 +4,7 @@
 #include "dynamic_file_index.hpp"
 #include "features/autoinst.hpp"
 #include "features/code_action.hpp"
+#include "features/formatter.hpp"
 #include "features/hover.hpp"
 #include "features/lint.hpp"
 #include "features/signature_help.hpp"
@@ -1362,33 +1363,19 @@ endmodule
     }
 }
 
-TEST_CASE("autofunc code action formats replacement at insertion column", "[autofunc]") {
+// The AutoFunc code action at (@p line, @p col) of @p before, an already
+// formatted file: the file with its edit applied, after checking @p before is
+// a fixed point of the formatter (so a fixed point after says the edit is one
+// too).
+static std::string autofunc_applied(const std::string& uri, const std::string& before, int line,
+                                    int col, const Config& config) {
+    REQUIRE(format_source(before, config.format) == before);
+
     Analyzer analyzer;
-    const std::string uri = "file:///tmp/autofunc_code_action_indent.sv";
-    analyzer.open(uri, R"(
-task add_number(input int a, input int b, output int result);
-    result = a + b;
-endtask
-
-module top;
-    initial begin
-        add_number(.a(a3),
-                   .b(b),
-                   .result(result));
-    end
-endmodule
-)");
-
-    Config config;
-    config.format.indent_size = 4;
-    config.format.function_call.layout = "hanging";
-    config.autofunc.indent_size = 4;
-    config.autofunc.use_named_arguments = true;
-
+    analyzer.open(uri, before);
     lsCodeActionParams params;
     params.textDocument.uri.raw_uri_ = uri;
-    params.range.start = lsPosition(7, 9);
-
+    params.range.start = lsPosition(line, col);
     auto actions = provide_code_actions(analyzer, config, params);
     auto it = std::find_if(actions.begin(), actions.end(), [](const CodeAction& action) {
         return action.title == "AutoFunc: expand function call";
@@ -1399,15 +1386,221 @@ endmodule
     auto change = it->edit->changes->find(uri);
     REQUIRE(change != it->edit->changes->end());
     REQUIRE(change->second.size() == 1);
-    // AutoFunc writes `add_number(` / one argument per line; with no limit
-    // the formatter keeps that break after the `(` (clang-format, ColumnLimit
-    // 0, keeps `f(` / `a, b);`) and lays the arguments out one per line at
-    // the ContinuationIndent, the `)` after the last.
-    CHECK(change->second[0].newText ==
-          "add_number(\n"
-          "            .a(a3),\n"
-          "            .b(b),\n"
-          "            .result(result));");
+    const lsTextEdit& edit = change->second[0];
+
+    const auto offset = [&](const lsPosition& pos) {
+        size_t at = 0;
+        for (int l = 0; l < pos.line; ++l)
+            at = before.find('\n', at) + 1;
+        return at + pos.character;
+    };
+    std::string after = before.substr(0, offset(edit.range.start)) + edit.newText +
+                        before.substr(offset(edit.range.end));
+    CHECK(format_source(after, config.format) == after);
+    return after;
+}
+
+static Config autofunc_config(const std::string& layout, int column_limit = 0) {
+    Config config;
+    config.format.indent_size = 4;
+    config.format.column_limit = column_limit;
+    config.format.function_call.layout = layout;
+    config.autofunc.indent_size = 4;
+    config.autofunc.use_named_arguments = true;
+    return config;
+}
+
+// `add_number(a3);` as a task statement.
+static std::string autofunc_applied(const std::string& uri, const std::string& layout) {
+    const std::string before = R"(task add_number(input int a, input int b, output int result);
+    result = a + b;
+endtask
+
+module top;
+    initial begin
+        add_number(a3);
+    end
+endmodule
+)";
+    return autofunc_applied(uri, before, 6, 9, autofunc_config(layout));
+}
+
+TEST_CASE("autofunc code action under block layout breaks after the paren", "[autofunc]") {
+    const std::string after =
+        autofunc_applied("file:///tmp/autofunc_code_action_block.sv", "block");
+    CHECK(after.find("        add_number(\n"
+                     "            .a(a3),\n"
+                     "            .b(b),\n"
+                     "            .result(result)\n"
+                     "        );\n") != std::string::npos);
+}
+
+TEST_CASE("autofunc code action under hanging layout keeps the first argument on the paren line",
+          "[autofunc]") {
+    // Since the cost line breaker keeps a written break after `(`, AutoFunc
+    // must not write one under "hanging": the layout puts the first argument
+    // on the `(` line and aligns the rest after the `(`.
+    const std::string after =
+        autofunc_applied("file:///tmp/autofunc_code_action_hanging.sv", "hanging");
+    CHECK(after.find("        add_number(.a(a3),\n"
+                     "                   .b(b),\n"
+                     "                   .result(result));\n") != std::string::npos);
+}
+
+// A call deep in blocks with a long formal: formatted at column 0 and then
+// shifted to its column, the call came out past the limit, and formatting the
+// file again broke it.
+static const std::string kAutofuncDeep = R"(task add_number(
+    input int first_operand_value_for_the_addition,
+    input int second_operand
+);
+endtask
+
+module top;
+    initial begin
+        if (a) begin
+            if (b) begin
+                if (c) begin
+                    if (d) begin
+                        for (int i = 0; i < 4; i++) begin
+                            add_number(a3);
+                        end
+                    end
+                end
+            end
+        end
+    end
+endmodule
+)";
+
+TEST_CASE("autofunc code action under a column limit is formatted at its column", "[autofunc]") {
+    for (const char* layout : {"block", "hanging"}) {
+        INFO(layout);
+        // Every argument fits at 80: no line passes the limit.
+        const std::string after = autofunc_applied("file:///tmp/autofunc_code_action_deep.sv",
+                                                   kAutofuncDeep, 13, 30,
+                                                   autofunc_config(layout, 80));
+        for (const auto& l : split_lines_owned(after))
+            CHECK(l.size() <= 80);
+        // At 60 the long formal cannot fit at all; the text is still a fixed point.
+        autofunc_applied("file:///tmp/autofunc_code_action_deep.sv", kAutofuncDeep, 13, 30,
+                         autofunc_config(layout, 60));
+    }
+}
+
+TEST_CASE("autofunc code action on a function call inside an expression", "[autofunc]") {
+    const std::string before = R"(function int add_number(input int a, input int b);
+    return a + b;
+endfunction
+
+module top;
+    int sum;
+    initial begin
+        sum = add_number(a3);
+    end
+endmodule
+)";
+    const std::string block = autofunc_applied("file:///tmp/autofunc_expr_block.sv", before, 7,
+                                               16, autofunc_config("block"));
+    CHECK(block.find("        sum = add_number(\n") != std::string::npos);
+    const std::string hanging = autofunc_applied("file:///tmp/autofunc_expr_hanging.sv", before,
+                                                 7, 16, autofunc_config("hanging"));
+    CHECK(hanging.find("        sum = add_number(.a(a3),\n"
+                       "                         .b(b));\n") != std::string::npos);
+}
+
+// A call on an assignment's right-hand side whose arguments do not fit after
+// the `=`: the formatter breaks after the `=` instead, which a snippet
+// formatted on its own cannot do.
+static std::string autofunc_rhs_file(const std::string& lhs) {
+    return "function int add_number(input int first_operand, input int second_operand);\n"
+           "    return first_operand + second_operand;\n"
+           "endfunction\n\n"
+           "module top;\n"
+           "    initial begin\n"
+           "        if (a) begin\n"
+           "            " + lhs + " = add_number(a3);\n"
+           "        end\n"
+           "    end\n"
+           "endmodule\n";
+}
+
+TEST_CASE("autofunc code action on an assignment under a column limit is formatted in place",
+          "[autofunc]") {
+    for (const char* layout : {"block", "hanging"}) {
+        for (const auto& [limit, lhs] :
+             {std::pair<int, std::string>{80, "destination_register_value_q"},
+              std::pair<int, std::string>{60, "dest_value_q"}}) {
+            INFO(layout << " at " << limit);
+            const Config config = autofunc_config(layout, limit);
+            // The file as the formatter writes it at this limit, cursor in the call name.
+            const std::string before = format_source(autofunc_rhs_file(lhs), config.format);
+            const size_t at = before.find("add_number(a3)");
+            REQUIRE(at != std::string::npos);
+            const size_t bol = before.rfind('\n', at) + 1;
+            const int line = static_cast<int>(std::count(before.begin(),
+                                                         before.begin() + static_cast<std::ptrdiff_t>(bol), '\n'));
+            const std::string after = autofunc_applied("file:///tmp/autofunc_rhs.sv", before, line,
+                                                       static_cast<int>(at - bol + 3), config);
+            CHECK(after.find(".second_operand(second_operand)") != std::string::npos);
+            CHECK(after.find(lhs + " =") != std::string::npos);
+            if (limit == 80)
+                for (const auto& l : split_lines_owned(after))
+                    CHECK(l.size() <= 80);
+        }
+    }
+}
+
+TEST_CASE("autofunc code action rewrites an existing multi-line call", "[autofunc]") {
+    // The call as each layout writes it, missing its last argument.
+    const auto file = [](const std::string& call) {
+        return "task add_number(input int a, input int b, output int result);\n"
+               "    result = a + b;\n"
+               "endtask\n\n"
+               "module top;\n"
+               "    initial begin\n" +
+               call +
+               "    end\n"
+               "endmodule\n";
+    };
+    const std::string hanging = autofunc_applied(
+        "file:///tmp/autofunc_multiline_hanging.sv",
+        file("        add_number(.a(a3),\n"
+             "                   .b(b));\n"),
+        6, 9, autofunc_config("hanging"));
+    CHECK(hanging.find("        add_number(.a(a3),\n"
+                       "                   .b(b),\n"
+                       "                   .result(result));\n") != std::string::npos);
+    const std::string block = autofunc_applied("file:///tmp/autofunc_multiline_block.sv",
+                                               file("        add_number(\n"
+                                                    "            .a(a3),\n"
+                                                    "            .b(b)\n"
+                                                    "        );\n"),
+                                               6, 9, autofunc_config("block"));
+    CHECK(block.find("        add_number(\n"
+                     "            .a(a3),\n"
+                     "            .b(b),\n"
+                     "            .result(result)\n"
+                     "        );\n") != std::string::npos);
+}
+
+TEST_CASE("autofunc code action on a complete call writes it out by name", "[autofunc]") {
+    // docs/autofunc/index.md: a call with every argument is offered too.
+    const std::string before = R"(task add_number(input int a, input int b, output int result);
+    result = a + b;
+endtask
+
+module top;
+    initial begin
+        add_number(x, y, s);
+    end
+endmodule
+)";
+    const std::string after = autofunc_applied("file:///tmp/autofunc_complete.sv", before, 6, 9,
+                                               autofunc_config("hanging"));
+    CHECK(after.find("        add_number(.a(x),\n"
+                     "                   .b(y),\n"
+                     "                   .result(s));\n") != std::string::npos);
 }
 
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {

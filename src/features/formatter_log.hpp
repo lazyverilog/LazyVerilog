@@ -111,6 +111,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::SamplingEvent: return "SamplingEvent";
     case TokenRole::NamedItemDot: return "NamedItemDot";
     case TokenRole::StreamOperator: return "StreamOperator";
+    case TokenRole::StreamOperand: return "StreamOperand";
     case TokenRole::BlockItemSemicolon: return "BlockItemSemicolon";
     case TokenRole::ForHeaderSemicolon: return "ForHeaderSemicolon";
     case TokenRole::ForkBlock: return "ForkBlock";

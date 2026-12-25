@@ -10,6 +10,7 @@
 #include "autowire.hpp"
 #include "formatter.hpp"
 #include "lint.hpp"
+#include "macro_role.hpp"
 #include <algorithm>
 #include <iostream>
 #include <set>
@@ -36,14 +37,23 @@ static lsWorkspaceEdit make_range_edit(const std::string& uri, int start_line, i
     return we;
 }
 
+/// @p text formatted as if it started at @p column, every line after the first
+/// indented by that much.  The snippet is formatted from column 0, so a set
+/// column limit is lowered by @p column: the lines then end where they will
+/// once shifted.  It cannot see what comes before it on its line (`x = `), so
+/// it is only the fallback of format_edit_in_context().
 static std::string format_replacement_at_column(
     const std::string& text,
     int column,
     const FormatOptions& options)
 {
-    std::string formatted = format_emit_text(text, options);
     if (column <= 0)
-        return formatted;
+        return format_emit_text(text, options);
+
+    FormatOptions at_column = options;
+    if (options.column_limit > 0)
+        at_column.column_limit = std::max(1, options.column_limit - column);
+    std::string formatted = format_emit_text(text, at_column);
 
     std::string prefix(column, ' ');
     std::string out;
@@ -53,6 +63,72 @@ static std::string format_replacement_at_column(
         if (formatted[i] == '\n' && i + 1 < formatted.size())
             out += prefix;
     }
+    return out;
+}
+
+static size_t line_start_of(const std::string& text, size_t at) {
+    const size_t nl = at == 0 ? std::string::npos : text.rfind('\n', at - 1);
+    return nl == std::string::npos ? 0 : nl + 1;
+}
+
+static lsPosition lsp_position_of(const std::string& text, size_t offset) {
+    offset = std::min(offset, text.size());
+    const size_t bol = line_start_of(text, offset);
+    return lsPosition(static_cast<int>(std::count(text.begin(),
+                                                  text.begin() + static_cast<std::ptrdiff_t>(bol), '\n')),
+                      lsp_column_from_byte_offset(text, bol, offset));
+}
+
+/// @p edit of @p text (a generated call) as the formatter writes it in the
+/// file: the call is spliced in, the whole file formatted as the range
+/// formatter does, and the edit replaces the enclosing statement -- from its
+/// first line (back over lines ending in an operator or `(` / `,`, so a
+/// `x =` broken before the call is included) to its `;` -- with that
+/// statement's formatted text (formatted_span()).  So the result is what
+/// formatting the file would make of it, wherever the call sits: an
+/// assignment whose arguments do not fit after its `=` breaks after the `=`.
+/// nullopt when the statement cannot be mapped back.
+static std::optional<lsTextEdit> format_edit_in_context(const std::string& text,
+                                                        const lsTextEdit& edit,
+                                                        const FormatOptions& options) {
+    size_t cs = lsp_position_to_byte_offset(text, edit.range.start.line, edit.range.start.character);
+    size_t ce = lsp_position_to_byte_offset(text, edit.range.end.line, edit.range.end.character);
+    if (cs > ce || ce > text.size())
+        return std::nullopt;
+    const std::string spliced = text.substr(0, cs) + edit.newText + text.substr(ce);
+    const size_t gen_end = cs + edit.newText.size();
+
+    size_t begin = line_start_of(text, cs);
+    while (begin > 0) {
+        size_t last = begin - 1; // the previous line's '\n'
+        while (last > 0 && std::isspace(static_cast<unsigned char>(text[last - 1])))
+            --last;
+        if (last == 0)
+            break;
+        const char c = text[last - 1];
+        if (std::string_view("=+-*/%&|^~!<>?:,(").find(c) == std::string_view::npos)
+            break;
+        begin = line_start_of(text, last - 1);
+    }
+    size_t end = gen_end;
+    if (end == 0 || spliced[end - 1] != ';') {
+        const size_t semi = spliced.find(';', gen_end);
+        if (semi != std::string::npos)
+            end = semi + 1;
+    }
+
+    const std::string formatted = format_source(spliced, options);
+    const auto span = formatted_span(spliced, formatted, begin, end);
+    if (!span || span->source_begin > cs || span->source_end < gen_end)
+        return std::nullopt;
+    // Before the call the spliced text is the file's; after it, shifted by
+    // how much longer the call got.
+    const size_t orig_end = span->source_end - edit.newText.size() + (ce - cs);
+    lsTextEdit out;
+    out.range.start = lsp_position_of(text, span->source_begin);
+    out.range.end = lsp_position_of(text, orig_end);
+    out.newText =
+        formatted.substr(span->formatted_begin, span->formatted_end - span->formatted_begin);
     return out;
 }
 
@@ -260,13 +336,23 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 3. AutoFunc ──────────────────────────────────────────────────────────
     try {
-        auto we = autofunc(analyzer, uri, line, col, config.autofunc);
+        auto we = autofunc(analyzer, uri, line, col, config.autofunc,
+                           config.format.function_call);
         if (we) {
             if (we->changes) {
                 for (auto& [_, edits] : *we->changes) {
                     for (auto& edit : edits) {
-                        edit.newText = format_replacement_at_column(
-                            edit.newText, edit.range.start.character, config.format);
+                        std::optional<lsTextEdit> in_context;
+                        try {
+                            in_context = format_edit_in_context(state->text, edit, config.format);
+                        } catch (const SafeModeError&) {
+                            // The spliced file did not format safely: format the call alone.
+                        }
+                        if (in_context)
+                            edit = std::move(*in_context);
+                        else
+                            edit.newText = format_replacement_at_column(
+                                edit.newText, edit.range.start.character, config.format);
                     }
                 }
             }
@@ -342,6 +428,16 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
             actions.push_back(std::move(action));
         }
     } catch (...) {
+    }
+
+    // ── 6b. Register a macro's formatter role in lazyverilog.toml ──────────────
+    try {
+        if (auto action = macro_role_code_action(analyzer, config, *state, uri, line, col))
+            actions.push_back(std::move(*action));
+    } catch (const SafeModeError&) {
+        throw;
+    } catch (const std::exception& e) {
+        std::cerr << "[lazyverilog] codeAction macro role: " << e.what() << "\n";
     }
 
     // ── 7. Quick-fixes the current diagnostics carry ─────────────────────────

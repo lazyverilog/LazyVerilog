@@ -901,6 +901,26 @@ TEST_CASE("formatter regression: port alignment leaves a struct-typed port's bod
                    "  output logic       valid_o\n") != std::string::npos);
 }
 
+TEST_CASE("formatter regression: a stream's operand braces follow its slice size", "[formatter][regression]") {
+    // `{<<8{x}}` prints no space before the operand's `{`; neither does a
+    // slice size of any other shape: parenthesized, a type, a scoped name.
+    const std::string out = format_stable("module m;\n"
+                                          "assign a = {<<8 {x}};\n"
+                                          "assign b = {<<(W+1) {x}};\n"
+                                          "assign c = {>>byte {x, y}};\n"
+                                          "assign d = {<<p::N {x}};\n"
+                                          "assign e = {<<{x}};\n"
+                                          "assign f = {<<W[1] {x}};\n"
+                                          "endmodule\n");
+    INFO("formatted:\n" << out);
+    CHECK(out.find("assign a = {<<8{x}};") != std::string::npos);
+    CHECK(out.find("assign b = {<<(W + 1){x}};") != std::string::npos);
+    CHECK(out.find("assign c = {>>byte{x, y}};") != std::string::npos);
+    CHECK(out.find("assign d = {<<p::N{x}};") != std::string::npos);
+    CHECK(out.find("assign e = {<<{x}};") != std::string::npos);
+    CHECK(out.find("assign f = {<<W[1]{x}};") != std::string::npos);
+}
+
 TEST_CASE("formatter regression: a replication count may be any expression", "[formatter][regression]") {
     // cva6: `{{CVA6Cfg.XLEN - 32 {r[31]}}, r}`.  The multiplier binds to its
     // braces whatever it is -- an operator, a member select, a call, a
@@ -2297,6 +2317,8 @@ endmodule
 }
 
 TEST_CASE("formatter regression: an inline constraint holding a line comment breaks after its brace", "[formatter][regression]") {
+    // Broken in an `if`'s condition: the `}` at the column after the `(`,
+    // the body one indent in (clang's NestedBlockIndent there).
     const std::string input = R"SV(class c;
 task run();
 if (!randomize() with { a < 5; // c
@@ -2307,8 +2329,9 @@ endclass
     const std::string expected = R"SV(class c;
     task run();
         if (!randomize() with {
-            a < 5; // c
-            b > 2; })
+                a < 5; // c
+                b > 2;
+            })
             $error("x");
     endtask
 endclass
@@ -8384,6 +8407,37 @@ TEST_CASE("formatter: calls in a concatenation after many arguments format in li
     CHECK(ratio < 12.0);
 }
 
+TEST_CASE("formatter: a statement searched again without its joined breaks formats in linear time",
+          "[formatter][scaling]") {
+    // With no limit, a statement the search refuses with the user's breaks in
+    // it is searched again with all of them joined (break_long_lines()): once,
+    // not once per break.  Ratio against a statement four times longer:
+    // linear is 4, a search per break 16.
+    auto statement = [](int n) {
+        std::string s = "module m;\n  initial foo(";
+        for (int i = 0; i < n; ++i)
+            s += (i ? ", " : "") + std::string("r.randomize() with { a") + std::to_string(i) + " == b +\nc && d; }";
+        return s + ");\nendmodule\n";
+    };
+    constexpr int kBlocks = 1500;
+    constexpr int kRuns = 3;
+    const std::string small = statement(kBlocks);
+    const std::string large = statement(kBlocks * 4);
+    double small_best = 1e9, large_best = 1e9;
+    for (int r = 0; r < kRuns; ++r) {
+        for (int side = 0; side < 2; ++side) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string out = format_source(side ? large : small, FormatOptions{});
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            REQUIRE(!out.empty());
+            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+        }
+    }
+    const double ratio = large_best / small_best;
+    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
+    CHECK(ratio < 12.0);
+}
+
 TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
     // Each round renders the file and takes the widest overflowing line out
     // of each run of them.  A run of lines all past the limit took one round
@@ -9215,7 +9269,8 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
     CHECK_FALSE(keeps_call(concatenation, 39));
 
     // An `else branch comes after what precedes the `ifdef, here the list
-    // that broke, not after the branch above it.
+    // that broke, not after the branch above it: at the column the `ifdef
+    // branch's declarator has (6, and 25 of text).
     const std::string branches = "module t;\n"
                                  "logic a = ff(aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb, cccccccccc),\n"
                                  "`ifdef A\n"
@@ -9225,8 +9280,13 @@ TEST_CASE("formatter regression: a call on a continued line is measured at that 
                                  "`endif\n"
                                  "c = 1;\n"
                                  "endmodule\n";
-    CHECK(keeps_call(branches, 27));
-    CHECK_FALSE(keeps_call(branches, 26));
+    CHECK(keeps_call(branches, 31));
+    CHECK_FALSE(keeps_call(branches, 30));
+    opts.column_limit = 31;
+    const std::string columns = format_stable(branches, opts);
+    INFO("formatted:\n" << columns);
+    CHECK(columns.find("\n      b = gg(1, 2),\n") != std::string::npos);
+    CHECK(columns.find("\n      b = zz(aaaaaaa, bbbbbbb),\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a call in a struct body in a broken list is measured where it prints",
@@ -12156,7 +12216,9 @@ TEST_CASE("align by item: what the aligners take as a declaration", "[formatter]
 TEST_CASE("continuation: a brace-body member still formats the same", "[formatter][regression][continuation]") {
     // A struct body's and a `with {` block's members start afresh after a
     // `;`, a macro that ends one and a nested block's `}` (member_kind).
-    // Expected: the output before members were a parser fact.
+    // Expected: the output before members were a parser fact, but for the
+    // `with {` block's indent in the `if` condition (from the column after
+    // the `(`, clang's NestedBlockIndent).
     const std::string input =
         "module m;\n"
         "typedef struct packed {\n"
@@ -12184,9 +12246,12 @@ TEST_CASE("continuation: a brace-body member still formats the same", "[formatte
         "  } s_t;\n"
         "  function void f();\n"
         "    if (!randomize() with {\n"
-        "      a < b; // first\n"
-        "      if (a) { b > 2; } // second\n"
-        "      c; })\n"
+        "          a < b; // first\n"
+        "          if (a) {\n"
+        "            b > 2;\n"
+        "          } // second\n"
+        "          c;\n"
+        "        })\n"
         "      x = 1;\n"
         "  endfunction\n"
         "endmodule\n";

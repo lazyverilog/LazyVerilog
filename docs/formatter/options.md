@@ -143,7 +143,9 @@ A macro's arguments are a call's, as clang-format reads an unknown macro call: t
 way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
 arguments break only at the macro's own `(`, `,` and `)`: those of a
 [`whitespace_sensitive`](macros.md) macro, and arguments that hold statements (a `;` in them
-outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, a constraint block `{ a == 1; }`).
+outside a nested parenthesis: `` `M(a = 1; b = 0;) ``, `` `M(x, if (c) { a == 1; }) ``). The `;` in a
+block that is a whole argument (`` `uvm_do_with(req, { a == 1; }) ``) or follows `with`
+(`` `M(r.randomize() with { a == 1; }) ``) are the block's own and do not count.
 
 ```systemverilog
 // column_limit = 40
@@ -178,6 +180,11 @@ the statement goes on a line of its own, one indent in from the labels (clang-fo
 `AllowShortCaseLabelsOnASingleLine: true`), and breaks there if it still does not fit. A statement
 that owns a body (`if`, `for`, `while`) never fits on one line, and neither does one with a `//`
 comment inside; `default` with no `:` is a label like `default:`. A `begin` stays after the labels.
+Labels that do not fit on the line, through the `:` (and a `begin` after it), take one line
+each at the item's column, the `:` after the last; the statement rule then applies on that line.
+A `//` comment, a comment on its own line or a directive between two labels breaks them all, one per
+line, and so does, with no limit, a break you write there. An attribute before the statement
+(`L: (* full_case *) case (s)`) changes none of this.
 
 ```systemverilog
 // column_limit = 60
@@ -191,6 +198,20 @@ comment inside; `default` with no `:` is a label like `default:`. A `begin` stay
 
 Port lists, instance port connections, modport lists, `enum` bodies and constraint bodies are laid
 out by their own options, at any line width.
+
+A constraint block inside parentheses (`assert (r.randomize() with { a < 1; b > 2; })`) is laid
+out as clang-format lays out a lambda in a call. With a limit, a block of more than one constraint,
+or of one that takes several lines (an `if`, a `foreach`, a nested block), breaks one constraint per
+line with the `}` on its own line; a block of one constraint stays on its line unless that line,
+`)` and `;` after the `}` included, still runs past the limit once the rest of the statement is
+broken. With no limit, it breaks only if you ended a line right after its `{`, after one of its own
+constraints' `;` or before its `}`; a line you broke elsewhere inside it (in the middle of a
+constraint) does not break it. Either way a block breaks that holds a broken block, a `//` comment, a
+comment on its own line or a directive. A broken block's `}` stands at the indent of the line the block opens on (in an `if` condition, after the
+`(`), its constraints one indent in, laid out as outside parentheses. A block written inside a
+macro argument that holds statements (`` `DV_CHECK_RANDOMIZE_WITH_FATAL(x, a < 1; if (c) { b < 2; }) ``)
+is text of that argument and stays on its line with it; a block that is the whole argument
+(`` `uvm_do_with(req, { a < 1; b < 2; }) ``), or follows `with` in one, is laid out as above.
 
 A line can stay past the limit: a name or string that is itself too long has no place to break, and
 [`break_policy = "never"`](#break-policy), [`whitespace_sensitive`](macros.md) macro arguments and

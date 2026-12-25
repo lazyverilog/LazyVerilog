@@ -29,6 +29,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_path_uri.cpp` | Path / URI normalization tests |
 | `test_document_sync.cpp` | Document sync / incremental update tests |
 | `test_lsp_features.cpp` | General LSP feature integration tests |
+| `test_macro_role.cpp` | Macro role code action: body -> role mapping, the `lazyverilog.toml` edit, when it is offered |
 | `test_inlay_hints.cpp` | Inlay hints tests |
 | `test_argument_hints.cpp` | Argument names on calls in class code; fixtures show each hint in place as `«name:»` |
 | `test_signature_help.cpp` | Signature help for `new(`, `super.new(` and method calls; cursors are `/*@...*/` markers, shared with `tools/signature_help_smoke.py` |

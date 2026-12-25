@@ -195,3 +195,46 @@ endmodule
 - Changes indentation: `block_begin_like` and `block_end_like`.
 - Formatting its arguments could change the meaning: `whitespace_sensitive`, or wrap the region in
   `// verilog_format: off` / `on`.
+
+## Registering a role from the editor
+
+The formatter never reads definitions from other files or from the index: its output depends on the
+file and `lazyverilog.toml` only, so `lazyverilog-fmt` and CI format the same way as the editor. (It
+does read the file's own multi-line `` `define ``s, whose usages in that file it keeps as written.) The
+language server reads every definition, and on a macro with no role it offers a code action that
+writes the config line for you:
+
+```systemverilog
+`define FOO 1;
+
+module m;
+  initial begin
+    x = `FOO      // cursor here: "Register FOO as statement_terminator_like in lazyverilog.toml"
+    y = 2;
+  end
+endmodule
+```
+
+Accepting it adds `"FOO"` to `statement_terminator_like` under `[format.macros]` of the
+`lazyverilog.toml` that governs the file (the section is created if missing; the rest of the file is
+kept as written). The role comes from the body:
+
+| Body | Role |
+|------|------|
+| A statement or block: starts with `begin`, `if`, `for`, `foreach`, `while`, `repeat`, `case`, `fork`, ... and ends with `;` or its closing keyword | `statement_like` |
+| Anything else that ends with `;`, a declaration such as `logic a;` included | `statement_terminator_like` |
+| A complete expression with no `;` | `object_like_expr`, or `function_like_expr` for a macro with arguments |
+| Exactly another macro's usage, nothing after it (`` `define MY_INFO(m) `uvm_info("T", m, UVM_LOW) ``) | That macro's role (`statement_like` here); none if it has none. With more after the usage (`` `ASSERT_EXPR(x); ``) the rows above apply |
+
+For a macro that declares something, `declaration_like` is usually the better choice; write it
+yourself.
+
+The action is not offered when the macro already has a role or is `whitespace_sensitive`, when no
+definition is found, when its definitions map to different roles, when the body maps to none of the
+rows above (a declaration head without `;`, such as `logic [7:0]`, for one), or when no
+`lazyverilog.toml` governs the file (it never creates one).
+
+Save `lazyverilog.toml` after accepting: the new role takes effect when the file is saved, and the
+next action is computed from the saved file. The Neovim plugin and the VS Code extension save it for
+you when it had no unsaved changes before the edit; otherwise they leave your changes alone and ask
+you to save. In other editors, save it yourself before accepting another one.

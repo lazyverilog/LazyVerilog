@@ -401,6 +401,8 @@ enum class TokenRole : uint8_t {
     NamedItemDot,        // a named item's `.` after `(`, `,`, a port direction, a pattern
                          // key's `:` or `tagged Name`: `(.a(x)`, `input .a(addr)`, `tagged V .n`
     StreamOperator,      // the `<<`/`>>` right after a stream concatenation's `{`
+    StreamOperand,       // the `{` of a stream's operand, after the operator and any slice
+                         // size: the inner `{` of `{<<8{x}}`, `{<<(W + 1){x}}`
     BlockItemSemicolon,  // a `;` at a statement-block brace's own depth: `with { a; b; }`
     ForHeaderSemicolon,  // any other `;` inside parentheses: a `for` header's clauses
                          // (and a macro argument's or a property's `;`)
@@ -567,11 +569,24 @@ struct SyntaxFacts {
     uint16_t item_level{0};
     // On an item's first token: what the item owns as a header (ItemBody).
     ItemBody item_body{ItemBody::None};
+    // On a control directly in a statement block inside parentheses
+    // (`with { if (a) x < 1; else y < 2; }`), which the item walk crosses
+    // whole, so no item there owns a body: the first code token of the
+    // brace-less body it owns -- after an `if`'s, a `for`'s or a loop's
+    // header, after an `else` (not an `else if`'s `if` with no
+    // comment between, nor a block's `{`);
+    // npos on every other token.
+    size_t nested_body{npos};
     // A brace body the item walk crosses whole -- a struct or union body, a
     // statement block inside parentheses (`if (x.randomize() with {...})`)
     // -- holds members that are no items.  On a member's first token: its
     // kind, as an item starting there would have; None on every other token.
+    // A nested_body is a member too, as a brace-less body outside is an item.
     ItemKind member_kind{ItemKind::None};
+    // How many of those nested_body bodies the token is in, each from the
+    // own-line comments above it to its statement's end: the levels it
+    // stands deeper than its block's.
+    uint16_t nested_level{0};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes
@@ -669,6 +684,19 @@ struct WrapMetadata {
     // its gap: the cost search's padding that lines a chain of nested
     // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
     int pad_before{0};
+    // In the body of a broken statement block inside parentheses: the
+    // columns its lines stand right of where IndentPass put them, so the
+    // body is one indent in from the block's `}`, at the column of the line
+    // the block opens on (clang's NestedBlockIndent).  IndentPass adds it.
+    int indent_shift{0};
+    // On a statement block's `{` inside parentheses (`assert (r.randomize()
+    // with { a; b; })`): the block is laid out one statement per line, as
+    // one outside parentheses is, not kept on its line.
+    bool breaks_block{false};
+    // On a statement block's `{` in a macro argument kept as text (one
+    // holding statements, kept_macro_arguments()), not the argument itself:
+    // the block is text of the argument and stays on its line with it.
+    bool block_as_text{false};
 };
 // anchor_token: the token whose rendered column this indent was measured from
 // (npos: the indent follows the nesting level alone).
