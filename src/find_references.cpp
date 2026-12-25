@@ -425,7 +425,7 @@ void read_again(Unread& each, const std::string& name, const Parse& parse, const
             joined.insert(at.at());
     };
     join(*each.graph);
-    for (const auto& reading : names::readings(text, each.left)) {
+    for (const auto& reading : names::readings(text, *each.graph, each.left)) {
         auto graph = read(reading.text, reading.calls);
         if (graph && reading.calls.empty() && !graph->unexpanded.empty())
             if (const auto before = define({each.uri, graph, false, each.projects});

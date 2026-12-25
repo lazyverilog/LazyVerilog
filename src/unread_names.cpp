@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <set>
 #include <unordered_set>
 
@@ -243,9 +244,11 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
 namespace {
 
 /// readings() with the macro calls at @p calls written as those of a system task;
-/// without any, only if a conditional is around one of @p unread.
+/// without any, only if one of @p unread is in a branch with none of the lines
+/// @p read: it was not taken.
 std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
-                                     const std::vector<UnreadName>& unread) {
+                                     const std::vector<UnreadName>& unread,
+                                     const std::set<int>& read) {
     std::string base(text);
     for (const auto tick : calls)
         base[tick] = '$';
@@ -327,12 +330,23 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
                 in[i] = ' ';
     };
 
-    if (calls.empty() && std::ranges::none_of(unread, [&](const UnreadName& each) {
-            return std::ranges::any_of(chains, [&](const Chain& chain) {
-                return chain.branches.front().first <= each.offset &&
-                       each.offset < chain.branches.back().second;
-            });
-        }))
+    const auto not_taken = [&](const UnreadName& each) {
+        std::optional<std::pair<size_t, size_t>> in;
+        for (const auto& chain : chains)
+            for (const auto& [start, end] : chain.branches)
+                if (start <= each.offset && each.offset < end &&
+                    (!in || end - start < in->second - in->first))
+                    in = {start, end};
+        if (!in)
+            return false;
+        const auto lines = [&](size_t from, size_t to) {
+            return int(std::ranges::count(text.substr(from, to - from), '\n'));
+        };
+        // Its first and last line can have text of another.
+        const auto inside = read.upper_bound(each.line - lines(in->first, each.offset));
+        return inside == read.end() || *inside >= each.line + lines(each.offset, in->second);
+    };
+    if (calls.empty() && std::ranges::none_of(unread, not_taken))
         return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
@@ -396,14 +410,20 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
 
 } // namespace
 
-std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread) {
-    auto result = readings_with(text, {}, unread);
+std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
+                                const std::vector<UnreadName>& unread) {
+    std::set<int> read;
+    for (const auto& use : graph.uses)
+        read.insert(use.line);
+    for (const auto& decl : graph.decls)
+        read.insert(decl.line);
+    auto result = readings_with(text, {}, unread, read);
     std::set<size_t> calls;
     for (const auto& each : unread)
         if (each.call != std::string_view::npos)
             calls.insert(each.call);
     if (!calls.empty())
-        std::ranges::move(readings_with(text, calls, unread), std::back_inserter(result));
+        std::ranges::move(readings_with(text, calls, unread, read), std::back_inserter(result));
     return result;
 }
 

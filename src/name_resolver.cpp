@@ -389,6 +389,9 @@ Resolver::Found Resolver::in_unit(const Context& at, std::string_view name, bool
     const auto& here = project_.file(project_.whole({at.shard, 0}).shard);
     // The shard of the nearest one, or kNone.
     const auto nearest = [&](std::optional<std::string_view> project) {
+        if (unit.size() == 1)
+            return type_only && !is_type(project_.decl(unit.front()).kind) ? kNone
+                                                                           : unit.front().shard;
         std::optional<std::tuple<bool, bool, PathProximityScore>> best;
         uint32_t from = kNone;
         for (const auto& decl : unit) {

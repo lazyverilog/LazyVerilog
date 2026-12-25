@@ -51,7 +51,8 @@ struct Rewritten {
 /// Ways to write @p text that together read @p unread: with every branch of its
 /// conditionals; with the calls as calls of a system task, for what is still not
 /// read then; and with a call between the members of a class in a method.  Ask
-/// until all are read.
-std::vector<Rewritten> readings(std::string_view text, const std::vector<UnreadName>& unread);
+/// until all are read.  @p graph: what the parse of @p text did read.
+std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
+                                const std::vector<UnreadName>& unread);
 
 } // namespace names
