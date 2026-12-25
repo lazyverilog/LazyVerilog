@@ -206,6 +206,8 @@ struct Graph {
     /// Every `C #(...)`, for what a type parameter can be.
     std::vector<Specialized> specialized;
     std::vector<Included> includes;
+    /// Macros this file calls that nothing it read defines, sorted.
+    std::vector<std::string> unexpanded;
 
     std::string_view text(Id id) const {
         return id == kNone ? std::string_view{} : std::string_view(strings[id]);

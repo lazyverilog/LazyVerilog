@@ -41,6 +41,8 @@ struct Project {
     std::vector<Source> files;
     /// Macros of a library, which slang is told of and the server is not.
     std::vector<std::string> library;
+    /// slang reads each file with the macros of those before it.
+    bool carries_macros{false};
 
     /// @p files are (name, text) with `<symbol>` marked; an `.svh` is not listed.
     Project(std::string name, const std::vector<std::pair<std::string, std::string>>& sources)
@@ -159,12 +161,16 @@ struct Project {
         slang::ast::Compilation compilation;
         slang::parsing::PreprocessorOptions macros;
         macros.predefines = library;
+        slang::syntax::SyntaxTree::MacroList carried;
         for (const auto& file : files)
             if (file.listed) {
-                auto tree = slang::syntax::SyntaxTree::fromFile((out / file.name).string(), sm,
-                                                                slang::Bag(macros));
-                REQUIRE(tree.has_value());
-                compilation.addSyntaxTree(*tree);
+                auto buffer = sm.readSource((out / file.name).string(), nullptr);
+                REQUIRE(buffer.has_value());
+                auto tree = slang::syntax::SyntaxTree::fromBuffer(*buffer, sm, slang::Bag(macros),
+                                                                  carried);
+                compilation.addSyntaxTree(tree);
+                if (carries_macros)
+                    carried = tree->getDefinedMacros();
             }
         std::string text;
         for (const auto& diag : compilation.getAllDiagnostics())
@@ -1842,4 +1848,30 @@ TEST_CASE("rename complete: a type written once in each branch of a conditional"
                           "  typedef struct { rand bit <mode>;\n`endif\n    bit other;\n  } reg_t;\n"
                           "`include \"c.svh\"\nendpackage\n"},
                  {"c.svh", "class c;\n  reg_t r;\n  function bit f(); return r.<mode>; endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a macro an earlier file defines writes the name",
+          "[rename][rename-complete]") {
+    // m.sv does not `include` it: the tool reads a.sv first.
+    Project project(
+                      "OP_ADD", {{"a.sv", "package p;\n  typedef enum { <OP_ADD>, OP_SUB } op_t;\n"
+                                          "`define IS_ADD(X) ((X) == p::OP_ADD)\nendpackage\n"},
+                                 {"m.sv", "module m(input p::op_t op, output logic y);\n"
+                                          "  assign y = `IS_ADD(op);\nendmodule\n"}});
+    project.carries_macros = true;
+    check_refused(project, "the macro `IS_ADD`, used at");
+}
+
+TEST_CASE("rename complete: a macro an earlier file defines declares the handle",
+          "[rename][rename-complete]") {
+    Project project(
+        "read_h", {{"a.sv", "`define DECLARE_SEQUENCER(T) \\\n  T p_sequencer;\npackage p;\nclass seqr;\n"
+                            "  int <read_h>;\nendclass\nendpackage\n"},
+                   {"b.sv", "package q;\nimport p::*;\nclass base;\n  `DECLARE_SEQUENCER(seqr)\n"
+                            "endclass\nendpackage\n"},
+                   {"c.sv", "package r;\nimport q::*;\nclass one extends base;\n"
+                            "  function int f(); return p_sequencer.<read_h>; endfunction\n"
+                            "endclass\nendpackage\n"}});
+    project.carries_macros = true;
+    check_complete(project);
 }

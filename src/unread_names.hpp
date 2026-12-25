@@ -29,6 +29,12 @@ struct UnreadName {
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                                      std::string_view only = {});
 
+/// The `define on line @p line of @p text, 1-based, with all lines it goes on for
+/// and what stands before it blanked; empty if there is none.
+std::string define_on(std::string_view text, int line);
+/// The macros the text of a `define calls.
+std::vector<std::string> macros_called(std::string_view text);
+
 /// @p text written so that a parse reads more of it, line for line.
 struct Rewritten {
     std::string text;

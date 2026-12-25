@@ -93,6 +93,35 @@ size_t past_space(std::string_view text, size_t at) {
 
 } // namespace
 
+std::string define_on(std::string_view text, int line) {
+    size_t start = 0;
+    for (; line > 1; --line) {
+        const auto end = text.find('\n', start);
+        if (end == std::string_view::npos)
+            return {};
+        start = end + 1;
+    }
+    const auto tick = text.find("`define", start);
+    if (tick == std::string_view::npos ||
+        text.substr(start, tick - start).find('\n') != std::string_view::npos)
+        return {};
+    std::string found(text.substr(start, past_line(text, tick) - start));
+    std::fill_n(found.begin(), tick - start, ' ');
+    return found + "\n";
+}
+
+std::vector<std::string> macros_called(std::string_view text) {
+    std::vector<std::string> found;
+    for (size_t at = text.find('`'); at < text.size(); at = text.find('`', at)) {
+        const auto end = past_word(text, ++at);
+        if (at < 2 || text[at - 2] != '`') // not ``
+            if (end > at && directive(text.substr(at, end - at)) == Directive::None)
+                found.emplace_back(text.substr(at, end - at));
+        at = std::max(at, end);
+    }
+    return found;
+}
+
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                                      std::string_view only) {
     std::unordered_set<uint64_t> read;

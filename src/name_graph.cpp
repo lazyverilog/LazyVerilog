@@ -7,6 +7,7 @@
 #include <ranges>
 #include <unordered_set>
 
+#include <slang/diagnostics/PreprocessorDiags.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
@@ -1670,6 +1671,20 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
         }
     }
 
+    std::vector<std::set<std::string>> unexpanded(index.source_files.size());
+    for (const auto& diag : const_cast<SyntaxTree&>(tree).diagnostics()) {
+        if (diag.code != slang::diag::UnknownDirective || diag.args.empty())
+            continue;
+        const auto* macro = std::get_if<std::string>(&diag.args.front());
+        if (!macro || macro->size() < 2)
+            continue;
+        const auto home =
+            builder.files.for_location(index, sm, sm.getFullyExpandedLoc(diag.location));
+        if (home >= unexpanded.size())
+            unexpanded.resize(home + 1);
+        unexpanded[home].insert(macro->substr(1));
+    }
+
     const auto& whole = builder.graph;
     const auto& homes = builder.homes;
     std::vector<Graph> graphs(index.source_files.size()); // each file has been met
@@ -1723,6 +1738,8 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             if (it == graph.files.end())
                 graph.files.push_back(uri);
         };
+        if (home < unexpanded.size())
+            graph.unexpanded.assign(unexpanded[home].begin(), unexpanded[home].end());
         for (auto& decl : graph.decls)
             map(decl.file);
         for (auto& include : graph.includes)

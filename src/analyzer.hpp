@@ -1211,6 +1211,17 @@ class Analyzer {
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;
     mutable std::shared_ptr<ProjectNames> project_names_;
+    /// A file's graph read again with definitions it did not see, by its uri.
+    struct ExpandedNames {
+        std::weak_ptr<const names::Graph> of;
+        std::string definitions;
+        std::shared_ptr<const names::Graph> graph;
+    };
+    mutable std::unordered_map<std::string, ExpandedNames> expanded_names_;
+    /// Has each of @p files that calls macros another file defines read with them.
+    void expand_macros(std::vector<names::File>& files,
+                       const std::vector<std::shared_ptr<const DocumentState>>& states,
+                       const std::vector<ExtraIndexInfo>& extra) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::mutex override_class_table_mutex_;

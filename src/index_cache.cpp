@@ -877,7 +877,7 @@ static_assert(sizeof(names::Scope) == 20, "names::Scope changed: update codec + 
 static_assert(sizeof(names::Decl) == 48, "names::Decl changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
-static_assert(sizeof(names::Graph) == 216, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 240, "names::Graph changed: update codec + kFormatVersion");
 static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
@@ -1441,6 +1441,7 @@ static void write_names(Writer& w, const names::Graph& g) {
         w.small(i.file);
         w.small(i.scope);
     });
+    w.seq(g.unexpanded, [&](const std::string& s) { w.str(s); });
 }
 
 static std::shared_ptr<const names::Graph> read_names(Reader& r) {
@@ -1553,6 +1554,7 @@ static std::shared_ptr<const names::Graph> read_names(Reader& r) {
         i.scope = below(scopes, false);
         return i;
     });
+    g.unexpanded = r.seq<std::string>([&] { return std::string(r.str()); });
     return graph;
 }
 
