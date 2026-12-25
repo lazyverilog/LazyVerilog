@@ -3173,8 +3173,11 @@ public:
 
         mark_broken_blocks(tokens);
         write_comment_breaks(tokens);
+        size_t next_i = 0; // the code token after `i`: one look ahead per code token, not per comment
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& t = tokens[i];
+            if (next_i != npos && next_i <= i)
+                next_i = layout_next(tokens, i + 1, tokens.size());
             if (i == 0)
                 t.mutable_.wrap.must_break_before = true;
             // PP directives (ifdef/endif/else/define/…) are always on their own
@@ -3280,7 +3283,6 @@ public:
                     (t.immutable.syntax.matching_token != npos &&
                      t.immutable.syntax.role != TokenRole::ScopeClose)))))
                 t.mutable_.wrap.must_break_before = true;
-            size_t next_i = layout_next(tokens, i + 1, tokens.size());
             bool followed_by_label_colon =
                 next_i != npos && tokens[next_i].immutable.syntax.role == TokenRole::BlockNameColon;
             // `} name;`, and `} [1:0] name;` -- a packed dimension after a
@@ -3664,11 +3666,13 @@ public:
         // The user's breaks that clang-format keeps end their lines; only
         // those no other rule ended already are this rule's (kept_breaks).
         for (size_t k = 0; k < tokens.size(); ++k) {
+            if (!kept_breaks[k])
+                continue;
             const size_t next = layout_next(tokens, k + 1, tokens.size());
-            if (kept_breaks[k] && (tokens[k].mutable_.wrap.must_break_after ||
-                                   (next != npos && tokens[next].mutable_.wrap.must_break_before)))
+            if (tokens[k].mutable_.wrap.must_break_after ||
+                (next != npos && tokens[next].mutable_.wrap.must_break_before))
                 kept_breaks[k] = false;
-            else if (kept_breaks[k])
+            else
                 tokens[k].mutable_.wrap.must_break_after = true;
         }
         break_long_lines(tokens, lists, apply_list, redecide, kept_breaks);
@@ -6609,7 +6613,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // SVA repetition `b[->1]`, `b[*1:3]`, `b[=2:$]` is an operator,
     // not a dimension: everything inside its brackets binds, and the
     // dimension options (padding, range-colon spacing) do not apply.
-    {
+    // Only in brackets: the look back passes every comment before `t`.
+    if (kind_is(t, TK::CloseBracket) || t.immutable.syntax.bracket_depth > 0) {
         const size_t li = layout_prev(tokens, i);
         const size_t lli = li == npos ? npos : layout_prev(tokens, li);
         size_t enclosing = npos;
@@ -6665,8 +6670,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // Which tokens are unary depends on position: `-a`, `&c` and
     // prefix `++x` bind to their operand, while binary `b ^~ c` and
     // postfix `x++ > 3` space like any binary operator.
-    const size_t li = layout_prev(tokens, i);
-    const bool L_prefix = li != npos && li == i - 1 && L.immutable.syntax.role == TokenRole::PrefixOperator;
+    const bool L_prefix = is_code_token(L) && L.immutable.syntax.role == TokenRole::PrefixOperator;
     const bool L_unary =
         (is_unary_op(L.lex.kind) || is_sign_or_reduction_op(L.lex.kind)) &&
         (L_prefix || kind_is(L, TK::Tilde) || kind_is(L, TK::Exclamation));
@@ -7121,7 +7125,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     // whatever the slice size's shape: `{<<8{x}}`, `{<<(W + 1){x}}`) all
     // bind tightly.  This runs last because the operator-spacing rules above
     // would otherwise re-separate `<<` as the binary shift it is spelled like.
-    {
+    // Only in braces: the look back passes every comment before `t`.
+    if (t.immutable.syntax.brace_depth > 0) {
         auto stream_operator = [&](size_t k) {
             return k != npos && tokens[k].immutable.syntax.role == TokenRole::StreamOperator;
         };

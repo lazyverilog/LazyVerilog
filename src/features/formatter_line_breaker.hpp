@@ -1236,8 +1236,9 @@ private:
         for (size_t p = 0; p < n; ++p) {
             width += s_.gap(p) + s_.width(p);
             const size_t prev = s_.code_before(p);
-            if (p > 0 && prev != npos && s_.index(p) == line_break_slot(t_, s_.index(prev)) + 1 &&
-                separates_case_labels(t_, s_.index(prev)) &&
+            // (The slot last: it walks the comments after `prev`.)
+            if (p > 0 && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
+                s_.index(p) == line_break_slot(t_, s_.index(prev)) + 1 &&
                 in_segment_item(prev)) {
                 label_start_[p] = true;
                 any = true;
@@ -1770,6 +1771,12 @@ private:
                 push(id, false);
             if (can)
                 push(id, true);
+            // One choice: nothing to weigh, and pricing the line at each
+            // token of a run without a break is quadratic.
+            if (must == can) {
+                id = from;
+                continue;
+            }
             size_t best = npos;
             long long best_penalty = 0;
             for (size_t k = from; k < nodes.size(); ++k) {
