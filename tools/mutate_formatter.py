@@ -57,6 +57,14 @@ MUTANTS = [
      "                if (k == npos)\n"
      "                    break;\n"
      "            } else if (kind(k) == TK::Comma) {"),
+    (ITEMS, "block-level-inside-item",
+     "block_level forgets the blocks open inside the token's own item",
+     "level_ + item_blocks_.size()",
+     "level_ + size_t{0}"),
+    (ITEMS, "closer-past-subroutine",
+     "an extra `end` in a function closes a `begin` around it",
+     "if (own != npos && (bound == npos || own >= bound))",
+     "if (own != npos)"),
     (PASSES, "decl-name-dimension",
      "previous_decl_name stops skipping a dimension",
      "            if (open != npos && open > begin && open < k)\n                n = open + 1;\n",

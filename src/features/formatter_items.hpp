@@ -24,14 +24,12 @@
 // where its list element starts, never past the first token of its item.
 //
 // The nesting is an explicit stack, not recursion, so a deep nest costs no
-// call stack.  The split is one linear pass, with these exceptions to "every
-// token a bounded number of times".  On broken code, a closer that closes
-// nothing walks the open blocks it cannot close: the stack's
-// (closed_frame()) and its own item's (close_item_block()), so N openers and
-// N such closers cost N * N steps.  And the declarator test looks back: a
-// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic
-// in N, as it was before items.  The one recursion is a macro's decision
-// (decide()), bounded at about two levels.
+// call stack.  The split is one linear pass, with one exception to "every
+// token a bounded number of times": the declarator test looks back, so a
+// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic in
+// N, as it was before items.  A closer finds its opener by kind
+// (OpenBlocks), however much is left open.  The one recursion is a macro's
+// decision (decide()), bounded at about two levels.
 //
 // It never fails.  What it does not recognise is an Unknown item that runs to
 // the next `;`, to a block keyword or to a closer, whichever comes first; a
@@ -79,12 +77,50 @@ inline size_t macro_invocation_start(const TokenStream& tokens, size_t end) {
     return open != npos && open > 0 && tokens[open - 1].lex.kind == TK::MacroUsage ? open - 1 : npos;
 }
 
+// The blocks open now, by opener kind: which one a closer answers is a look
+// at each kind that is open -- a few dozen at most -- not a walk down the
+// stack.  Positions are the caller's stack's, and rise.
+class OpenBlocks {
+public:
+    void push(TK opener, size_t position) {
+        for (Kind& k : kinds_)
+            if (k.opener == opener) {
+                k.at.push_back(position);
+                return;
+            }
+        kinds_.push_back({opener, {position}});
+    }
+    // The stack was cut to `size`.
+    void cut(size_t size) {
+        for (Kind& k : kinds_)
+            while (!k.at.empty() && k.at.back() >= size)
+                k.at.pop_back();
+    }
+    // The innermost open block whose opener `is` accepts, or npos.
+    template <class Is>
+    size_t innermost(Is is) const {
+        size_t best = npos;
+        for (const Kind& k : kinds_)
+            if (!k.at.empty() && (best == npos || k.at.back() > best) && is(k.opener))
+                best = k.at.back();
+        return best;
+    }
+
+private:
+    struct Kind {
+        TK opener;
+        std::vector<size_t> at;
+    };
+    std::vector<Kind> kinds_;
+};
+
 class StructureParser {
 public:
     explicit StructureParser(TokenStream& tokens) : t_(tokens) {}
 
     void run() {
         frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false, npos, false});
+        open_frames_ = {};
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
@@ -140,6 +176,7 @@ private:
 
     TokenStream& t_;
     std::vector<Frame> frames_;
+    OpenBlocks open_frames_;  // the Block and Case frames
     // The item being written: its first token, parent and level, and the
     // first of its tokens not written yet.
     size_t first_ = npos;
@@ -153,6 +190,7 @@ private:
         bool in_unit;  // the block is a design unit or stands in one
     };
     std::vector<ItemBlock> item_blocks_;
+    OpenBlocks open_item_blocks_;
     // The last token written that is not a comment: a trailing comment
     // belongs to its item.
     size_t last_noncomment_ = npos;
@@ -826,7 +864,7 @@ private:
             if (kind(i) == TK::OpenBracket && code(t_[i]) && trailing_dimension(i))
                 set_role(i, TokenRole::TrailingDimensionOpen);
         members();
-        nested_levels();
+        nested_body_levels();
         commas();
         macro_rows();
         declarations();
@@ -891,11 +929,11 @@ private:
         }
     }
 
-    // nested_level: one more in each brace-less body in a statement block
+    // block_level: one more in each brace-less body in a statement block
     // inside parentheses (nested_body), from the own-line comments above it
     // to the end of its statement -- its `;` or macro, its block's `}`, or,
     // a control's, the end of the last body it owns.
-    void nested_levels() {
+    void nested_body_levels() {
         // Innermost first (a body comes after its header), so the bodies a
         // body owns have their ends.
         std::vector<size_t> end(size(), npos);
@@ -928,7 +966,6 @@ private:
         for (size_t x = 0; x < size(); ++x) {
             level += step[x];
             SyntaxFacts& s = t_[x].immutable.syntax;
-            s.nested_level = static_cast<uint16_t>(level);
             s.block_level = static_cast<uint16_t>(s.block_level + level);
         }
     }
@@ -1639,7 +1676,7 @@ private:
         level_ = p.level;
         parent_ = p.parent;
         marked_to_ = i;
-        item_blocks_.clear();
+        cut_item_blocks(0);
     }
     // Write the item's facts on its tokens up to `last`, as part `kind`.
     void mark_through(size_t last, ItemKind kind) {
@@ -1694,15 +1731,22 @@ private:
         }
     }
     bool in_unit() const { return item_blocks_.empty() ? frames_.back().in_unit : item_blocks_.back().in_unit; }
-    void open_item_block(TK opener) { item_blocks_.push_back({opener, in_unit() || opens_unit(opener)}); }
+    void open_item_block(TK opener) {
+        open_item_blocks_.push(opener, item_blocks_.size());
+        item_blocks_.push_back({opener, in_unit() || opens_unit(opener)});
+    }
+    void cut_item_blocks(size_t size) {
+        if (item_blocks_.size() <= size)
+            return;
+        item_blocks_.resize(size);
+        open_item_blocks_.cut(size);
+    }
     // Drop the innermost block of the item that `closer` answers, and what
     // was left open in it; nothing when none does.
     void close_item_block(TK closer) {
-        for (size_t j = item_blocks_.size(); j-- > 0;)
-            if (closes(closer, item_blocks_[j].opener)) {
-                item_blocks_.resize(j);
-                return;
-            }
+        const size_t at = open_item_blocks_.innermost([&](TK o) { return closes(closer, o); });
+        if (at != npos)
+            cut_item_blocks(at);
     }
     // An item of one token: a directive line, an own-line comment.
     void single(size_t i, ItemKind kind) {
@@ -1726,19 +1770,15 @@ private:
     // `endclass`) closes the innermost open one, so that a wrong keyword
     // moves nothing after it.  npos: none.
     size_t closed_frame(TK c) const {
-        size_t unit = npos;
-        for (size_t j = frames_.size(); j-- > 1;) {
-            const Frame& f = frames_[j];
-            if (f.scope == Scope::Body)
-                continue;
-            if (closes(c, f.opener))
-                return j;
-            if (bounded_by(c, f.opener))
-                return npos;
-            if (unit == npos && opens_unit(f.opener))
-                unit = j;
-        }
-        return closes_unit(c) ? unit : npos;
+        const size_t own = open_frames_.innermost([&](TK o) { return closes(c, o); });
+        const size_t bound = open_frames_.innermost([&](TK o) { return bounded_by(c, o); });
+        if (own != npos && (bound == npos || own >= bound))
+            return own;
+        return closes_unit(c) ? open_frames_.innermost(opens_unit) : npos;
+    }
+    void cut_frames(size_t size) {
+        frames_.resize(size);
+        open_frames_.cut(size);
     }
     // An item ended before `pos`.  A brace-less body it was the whole of is
     // done, and with it the construct that owns the body, which is an item
@@ -1780,6 +1820,8 @@ private:
         const size_t case_at = transparent              ? frames_.back().case_at
                                : scope == Scope::Case ? frames_.size()
                                                       : npos;
+        if (scope != Scope::Body)
+            open_frames_.push(opener, frames_.size());
         frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false, case_at,
                                 frames_.back().in_unit || opens_unit(opener)});
         if (first_ < size())
@@ -1837,7 +1879,7 @@ private:
             Follow follow = Follow::None;
             if (m != npos) {
                 const Frame f = frames_[m];
-                frames_.resize(m);
+                cut_frames(m);
                 item_ended();
                 size_t ahead = npos;
                 bool looked = false;
@@ -2498,7 +2540,7 @@ private:
             return finish(e, ItemKind::BlockFooter);
         }
         const Frame f = frames_[m];
-        frames_.resize(m);
+        cut_frames(m);
         item_ended();
         open(i, {f.level, f.parent});
         mark_through(e, ItemKind::BlockFooter);

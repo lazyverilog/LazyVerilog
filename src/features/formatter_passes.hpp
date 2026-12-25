@@ -71,7 +71,6 @@ inline bool is_outer_close(TK k) { return has_trait(k, OuterClose); }
 // Design units that are also ordinary blocks elsewhere in the passes:
 // `default_indent_level_inside_outmost_block` treats them as units.
 inline bool is_block_design_unit_open(TK k) { return has_trait(k, BlockDesignUnitOpen); }
-inline bool closes_design_unit(TK k) { return has_trait(k, ClosesDesignUnit); }
 // Keywords that never stand inside a paren, bracket or brace: SyntaxPass
 // drops any group still open there (broken code).  `interface` and
 // `function`/`task` are left out -- they appear in port lists and modports.
@@ -443,45 +442,6 @@ inline std::vector<size_t> brace_less_body_starts(const TokenStream& tokens) {
             tokens[h].immutable.syntax.item_body == ItemBody::BraceLess)
             out[h] = i;
     }
-    return out;
-}
-
-// Body start -> body end for every brace-less body: the body runs from its
-// first item -- an own-line comment before its statement included -- to the
-// last code token before an item at its header's level or above.  A token
-// starts at most one body (its item has one parent); several can end on one
-// (`for (..) if (..) x;`).
-inline std::unordered_map<size_t, size_t> brace_less_bodies(const TokenStream& tokens) {
-    std::unordered_map<size_t, size_t> out;
-    std::vector<char> owns(tokens.size(), 0); // per header: its first item was seen
-    struct Body {
-        size_t start;
-        uint16_t header_level;
-    };
-    std::vector<Body> open;
-    size_t last_code = npos;
-    auto close = [&] {
-        if (last_code != npos && last_code >= open.back().start)
-            out[open.back().start] = last_code;
-        open.pop_back();
-    };
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        const SyntaxFacts& s = tokens[i].immutable.syntax;
-        const bool code = is_code_token(tokens[i]);
-        if (code)
-            while (!open.empty() && s.item_level <= open.back().header_level)
-                close();
-        const size_t h = s.item_parent;
-        if (s.starts_item && h != npos && !owns[h]) {
-            owns[h] = 1;
-            if (tokens[h].immutable.syntax.item_body == ItemBody::BraceLess)
-                open.push_back({i, tokens[h].immutable.syntax.item_level});
-        }
-        if (code)
-            last_code = i;
-    }
-    while (!open.empty())
-        close();
     return out;
 }
 
@@ -2227,7 +2187,7 @@ class SyntaxPass final {
         // Nothing closes a prototype, so it opens no scope.
         if (is_prototype_at(tokens, i))
             return TokenRole::Prototype;
-        // A design unit opens no ScopeOpen: IndentPass indents its body by
+        // A design unit is no ScopeOpen: an outermost one indents its body by
         // default_indent_level_inside_outmost_block.
         if (opens_design_unit_at(tokens, i))
             return TokenRole::DesignUnitOpen;
@@ -2304,7 +2264,6 @@ public:
             t.immutable.syntax.item_kind = ItemKind::None;
             t.immutable.syntax.starts_item = false;
             t.immutable.syntax.item_level = 0;
-            t.immutable.syntax.nested_level = 0;
             t.immutable.syntax.block_level = 0;
             t.immutable.syntax.in_outer_unit = false;
             t.immutable.syntax.item_body = ItemBody::None;
@@ -2778,7 +2737,7 @@ public:
         // DeclarationStart, PackedDimensionOpen, TrailingDimensionOpen, a
         // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
-        // and a brace-body member's member_kind and nested_level.
+        // and a brace-body member's member_kind.
         if (items == Items::Parse)
             StructureParser(tokens).run();
     }
@@ -4709,208 +4668,22 @@ private:
     std::vector<bool> user_broke_list_;
 };
 
-// IndentPass owns IndentMetadata and reads wrap/source facts.  The level is a
-// deterministic stack over token kinds, so format(format(x)) recomputes the same
-// levels from canonical output.
-// An open indent scope: the token kind that opened it.  A macro scope
-// (`` `uvm_object_utils_begin ``, a configured block macro) closes on any
-// closer, as it always has: a macro's own closer is not a token kind.
-struct IndentScope {
-    TK opener;
-    bool macro;
-};
-
-inline bool closer_matches(TK closer, TK opener) {
-    switch (closer) {
-    case TK::EndKeyword: return opener == TK::BeginKeyword;
-    case TK::JoinKeyword:
-    case TK::JoinAnyKeyword:
-    case TK::JoinNoneKeyword: return opener == TK::ForkKeyword;
-    case TK::CloseBrace: return opener == TK::OpenBrace;
-    case TK::EndCaseKeyword:
-        return opener == TK::CaseKeyword || opener == TK::CaseXKeyword || opener == TK::CaseZKeyword ||
-               opener == TK::RandCaseKeyword;
-    case TK::EndFunctionKeyword: return opener == TK::FunctionKeyword;
-    case TK::EndTaskKeyword: return opener == TK::TaskKeyword;
-    case TK::EndGenerateKeyword: return opener == TK::GenerateKeyword;
-    case TK::EndGroupKeyword: return opener == TK::CoverGroupKeyword;
-    case TK::EndPropertyKeyword: return opener == TK::PropertyKeyword;
-    case TK::EndSequenceKeyword: return opener == TK::SequenceKeyword || opener == TK::RandSequenceKeyword;
-    case TK::EndClockingKeyword: return opener == TK::ClockingKeyword;
-    case TK::EndSpecifyKeyword: return opener == TK::SpecifyKeyword;
-    case TK::EndTableKeyword: return opener == TK::TableKeyword;
-    case TK::EndClassKeyword: return opener == TK::ClassKeyword;
-    case TK::EndCheckerKeyword: return opener == TK::CheckerKeyword;
-    case TK::EndConfigKeyword: return opener == TK::ConfigKeyword;
-    case TK::EndPrimitiveKeyword: return opener == TK::PrimitiveKeyword;
-    default: return false;
-    }
-}
-
-// A `begin` never encloses these, so an `end` that would have to reach past
-// one to find its `begin` is an extra `end`.
-inline bool is_declaration_scope(TK opener) { return has_trait(opener, DeclarationScope); }
-
-// How many of the open scopes above `floor` the closer `t` closes: its own
-// opener and every scope left open inside it, or none when no open scope is
-// its opener.
-inline size_t scopes_closed_by(const std::vector<IndentScope>& scopes, size_t floor, const Tok& t) {
-    if (scopes.size() <= floor)
-        return 0;
-    if (kind_is(t, TK::MacroUsage) || scopes.back().macro)
-        return 1;
-    const TK k = t.lex.kind;
-    const bool generic = has_trait(k, GenericCloser);
-    for (size_t n = scopes.size(); n > floor; --n) {
-        const IndentScope& s = scopes[n - 1];
-        if (closer_matches(k, s.opener))
-            return scopes.size() - (n - 1);
-        if (s.macro || (generic && is_declaration_scope(s.opener)))
-            return 0;
-    }
-    return 0;
-}
-
+// IndentPass owns IndentMetadata.  The item parser decides how deep a token
+// stands (SyntaxFacts::block_level), so this pass keeps no scope of its own:
+// it turns levels into columns.
 class IndentPass final {
 public:
     explicit IndentPass(const FormatOptions& opts) : opts_(opts) {}
-    // Block indentation: the level of every token from the scopes, unit
-    // bodies and controlled bodies around it.  It depends on no line break,
-    // so it runs before WrapPass, which measures lines with it.
+    // Block indentation.  It depends on no line break, so it runs before
+    // WrapPass, which measures lines with it.
     void run_blocks(TokenStream& tokens) {
-        int level = 0;
-        // Prototypes (`extern`/`pure virtual`/DPI `function`, `typedef class`)
-        // open no scope: their role is Prototype, not ScopeOpen.
-
-        // Every brace-less body the items give -- of `always`/`initial`/
-        // `final`, `if`/`for`/`foreach`/`while`/`repeat`, `else`, `forever`,
-        // `do`, a case item -- is one level deeper than its header until
-        // its last item ends (one inside parentheses: nested_level).
-        // Bodies nest (`for (...) if (...) return i;`),
-        // so the levels are a stack: a single flag here once let the outer
-        // body's level leak for the rest of the file.
-        const auto body_extents = brace_less_bodies(tokens);
-        std::vector<size_t> open_bodies; // body end token, innermost last
-
-        // A design unit restores the level it started at, so a level leaked
-        // inside one can never shift the next unit.
-        // A nested unit (`module outer; module inner; ... endmodule`, IEEE
-        // 1800 23.4) closes at its opener's column, so the opener is kept.
-        struct OuterUnit { int level; size_t open_bodies; size_t opener; size_t scopes; };
-        std::vector<OuterUnit> outer_units;
-        // The indent scopes open now, innermost last.  A closer pops the
-        // scope it names (`endfunction` pops a `begin` left open inside the
-        // function too); one that names no open scope -- an extra `end` --
-        // pops nothing, so it cannot dedent the rest of its unit.
-        std::vector<IndentScope> scopes;
-
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            auto& t = tokens[i];
-            if (is_passthrough(t)) {
-                // A format-off region is one token; the block keywords it
-                // leaves unmatched still close and open scopes, as the
-                // same keywords outside it would.
-                for (const TK k : t.lex.disabled_region_scope_keywords) {
-                    // A design unit, as the main loop below opens and
-                    // closes one.
-                    if (is_outer_open(k) || is_block_design_unit_open(k)) {
-                        const bool nested = !outer_units.empty();
-                        outer_units.push_back({level, open_bodies.size(), i, scopes.size()});
-                        if (opts_.default_indent_level_inside_outmost_block > 0 || nested) {
-                            ++level;
-                        }
-                        continue;
-                    }
-                    if (closes_design_unit(k) && !outer_units.empty()) {
-                        level = outer_units.back().level;
-                        open_bodies.resize(std::min(open_bodies.size(), outer_units.back().open_bodies));
-                        scopes.resize(std::min(scopes.size(), outer_units.back().scopes));
-                        outer_units.pop_back();
-                        continue;
-                    }
-                    if (is_open_block(k)) {
-                        ++level;
-                        scopes.push_back({k, false});
-                        continue;
-                    }
-                    Tok closer;
-                    closer.lex.kind = k;
-                    const size_t floor = outer_units.empty() ? 0 : outer_units.back().scopes;
-                    const int popped = static_cast<int>(scopes_closed_by(scopes, floor, closer));
-                    scopes.resize(scopes.size() - static_cast<size_t>(popped));
-                    level = std::max(0, level - popped);
-                }
-                continue;
-            }
-
-            // Compute indent — close tokens first so they dedent before assignment
-            bool closes = t.immutable.syntax.role == TokenRole::ScopeClose || is_outer_close(t.lex.kind) ||
-                          t.lex.macro_role == MacroRole::BlockEndLike;
-            if (closes) {
-                // A unit's end restores the unit's level below, whatever
-                // was left open inside it.
-                const size_t floor = outer_units.empty() ? 0 : outer_units.back().scopes;
-                const bool unit_end = closes_design_unit(t.lex.kind) && !outer_units.empty();
-                const int popped = unit_end ? 1 : static_cast<int>(scopes_closed_by(scopes, floor, t));
-                scopes.resize(unit_end ? std::min(scopes.size(), floor) : scopes.size() - popped);
-                level = std::max(0, level - popped);
-            }
-            size_t closed_unit_opener = npos;
-            if (closes_design_unit(t.lex.kind) && !outer_units.empty()) {
-                level = outer_units.back().level;
-                open_bodies.resize(std::min(open_bodies.size(), outer_units.back().open_bodies));
-                closed_unit_opener = outer_units.back().opener;
-                outer_units.pop_back();
-            }
-
-            if (auto it = body_extents.find(i); it != body_extents.end()) {
-                ++level;
-                open_bodies.push_back(it->second);
-            }
-
-            t.mutable_.indent.base_indent = (level + t.immutable.syntax.nested_level) * opts_.indent_size;
-            // A header's own `import`, `#` and port list `(` stand with its
-            // keyword (SyntaxFacts::block_level).
-            if (const size_t hdr = t.immutable.topology.header_keyword;
-                hdr != npos && (t.immutable.syntax.role == TokenRole::HeaderImport || kind_is(t, TK::Hash) ||
-                                t.immutable.syntax.bracket == BracketKind::PortList))
-                t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
-            const bool design_unit = t.immutable.syntax.role == TokenRole::DesignUnitOpen;
-            const bool nested_unit = design_unit && !outer_units.empty();
-            // A unit a format-off region opened has no indent of its own:
-            // its level is the one just restored.
-            if (closes_design_unit(t.lex.kind))
-                t.mutable_.indent.base_indent = closed_unit_opener == npos ? 0
-                    : is_passthrough(tokens[closed_unit_opener]) ? level * opts_.indent_size
-                    : tokens[closed_unit_opener].mutable_.indent.base_indent;
-            else if (design_unit && !nested_unit &&
-                     opts_.default_indent_level_inside_outmost_block == 0)
-                t.mutable_.indent.base_indent = 0; // OuterOpen itself is at outer level
-            if (is_conditional_preprocessor_directive(t))
-                t.mutable_.indent.base_indent = 0;
-
-            // Open scope after assigning indent to the opener token.
-            // Suppress for function/task used as qualifiers in import/extern
-            // declarations, and for class used in typedef forward declarations.
-            if (design_unit)
-                outer_units.push_back({level, open_bodies.size(), i, scopes.size()});
-            if (!closes) {
-                // default_indent_level_inside_outmost_block is about the
-                // outermost unit; a nested one always indents its items.
-                if (opens_scope(t) ||
-                    (design_unit && (opts_.default_indent_level_inside_outmost_block > 0 || nested_unit)) ||
-                    t.lex.macro_role == MacroRole::BlockBeginLike) {
-                    ++level;
-                    if (!design_unit)
-                        scopes.push_back({t.lex.kind, kind_is(t, TK::MacroUsage)});
-                }
-            }
-
-            // Several nested bodies can end on one token (`for (..) if (..) x;`).
-            while (!open_bodies.empty() && open_bodies.back() <= i) {
-                level = std::max(0, level - 1);
-                open_bodies.pop_back();
-            }
+        const bool flat_unit = opts_.default_indent_level_inside_outmost_block == 0;
+        for (Tok& t : tokens) {
+            const SyntaxFacts& s = t.immutable.syntax;
+            const int level = is_conditional_preprocessor_directive(t)
+                                  ? 0
+                                  : s.block_level - (flat_unit && s.in_outer_unit ? 1 : 0);
+            t.mutable_.indent.base_indent = level * opts_.indent_size;
         }
     }
 

@@ -10,7 +10,6 @@
 #include "features/formatter_branches.hpp"
 #include "features/formatter_passes.hpp"
 #include "features/formatter_token.hpp"
-#include "formatter_corpus.hpp"
 
 #include <string>
 #include <vector>
@@ -954,6 +953,18 @@ TEST_CASE("items: block_level inside an item a format-off region opens a block i
     CHECK(tok(v, "wire").block == 1);
 }
 
+TEST_CASE("items: an extra closer stops at the subroutine or unit it is in", "[formatter][items][block-level]") {
+    auto v = items("module m;\ngenerate begin\nfunction f;\nend\nint x;\nendfunction\nwire w;\nend\nendgenerate\nendmodule\n");
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "endfunction").block == 3);
+    CHECK(tok(v, "w").block == 3);
+    CHECK(tok(v, "end", 1).block == 2);
+    v = items("module m;\ncovergroup g;\nclass c;\nendgroup\nint x;\nendclass\nwire w;\nendgroup\nendmodule\n");
+    CHECK(tok(v, "x").block == 3);
+    CHECK(tok(v, "endclass").block == 2);
+    CHECK(tok(v, "w").block == 2);
+}
+
 TEST_CASE("items: a unit end keyword that names no open unit closes the innermost one",
           "[formatter][items][block-level]") {
     auto v = items("interface c;\nwire a;\nendclass\nmodule m;\nwire w;\nendmodule\n");
@@ -993,66 +1004,27 @@ TEST_CASE("items: a statement where a case item's label belongs is a statement",
     check_start(tok(v, "2"), ItemKind::CaseItem, 3, "case");
 }
 
-// The parser's level against the one IndentPass works out from its own scope
-// stack, token by token.  It goes with that stack.
-TEST_CASE("items: block_level is IndentPass's block indent", "[formatter][items][block-level]") {
-    std::vector<std::string> inputs;
-    for (const auto& f : lvtest::corpus())
-        inputs.push_back(f.text);
-    for (const char* dir : {"tests/fixtures/line_breaker", "tests/fixtures/format_sweep"}) {
-        const auto root = lvtest::find_repo_dir(dir);
-        REQUIRE(std::filesystem::is_directory(root));
-        for (const auto& e : std::filesystem::directory_iterator(root))
-            if (e.path().extension() == ".sv") {
-                std::ifstream in(e.path(), std::ios::binary);
-                inputs.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-            }
-    }
-    inputs.push_back("module m import p::*; import q::b;\n#(parameter type t = struct packed { logic a; })\n(input a);\n"
-                     "module n; class c; extern task t(); task u(); fork a(); join_none endtask endclass endmodule\n"
-                     "`M(class c; int i; endclass)\n"
-                     "initial `B(a) if (b) do x++; while (x < 3); else forever `B(c) y = 1; `E `E\nendmodule\n");
-    inputs.insert(inputs.end(), region_inputs().begin(), region_inputs().end());
-    inputs.push_back("module m;\n`M(a,\n// verilog_format: off\nbegin\n// verilog_format: on\nx = 1; end\n, y)\nendmodule\n");
-    size_t compared = 0;
-    for (const int inside : {0, 1}) {
-        FormatOptions opts;
-        opts.default_indent_level_inside_outmost_block = inside;
-        opts.macros.block_begin_like = {"B"};
-        opts.macros.block_end_like = {"E"};
-        for (const std::string& src : inputs) {
-            const svfmt::TokenStream all = svfmt::TokenCollector(src, opts).collect();
-            std::vector<std::vector<bool>> runs = svfmt::branch_runs(all);
-            if (runs.empty())
-                runs.push_back(std::vector<bool>(all.size(), true));
-            for (const auto& present : runs) {
-                svfmt::TokenStream run;
-                for (size_t i = 0; i < all.size(); ++i)
-                    if (present[i]) {
-                        run.push_back(all[i]);
-                        if (svfmt::is_conditional_preprocessor_directive(run.back()))
-                            run.back().lex.branch_resolved = true;
-                    }
-                svfmt::SyntaxPass{}.run(run);
-                svfmt::IndentPass(opts).run_blocks(run);
-                for (size_t i = 0; i < run.size(); ++i) {
-                    const auto& t = run[i];
-                    const auto& s = t.immutable.syntax;
-                    // Neither starts a line whose indent is read.
-                    if (svfmt::is_passthrough(t) || svfmt::is_trailing_comment(t))
-                        continue;
-                    int level = s.block_level - (inside == 0 && s.in_outer_unit ? 1 : 0);
-                    if (svfmt::is_conditional_preprocessor_directive(t))
-                        level = 0;
-                    ++compared;
-                    if (level * opts.indent_size != t.mutable_.indent.base_indent) {
-                        INFO(src.substr(0, 200));
-                        INFO("token " << i << " `" << t.lex.text << "` inside=" << inside);
-                        REQUIRE(level * opts.indent_size == t.mutable_.indent.base_indent);
-                    }
-                }
-            }
-        }
-    }
-    CHECK(compared > 1000);
+// Indents the old scope stack of IndentPass got wrong on code that parses.
+TEST_CASE("items: a block a format-off region opens after a brace-less body", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    CHECK(format_source("module m;\nalways_comb x = 1;\n// verilog_format: off\ninitial begin\n// verilog_format: on\n"
+                        "y = 1;\nend\nwire w;\nendmodule\n",
+                        opts) ==
+          "module m;\n  always_comb\n    x = 1;\n// verilog_format: off\ninitial begin\n// verilog_format: on\n"
+          "    y = 1;\n  end\n  wire w;\nendmodule\n");
+    CHECK(format_source("module m;\nalways_comb x = 1;\n// verilog_format: off\ninitial begin fork\n"
+                        "// verilog_format: on\ny = 1;\njoin\nend\nendmodule\n",
+                        opts) ==
+          "module m;\n  always_comb\n    x = 1;\n// verilog_format: off\ninitial begin fork\n// verilog_format: on\n"
+          "      y = 1;\n    join\n  end\nendmodule\n");
+}
+
+TEST_CASE("items: a unit in a file-level block stands in the block", "[formatter][items][block-level]") {
+    // An include fragment.  default_indent_level_inside_outmost_block = 0
+    // takes the unit's own level from its body, not the block's.
+    FormatOptions opts;
+    const std::string src = "if (A) begin\nclass c;\nint i;\nendclass\nwire w;\nend\n";
+    CHECK(format_source(src, opts) == "if (A) begin\n  class c;\n    int i;\n  endclass\n  wire w;\nend\n");
+    opts.default_indent_level_inside_outmost_block = 0;
+    CHECK(format_source(src, opts) == "if (A) begin\n  class c;\n  int i;\n  endclass\n  wire w;\nend\n");
 }

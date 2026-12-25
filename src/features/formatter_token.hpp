@@ -308,8 +308,8 @@ struct LexemeFacts {
 
     // The block keywords a disabled region body leaves unmatched, in source
     // order: the `end` of a `begin` opened before the region, then a `begin`
-    // it leaves open for code after it: every scope keyword pair IndentPass
-    // knows (`begin`/`end`, `fork`/`join*`, `case`/`endcase`,
+    // it leaves open for code after it: every block keyword pair the item
+    // parser knows (`begin`/`end`, `fork`/`join*`, `case`/`endcase`,
     // `function`/`endfunction`, `class`/`endclass`, `module`/`endmodule`,
     // ...).  The body is one verbatim token, so without this the scope depth
     // after it was the depth before it.
@@ -585,17 +585,13 @@ struct SyntaxFacts {
     // kind, as an item starting there would have; None on every other token.
     // A nested_body is a member too, as a brace-less body outside is an item.
     ItemKind member_kind{ItemKind::None};
-    // How many of those nested_body bodies the token is in, each from the
-    // own-line comments above it to its statement's end: the levels it
-    // stands deeper than its block's.
-    uint16_t nested_level{0};
     // Block nesting of the token itself, for its line's indent: item_level,
     // one more for each block opened before it in its own item and still open
     // there (a struct body, `with {` in parentheses, a `begin` in a macro
     // argument, the block its own header opens: `begin` / `: name`), and
-    // nested_level.  A block's opener and its closer stand at the level
-    // around it; a module header's own `import`, `#` and port list `(` at its
-    // keyword's.
+    // one more for each nested_body it is in.  A block's opener and its
+    // closer stand at the level around it; a module header's own `import`,
+    // `#` and port list `(` at its keyword's.
     uint16_t block_level{0};
     // In the body of an outermost design unit, past its opening keyword: the
     // level default_indent_level_inside_outmost_block = 0 takes away.

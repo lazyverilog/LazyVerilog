@@ -153,8 +153,8 @@ only at the macro's own list lines.
 
 The indent comes from `LineGeometry::line_indent()`: the column the search gave
 a line it placed (`WrapMetadata::line_indent`), else the block indent
-`IndentPass::run_blocks()` set before WrapPass ran (scopes, brace-less
-bodies), or on a line of a broken list `list_indent_rule()`, the rule WrapPass
+`IndentPass::run_blocks()` set before WrapPass ran (the item parser's
+`block_level`), or on a line of a broken list `list_indent_rule()`, the rule WrapPass
 also sets those lines' indents by once it is done (`IndentPass::run_lines()`
 takes them), plus a level on a line that continues its statement. A blank line
 BlankLinePass keeps starts a line.
@@ -199,6 +199,7 @@ that owns it, and these facts are compared with the grammar:
 | `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
+| `block_level` (separate test, "block levels agree with slang's nesting") | how many blocks and brace-less bodies each source token stands in, on the branch slang compiled |
 | `starts_item` (separate test, "items agree with slang statement and member starts") | first token of every statement and member slang reports, both ways, on the branch slang compiled and on the merged stream; the item parser's granularity differs on purpose where `start_difference()` names the class (a footer, `else`, a do-while's `while`, a case item's labels, a constraint block item, a property body; a block opener in its header, a timing control, an ANSI port, a class-item qualifier, a header import, an assertion's null action, a bind's instantiation) |
 
 "One way" facts are wider than the grammar node on purpose:
