@@ -834,6 +834,55 @@ TEST_CASE("rename complete: a signal of an instance the project does not declare
     CHECK(edits.changes->begin()->second.size() == 2);
 }
 
+TEST_CASE("rename complete: a field of a struct in a list, in an open header",
+          "[rename][rename-complete]") {
+    // uvm_hdl_concat2string(): on its own the header does not know the types.
+    check_complete(Project(
+        "offset", {{"p.sv", "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n"},
+                   {"a.svh", "class item;\n  int <offset>;\n  function int f(); return <offset>; endfunction\nendclass\n"
+                             "typedef struct { string path; int offset; } slice_t;\n"
+                             "class concat;\n  slice_t slices[];\nendclass\n"},
+                   {"b.svh", "class other;\n  int n;\nendclass\n"
+                             "function automatic int g(concat c, item i);\n"
+                             "  return c.slices[0].offset + i.<offset>;\nendfunction\n"}}));
+}
+
+TEST_CASE("rename complete: the size of an argument that is an array of bits, in an open header",
+          "[rename][rename-complete]") {
+    // uvm_compat_packer.svh, `include`d in the class.
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\n`include \"a.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                 {"a.svh", "class queue;\n  function int <size>(); return 1; endfunction\nendclass\n"},
+                 {"c.svh", "class packer;\n  queue q;\n  function int h(); return q.<size>(); endfunction\n"
+                           "`include \"b.svh\"\nendclass\n"},
+                 {"b.svh", "function int f(ref bit stream []);\n  int n;\n  n = stream.size();\n"
+                           "  return n;\nendfunction\n"}}));
+}
+
+TEST_CASE("rename complete: the size of a list in an object of a list",
+          "[rename][rename-complete]") {
+    // uvm_cmdline_report.svh; `fifo` has a method called like the list.
+    check_complete(Project(
+        "size", {{"a.sv", "package a;\nclass queue;\n  function int <size>(); return 1; endfunction\nendclass\n"
+                          "class fifo;\n  function int used(); return 1; endfunction\nendclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass setting;\n  queue q;\n  int used[$];\n"
+                          "  static setting settings[$];\n  static function int f();\n"
+                          "    foreach (settings[i]) begin\n      $display(\"%d %p\", 1,\n        settings[i].used);\n    end\n"
+                          "    return settings[0].used.size() + settings[0].q.<size>();\n  endfunction\nendclass\n"
+                          "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: the size of a list whose type is a typedef",
+          "[rename][rename-complete]") {
+    // uvm_utils #(TYPE), uvm_misc.svh; and uvm_queue #(T) with its `T queue[$]`.
+    check_complete(Project(
+        "size", {{"a.sv", "package a;\nclass queue #(type T = int);\n  T list[$];\n"
+                          "  function int <size>(); return list.size(); endfunction\nendclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass utils #(type TYPE = int);\n"
+                          "  typedef TYPE types_t[$];\n  static function int f(queue q);\n    types_t types;\n"
+                          "    return types.size() + q.<size>();\n  endfunction\nendclass\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: a signal next to a file that does not parse",
           "[rename][rename-complete]") {
     // `ref` names an instance: Verilog, but no SystemVerilog.

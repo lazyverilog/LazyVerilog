@@ -11339,6 +11339,7 @@ static bool is_plain_use(std::string_view text, size_t offset, size_t size) {
     // The array of a loop, but not its variable.
     if (last == '(' && word_before(skip_blanks_and_comments_back(text, before - 1)) == "foreach")
         return true;
+    bool declaring = false;
     for (auto at = statement; at < before;) {
         // The words of a comment or a string say nothing.
         const auto rest = text.substr(at, before - at);
@@ -11360,10 +11361,16 @@ static bool is_plain_use(std::string_view text, size_t offset, size_t size) {
         auto end = at;
         while (end < before && syntax_fragment_edge_is_wordlike(text[end]))
             ++end;
-        if (std::ranges::find(kDeclaring, text.substr(at, end - at)) != std::end(kDeclaring))
-            return false;
+        const auto found = text.substr(at, end - at);
+        if (found == "begin") { // `foreach (list[i]) begin f(a, N)`
+            statement = end;
+            declaring = false;
+        }
+        declaring = declaring || std::ranges::find(kDeclaring, found) != std::end(kDeclaring);
         at = end;
     }
+    if (declaring)
+        return false;
     if (last == '(' || last == '{')
         return true;
     auto after = text.substr(offset + size);
@@ -11516,8 +11523,11 @@ static bool is_builtin_method_name(std::string_view name) {
 /// The types @p text itself declares @p name with, `C` for `C #(T) name`;
 /// nothing when it declares it in a way that does not show one.
 static std::optional<std::vector<std::string>> written_types_of(std::string_view text,
-                                                                std::string_view name) {
+                                                                std::string_view name,
+                                                                bool* arrays = nullptr) {
     std::vector<std::string> types;
+    if (arrays)
+        *arrays = true;
     const auto word_start = [&](size_t end) {
         while (end > 0 && syntax_fragment_edge_is_wordlike(text[end - 1]))
             --end;
@@ -11573,8 +11583,26 @@ static std::optional<std::vector<std::string>> written_types_of(std::string_view
             (start > 0 && text[start - 1] == '`'))
             return std::nullopt;
         types.emplace_back(word);
+        if (arrays)
+            *arrays = *arrays && next != std::string_view::npos && text[next] == '[';
     }
     return types;
+}
+
+/// Whether @p text has a `typedef T name[$];`, and no other typedef @p name.
+static bool is_array_typedef(std::string_view text, std::string_view name) {
+    bool found = false;
+    for (const auto& written : written_names(text, name)) {
+        const auto next = text.find_first_not_of(" \t\r\n", written.offset + name.size());
+        const auto statement = text.rfind(';', written.offset);
+        const auto start = statement == std::string_view::npos ? 0 : statement + 1;
+        if (written_names(text.substr(start, written.offset - start), "typedef").empty())
+            continue;
+        if (next == std::string_view::npos || text[next] != '[')
+            return false;
+        found = true;
+    }
+    return found;
 }
 
 /// The subroutine whose argument is declared at @p formal.
@@ -13383,7 +13411,10 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                             parameter_type = true;
                             break;
                         }
-            foreign = type == "mailbox" || type == "semaphore" || type == "process" ||
+            // `type IMP = int` is only what it is when nothing is given.
+            foreign = (is_built_in_type(type) &&
+                       (!parameter_type || type == "mailbox" || type == "semaphore" ||
+                        type == "process")) ||
                       is_enum_type(type) ||
                       (method_target && !parameter_type && !qualifier_may_mean_target(type));
             if (!foreign)
@@ -13430,11 +13461,14 @@ std::vector<Location> Analyzer::find_references_of_declaration(
             // without it `cfg.active` would settle for this file's own `active`.
             if (auto member = resolve_member(candidate_uri, ref_line, ref_col))
                 return member;
-            // This file's own `get` is no answer for `box.get()` of a mailbox.
+            // This file's own `get` is no answer for `box.get()` of a mailbox,
+            // and `list.size()` of a `T list[$]` is settled below.
             if (queries != tree_queries.end())
                 if (const auto use = queries->second->target_at(ref_line, ref_col);
                     use.kind == DefinitionTargetKind::ClassMember &&
-                    foreign_receiver(*it->second, use, ref_line))
+                    (foreign_receiver(*it->second, use, ref_line) ||
+                     ((rename_refusal || is_builtin_method_name(target->name)) &&
+                      type_parameter_receiver(*it->second, use, ref_line))))
                     return std::nullopt;
             return definition_of_state(*it->second, candidate_uri, ref_line, ref_col, {}, nullptr,
                                        queries == tree_queries.end() ? nullptr
@@ -15269,6 +15303,18 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                             if (is && *is && method_target && end + 1 == before.size() &&
                                 is_builtin_method_name(target->name))
                                 is.reset();
+                            // `T list[$];`, `typedef T list_t[$]; list_t list;`
+                            if (!is && method_target && !of_object && end + 1 == before.size() &&
+                                is_builtin_method_name(target->name)) {
+                                bool arrays = false;
+                                const auto types = written_types_of(text, receiver, &arrays);
+                                if (types && !types->empty() &&
+                                    (arrays ||
+                                     std::ranges::all_of(*types, [&](const std::string& type) {
+                                         return is_array_typedef(text, type);
+                                     })))
+                                    is = false;
+                            }
                             if (!is && !in_its_class && !own_type_parameters &&
                                 !may_be_of_target(receiver))
                                 is = false;
@@ -15278,8 +15324,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     // of the class `mon` is of.
                     if (!is)
                         if (auto path = object_path_before(text, before.size() - 1);
-                            path.size() > 1 && !(method_target && !path.back().selected &&
-                                                 is_builtin_method_name(target->name))) {
+                            path.size() > 1) {
                             std::vector<std::string> steps;
                             for (const auto& step : std::span(path).subspan(1))
                                 steps.emplace_back(step.name);
@@ -15287,6 +15332,9 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                                              [&](const std::string& type, bool& none) {
                                                  return member_through(type, steps, 0, none);
                                              });
+                            if (is && *is && method_target && !path.back().selected &&
+                                is_builtin_method_name(target->name))
+                                is.reset();
                         }
                 } else if (member && scoped && !name.in_with && !override_by_name.contains(at) &&
                            in_plain_macros(text, name)) {
@@ -15350,6 +15398,21 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     result.push_back(Location{file, name.at.first, name.at.second, name.at.first,
                                               name.at.second + lsp_column_width(target->name)});
             }
+        };
+        // The same for one place of @p text, which is written in or for @p file.
+        const auto meaning_by_text = [&](const std::string& file, const std::string& text,
+                                         const std::vector<WrittenName>& names,
+                                         const std::pair<int, int>& at) {
+            const auto apart = file + "#text";
+            open_questions[apart] = {{at, false}};
+            settle_by_text(apart, text, names, file);
+            auto meaning = open_questions[apart].begin()->second ? Meaning::Other : Meaning::Unknown;
+            if (seen.erase({apart, at.first, at.second}) > 0) {
+                result.pop_back();
+                meaning = Meaning::Target;
+            }
+            open_questions.erase(apart);
+            return meaning;
         };
         // The index does not list a name in the arguments of a macro it could
         // not expand.  The text shows it.
@@ -15598,6 +15661,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         as_macro_members.places.erase(places[i]);
                 read_rewritten(as_macro_members, std::move(spelled_out));
             }
+            std::optional<std::vector<WrittenName>> written;
             for (const auto& at : asked) {
                 bool decided = false;
                 for (auto* rewritten : {&as_members, &as_macro_members}) {
@@ -15665,6 +15729,12 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                         if (meaning == Meaning::Unresolved)
                             meaning = Meaning::Unknown;
                     }
+                }
+                // An open file has not been read as text yet.
+                if (meaning == Meaning::Unknown) {
+                    if (!written)
+                        written = written_names(doc->text, target->name);
+                    meaning = meaning_by_text(file, doc->text, *written, at);
                 }
                 // `.clk_i(clk)` this parse could not read: with no dot before it
                 // it is no signal of another file's module, but for `bind`.
@@ -15811,16 +15881,7 @@ std::vector<Location> Analyzer::find_references_of_declaration(
                     if (meaning == Meaning::Unknown) {
                         if (!written)
                             written = written_names(expanded.text, target->name);
-                        const auto apart = file + "#expanded";
-                        open_questions[apart] = {{name.at, false}};
-                        settle_by_text(apart, expanded.text, *written, file);
-                        if (seen.erase({apart, name.at.first, name.at.second}) > 0) {
-                            result.pop_back();
-                            meaning = Meaning::Target;
-                        } else if (open_questions[apart].begin()->second) {
-                            meaning = Meaning::Other;
-                        }
-                        open_questions.erase(apart);
+                        meaning = meaning_by_text(file, expanded.text, *written, name.at);
                     }
                     // `inside {supported_isa}` in a file that does not say which
                     // package it sees: refused as a use written there would be.
