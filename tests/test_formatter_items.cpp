@@ -5,6 +5,7 @@
 #include <catch2/catch_message.hpp>
 
 #include "config.hpp"
+#include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_branches.hpp"
 #include "features/formatter_passes.hpp"
@@ -26,6 +27,8 @@ struct ItemFacts {
     svfmt::TokenRole role = svfmt::TokenRole::None;
     svfmt::BracketKind bracket = svfmt::BracketKind::None;
     int level = 0;
+    int block = 0;
+    bool in_unit = false;
     svfmt::ItemBody body = svfmt::ItemBody::None;
     ItemKind member = ItemKind::None;
     std::string parent;
@@ -48,6 +51,8 @@ std::vector<ItemFacts> items(const std::string& src, const FormatOptions& opts =
         f.role = s.role;
         f.bracket = s.bracket;
         f.level = s.item_level;
+        f.block = s.block_level;
+        f.in_unit = s.in_outer_unit;
         f.body = s.item_body;
         f.member = s.member_kind;
         f.parent = s.item_parent < tokens.size() ? tokens[s.item_parent].lex.text : "";
@@ -747,4 +752,522 @@ TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") 
     // the statement on).
     v = items(in_module("initial begin\nx = `FOO\nlogic y;\nend"));
     CHECK_FALSE(starts(v, "logic"));
+}
+
+// ---- block_level and in_outer_unit -----------------------------------------
+
+TEST_CASE("items: block_level is the item's level in plain code", "[formatter][items][block-level]") {
+    const auto v = items("module m;\nif (A) begin : g\nalways_comb if (a) x = 1; else if (b) y = 2; else z = 3;\n"
+                         "end : g\nendmodule\nwire w;\n");
+    CHECK(tok(v, "module").block == 0);
+    CHECK_FALSE(tok(v, "module").in_unit);
+    CHECK(tok(v, "begin").block == 1);
+    CHECK(tok(v, "g").block == 2); // past the `begin` of its own item
+    CHECK(tok(v, "always_comb").block == 2);
+    CHECK(tok(v, "if", 1).block == 3);
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "else").block == 3);
+    CHECK(tok(v, "y").block == 4);
+    CHECK(tok(v, "else", 1).block == 3);
+    CHECK(tok(v, "z").block == 4);
+    CHECK(tok(v, "end").block == 1);
+    CHECK(tok(v, "g", 1).block == 1);
+    CHECK(tok(v, "z").in_unit);
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK_FALSE(tok(v, "endmodule").in_unit);
+    CHECK_FALSE(tok(v, "wire").in_unit);
+}
+
+TEST_CASE("items: block_level in nested units and headers", "[formatter][items][block-level]") {
+    const auto v = items("package p;\nclass c;\nint i;\nendclass\nendpackage\n"
+                         "module m import q::*; #(int W = 1) (input a);\nendmodule\n");
+    CHECK(tok(v, "class").block == 1);
+    CHECK(tok(v, "class").in_unit);
+    CHECK(tok(v, "int").block == 2);
+    CHECK(tok(v, "endclass").block == 1);
+    CHECK(tok(v, "endclass").in_unit);
+    CHECK(tok(v, "endpackage").block == 0);
+    CHECK_FALSE(tok(v, "endpackage").in_unit);
+    // A header's `#` and port list stand with its keyword, its `import` one
+    // level in, the rest of it past the block it opened.
+    CHECK(tok(v, "import").block == 1);
+    CHECK_FALSE(tok(v, "import").in_unit);
+    CHECK(tok(v, "#").block == 0);
+    CHECK_FALSE(tok(v, "#").in_unit);
+    CHECK(tok(v, "(").block == 1);
+    CHECK(tok(v, "(", 1).block == 0);
+    CHECK(tok(v, "m").block == 1);
+    CHECK(tok(v, "m").in_unit);
+}
+
+TEST_CASE("items: a module header's import is a HeaderImport", "[formatter][items][block-level]") {
+    using svfmt::TokenRole;
+    const auto v = items("module m import p::*, q::*; import r::a; #(int W = 1) (input a);\nimport s::*;\nendmodule\n"
+                         "package k;\nimport p::*;\nimport \"DPI-C\" function void f();\nendpackage\n"
+                         "interface i;\nmodport mp (import task t());\nendinterface\n");
+    CHECK(tok(v, "import").role == TokenRole::HeaderImport);
+    CHECK(tok(v, "import", 1).role == TokenRole::HeaderImport);
+    for (int n = 2; n < 6; ++n) {
+        INFO(n);
+        CHECK(tok(v, "import", n).role == TokenRole::None);
+    }
+}
+
+TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {
+    // At both values of the option, nested or not, and after a comment or a
+    // format-off region; a comment above it is the header's.
+    const std::string src = "module m // c\nimport p::*;\n// own\nimport q::*; (input a);\nmodule n import p::*; (input b);\n"
+                            "endmodule\nendmodule\n"
+                            "module k\n// verilog_format: off\n// verilog_format: on\nimport p::*; (input a);\nendmodule\n";
+    FormatOptions opts;
+    const std::string out = "module m // c\n  import p::*;\n  // own\n  import q::*;\n(\n  input a\n);\n"
+                            "  module n\n    import p::*;\n  (\n    input b\n  );\n  endmodule\nendmodule\n"
+                            "module k\n// verilog_format: off\n// verilog_format: on\n  import p::*;\n(\n  input a\n);\n"
+                            "endmodule\n";
+    CHECK(format_source(src, opts) == out);
+    opts.default_indent_level_inside_outmost_block = 0;
+    CHECK(format_source(src, opts) ==
+          "module m // c\n  import p::*;\n// own\n  import q::*;\n(\n  input a\n);\n"
+          "module n\n  import p::*;\n(\n  input b\n);\nendmodule\nendmodule\n"
+          "module k\n// verilog_format: off\n// verilog_format: on\n  import p::*;\n(\n  input a\n);\nendmodule\n");
+}
+
+TEST_CASE("items: what stands before a header's keyword moves none of its lines", "[formatter][items][block-level]") {
+    const std::string header = "module e import p::*; #(int A = 1) (input x);\n";
+    const FormatOptions opts;
+    CHECK(format_source("(* k *) " + header + "endmodule\n", opts) ==
+          "(* k *)\nmodule e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\nendmodule\n");
+    CHECK(format_source("extern " + header, opts) ==
+          "extern module e\n  import p::*;\n#(\n  int A = 1\n)(\n  input x\n);\n");
+    // The keyword on a line of its own: they go where that line goes.
+    const std::string ports = "      input a\n";
+    CHECK(format_source("extern // c\nmodule m // d\n(input a);\n", opts) ==
+          "extern // c\n    module m // d\n    (\n" + ports + "    );\n");
+    CHECK(format_source("extern // c\nmodule m import p::*; // d\nimport q::*; (input a);\n", opts) ==
+          "extern // c\n    module m\n      import p::*; // d\n      import q::*;\n    (\n" + ports + "    );\n");
+    CHECK(format_source("extern // c\nmodule m // d\n#(int A = 1) (input a);\n", opts) ==
+          "extern // c\n    module m // d\n    #(\n      int A = 1\n    )(\n" + ports + "    );\n");
+    // An attribute's line is no line of the item's layout.
+    CHECK(format_source("(* k *) // c\nmodule m // d\n(input a);\nendmodule\n", opts) ==
+          "(* k *) // c\nmodule m // d\n(\n  input a\n);\nendmodule\n");
+    // Any other header past a prefix has the one continuation indent.
+    CHECK(format_source("virtual class c // c\n#(int A = 1);\nstatic function int // r\nf();\nendfunction\nendclass\n",
+                        opts) ==
+          "virtual class c // c\n    #(\n      int A = 1\n    );\n  static function int // r\n      f();\n"
+          "  endfunction\nendclass\n");
+    CHECK(format_source("module m;\ninitial if (a) begin // c\n: b\nunique case // c\n(s)\ndefault: x = 1;\nendcase\nend\nendmodule\n",
+                        opts) ==
+          "module m;\n  initial\n    if (a) begin // c\n        : b\n      unique case // c\n          (s)\n"
+          "        default: x = 1;\n      endcase\n    end\nendmodule\n");
+}
+
+TEST_CASE("items: an extern module's header lines stand as a module's do", "[formatter][items][block-level]") {
+    // Comments and all, at both values of the option.
+    const std::string header = "module m // t\n// own\nimport p::*;\n// two\nimport q::*;\n// three\n#(int A = 1)\n"
+                               "// four\n(input a) // five\n;\n";
+    for (const int level : {0, 1}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = level;
+        const std::string plain = format_source(header + "endmodule\n", opts);
+        INFO(plain);
+        CHECK("extern " + plain == format_source("extern " + header, opts) + "endmodule\n");
+    }
+    CHECK(format_source("extern module m\n// own\nimport p::*;\n(input a);\n", FormatOptions{}) ==
+          "extern module m\n  // own\n  import p::*;\n(\n  input a\n);\n");
+    CHECK(format_source("extern // c\nmodule m\n// own\nimport p::*;\n(input a);\n", FormatOptions{}) ==
+          "extern // c\n    module m\n      // own\n      import p::*;\n    (\n      input a\n    );\n");
+}
+
+TEST_CASE("items: an extern interface's or program's header is one item too", "[formatter][items][block-level]") {
+    // `interface` qualifies an item only before `class`.
+    const std::string lines[] = {"\nimport p::*;\n(input a);\n",
+                                 "\n// own\nimport p::*;\n// two\nimport q::*;\n// three\n#(int A = 1)\n// four\n"
+                                 "(input a) // five\n;\n",
+                                 " import p::*; #(int A = 1) (input a);\n", " (input a);\n", " #(int A = 1) (input a);\n",
+                                 ";\n"};
+    const auto renamed = [](std::string text, const std::string& unit) {
+        const size_t at = text.find("module");
+        return text.replace(at, 6, unit);
+    };
+    for (const std::string prefix : {"extern ", "extern // c\n"})
+        for (const std::string& line : lines)
+            for (const std::string unit : {"interface", "program"}) {
+                const std::string source = prefix + "module m" + line;
+                INFO(renamed(source, unit));
+                CHECK(format_source(renamed(source, unit), FormatOptions{}) ==
+                      renamed(format_source(source, FormatOptions{}), unit));
+            }
+    const auto v = items("extern interface i import p::*; #(int A = 1) (input a);\ninterface class c;\nint x;\nendclass\n"
+                         "interface // c\nclass d;\nint y;\nendclass\n");
+    CHECK_FALSE(tok(v, "#").starts);
+    CHECK_FALSE(tok(v, "(").starts);
+    CHECK(tok(v, "interface", 1).starts);
+    CHECK_FALSE(tok(v, "class").starts);
+    CHECK_FALSE(tok(v, "class", 1).starts);
+    CHECK(tok(v, "int", 1).block == 1);
+    CHECK(tok(v, "int", 2).block == 1);
+    CHECK(tok(v, "endclass").block == 0);
+}
+
+TEST_CASE("items: an extern module's header is one item", "[formatter][items]") {
+    const auto v = items("extern module m import p::*; import q::b; #(int A = 1) (input a);\nextern interface i;\n");
+    CHECK(tok(v, "import").role == svfmt::TokenRole::HeaderImport);
+    CHECK_FALSE(tok(v, "import", 1).starts);
+    CHECK_FALSE(tok(v, "#").starts);
+    CHECK_FALSE(tok(v, "(").starts);
+    CHECK(tok(v, "extern", 1).starts);
+}
+
+TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]") {
+    // A struct in a port list.
+    auto v = items("module m (input struct packed { logic a; } p);\nendmodule\n");
+    CHECK(tok(v, "{").block == 1);
+    CHECK(tok(v, "logic").block == 2);
+    CHECK(tok(v, "}").block == 1);
+    CHECK(tok(v, "logic").level == 0);
+    // `with {` inside a condition, and a brace-less body in it.
+    v = items(in_module("initial if (r.randomize() with { if (a) b < 1; c < 2; }) x = 1;"));
+    CHECK(tok(v, "{").block == 2);
+    CHECK(tok(v, "if", 1).block == 3);
+    CHECK(tok(v, "b").block == 4);
+    CHECK(tok(v, "c").block == 3);
+    CHECK(tok(v, "}").block == 2);
+    CHECK(tok(v, "x").block == 3);
+    // A block, and a design unit, in a macro's arguments.
+    v = items("`M(begin x = 1; end)\n`M(class c; int i; endclass)\nwire w;\n");
+    CHECK(tok(v, "begin").block == 0);
+    CHECK(tok(v, "x").block == 1);
+    CHECK_FALSE(tok(v, "x").in_unit);
+    CHECK(tok(v, "end").block == 0);
+    CHECK(tok(v, "int").block == 1);
+    CHECK(tok(v, "int").in_unit);
+    CHECK(tok(v, "endclass").block == 0);
+    CHECK_FALSE(tok(v, "endclass").in_unit);
+    // One left open there is a block for the items after it.
+    v = items(in_module("`M(begin)\nwire w;\n`M(end)\nwire x;"));
+    CHECK(tok(v, "wire").block == 2);
+    CHECK(tok(v, "wire", 1).block == 1);
+}
+
+TEST_CASE("items: block_level after a format-off region that opens a block", "[formatter][items][block-level]") {
+    const auto v = items(in_module("initial\n// verilog_format: off\n  begin\n// verilog_format: on\nx = 1;\nend\nwire w;"));
+    CHECK(tok(v, "x").block == 2);
+    CHECK(tok(v, "end").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+}
+
+TEST_CASE("items: block_level recovers from broken code", "[formatter][items][block-level]") {
+    // An extra `end` closes nothing.
+    auto v = items(in_module("end\nwire w;"));
+    CHECK(tok(v, "wire").block == 1);
+    // `endfunction` closes the `begin` left open in its function.
+    v = items(in_module("function f;\nbegin\nx = 1;\nendfunction\nwire w;"));
+    CHECK(tok(v, "endfunction").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    // `endgroup` closes a function left open in its covergroup.
+    v = items(in_module("covergroup g;\nfunction f;\nx = 1;\nendgroup\nwire w;"));
+    CHECK(tok(v, "endgroup").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    // A block name not written yet takes no token of the next item.
+    v = items("class c;\nendclass :\nmodule m;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "module").starts);
+    CHECK(tok(v, "wire").block == 1);
+    CHECK(tok(v, "endmodule").block == 0);
+    v = items(in_module("if (A) begin :\nend\nwire w;"));
+    CHECK(tok(v, "end").starts);
+    CHECK(tok(v, "wire").block == 1);
+}
+
+// Format-off regions that leave several block keywords unmatched: each opens
+// or closes from where the one before it left off.
+const std::vector<std::string>& region_inputs() {
+    static const std::string off = "// verilog_format: off\n", on = "// verilog_format: on\n";
+    static const std::vector<std::string> inputs = {
+        "module m;\ninitial\n" + off + "begin fork\n" + on + "x = 1;\njoin\nend\nwire w;\nendmodule\n",
+        "module m;\n" + off + "initial begin if (a) begin\n" + on + "x = 1;\nend\nend\nwire w;\nendmodule\n",
+        "module m;\nalways_comb begin\nz = 1;\n" + off + "end\nalways_comb begin\n" + on +
+            "x = 1;\nend\nwire w;\nendmodule\n",
+        "module m;\nwire a;\n" + off + "endmodule\nmodule n;\n" + on + "wire w;\nendmodule\nmodule k;\nint x;\nendmodule\n",
+        "module m;\n" + off + "always_comb begin case (s)\n" + on + "1: x = 1;\nendcase\nend\nwire w;\nendmodule\n",
+        "module m;\nalways_comb\nif (a) begin\nz = 1;\n" + off + "end else begin\n" + on +
+            "x = 1;\nend\nwire w;\nendmodule\n",
+        off + "module m; class c;\n" + on + "int x;\nendclass\nwire w;\nendmodule\n",
+    };
+    return inputs;
+}
+
+TEST_CASE("items: block_level after a region with several unmatched keywords", "[formatter][items][block-level]") {
+    const int x_level[] = {3, 3, 2, 1, 4, 3, 2};
+    for (size_t k = 0; k < region_inputs().size(); ++k) {
+        INFO(region_inputs()[k]);
+        const auto v = items(region_inputs()[k]);
+        CHECK(tok(v, "x").block == x_level[k]);
+        CHECK(tok(v, "x").level == x_level[k]);
+        CHECK(tok(v, "w").block == 1);
+        CHECK(tok(v, "endmodule").block == 0);
+    }
+    // The header owns the first block it hides: its `else` follows that one.
+    const auto v = items(in_module("initial if (a)\n// verilog_format: off\nbegin fork\n// verilog_format: on\n"
+                                   "x = 1;\njoin\nend\nelse y = 1;"));
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "join").block == 3);
+    CHECK(tok(v, "end").block == 2);
+    CHECK(tok(v, "else").block == 2);
+    CHECK(tok(v, "y").block == 3);
+}
+
+TEST_CASE("items: block_level inside an item a format-off region opens a block in", "[formatter][items][block-level]") {
+    const auto v = items(in_module("`M(a,\n// verilog_format: off\nbegin fork\n// verilog_format: on\nx = 1; join\n"
+                                   "// verilog_format: off\nend\n// verilog_format: on\ny)\nwire w;"));
+    CHECK(tok(v, "a").block == 1);
+    CHECK(tok(v, "x").block == 3);
+    CHECK(tok(v, "join").block == 2);
+    CHECK(tok(v, "y").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+}
+
+TEST_CASE("items: an extra closer stops at the subroutine or unit it is in", "[formatter][items][block-level]") {
+    auto v = items("module m;\ngenerate begin\nfunction f;\nend\nint x;\nendfunction\nwire w;\nend\nendgenerate\nendmodule\n");
+    CHECK(tok(v, "x").block == 4);
+    CHECK(tok(v, "endfunction").block == 3);
+    CHECK(tok(v, "w").block == 3);
+    CHECK(tok(v, "end", 1).block == 2);
+    v = items("module m;\ncovergroup g;\nclass c;\nendgroup\nint x;\nendclass\nwire w;\nendgroup\nendmodule\n");
+    CHECK(tok(v, "x").block == 3);
+    CHECK(tok(v, "endclass").block == 2);
+    CHECK(tok(v, "w").block == 2);
+}
+
+TEST_CASE("items: a unit end keyword that names no open unit closes the innermost one",
+          "[formatter][items][block-level]") {
+    auto v = items("interface c;\nwire a;\nendclass\nmodule m;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endclass").block == 0);
+    CHECK(tok(v, "module").block == 0);
+    CHECK(tok(v, "wire", 1).block == 1);
+    CHECK(tok(v, "endmodule").block == 0);
+    // What was left open in the unit is closed with it.
+    v = items("package p;\nmodule m;\nif (a) begin\nendinterface\nwire w;\nendpackage\n");
+    CHECK(tok(v, "endinterface").block == 1);
+    CHECK(tok(v, "wire").block == 1);
+    CHECK(tok(v, "endpackage").block == 0);
+    // One that names an open unit closes that one, whatever is open inside.
+    v = items("module m;\nclass c;\nint i;\nendmodule\nwire w;\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "wire").block == 0);
+    // The same from a format-off region.
+    v = items("interface c;\n// verilog_format: off\nendclass\n// verilog_format: on\nmodule m;\nendmodule\n");
+    CHECK(tok(v, "module").block == 0);
+}
+
+TEST_CASE("items: a unit end keyword with no unit open stands at the file's level", "[formatter][items][block-level]") {
+    // Its opener was not read as one: an unknown macro, a typo, a line of
+    // what broken code made a table.  It says nothing about the blocks around
+    // it, so it closes none.
+    FormatOptions opts;
+    const std::string body = "`CLASS_BEGIN(foo)\nint i;\nif (b)\nx = 1;\nendclass : foo\nwire w;\n";
+    CHECK(format_source("if (A) begin\n" + body + "end\nwire z;\n", opts) ==
+          "if (A) begin\n  `CLASS_BEGIN(foo)\n  int i;\n  if (b)\n    x = 1;\nendclass: foo\n  wire w;\nend\nwire z;\n");
+    auto v = items("modul m;\nalways_comb begin\nx = 1;\nend\nendmodule\nmodule n;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "module").block == 0);
+    CHECK(tok(v, "wire").block == 1);
+    v = items("read the table):\nclass c;\nint i;\nendclass\nclass d;\nint j;\nendclass : d\nmodule n;\nwire w;\nendmodule\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    // The brace-less body it stands in ends with it.
+    v = items("if (a)\nendmodule\nwire w;\n");
+    CHECK(tok(v, "endmodule").block == 0);
+    CHECK(tok(v, "wire").block == 0);
+    // A configured block macro opened what it ends.
+    opts.macros.block_begin_like = {"CLASS_BEGIN"};
+    CHECK(format_source("if (A) begin\n" + body + "end\nwire z;\n", opts) ==
+          "if (A) begin\n  `CLASS_BEGIN(foo)\n    int i;\n    if (b)\n      x = 1;\n  endclass: foo\n  wire w;\nend\nwire z;\n");
+}
+
+TEST_CASE("items: a written end keyword closes the block a macro opened", "[formatter][items][block-level]") {
+    // The macro's block lies as the one with its opener written does.
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"PKG"};
+    struct Block {
+        std::string opener, body, closer;
+    };
+    const Block blocks[] = {
+        {"begin", "x = 1;", "end"},
+        {"begin", "if (a) begin\ny = 1;\nend", "end : l"},
+        {"fork", "begin\nx = 1;\nend", "join"},
+        {"fork", "x = 1;", "join_any"},
+        {"fork", "x = 1;", "join_none"},
+        {"case (s)", "", "endcase"},
+        {"function f();", "x = 1;", "endfunction"},
+        {"task t();", "begin\nx = 1;\nend", "endtask : t"},
+        {"covergroup g;", "a: coverpoint b;", "endgroup"},
+        {"generate", "if (A) begin\nwire w;\nend", "endgenerate"},
+        {"property p;", "a |-> b;", "endproperty"},
+        {"clocking cb @(e);", "input a;", "endclocking"},
+        {"class c;", "int i;", "endclass"},
+    };
+    const std::pair<const char*, const char*> around[] = {
+        {"class o;\n", "int k;\nendclass\nmodule n;\nwire v;\nendmodule\n"},
+        {"module m;\n", "wire w;\nendmodule\nmodule n;\nwire v;\nendmodule\n"},
+        {"module m;\ninitial begin\n", "y = 1;\nend\nwire w;\nendmodule\n"},
+        {"module m;\nif (A) begin\n", "wire u;\nend\nwire w;\nendmodule\n"},
+        {"package p;\nfunction g();\n", "y = 1;\nendfunction\nint k;\nendpackage\n"},
+    };
+    for (const int level : {0, 1})
+        for (const Block& block : blocks)
+            for (const auto& [before, after] : around) {
+                // `endclass` takes the written class first; see below.
+                if (block.closer == "endclass" && std::string(before) == "class o;\n")
+                    continue;
+                opts.default_indent_level_inside_outmost_block = level;
+                const auto text = [&](const std::string& opener) {
+                    return before + opener + "\n" + block.body + "\n" + block.closer + "\n" + after;
+                };
+                std::string expected = format_source(text(block.opener), opts);
+                const size_t at = expected.find(block.opener, std::string(before).size());
+                REQUIRE(at != std::string::npos);
+                expected.replace(at, block.opener.size(), "`PKG(x)");
+                INFO(text("`PKG(x)"));
+                CHECK(format_source(text("`PKG(x)"), opts) == expected);
+            }
+    // A unit's end takes the unit's own written opener first, so a macro
+    // nobody closed takes no unit's end.
+    CHECK(format_source("module m;\n`PKG(x)\nwire a;\nendmodule\nmodule n;\nwire b;\nendmodule\n", FormatOptions(opts)) ==
+          "module m;\n  `PKG(x)\n    wire a;\nendmodule\nmodule n;\n  wire b;\nendmodule\n");
+    // A written end stands in the statement's column, as after `begin`.
+    CHECK(format_source("module m;\ninitial begin\nif (a) `PKG(f)\nx = 1;\nend\ny = 1;\nend\nendmodule\n", opts) ==
+          "module m;\n  initial begin\n    if (a)\n      `PKG(f)\n        x = 1;\n    end\n    y = 1;\n  end\nendmodule\n");
+}
+
+TEST_CASE("items: a macro opens or closes a block wherever its keyword would", "[formatter][items][block-level]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.macros.block_begin_like = {"PKG"};
+    opts.macros.block_end_like = {"EE"};
+    const auto stays = [&](const std::string& text) {
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // A block macro's end closes any block but a design unit's.
+    stays("class c;\n  function void f();\n    x = 1;\n  `EE\n  int k;\n  `EE\n  int l;\nendclass\n");
+    // Case items inside a block macro's block.
+    stays("module m;\n  always_comb\n    case (s)\n      `PKG(f)\n        1: x = 1;\n        2: x = 2;\n      `EE\n"
+          "      3: x = 3;\n    endcase\nendmodule\n");
+    // In a case item's statement, no labels.
+    stays("module m;\n  always_comb\n    case (s)\n      1: `PKG(f)\n          x = 1;\n          y = 2;\n        `EE\n"
+          "      2: `PKG(f)\n          x = 1;\n      end\n      3: x = 3;\n    endcase\nendmodule\n");
+    // A keyword in a macro's argument, matched outside it.
+    stays("module m;\n  initial begin\n    `W(begin)\n      x = 1;\n    end\n    if (a) begin\n      x = 1;\n"
+          "      `W(end)\n    y = 1;\n    `W(if (a) begin)\n      x = 1;\n      `W(end else begin)\n      x = 2;\n"
+          "      `W(end)\n  end\n  `W(function f();)\n    x = 1;\n"
+          "  endfunction\n  wire w;\nendmodule\n");
+    // The header's own block: its `else` follows.
+    stays("module m;\n  initial begin\n    if (a)\n      `W(begin)\n      x = 1;\n    end\n    else\n      y = 1;\n"
+          "    assert (c) `W(begin)\n        x = 1;\n    end\n    y = 1;\n  end\nendmodule\n");
+    // Whole blocks in an argument, and a typo in other brackets, open none.
+    stays("module m;\n  `W(begin x = 1; end)\n  wire w;\nendmodule\n");
+    auto v = items(in_module("for (fork genvar i = 0; i < 3; i++) begin\nend\nwire w;"));
+    CHECK(tok(v, "wire").block == 1);
+}
+
+TEST_CASE("items: a block opened in a macro's argument lies where it would without the macro",
+          "[formatter][items][block-level]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& body) {
+        const std::string text = "module m;\n" + body + "  wire w;\nendmodule\n";
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // The `else` after an `end` in the same argument keeps the bodies around.
+    stays("  always_ff @(posedge c)\n    if (!r) begin\n      x <= 1;\n"
+          "      `W(end else begin)\n      x <= 2;\n    end\n");
+    stays("  initial\n    case (a)\n      1: if (b) begin\n          x = 1;\n"
+          "          `W(end else if (c) begin)\n          x = 2;\n"
+          "          `W(end else begin)\n          x = 3;\n        end\n"
+          "      2: x = 1;\n    endcase\n");
+    // Anything else ends them.
+    stays("  initial begin\n    if (a)\n      for (;;) begin\n        x = 1;\n"
+          "        `W(end begin)\n      x = 2;\n    end\n  end\n");
+    stays("  initial begin\n    fork\n      x = 1;\n      `W(join fork)\n      x = 2;\n    join\n"
+          "  end\n");
+    // Headers in the argument are levels, `else if` is one of them.
+    stays("  initial begin\n    if (a)\n      `W(if (b) begin)\n        x = 1;\n      end\n"
+          "      else\n        y = 1;\n    `W(if (a) forever begin)\n        x = 1;\n      end\n"
+          "    if (a)\n      x = 1;\n    else\n      `W(if (b) begin)\n      x = 1;\n    end\n  end\n");
+}
+
+TEST_CASE("items: an end keyword ends a block macro only as the innermost open block", "[formatter][items][block-level]") {
+    // The macro may have written the opener; a `begin` was written, and its
+    // `end` closes it.
+    FormatOptions opts;
+    opts.macros.block_begin_like = {"PKG"};
+    CHECK(format_source("`PKG(x)\nif (A) begin\n`UNK_CLASS(foo)\nint i;\nendclass\nwire w;\nend\nwire u;\n", opts) ==
+          "`PKG(x)\n  if (A) begin\n    `UNK_CLASS(foo)\n    int i;\nendclass\n    wire w;\n  end\n  wire u;\n");
+    // In an open unit too: the macro's block ends, not the unit.
+    CHECK(format_source("module m;\n`PKG(x)\nint i;\nendclass\nwire w;\nendmodule\n", opts) ==
+          "module m;\n  `PKG(x)\n    int i;\n  endclass\n  wire w;\nendmodule\n");
+}
+
+TEST_CASE("items: a statement where a case item's label belongs is a statement", "[formatter][items][block-level]") {
+    // No label starts with a statement or block keyword.
+    auto v = items(in_module("initial case (s)\n1: x = 1;\nunique case (t)\ndefault: y = 1;\n2: y = 2;\nendcase\n"
+                             "3: z = 1;\nendcase\nwire w;"));
+    check_start(tok(v, "unique"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "default"), ItemKind::CaseItem, 4, "unique");
+    check_start(tok(v, "2"), ItemKind::CaseItem, 4, "unique");
+    CHECK(tok(v, "endcase").block == 3);
+    check_start(tok(v, "3"), ItemKind::CaseItem, 3, "case");
+    CHECK(tok(v, "endcase", 1).block == 2);
+    CHECK(tok(v, "wire").block == 1);
+    v = items(in_module("initial case (s)\nif (a) begin x = 1; end else y = 1;\n2: z = 2;\nendcase"));
+    check_start(tok(v, "if"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "x"), ItemKind::Statement, 4, "if");
+    check_start(tok(v, "else"), ItemKind::BlockHeader, 3, "case");
+    check_start(tok(v, "2"), ItemKind::CaseItem, 3, "case");
+}
+
+// Indents the old scope stack of IndentPass got wrong on code that parses.
+TEST_CASE("items: a block a format-off region opens after a brace-less body", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    CHECK(format_source("module m;\nalways_comb x = 1;\n// verilog_format: off\ninitial begin\n// verilog_format: on\n"
+                        "y = 1;\nend\nwire w;\nendmodule\n",
+                        opts) ==
+          "module m;\n  always_comb\n    x = 1;\n// verilog_format: off\ninitial begin\n// verilog_format: on\n"
+          "    y = 1;\n  end\n  wire w;\nendmodule\n");
+    CHECK(format_source("module m;\nalways_comb x = 1;\n// verilog_format: off\ninitial begin fork\n"
+                        "// verilog_format: on\ny = 1;\njoin\nend\nendmodule\n",
+                        opts) ==
+          "module m;\n  always_comb\n    x = 1;\n// verilog_format: off\ninitial begin fork\n// verilog_format: on\n"
+          "      y = 1;\n    join\n  end\nendmodule\n");
+}
+
+TEST_CASE("items: a unit in a file-level block stands in the block", "[formatter][items][block-level]") {
+    // An include fragment.  default_indent_level_inside_outmost_block = 0
+    // takes the unit's own level from its body, not the block's.
+    FormatOptions opts;
+    const std::string src = "if (A) begin\nclass c;\nint i;\nendclass\nwire w;\nend\n";
+    CHECK(format_source(src, opts) == "if (A) begin\n  class c;\n    int i;\n  endclass\n  wire w;\nend\n");
+    opts.default_indent_level_inside_outmost_block = 0;
+    CHECK(format_source(src, opts) == "if (A) begin\n  class c;\n  int i;\n  endclass\n  wire w;\nend\n");
+}
+
+// No `;` in the body: the keyword says it is one.
+TEST_CASE("items: a struct body holding only macros is a block", "[formatter][items][block-level]") {
+    const FormatOptions opts;
+    CHECK(format_source("module m;\ntypedef struct packed {\n`FOO(a)\n`BAR(b)\n} t;\nunion {\n`X\n} u;\nendmodule\n", opts) ==
+          "module m;\n  typedef struct packed {\n    `FOO(a)\n    `BAR(b)\n  } t;\n  union {\n    `X\n  } u;\nendmodule\n");
+    // In a port list, nested, and beside a body with fields.
+    CHECK(format_source("module m #(parameter type t = struct packed {\n`F(a)\n}) ();\nendmodule\n", opts) ==
+          "module m #(\n  parameter type t = struct packed {\n    `F(a)\n  }\n)();\nendmodule\n");
+    CHECK(format_source("struct {\nunion {\n`X\n} u;\nint a;\n} s;\n", opts) ==
+          "struct {\n  union {\n    `X\n  } u;\n  int a;\n} s;\n");
+    CHECK(format_source("struct {\n// c\n`X\n// d\n} s;\n", opts) == "struct {\n  // c\n  `X\n  // d\n} s;\n");
+    // Spaced as any body's braces.
+    CHECK(format_source("struct packed { `X } [3:0] a, b;\nstruct {} c;\n", opts) ==
+          "struct packed {\n  `X\n} [3:0] a, b;\nstruct {} c;\n");
+    const auto v = items("struct {\n`X\n`Y\n} s;\nint i;\n");
+    CHECK(tok(v, "`X").block == 1);
+    CHECK(tok(v, "`Y").block == 1);
+    CHECK(tok(v, "}").block == 0);
+    CHECK(tok(v, "int").block == 0);
 }

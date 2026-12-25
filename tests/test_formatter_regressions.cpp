@@ -8705,7 +8705,7 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     // StructureParser (SyntaxPass's item step) is one forward pass.  Timed
     // alone, on streams SyntaxPass has annotated, min of interleaved runs,
-    // two shapes whose ratio does not hang on the cache:
+    // shapes whose ratio does not hang on the cache:
     // - depth: brace-less `if (c)` / `else` nested 25 deep (400 copies)
     //   against 200 deep (50 copies), the same token count, so the cache is
     //   the same on both sides.  A body done pops every header above it, and
@@ -8732,6 +8732,15 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
             s += "assign a" + std::to_string(i) + " = b + c;\n";
         return s + "endmodule\n";
     };
+    // Broken code: closers that close none of the blocks open around them.
+    auto stray = [](int depth, int copies) {
+        std::string s = "module m;\n";
+        for (int copy = 0; copy < copies; ++copy)
+            for (const char* line : {"begin\n", "endgroup\n", "end\n"})
+                for (int d = 0; d < depth; ++d)
+                    s += line;
+        return s + "endmodule\n";
+    };
     auto annotated = [](const std::string& src) {
         FormatOptions opts;
         svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
@@ -8746,6 +8755,8 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     };
     const Shape shapes[] = {
         {"nested if/else, depth 25 vs 200 at equal size", nested(25, 400), nested(200, 50), 1.5},
+        // A walk of the open blocks per closer measures far above 3.
+        {"stray closers, depth 25 vs 1000 at equal size", stray(25, 400), stray(1000, 10), 3.0},
         // 30: head measures up to about 21 here, a bigger cache or a heavier
         // miss penalty can add a few; a quadratic step measures 36 or more.
         {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 30.0},

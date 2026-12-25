@@ -590,3 +590,314 @@ TEST_CASE("items agree with slang statement and member starts", "[formatter][cst
     CHECK(merged_files > 0);
     CHECK(mismatches.empty());
 }
+
+namespace {
+
+// How deep the grammar puts each source token: the blocks open around it,
+// and the brace-less bodies it is in; and whether a design unit is open
+// there.  What SyntaxFacts::block_level and in_outer_unit are on code that
+// parses.
+struct Level {
+    int depth;
+    bool in_unit;
+};
+class Levels {
+public:
+    Levels(const slang::SourceManager& sm, slang::BufferID buffer, std::map<size_t, Level>& out)
+        : sm_(sm), buffer_(buffer), out_(out) {}
+
+    void walk(const SyntaxNode& node) {
+        const int around = level_;
+        // A property's `case` inside parentheses (`assert property (case (s)
+        // 1: a; endcase)`) is an operator the formatter lays out inline, no
+        // block (is_property_operator_keyword()).
+        const bool inline_case = node.kind == SyntaxKind::CasePropertyExpr && parens_ > 0;
+        const bool block = opens_block(node) && !inline_case;
+        if (block)
+            blocks_.push_back({&node, around, false, false});
+        for (size_t i = 0; i < node.getChildCount(); ++i) {
+            if (const SyntaxNode* child = node.childNode(i)) {
+                const int before = level_;
+                if (is_bare_body(node, *child) || is_property_item_body(node, i))
+                    ++level_;
+                const int body = level_;
+                walk(*child);
+                // A unit's keyword is in its header: the level it opened
+                // lasts past the header.
+                level_ = level_ > body && !blocks_.empty() && blocks_.back().open ? level_ - (body - before) : before;
+                continue;
+            }
+            // A property `case` item's own `;` ends its body, as a
+            // statement's is in the statement.
+            const slang::parsing::Token tok = node.childToken(i);
+            const bool ends_body = tok.kind == TokenKind::Semicolon && is_property_case_item(node.kind) && parens_ == 0;
+            level_ += ends_body;
+            token(tok, node);
+            level_ -= ends_body;
+        }
+        if (block)
+            blocks_.pop_back();
+        // A header hands the level its keyword opened to the unit around it.
+        const bool header = !block && !blocks_.empty() && blocks_.back().open && level_ > around &&
+                            (is_unit_header(node.kind) || node.kind == SyntaxKind::FunctionPrototype);
+        if (!header)
+            level_ = around;
+    }
+
+private:
+    struct Block {
+        const SyntaxNode* node;
+        int level;  // around it
+        bool open;  // past its opening keyword, before its closer
+        bool closed;
+    };
+
+    static bool is_unit_header(SyntaxKind k) {
+        return k == SyntaxKind::ModuleHeader || k == SyntaxKind::InterfaceHeader || k == SyntaxKind::ProgramHeader ||
+               k == SyntaxKind::PackageHeader;
+    }
+    static bool is_opener(TokenKind k, const SyntaxNode& block) {
+        switch (k) {
+        case TokenKind::BeginKeyword: case TokenKind::ForkKeyword: case TokenKind::CaseKeyword:
+        case TokenKind::CaseXKeyword: case TokenKind::CaseZKeyword: case TokenKind::RandCaseKeyword:
+        case TokenKind::RandSequenceKeyword: case TokenKind::GenerateKeyword: case TokenKind::ClassKeyword:
+        case TokenKind::CheckerKeyword: case TokenKind::ConfigKeyword: case TokenKind::PrimitiveKeyword:
+        case TokenKind::TableKeyword: case TokenKind::FunctionKeyword: case TokenKind::TaskKeyword:
+        case TokenKind::CoverGroupKeyword: case TokenKind::PropertyKeyword: case TokenKind::SequenceKeyword:
+        case TokenKind::ClockingKeyword: case TokenKind::SpecifyKeyword: return true;
+        case TokenKind::OpenBrace: return is_brace_block(block.kind);
+        // `interface class c;` opens at its `class`.
+        default: return is_unit_keyword(k) && block.kind != SyntaxKind::ClassDeclaration;
+        }
+    }
+    static bool is_brace_block(SyntaxKind k) {
+        return k == SyntaxKind::StructType || k == SyntaxKind::UnionType || k == SyntaxKind::ConstraintBlock ||
+               k == SyntaxKind::Coverpoint || k == SyntaxKind::CoverCross || k == SyntaxKind::RsCodeBlock;
+    }
+    static bool is_unit(SyntaxKind k) {
+        return k == SyntaxKind::ModuleDeclaration || k == SyntaxKind::InterfaceDeclaration ||
+               k == SyntaxKind::ProgramDeclaration || k == SyntaxKind::PackageDeclaration ||
+               k == SyntaxKind::ClassDeclaration || k == SyntaxKind::CheckerDeclaration ||
+               k == SyntaxKind::ConfigDeclaration || k == SyntaxKind::UdpDeclaration ||
+               k == SyntaxKind::ExternModuleDecl;
+    }
+    static bool opens_block(const SyntaxNode& n) {
+        switch (n.kind) {
+        case SyntaxKind::ModuleDeclaration: case SyntaxKind::InterfaceDeclaration:
+        case SyntaxKind::ProgramDeclaration: case SyntaxKind::PackageDeclaration: case SyntaxKind::ClassDeclaration:
+        case SyntaxKind::CheckerDeclaration: case SyntaxKind::ConfigDeclaration: case SyntaxKind::UdpDeclaration:
+        case SyntaxKind::UdpBody: case SyntaxKind::FunctionDeclaration: case SyntaxKind::TaskDeclaration:
+        case SyntaxKind::SequentialBlockStatement: case SyntaxKind::ParallelBlockStatement:
+        case SyntaxKind::GenerateBlock: case SyntaxKind::GenerateRegion: case SyntaxKind::CaseStatement:
+        case SyntaxKind::CaseGenerate: case SyntaxKind::CasePropertyExpr: case SyntaxKind::RandCaseStatement:
+        case SyntaxKind::RandSequenceStatement: case SyntaxKind::CovergroupDeclaration:
+        case SyntaxKind::PropertyDeclaration: case SyntaxKind::SequenceDeclaration:
+        case SyntaxKind::ClockingDeclaration: case SyntaxKind::SpecifyBlock:
+        // No body, but its header's lines stand as a module's do.
+        case SyntaxKind::ExternModuleDecl: return true;
+        default: return is_brace_block(n.kind);
+        }
+    }
+    static bool is_property_case_item(SyntaxKind k) {
+        return k == SyntaxKind::StandardPropertyCaseItem || k == SyntaxKind::DefaultPropertyCaseItem;
+    }
+    // Is child `i` the property a property `case` item owns: the node before
+    // its `;`, not a label?
+    bool is_property_item_body(const SyntaxNode& node, size_t i) const {
+        if (!is_property_case_item(node.kind) || parens_ > 0)
+            return false;
+        for (size_t k = i + 1; k < node.getChildCount(); ++k)
+            if (node.childNode(k) || (node.childToken(k) && node.childToken(k).kind != TokenKind::Semicolon))
+                return false;
+        return true;
+    }
+    // The construct a body holds, its delay or event control aside.
+    static bool is_block_body(const SyntaxNode& n) {
+        return is_block_statement(n.kind) || n.kind == SyntaxKind::ConstraintBlock;
+    }
+    static bool comment_before(const SyntaxNode& n) {
+        for (const auto& trivia : n.getFirstToken().trivia())
+            if (trivia.kind == slang::parsing::TriviaKind::LineComment ||
+                trivia.kind == slang::parsing::TriviaKind::BlockComment)
+                return true;
+        return false;
+    }
+    // Is `child` the brace-less body `node` owns?
+    static bool is_bare_body(const SyntaxNode& node, const SyntaxNode& child) {
+        if (is_block_body(child))
+            return false;
+        const bool body = slang::syntax::StatementSyntax::isKind(child.kind) ||
+                          slang::syntax::MemberSyntax::isKind(child.kind) ||
+                          slang::syntax::ConstraintItemSyntax::isKind(child.kind);
+        if (!body)
+            return false;
+        switch (node.kind) {
+        // `else if (c)` is one header; with a comment between the two, the
+        // `if` starts a line, the `else`'s body.
+        case SyntaxKind::ElseClause:
+            return (child.kind != SyntaxKind::ConditionalStatement && child.kind != SyntaxKind::IfGenerate) ||
+                   comment_before(child);
+        case SyntaxKind::ElseConstraintClause:
+            return child.kind != SyntaxKind::ConditionalConstraint || comment_before(child);
+        case SyntaxKind::ConditionalStatement: case SyntaxKind::IfGenerate: case SyntaxKind::ConditionalConstraint:
+        case SyntaxKind::LoopGenerate: case SyntaxKind::LoopConstraint: case SyntaxKind::ForLoopStatement:
+        case SyntaxKind::LoopStatement: case SyntaxKind::ForeachLoopStatement: case SyntaxKind::ForeverStatement:
+        case SyntaxKind::DoWhileStatement: case SyntaxKind::StandardCaseItem: case SyntaxKind::DefaultCaseItem:
+        case SyntaxKind::PatternCaseItem: case SyntaxKind::RandCaseItem: return true;
+        case SyntaxKind::AlwaysBlock: case SyntaxKind::AlwaysCombBlock: case SyntaxKind::AlwaysFFBlock:
+        case SyntaxKind::AlwaysLatchBlock: case SyntaxKind::InitialBlock: case SyntaxKind::FinalBlock:
+            return child.kind != SyntaxKind::TimingControlStatement;
+        // `always @(e)` / `x = 1;`: the event control is the header's.
+        case SyntaxKind::TimingControlStatement:
+            return node.parent && slang::syntax::ProceduralBlockSyntax::isKind(node.parent->kind);
+        default: return false;
+        }
+    }
+
+    void token(const slang::parsing::Token& tok, const SyntaxNode& owner) {
+        if (!tok)
+            return;
+        Block* b = blocks_.empty() ? nullptr : &blocks_.back();
+        // A block's closer, and its `: name`, stand with its opener.
+        if (b && b->open && b->node == &owner && !is_opener(tok.kind, owner) && closes(tok.kind)) {
+            level_ = b->level;
+            b->open = false;
+            b->closed = true;
+        }
+        Level level{level_, false};
+        for (const Block& u : blocks_)
+            level.in_unit = level.in_unit || (u.open && is_unit(u.node->kind));
+        // A header's own `#` and port list `(` stand with its keyword, its
+        // `import` one level in (SyntaxFacts::block_level).
+        const SyntaxNode* header = owner.parent && is_unit_header(owner.parent->kind) ? owner.parent : nullptr;
+        if (header && (tok.kind == TokenKind::ImportKeyword || tok.kind == TokenKind::Hash ||
+                       (tok.kind == TokenKind::OpenParenthesis && owner.kind != SyntaxKind::ParameterPortList))) {
+            const bool unit = b && b->open && is_unit(b->node->kind) && header->parent == b->node;
+            level.depth = (unit ? b->level : level_) + (tok.kind == TokenKind::ImportKeyword ? 1 : 0);
+            level.in_unit = false;
+            for (const Block& u : blocks_)
+                level.in_unit = level.in_unit || (u.open && is_unit(u.node->kind) && u.node != header->parent);
+        }
+        parens_ += (tok.kind == TokenKind::OpenParenthesis) - (tok.kind == TokenKind::CloseParenthesis);
+        const slang::SourceLocation loc = tok.location();
+        if (!tok.isMissing() && !sm_.isMacroLoc(loc) && sm_.isFileLoc(loc) && loc.buffer() == buffer_)
+            out_[loc.offset()] = level;
+        if (b && !b->open && !b->closed && is_opener(tok.kind, *b->node)) {
+            b->open = true;
+            ++level_;
+        }
+    }
+    static bool closes(TokenKind k) {
+        return k == TokenKind::CloseBrace || svfmt::has_trait(k, svfmt::ClosesBlock) ||
+               svfmt::has_trait(k, svfmt::OuterClose);
+    }
+
+    const slang::SourceManager& sm_;
+    slang::BufferID buffer_;
+    std::map<size_t, Level>& out_;
+    int level_ = 0;
+    int parens_ = 0; // `(` open here
+    std::vector<Block> blocks_;
+};
+
+struct LevelCheck {
+    std::map<std::string, int> kinds;
+    std::string text;
+    int files = 0, compared = 0, mismatches = 0;
+
+    void file(const lvtest::CorpusFile& f) {
+        const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
+        if (!parsed.clean)
+            return;
+        ++files;
+        const auto& tree = parsed.tree;
+        std::map<size_t, Owner> owners;
+        collect(tree->root(), tree->sourceManager(), parsed.buffer, owners);
+        std::map<size_t, Level> levels;
+        Levels(tree->sourceManager(), parsed.buffer, levels).walk(tree->root());
+
+        svfmt::TokenStream full = svfmt::TokenCollector(f.text, FormatOptions{}).collect();
+        svfmt::SyntaxPass{}.run(full);
+        svfmt::TokenStream tokens = active_stream(full, owners);
+        svfmt::SyntaxPass{}.run(tokens);
+        svfmt::TokenStream flat = tokens;
+        FormatOptions flat_opts;
+        flat_opts.default_indent_level_inside_outmost_block = 0;
+        const int flat_indent = flat_opts.indent_size;
+        svfmt::IndentPass(flat_opts).run_blocks(flat);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const svfmt::Tok& t = tokens[i];
+            if (!svfmt::is_code_token(t) || !t.lex.range.start().valid() || t.lex.kind == TokenKind::MacroUsage)
+                continue;
+            const size_t off = t.lex.range.start().offset();
+            const auto it = levels.find(off);
+            if (it == levels.end() || owners.at(off).kind != t.lex.kind)
+                continue;
+            ++compared;
+            // Both facts, as the indent reads them: at the option's two
+            // values (IndentPass::run_blocks()).
+            const int ours[] = {t.immutable.syntax.block_level, flat[i].mutable_.indent.base_indent / flat_indent};
+            const int theirs[] = {it->second.depth, it->second.depth - (it->second.in_unit ? 1 : 0)};
+            if (ours[0] == theirs[0] && ours[1] == theirs[1])
+                continue;
+            ++mismatches;
+            const Owner& o = owners.at(off);
+            const std::string kind = std::string(slang::syntax::toString(o.owner)) + " in " +
+                                     std::string(slang::syntax::toString(o.grandparent));
+            if (++kinds[kind] <= 2)
+                text += f.name + ":" +
+                        std::to_string(1 + std::count(f.text.begin(), f.text.begin() + static_cast<long>(off), '\n')) +
+                        " `" + t.lex.text + "` " + kind + ": block_level " + std::to_string(ours[0]) + ", at option 0 " +
+                        std::to_string(ours[1]) + "; slang " + std::to_string(theirs[0]) + ", " +
+                        std::to_string(theirs[1]) + "\n";
+        }
+    }
+    std::string report() const {
+        std::string out = "files " + std::to_string(files) + ", tokens " + std::to_string(compared) + ", mismatches " +
+                          std::to_string(mismatches) + "\n" + text;
+        for (const auto& [kind, n] : kinds)
+            out += "  " + kind + ": " + std::to_string(n) + "\n";
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("block levels agree with slang's nesting", "[formatter][cst-oracle]") {
+    LevelCheck check;
+    for (const lvtest::CorpusFile& f : lvtest::corpus())
+        check.file(f);
+    INFO(check.report());
+    CHECK(check.files >= 80);
+    CHECK(check.compared > 10000);
+    CHECK(check.mismatches == 0);
+}
+
+// Constructs the repo's corpus does not hold.
+TEST_CASE("block levels agree with slang's nesting: rare constructs", "[formatter][cst-oracle]") {
+    const std::pair<const char*, const char*> inputs[] = {
+        {"a property's case", "module m;\nproperty p;\n@(posedge clk) case (s)\n1, 2: a;\n3: a |-> b;\n"
+                              "default: if (a) b else c;\nendcase\nendproperty\nendmodule\n"},
+        {"a property's case in parentheses",
+         "module m;\na1: assert property (@(posedge clk) case (s) 1: a; default: b; endcase);\nendmodule\n"},
+        {"randsequence code blocks",
+         "module m;\ninitial begin\nrandsequence (main)\nmain : first second;\nfirst : { x = 1; };\n"
+         "second : { if (a) x = 1; else begin y = 2; end for (int i = 0; i < 2; i++) w = i; };\n"
+         "endsequence\nend\nendmodule\n"},
+        {"delays", "module m;\ninitial #1 x = 1;\nalways @(e) #1 x = 1;\ninitial begin\n##1 x = 1;\n#1 y = 1;\n"
+                   "if (a) ##1 x = 1;\nend\nendmodule\n"},
+        {"extern module", "extern module m import p::*; #(int A = 1) (input a);\nextern interface i;\n"
+                          "extern interface j import p::*; #(int A = 1) (input a);\nmodule n;\n"
+                          "endmodule\n"},
+        {"interface class", "interface class c;\npure virtual function void f();\nendclass\n"
+                            "package p;\ninterface class d extends c;\nendclass\nendpackage\n"},
+    };
+    for (const auto& [name, src] : inputs) {
+        LevelCheck check;
+        check.file({name, src});
+        INFO(name << ": " << check.report());
+        CHECK(check.files == 1); // slang reads it without an error
+        CHECK(check.compared > 10);
+        CHECK(check.mismatches == 0);
+    }
+}

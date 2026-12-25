@@ -428,10 +428,10 @@ TEST_CASE("annotator: keyword roles", "[formatter][annotator]") {
     const auto concat = facts("assign x = {a, b};\n");
     CHECK(role_at(concat, "{") == TokenRole::None);
     CHECK(role_at(concat, "}") == TokenRole::None);
-    // A struct body holding only macros has no `;` to make it a block.
+    // A struct body is a block, also one holding only macros, with no `;`.
     const auto macro_struct = facts("struct packed { `F } s;\n");
-    CHECK(role_at(macro_struct, "{") == TokenRole::None);
-    CHECK(role_at(macro_struct, "}") == TokenRole::None);
+    CHECK(role_at(macro_struct, "{") == TokenRole::ScopeOpen);
+    CHECK(role_at(macro_struct, "}") == TokenRole::ScopeClose);
     CHECK(role_at(facts("struct packed { logic a; } s;\n"), "{") == TokenRole::ScopeOpen);
     // A clocking declaration opens a block; a reference to one does not.
     CHECK(role_at(facts("module m;\nclocking cb @(posedge clk);\nendclocking\nendmodule\n"), "clocking") ==

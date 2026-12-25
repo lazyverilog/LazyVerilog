@@ -24,12 +24,12 @@
 // where its list element starts, never past the first token of its item.
 //
 // The nesting is an explicit stack, not recursion, so a deep nest costs no
-// call stack.  The split is one linear pass, with two exceptions to "every
-// token a bounded number of times": a closer that closes nothing walks the
-// stack past the frames it cannot close (footer()), and the declarator
-// test's look back: a declaration of many declarators, `int a0[2], ...,
-// aN[2];`, is quadratic in N, as it was before items.  The one recursion is
-// a macro's decision (decide()), bounded at about two levels.
+// call stack.  The split is one linear pass, with one exception to "every
+// token a bounded number of times": the declarator test looks back, so a
+// declaration of many declarators, `int a0[2], ..., aN[2];`, is quadratic in
+// N, as it was before items.  A closer finds its opener by kind
+// (OpenBlocks), however much is left open.  The one recursion is a macro's
+// decision (decide()), bounded at about two levels.
 //
 // It never fails.  What it does not recognise is an Unknown item that runs to
 // the next `;`, to a block keyword or to a closer, whichever comes first; a
@@ -39,6 +39,7 @@
 #include "formatter_breaks.hpp"
 #include "formatter_token.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -76,15 +77,54 @@ inline size_t macro_invocation_start(const TokenStream& tokens, size_t end) {
     return open != npos && open > 0 && tokens[open - 1].lex.kind == TK::MacroUsage ? open - 1 : npos;
 }
 
+// The blocks open now, by opener kind: which one a closer answers is a look
+// at each kind that is open -- a few dozen at most -- not a walk down the
+// stack.  Positions are the caller's stack's, and rise.
+class OpenBlocks {
+public:
+    void push(TK opener, size_t position) {
+        for (Kind& k : kinds_)
+            if (k.opener == opener) {
+                k.at.push_back(position);
+                return;
+            }
+        kinds_.push_back({opener, {position}});
+    }
+    // The stack was cut to `size`.
+    void cut(size_t size) {
+        for (Kind& k : kinds_)
+            while (!k.at.empty() && k.at.back() >= size)
+                k.at.pop_back();
+    }
+    // The innermost open block whose opener `is` accepts, or npos.
+    template <class Is>
+    size_t innermost(Is is) const {
+        size_t best = npos;
+        for (const Kind& k : kinds_)
+            if (!k.at.empty() && (best == npos || k.at.back() > best) && is(k.opener))
+                best = k.at.back();
+        return best;
+    }
+
+private:
+    struct Kind {
+        TK opener;
+        std::vector<size_t> at;
+    };
+    std::vector<Kind> kinds_;
+};
+
 class StructureParser {
 public:
     explicit StructureParser(TokenStream& tokens) : t_(tokens) {}
 
     void run() {
-        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false, npos});
+        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false, npos, false, false});
+        open_frames_ = {};
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
+        argument_read_ = 0;
         entered_.assign(t_.size(), 0);
         size_t i = 0;
         delay_.assign(t_.size(), 0);
@@ -127,6 +167,11 @@ private:
         // is the top, or npos.  Set once at push(): frames leave only from
         // the top, so the frames below never change under it.
         size_t case_at;
+        // The frame's items are case items: a Case, or a block macro's block
+        // around case items.
+        bool case_items;
+        // The frame is a design unit or stands in one.
+        bool in_unit;
     };
     struct Place {
         uint16_t level;
@@ -135,12 +180,29 @@ private:
 
     TokenStream& t_;
     std::vector<Frame> frames_;
+    OpenBlocks open_frames_;  // the Block and Case frames
     // The item being written: its first token, parent and level, and the
     // first of its tokens not written yet.
     size_t first_ = npos;
     size_t parent_ = npos;
     uint16_t level_ = 0;
     size_t marked_to_ = 0;
+    // Where its next token stands (block_level): the item's place, then that
+    // of the last block it opened or closed.
+    Place at_{0, npos};
+    // The frames above are the blocks the item opened so far.
+    size_t base_ = 1;
+    // The outermost of them that ends with the item (ends_with_item()).
+    size_t ends_with_item_ = npos;
+    // Did the item close a block around it last, what may follow that one, and
+    // the token after its closer (npos: verbatim text holds it).
+    bool closed_ = false;
+    Follow closed_follow_ = Follow::None;
+    size_t after_closed_ = npos;
+    // The block openers in a macro's arguments that nothing there closes, read
+    // up to `argument_read_`, the arguments' `)`.
+    std::vector<size_t> left_open_;
+    size_t argument_read_ = 0;
     // The last token written that is not a comment: a trailing comment
     // belongs to its item.
     size_t last_noncomment_ = npos;
@@ -234,6 +296,24 @@ private:
             return role(i) == TokenRole::ScopeOpen && t_[i].immutable.syntax.bracket != BracketKind::StructBody;
         return k == TK::MacroUsage && t_[i].lex.macro_role == MacroRole::BlockBeginLike;
     }
+    // A token that opens a block, wherever it stands.  An `extern module`'s
+    // header has no body, but its lines stand as a module's do.
+    bool opens_block(size_t i) const {
+        return opens_scope(role(i)) || role(i) == TokenRole::DesignUnitOpen || block_opener(i) || extern_header(i);
+    }
+    // Does the block that `i` opens in the item being written end with the
+    // item, whatever is written?  An `extern module` has no body.  A struct
+    // body, and a block inside the item's own brackets, end in it: one left
+    // open there is a typo, but for a macro's argument (`` `W(begin) ``),
+    // which may hold any part of a block.
+    bool ends_with_item(size_t i) const {
+        const size_t open = t_[i].immutable.syntax.enclosing_open;
+        if (open != npos && open >= first_) {
+            const size_t before = prev_code(open);
+            return before == npos || kind(before) != TK::MacroUsage;
+        }
+        return extern_header(i) || bracket(i) == BracketKind::StructBody;
+    }
     TK opener_kind(size_t i) const {
         const TK k = kind(i);
         return role(i) == TokenRole::ForkBlock ? TK::ForkKeyword : k;
@@ -253,7 +333,9 @@ private:
         if (colon == npos || role(colon) != TokenRole::BlockNameColon)
             return i;
         const size_t name = next_code(colon + 1);
-        return name == npos ? colon : name;
+        // `endclass :` / `module m;`, a name not written yet: the next token
+        // starts or closes a block of its own.
+        return name == npos || stops_item(name) ? colon : name;
     }
     // A token no item runs past: a closer, or a keyword that starts an item
     // of its own (a block, a process, a design unit, an `else`).  A
@@ -268,12 +350,9 @@ private:
         return k == TK::BeginKeyword || r == TokenRole::ForkBlock || r == TokenRole::DesignUnitOpen ||
                r == TokenRole::Process || (r == TokenRole::ScopeOpen && k != TK::OpenBrace);
     }
-    // Does a closer of kind `c` answer the opener of `f`?  (A block-end
-    // macro is a MacroUsage, and answers a block macro.)
-    static bool closes(TK c, const Frame& f) {
-        const TK o = f.opener;
+    // Does a closer keyword `c` answer the opener keyword `o`?
+    static bool closes(TK c, TK o) {
         switch (c) {
-        case TK::MacroUsage: return o == TK::MacroUsage;
         case TK::EndKeyword: return o == TK::BeginKeyword;
         case TK::JoinKeyword:
         case TK::JoinAnyKeyword:
@@ -300,12 +379,49 @@ private:
         default: return false;
         }
     }
-    // A frame a closer of a statement block (`end`, `join*`, `endcase`,
-    // `}`, a block macro) does not look past for its opener: a design unit,
-    // a class, a subroutine.  Their own end keywords look as far as needed.
-    static bool bounds_statement_blocks(TK opener) {
-        return has_trait(opener, OuterOpen) || has_trait(opener, BlockDesignUnitOpen) ||
-               opener == TK::FunctionKeyword || opener == TK::TaskKeyword;
+    // A design unit's opener: a module, an interface, a program, a package,
+    // a class, a checker, a config, a primitive.
+    static bool opens_unit(TK k) { return has_trait(k, OuterOpen) || has_trait(k, BlockDesignUnitOpen); }
+    static bool closes_unit(TK k) { return has_trait(k, OuterClose) || has_trait(k, ClosesDesignUnit); }
+    // Can no block that a closer of kind `c` ends contain one `opener` opens?
+    // A design unit stands in units only, a subroutine in no statement block.
+    static bool bounded_by(TK c, TK opener) {
+        if (closes_unit(c))
+            return false;
+        return opens_unit(opener) ||
+               (has_trait(c, GenericCloser) && (opener == TK::FunctionKeyword || opener == TK::TaskKeyword));
+    }
+    // The block of `open` that a closer of kind `c` closes, with every one
+    // left open inside it.  npos: none.  What a [format.macros] block macro
+    // opens or closes is not written, so it may be any block but a design
+    // unit.  The first that is there:
+    //
+    //   a block macro's end     the innermost block, unless it is a unit
+    //   `end`, `endtask`, ...   the innermost block, if a macro opened it;
+    //                           its own opener's, as far as a block that
+    //                           cannot stand in one of its kind
+    //   a unit's end            its own opener's; the innermost block, if a
+    //                           macro opened it; the innermost unit
+    //
+    // A unit's end differs because its opener is nearly always written and
+    // units rarely nest: a macro's block whose end was not recognised must not
+    // take the unit's end and shift the rest of the file.
+    static size_t closed_block(const OpenBlocks& open, TK c) {
+        const size_t inner = open.innermost([](TK) { return true; });
+        if (inner == npos)
+            return npos;
+        if (c == TK::MacroUsage)
+            return open.innermost(opens_unit) == inner ? npos : inner;
+        const bool macros = open.innermost([](TK o) { return o == TK::MacroUsage; }) == inner;
+        if (macros && !closes_unit(c))
+            return inner;
+        const size_t own = open.innermost([&](TK o) { return closes(c, o); });
+        const size_t bound = open.innermost([&](TK o) { return bounded_by(c, o); });
+        if (own != npos && (bound == npos || own >= bound))
+            return own;
+        if (!closes_unit(c))
+            return npos;
+        return macros ? inner : open.innermost(opens_unit);
     }
     // Keywords that only qualify the item after them: `virtual function`,
     // `local int x;`, `unique case`, `default clocking`, `interface class`.
@@ -326,7 +442,10 @@ private:
         case TK::UniqueKeyword:
         case TK::Unique0Keyword:
         case TK::PriorityKeyword: return true;
-        case TK::InterfaceKeyword: return role(i) != TokenRole::DesignUnitOpen;
+        case TK::InterfaceKeyword: {
+            const size_t next = next_code(i + 1);
+            return next != npos && kind(next) == TK::ClassKeyword;
+        }
         default: return false;
         }
     }
@@ -803,7 +922,7 @@ private:
             if (kind(i) == TK::OpenBracket && code(t_[i]) && trailing_dimension(i))
                 set_role(i, TokenRole::TrailingDimensionOpen);
         members();
-        nested_levels();
+        nested_body_levels();
         commas();
         macro_rows();
         declarations();
@@ -868,11 +987,11 @@ private:
         }
     }
 
-    // nested_level: one more in each brace-less body in a statement block
+    // block_level: one more in each brace-less body in a statement block
     // inside parentheses (nested_body), from the own-line comments above it
     // to the end of its statement -- its `;` or macro, its block's `}`, or,
     // a control's, the end of the last body it owns.
-    void nested_levels() {
+    void nested_body_levels() {
         // Innermost first (a body comes after its header), so the bodies a
         // body owns have their ends.
         std::vector<size_t> end(size(), npos);
@@ -904,7 +1023,8 @@ private:
         int level = 0;
         for (size_t x = 0; x < size(); ++x) {
             level += step[x];
-            t_[x].immutable.syntax.nested_level = static_cast<uint16_t>(level);
+            SyntaxFacts& s = t_[x].immutable.syntax;
+            s.block_level = static_cast<uint16_t>(s.block_level + level);
         }
     }
     // The end of the statement that starts at `s` in a statement block,
@@ -1614,6 +1734,10 @@ private:
         level_ = p.level;
         parent_ = p.parent;
         marked_to_ = i;
+        at_ = p;
+        base_ = frames_.size();
+        ends_with_item_ = npos;
+        closed_ = false;
     }
     // Write the item's facts on its tokens up to `last`, as part `kind`.
     void mark_through(size_t last, ItemKind kind) {
@@ -1624,9 +1748,191 @@ private:
             s.item_level = level_;
             s.item_kind = kind;
             s.starts_item = marked_to_ == first_;
+            if (this->kind(marked_to_) == TK::ImportKeyword && header_line(marked_to_))
+                s.role = TokenRole::HeaderImport;
+            mark_block_level(marked_to_);
             if (!is_comment(t_[marked_to_]))
                 last_noncomment_ = marked_to_;
         }
+    }
+    // The keyword of a header without a body: `extern module m (input a);`.
+    bool extern_header(size_t k) const {
+        const size_t before = has_trait(kind(k), ModuleLikeHeader) ? prev_code(k) : npos;
+        return before != npos && kind(before) == TK::ExternKeyword;
+    }
+    // A module header's own `import`, `#` or port list `(`; one inside a list
+    // of the header (`input foo#(8) x`) is a line of that list.
+    bool header_line(size_t i) const {
+        const size_t header = t_[i].immutable.topology.header_keyword;
+        return header != npos &&
+               t_[i].immutable.syntax.enclosing_open == t_[header].immutable.syntax.enclosing_open &&
+               (kind(i) == TK::ImportKeyword || kind(i) == TK::Hash || bracket(i) == BracketKind::PortList);
+    }
+    // block_level and in_outer_unit of token `i` of the item being written.
+    // Here, and nowhere else, a token opens or closes a block: a keyword or a
+    // block macro at an item's edge, one inside it (a struct's `{`, a macro's
+    // argument: `` `W(begin) ``), and those a format-off region leaves
+    // unmatched.  What an item leaves open is a block for the items after it.
+    void mark_block_level(size_t i) {
+        SyntaxFacts& s = t_[i].immutable.syntax;
+        const TK k = kind(i);
+        if (closer(i))
+            close_block(k, k == TK::MacroUsage ? invocation_end(i) + 1 : past_block_name(i) + 1);
+        s.block_level = at_.level;
+        s.in_outer_unit = frames_.back().in_unit;
+        // At the header's keyword, whatever level its block is at, but for an
+        // `import`, a clause one level in.
+        if (header_line(i)) {
+            const SyntaxFacts& header = t_[t_[i].immutable.topology.header_keyword].immutable.syntax;
+            s.block_level = static_cast<uint16_t>(header.block_level + (s.role == TokenRole::HeaderImport ? 1 : 0));
+            s.in_outer_unit = header.in_outer_unit;
+        }
+        if (opens_block(i)) {
+            open_block(opener_kind(i), i);
+            if (ends_with_item(i) && ends_with_item_ >= frames_.size())
+                ends_with_item_ = frames_.size() - 1;
+        }
+        for (const TK r : t_[i].lex.disabled_region_scope_keywords) {
+            if (has_trait(r, ClosesBlock) || has_trait(r, OuterClose))
+                close_block(r, npos);
+            else
+                open_block(r, npos);
+        }
+    }
+    // The block of `opener`, written at `i` (npos: verbatim text hides it).
+    // This decides its place.
+    void open_block(TK opener, size_t i) {
+        go_on();
+        Follow follow = Follow::None;
+        if (i != npos && in_argument(i) && left_open(i))
+            at_ = argument_place(opener, i, follow);
+        push(is_case_keyword(opener) ? Scope::Case : Scope::Block, opener, follow);
+        at_ = inner();
+    }
+    // Does `i` stand in a macro's argument, outside any other bracket?
+    bool in_argument(size_t i) const {
+        const size_t open = t_[i].immutable.syntax.enclosing_open;
+        if (open == npos || open < first_)
+            return false;
+        const size_t before = prev_code(open);
+        return before != npos && kind(before) == TK::MacroUsage;
+    }
+    // Does the block that `i` opens in a macro's argument stay open after it?
+    bool left_open(size_t i) {
+        if (i > argument_read_) {
+            left_open_.clear();
+            argument_read_ = std::max(i, match(t_[i].immutable.syntax.enclosing_open));
+            if (argument_read_ == npos)
+                argument_read_ = size();
+            OpenBlocks open;
+            for (size_t x = i; x < argument_read_; ++x) {
+                if (!code(t_[x]))
+                    continue;
+                if (closer(x)) {
+                    if (const size_t m = closed_block(open, kind(x)); m != npos) {
+                        open.cut(m);
+                        left_open_.resize(m);
+                    }
+                } else if (opens_block(x)) {
+                    open.push(opener_kind(x), left_open_.size());
+                    left_open_.push_back(x);
+                }
+            }
+        }
+        return std::binary_search(left_open_.begin(), left_open_.end(), i);
+    }
+    // Where the block that `i` leaves open for the code after its macro lies:
+    // where it would without the macro, one level in for each brace-less
+    // header in the argument before it.  A `begin` stands on its header's
+    // line, and `else if` is one header, also when the macro starts between
+    // the two (`` if (c) `W(begin) ``, `` else `W(if (c) begin) ``).
+    // `follow`: what may continue the block's own header.
+    Place argument_place(TK opener, size_t i, Follow& follow) const {
+        const bool joins = opener == TK::BeginKeyword || opener == TK::ForkKeyword;
+        const size_t open = t_[i].immutable.syntax.enclosing_open;
+        size_t headers = 0;
+        size_t lead = i;  // the first token that a level hangs on
+        size_t x = prev_code(i);
+        for (; x != npos && x > open; x = prev_code(x)) {
+            const TK k = kind(x);
+            if (k == TK::Semicolon || k == TK::Comma || closer(x) || opens_block(x))
+                break;
+            if (k == TK::CloseParenthesis && match(x) != npos && match(x) < x) {
+                x = match(x);
+            } else if (is_else(x) || role(x) == TokenRole::Process || starts_controlled_statement(x)) {
+                if (headers == 0 && joins)
+                    follow = k == TK::IfKeyword ? Follow::Else : k == TK::DoKeyword ? Follow::While : Follow::None;
+                if (!(is_else(x) && kind(lead) == TK::IfKeyword && prev_code(lead) == x))
+                    ++headers;
+                lead = x;
+            }
+        }
+        const size_t before = prev_code(first_);
+        const Frame& below = frames_.back();
+        const bool same_line = below.scope == Scope::Body && frames_.size() == base_ && prev_code(open) == first_ &&
+                               prev_code(lead) == x &&
+                               (lead == i ? joins : kind(lead) == TK::IfKeyword && before != npos && is_else(before));
+        const Place at = same_line ? Place{below.level, below.parent} : at_;
+        const size_t in = joins && headers > 0 ? headers - 1 : headers;
+        return {static_cast<uint16_t>(std::min<size_t>(at.level + in, UINT16_MAX)), at.parent};
+    }
+    // `after`: the token after the closer, npos when verbatim text hides it.
+    void close_block(TK closer, size_t after) {
+        go_on();
+        const size_t m = closed_block(open_frames_, closer);
+        if (m == npos)
+            return;
+        at_ = closer_place(m, closer);
+        closed_follow_ = frames_[m].follow;
+        cut_frames(m);
+        if (m >= base_)
+            return;
+        base_ = m;
+        closed_ = true;
+        after_closed_ = after;
+        item_ended();
+    }
+    // Where the closer `c` of the block at `m` stands: at its header's level.
+    // `` if (c) `MY_BEGIN `` / ... / `end`: an `end` or a `join` stands in the
+    // statement's column, as after a `begin` or a `fork`, which would share
+    // the header's line; any other closer in the macro's.
+    Place closer_place(size_t m, TK c) const {
+        const bool in_statement = frames_[m].opener == TK::MacroUsage && frames_[m - 1].scope == Scope::Body &&
+                                  (closes(c, TK::BeginKeyword) || closes(c, TK::ForkKeyword));
+        const Frame& f = frames_[in_statement ? m - 1 : m];
+        return {f.level, f.parent};
+    }
+    // The item goes on past the block it closed (`` `W(end else begin) ``):
+    // that ended the constructs complete() says, and an `else` stands where
+    // the one it continues does.  In a format-off region no token says whether
+    // one follows, so a construct that may take one is taken to.
+    void go_on() {
+        if (!closed_)
+            return;
+        if (after_closed_ != npos) {
+            complete(after_closed_);
+            at_ = pending_ != Follow::None ? pending_place_ : inner();
+            pending_ = Follow::None;
+        } else {
+            if (closed_follow_ != Follow::Else)
+                while (frames_.back().scope == Scope::Body && frames_.back().follow != Follow::Else)
+                    frames_.pop_back();
+            at_ = inner();
+        }
+        closed_ = false;
+        base_ = frames_.size();
+    }
+    // The item leaves blocks open for the items after it: say so on its first
+    // token.  The first of them is its header's own, which `follow` continues.
+    bool leaves_open(Follow follow = Follow::None) {
+        if (ends_with_item_ < frames_.size())
+            cut_frames(ends_with_item_);
+        if (frames_.size() <= base_)
+            return false;
+        if (follow != Follow::None)
+            frames_[base_].follow = follow;
+        t_[first_].immutable.syntax.item_body = ItemBody::Block;
+        return true;
     }
     // An item of one token: a directive line, an own-line comment.
     void single(size_t i, ItemKind kind) {
@@ -1637,29 +1943,39 @@ private:
     // can start.
     size_t finish(size_t last, ItemKind kind) {
         mark_through(last, kind);
-        item_ended();
-        complete(marked_to_);
+        if (!leaves_open()) {
+            item_ended();
+            complete(marked_to_);
+        }
         return marked_to_;
     }
 
     // ---- the stack -----------------------------------------------------------
 
+    void cut_frames(size_t size) {
+        frames_.resize(size);
+        open_frames_.cut(size);
+        if (ends_with_item_ >= size)
+            ends_with_item_ = npos;
+    }
     // An item ended before `pos`.  A brace-less body it was the whole of is
     // done, and with it the construct that owns the body, which is an item
     // of the frame below -- unless an `else` or a do-while's `while`
-    // continues that construct.
+    // continues that construct, or the one whose block the item closed.
     void complete(size_t pos) {
         size_t ahead = npos;
         bool looked = false;
+        if (closed_ && continues(closed_follow_, at_, pos, ahead, looked))
+            return;
         while (frames_.back().scope == Scope::Body) {
             const Frame f = frames_.back();
             frames_.pop_back();
-            if (continues(f, pos, ahead, looked))
+            if (continues(f.follow, {f.level, f.parent}, pos, ahead, looked))
                 return;
         }
     }
-    bool continues(const Frame& f, size_t pos, size_t& ahead, bool& looked) {
-        if (f.follow == Follow::None)
+    bool continues(Follow follow, Place place, size_t pos, size_t& ahead, bool& looked) {
+        if (follow == Follow::None)
             return false;
         if (!looked) {
             ahead = peek(pos);
@@ -1667,26 +1983,33 @@ private:
         }
         if (!code_at(ahead))
             return false;
-        if (f.follow == Follow::Else ? !is_else(ahead) : kind(ahead) != TK::WhileKeyword)
+        if (follow == Follow::Else ? !is_else(ahead) : kind(ahead) != TK::WhileKeyword)
             return false;
-        pending_ = f.follow;
-        pending_place_ = {f.level, f.parent};
+        pending_ = follow;
+        pending_place_ = place;
         return true;
     }
-    // Open the frame the item being written owns, and say on its first
-    // token what that is (ItemBody): a Body frame is a brace-less body, a
-    // Block or Case frame a block.
-    void push(Scope scope, Follow follow, TK opener) {
-        const uint16_t items = level_ == UINT16_MAX ? level_ : static_cast<uint16_t>(level_ + 1);
+    // Open a frame at the item being written.
+    void push(Scope scope, TK opener, Follow follow = Follow::None) {
+        const uint16_t items = at_.level == UINT16_MAX ? at_.level : static_cast<uint16_t>(at_.level + 1);
         // case_frame()'s answer, kept per frame: a brace-less body and a block
         // macro's block see through to the frame below.
-        const bool transparent = scope == Scope::Body || (scope == Scope::Block && opener == TK::MacroUsage);
-        const size_t case_at = transparent              ? frames_.back().case_at
-                               : scope == Scope::Case ? frames_.size()
-                                                      : npos;
-        frames_.push_back(Frame{scope, follow, opener, first_, parent_, level_, items, false, case_at});
-        if (first_ < size())
-            t_[first_].immutable.syntax.item_body = scope == Scope::Body ? ItemBody::BraceLess : ItemBody::Block;
+        const Frame& below = frames_.back();
+        const bool macros = scope == Scope::Block && opener == TK::MacroUsage;
+        const size_t case_at = scope == Scope::Body || macros ? below.case_at
+                               : scope == Scope::Case         ? frames_.size()
+                                                              : npos;
+        const bool case_items = scope == Scope::Case || (macros && below.case_items);
+        const bool in_unit = below.in_unit || opens_unit(opener);
+        if (scope != Scope::Body)
+            open_frames_.push(opener, frames_.size());
+        frames_.push_back(
+            Frame{scope, follow, opener, first_, at_.parent, at_.level, items, false, case_at, case_items, in_unit});
+    }
+    // The next item is the one the header being written owns.
+    void push_body(Follow follow) {
+        push(Scope::Body, TK::Unknown, follow);
+        t_[first_].immutable.syntax.item_body = ItemBody::BraceLess;
     }
 
     // ---- items -------------------------------------------------------------
@@ -1706,6 +2029,7 @@ private:
                 s.item_level = p.item_level;
                 s.item_kind = p.item_kind;
                 s.starts_item = false;
+                mark_block_level(i);
             } else {
                 single(i, ItemKind::CommentLine);
             }
@@ -1720,31 +2044,10 @@ private:
         return item(i);
     }
 
-    // Verbatim text between items (a format-off region): an item of its own,
-    // Unknown.  The block keywords it leaves unmatched close and open frames
-    // as they would written out.
+    // Verbatim text between items (a format-off region): an item of its own.
     size_t region(size_t i) {
         open(i, inner());
-        mark_through(i, ItemKind::Unknown);
-        bool opened = false;
-        for (const TK k : t_[i].lex.disabled_region_scope_keywords) {
-            if (has_trait(k, ClosesBlock) || has_trait(k, OuterClose)) {
-                // Pop to the frame it closes, if one is open.
-                for (size_t j = frames_.size(); j-- > 1;) {
-                    if (frames_[j].scope == Scope::Body || !closes(k, frames_[j]))
-                        continue;
-                    frames_.resize(j);
-                    break;
-                }
-                opened = false;
-            } else {
-                push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
-                opened = true;
-            }
-        }
-        if (!opened)
-            complete(i + 1);
-        return i + 1;
+        return finish(i, ItemKind::Unknown);
     }
     // Verbatim text at `x` whose block keywords all open a block: a
     // format-off region that leaves them open for the code after it.
@@ -1769,7 +2072,7 @@ private:
             set_role(i, TokenRole::DoWhileWhile);
             return statement(i);
         }
-        if (pending == Follow::None && frames_.back().scope == Scope::Case)
+        if (pending == Follow::None && frames_.back().case_items && !starts_unlabelled_statement(i))
             return case_item(i);
         const size_t k = prefixes(i);
         if (k == npos)
@@ -1777,6 +2080,17 @@ private:
         return main_part(k);
     }
 
+    // Where a case item's label belongs, a keyword no label can start with:
+    // a block's, a process's, `else`, `if`, a loop, a (`unique`) `case`, or a
+    // block macro (it may hold case items).  The statement it starts is read
+    // as one, so the blocks in it still pair with their closers.
+    bool starts_unlabelled_statement(size_t i) const {
+        size_t k = i;
+        while (k != npos && (kind(k) == TK::UniqueKeyword || kind(k) == TK::Unique0Keyword ||
+                             kind(k) == TK::PriorityKeyword))
+            k = next_code(k + 1);
+        return k != npos && (stops_item(k) || starts_controlled_statement(k));
+    }
     // `(* attr *)` and `l1:` before an item: its prefix parts.  Returns the
     // first token after them (npos at the end).
     size_t prefixes(size_t i) {
@@ -1872,7 +2186,7 @@ private:
                 decide_here(k);
             const size_t e = block_opener_end(k);
             mark_through(e, ItemKind::BlockHeader);
-            push(Scope::Block, Follow::None, opener_kind(k));
+            leaves_open();
             if (kk == TK::OpenBrace)
                 no_label_ = next_code(e + 1);
             return e + 1;
@@ -1898,7 +2212,7 @@ private:
             if (x != npos && (kind(x) == TK::InsideKeyword || kind(x) == TK::MatchesKeyword))
                 h = x;
             mark_through(h, ItemKind::BlockHeader);
-            push(Scope::Case, Follow::None, kk);
+            leaves_open();
             entered_[k] = 1;
             return h + 1;
         }
@@ -1928,6 +2242,9 @@ private:
             return block_keyword(k);
         if (has_trait(kk, Assertion))
             return assertion(k);
+        // `extern module m import p::*; (input a);`: a header without a body.
+        if (extern_header(k))
+            return finish(header_semicolon(k), ItemKind::Declaration);
         return statement(k);
     }
 
@@ -1953,21 +2270,19 @@ private:
         // that leaves blocks open joins its header as their opener would.
         if (x != npos && !code_at(x) && region_opens_blocks(x)) {
             mark_through(x, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
-            for (const TK k : t_[x].lex.disabled_region_scope_keywords)
-                push(is_case_keyword(k) ? Scope::Case : Scope::Block, Follow::None, k);
-            frames_.back().follow = follow;
+            leaves_open(follow);
             return x + 1;
         }
         if (code_at(x) && block_opener(x) && t_[x].lex.kind != TK::MacroUsage) {
             const size_t e = block_opener_end(x);
             mark_through(e, kind == ItemKind::Statement ? ItemKind::BlockHeader : kind);
-            push(Scope::Block, follow, opener_kind(x));
+            leaves_open(follow);
             if (t_[x].lex.kind == TK::OpenBrace)
                 no_label_ = next_code(e + 1);
             return e + 1;
         }
         mark_through(h, kind);
-        push(Scope::Body, follow, TK::Unknown);
+        push_body(follow);
         return h + 1;
     }
 
@@ -1986,7 +2301,7 @@ private:
             h = header_semicolon(k);
         }
         mark_through(h, ItemKind::BlockHeader);
-        push(Scope::Block, Follow::None, kk);
+        leaves_open();
         return h + 1;
     }
     // The `;` ending the header that starts at `k`: brackets crossed whole,
@@ -2081,7 +2396,7 @@ private:
             } else if (k == TK::Colon && role(x) != TokenRole::BlockNameColon) {
                 if (questions == 0) {
                     set_role(x, TokenRole::CaseItemColon);
-                    frames_.back().fresh = true;
+                    case_frame()->fresh = true;
                     return header(x, Follow::None, ItemKind::CaseItem);
                 }
                 --questions;
@@ -2227,7 +2542,7 @@ private:
             if (xk == TK::OpenBrace && role(x) == TokenRole::ScopeOpen &&
                 t.immutable.syntax.bracket != BracketKind::StructBody) {
                 mark_through(x, ItemKind::BlockHeader);
-                push(Scope::Block, Follow::None, TK::OpenBrace);
+                leaves_open();
                 no_label_ = next_code(x + 1);
                 return x + 1;
             }
@@ -2351,42 +2666,19 @@ private:
 
     // A closer at an item boundary: the footer of the block it closes,
     // through `: name` (and a statement block `}`'s `;`), at its header's
-    // level.  A closer with nothing open to close is a footer of its own.
+    // level.  A closer with nothing open to close is a footer of its own; a
+    // design unit's (`endclass`) at the file's level, as the opener nothing
+    // read as one (an unknown macro, `modul m;`) ends no block around it.
     size_t footer(size_t i) {
-        const bool unit_closer = has_trait(kind(i), OuterClose) || has_trait(kind(i), ClosesDesignUnit) ||
-                                 kind(i) == TK::EndFunctionKeyword || kind(i) == TK::EndTaskKeyword;
-        size_t m = frames_.size();
-        for (size_t j = frames_.size(); j-- > 1;) {
-            const Frame& f = frames_[j];
-            if (f.scope == Scope::Body)
-                continue;
-            if (closes(kind(i), f)) {
-                m = j;
-                break;
-            }
-            if (!unit_closer && bounds_statement_blocks(f.opener))
-                break;
-        }
+        const size_t m = closed_block(open_frames_, kind(i));
         size_t e = kind(i) == TK::MacroUsage ? invocation_end(i) : past_block_name(i);
         if (kind(i) == TK::CloseBrace) {
             const size_t semi = next_code(e + 1);
             if (semi != npos && kind(semi) == TK::Semicolon)
                 e = semi;
         }
-        if (m == frames_.size()) {
-            open(i, inner());
-            return finish(e, ItemKind::BlockFooter);
-        }
-        const Frame f = frames_[m];
-        frames_.resize(m);
-        item_ended();
-        open(i, {f.level, f.parent});
-        mark_through(e, ItemKind::BlockFooter);
-        size_t ahead = npos;
-        bool looked = false;
-        if (!continues(f, e + 1, ahead, looked))
-            complete(e + 1);
-        return e + 1;
+        open(i, m != npos ? closer_place(m, kind(i)) : closes_unit(kind(i)) ? Place{0, npos} : inner());
+        return finish(e, ItemKind::BlockFooter);
     }
 };
 

@@ -308,8 +308,8 @@ struct LexemeFacts {
 
     // The block keywords a disabled region body leaves unmatched, in source
     // order: the `end` of a `begin` opened before the region, then a `begin`
-    // it leaves open for code after it: every scope keyword pair IndentPass
-    // knows (`begin`/`end`, `fork`/`join*`, `case`/`endcase`,
+    // it leaves open for code after it: every block keyword pair the item
+    // parser knows (`begin`/`end`, `fork`/`join*`, `case`/`endcase`,
     // `function`/`endfunction`, `class`/`endclass`, `module`/`endmodule`,
     // ...).  The body is one verbatim token, so without this the scope depth
     // after it was the depth before it.
@@ -421,8 +421,8 @@ enum class TokenRole : uint8_t {
     ScopeOpen,           // any other token that indents what follows until its closer:
                          // `begin`, `case`, a non-prototype `function`, a declaring
                          // `clocking`, a statement-block `{` (a BraceBlock, a constraint
-                         // or coverpoint body, or a struct body holding a `;`).  A
-                         // ForkBlock opens one too.
+                         // or coverpoint body, or a struct body).  A ForkBlock
+                         // opens one too.
     ScopeClose,          // a closer of the block keywords (ClosesBlock): `end`,
                          // `endcase`, `endfunction`, ...; `join`/`join_any`/`join_none`,
                          // which close a ForkBlock; `endclass`, `endchecker`,
@@ -470,6 +470,8 @@ enum class TokenRole : uint8_t {
     DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
                          // declares variables var_declaration lines up: `logic [7:0] a;`,
                          // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
+    HeaderImport,        // the `import` of a module header's own import, `module m import p::*; (...)`
+                         // -- not a module item's, a package's or a DPI one
     PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
 };
 
@@ -583,10 +585,17 @@ struct SyntaxFacts {
     // kind, as an item starting there would have; None on every other token.
     // A nested_body is a member too, as a brace-less body outside is an item.
     ItemKind member_kind{ItemKind::None};
-    // How many of those nested_body bodies the token is in, each from the
-    // own-line comments above it to its statement's end: the levels it
-    // stands deeper than its block's.
-    uint16_t nested_level{0};
+    // Block nesting of the token itself, for its line's indent: item_level,
+    // one more for each block opened before it in its own item and still open
+    // there (a struct body, `with {` in parentheses, a `begin` in a macro
+    // argument, the block its own header opens: `begin` / `: name`), and
+    // one more for each nested_body it is in.  A block's opener and its
+    // closer stand at the level around it; a module header's own `#` and port
+    // list `(` at its keyword's, and its `import` one deeper.
+    uint16_t block_level{0};
+    // In the body of an outermost design unit, past its opening keyword: the
+    // level default_indent_level_inside_outmost_block = 0 takes away.
+    bool in_outer_unit{false};
 };
 
 // 3. TopologyFacts: stable graph-ish structural labels that make later passes

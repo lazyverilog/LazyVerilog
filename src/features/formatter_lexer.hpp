@@ -1001,7 +1001,7 @@ private:
             }
         }
         auto at = [&](size_t i) { return i < ks.size() ? ks[i] : TKind::Unknown; };
-        // Which closer ends which opener, as IndentPass pairs them.
+        // Which closer ends which opener, as the item parser pairs them.
         auto pairs = [](TKind closer, TKind opener) {
             switch (closer) {
             case TKind::EndKeyword: return opener == TKind::BeginKeyword;
@@ -1069,13 +1069,13 @@ private:
             }
         };
         // A plain `end` never reaches past one of these to find its `begin`
-        // (is_declaration_scope()), nor past a design unit.
+        // (DeclarationScope), nor past a design unit.
         auto walls_generic_closer = [](TKind opener) {
             return has_trait(opener, DeclarationScope) || has_trait(opener, OuterOpen) ||
                    has_trait(opener, BlockDesignUnitOpen);
         };
         // The keywords left unmatched, in order.  A pair closed inside the
-        // body drops out (IndentPass would undo it), so `open` holds the
+        // body drops out (it opens and closes nothing), so `open` holds the
         // body's still-open openers as indices into `out`.
         std::vector<TKind> out;
         std::vector<size_t> open;
