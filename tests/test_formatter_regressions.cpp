@@ -8514,6 +8514,42 @@ TEST_CASE("formatter: a run of comments in one statement formats in linear time"
     }
 }
 
+TEST_CASE("formatter: a row of macros in one statement formats in linear time",
+          "[formatter][macro][scaling]") {
+    // The item parser asks, at every macro that ends its source line, where
+    // its row starts and what the item assigned before it.  An answer that
+    // walks the row again is O(n^2).  1 statement holding 16000 lines
+    // against 80 holding 200.
+    auto statements = [](const char* line, int copies, int lines) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "assign x = a\n";
+            for (int i = 0; i < lines; ++i)
+                s += line;
+            s += ";\n";
+        }
+        return s + "endmodule\n";
+    };
+    auto seconds = [](const std::string& src) {
+        const auto start = std::chrono::steady_clock::now();
+        const std::string out = format_source(src, FormatOptions{});
+        const auto stop = std::chrono::steady_clock::now();
+        CHECK(!out.empty());
+        return std::chrono::duration<double>(stop - start).count();
+    };
+    for (const char* line : {"`A\n", "`OP\nb\n"}) {
+        const std::string many = statements(line, 80, 200), one = statements(line, 1, 16000);
+        double many_best = 1e9, one_best = 1e9;
+        for (int run = 0; run < 5; ++run) {
+            many_best = std::min(many_best, seconds(many));
+            one_best = std::min(one_best, seconds(one));
+        }
+        INFO(line << ": 80 rows " << many_best << " s, one row " << one_best << " s, ratio "
+                  << one_best / many_best);
+        CHECK(one_best / many_best < 4.0);
+    }
+}
+
 TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
     // WrapPass collected each searched statement's lists by scanning every
     // list of the file (lists_within()): O(statements x lists), 10.5 s for

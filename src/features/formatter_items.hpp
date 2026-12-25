@@ -125,6 +125,7 @@ public:
         last_noncomment_ = npos;
         no_label_ = npos;
         argument_read_ = 0;
+        row_ = {};
         entered_.assign(t_.size(), 0);
         size_t i = 0;
         delay_.assign(t_.size(), 0);
@@ -203,6 +204,12 @@ private:
     // up to `argument_read_`, the arguments' `)`.
     std::vector<size_t> left_open_;
     size_t argument_read_ = 0;
+    // The last answer of first_of_row(): the next walk back stops there.
+    struct Row {
+        size_t of = npos;
+        size_t first = npos;
+    };
+    mutable Row row_;
     // The last token written that is not a comment: a trailing comment
     // belongs to its item.
     size_t last_noncomment_ = npos;
@@ -513,11 +520,10 @@ private:
     //    unless the next line carries the item on (an operator first,
     //    continues_after_line()); one that does not start an item keeps the
     //    break before the line that continues it (MacroLineBreak).  Before
-    //    a keyword that only starts a statement (starts_controlled_statement():
-    //    `` st = en `SEMI `` / `if (!rst_n)`) or a token no item runs past
-    //    (stops_item(): `` x = `FOO `` / `end`) any such macro ends its item,
-    //    as nothing carries it on.  The statement after a timing control's
-    //    macro is the formatter's to place (owns_line_break());
+    //    a token that can only start an item (starts_next_item()) any such
+    //    macro ends its item: what it stands for holds the `;`.  The
+    //    statement after a timing control's macro is the formatter's to place
+    //    (owns_line_break());
     // 4. else, on the macro's own line, the shape of what follows
     //    (same_line_end()): it must begin a new item.
     //
@@ -567,11 +573,10 @@ private:
         bool line = false;
         if (t_[e].lex.ends_source_line && next != npos) {
             if (owns_line_break(m, next)) {
-            } else if (starts_controlled_statement(next) || stops_item(next)) {
-                // `` st = en `SEMI `` / `if (!rst_n)`, `` x = `FOO `` / `end`:
-                // a keyword that only starts a statement, or a token no item
-                // runs past, cannot carry the item on, so the line break ends
-                // it there, as statement() ends it.
+            } else if (starts_next_item(m, next)) {
+                // `` st = en `SEMI `` / `if (!rst_n)`, `` x = `FOO `` / `end`,
+                // `` typedef logic `T `` / `wire w;`: nothing carries the item
+                // on, so the line break ends it there.
                 shape = true;
             } else if (!item_start || continues_after_line(m, next)) {
                 line = true;
@@ -853,6 +858,111 @@ private:
                k == TK::StructKeyword || k == TK::EnumKeyword || k == TK::UnionKeyword || k == TK::TriKeyword ||
                k == TK::UWireKeyword || k == TK::NetTypeKeyword;
     }
+    // The macro at `macro` stands inside an item and ends its line: does the
+    // token `next` on the line after it start an item of its own?  Two
+    // answers, one for each side of the break:
+    //  - what stands before the macro must not take `next` (takes_next()):
+    //    `` static `M `` / `int x;`, `` typedef `ATTR `` / `enum {...} e;`;
+    //  - `next` must only start an item, whatever the item so far.  A closer
+    //    and a keyword that begins a statement or an item do so anywhere.  What
+    //    classify() knows as a declaration or an instance, and a line that
+    //    ends with a macro and is one item with it (`` `CHECK(a) ``,
+    //    `` sub #(3) `I(b) ``) do so outside an expression: `` x = `FOO `` /
+    //    `logic y;` stays one item (the owner's decision, 2026-12-23).
+    // Any other token goes on with the item: an operator, a cast (`int'(b)`),
+    // `signed`, a lone name (`` sub `PARAMS `` / `u (...);`, `` wire `T `` /
+    // `w1, w2;`).
+    bool starts_next_item(size_t macro, size_t next) const {
+        if (stops_item(next))
+            return true;
+        const TokenRole r = role(next);
+        if (t_[next].immutable.syntax.in_property_expr || r == TokenRole::PropertyOperator ||
+            r == TokenRole::IntraAssignRepeat)
+            return false;
+        const TK k = kind(next);
+        if (is_binary_op(k) || is_question(next) || k == TK::Dot)
+            return false;
+        const size_t before = prev_code(first_of_row(macro));
+        if (before != npos && takes_next(before, next))
+            return false;
+        if (starts_controlled_statement(next) || starts_new_statement_keyword(k) ||
+            k == TK::MinusDoubleArrow)
+            return true;
+        if (macro_in_expression(macro))
+            return false;
+        if (macro_ends_line(next)) {
+            const size_t after = next_code(invocation_end(next) + 1);
+            return after == npos || !carries_on_macro(next, after);
+        }
+        // Attributes belong to the item after them.
+        while (next != npos && t_[next].lex.in_attribute_instance)
+            next = next_code(next + 1);
+        return next != npos && (declares(next) ||
+                                (kind(next) == TK::Identifier && macro_ends_line(past_type(next))));
+    }
+    // Does the line that starts with `after` carry on the macro at `macro`,
+    // the line before it?  No item starts with a `(` but an attribute's.
+    bool carries_on_macro(size_t macro, size_t after) const {
+        return continues_after_line(macro, after) ||
+               (kind(after) == TK::OpenParenthesis && !t_[after].lex.in_attribute_instance);
+    }
+    // `int'(x)`, `const'(x)`.
+    bool is_cast(size_t i) const {
+        const size_t after = next_code(i + 1);
+        return after != npos && kind(after) == TK::Apostrophe;
+    }
+    // Is an item that starts at `i` a declaration, an instance or a
+    // `void'(f());`?
+    bool declares(size_t i) const {
+        const ItemKind item = classify(i, size() - 1);
+        return item == ItemKind::Declaration || item == ItemKind::Instance ||
+               kind(i) == TK::VoidKeyword || (qualifier(i) && !is_cast(i));
+    }
+    // Is there a macro at `i` whose invocation ends its source line?
+    bool macro_ends_line(size_t i) const {
+        return i != npos && kind(i) == TK::MacroUsage && t_[invocation_end(i)].lex.ends_source_line;
+    }
+    // The first code token after the type name at `i`: past `::` names and
+    // `#(...)`.
+    size_t past_type(size_t i) const {
+        size_t x = next_code(i + 1);
+        while (x != npos && kind(x) == TK::DoubleColon) {
+            const size_t name = next_code(x + 1);
+            x = name == npos ? npos : next_code(name + 1);
+        }
+        if (x == npos || kind(x) != TK::Hash)
+            return x;
+        const size_t open = next_code(x + 1);
+        return open == npos ? npos : next_code(past_group(open) + 1);
+    }
+    // Does the word at `word` take `next` as what it introduces, a macro of
+    // attributes or the like between them?  A qualifier takes the item after
+    // it, `bind` an instance after its target; a word that introduces a type
+    // or a typed name takes a type.
+    bool takes_next(size_t word, size_t next) const {
+        const TK w = kind(word);
+        const TK k = kind(next);
+        const bool names =
+            w == TK::TypedefKeyword || w == TK::ParameterKeyword || w == TK::LocalParamKeyword;
+        const bool net = has_trait(w, NetType) || w == TK::WireKeyword;
+        if (qualifier(word) || w == TK::BindKeyword)
+            return true;
+        if (!names && !net && w != TK::FunctionKeyword && w != TK::VarKeyword &&
+            !is_port_direction(w))
+            return false;
+        if (k == TK::VirtualKeyword || k == TK::ClassKeyword || k == TK::InterfaceKeyword ||
+            k == TK::MacroUsage)
+            return true;
+        if (has_trait(k, NetType) || k == TK::WireKeyword)
+            return is_port_direction(w);
+        if (qualifier(next))
+            return w == TK::FunctionKeyword;
+        const ItemKind item = classify(next, size() - 1);
+        return item == ItemKind::Instance
+                   ? w == TK::FunctionKeyword
+                   : item == ItemKind::Declaration && !is_port_direction(k) &&
+                         !starts_new_statement_keyword(k);
+    }
     // The first code token after `idx` and after any `[...]` dimensions
     // that follow.
     size_t next_past_dimensions(size_t idx) const {
@@ -1095,12 +1205,21 @@ private:
     }
     // `` x = `A `` -- does the macro invocation starting at `macro`, with the
     // row of invocations side by side before it, sit inside an expression?
-    bool macro_in_expression(size_t macro) const {
+    bool macro_in_expression(size_t macro) const { return row_in_expression(first_of_row(macro)); }
+    // The first macro of the row of invocations side by side that ends with
+    // the one at `macro`.
+    size_t first_of_row(size_t macro) const {
         size_t first = macro;
-        for (size_t before = prev_code(macro), start;
-             before != npos && (start = macro_invocation_start(t_, before)) != npos; before = prev_code(start))
+        for (size_t before; first != row_.of && (before = prev_code(first)) != npos;) {
+            const size_t start = macro_invocation_start(t_, before);
+            if (start == npos)
+                break;
             first = start;
-        return row_in_expression(first);
+        }
+        if (first == row_.of)
+            first = row_.first;
+        row_ = {macro, first};
+        return first;
     }
     // Does the row of invocations starting at `first` sit inside an
     // expression: after an operator, an assignment's `=`, a `?` or an
@@ -2605,6 +2724,9 @@ private:
         }
         if (role(k) == TokenRole::Prototype)
             return ItemKind::Declaration;
+        // Inside a type.
+        if (kk == TK::SignedKeyword || kk == TK::UnsignedKeyword || kk == TK::PackedKeyword)
+            return ItemKind::Statement;
         if (has_trait(kk, TypeKeyword) || has_trait(kk, NetType) || has_trait(kk, DeclarationLeading)) {
             // `void'(f());`, `int'(x)`: a cast.
             const size_t x = next_code(k + 1);

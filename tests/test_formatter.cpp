@@ -4221,6 +4221,59 @@ TEST_CASE("formatter: a kept macro line break follows where the macro sits in it
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("formatter: a macro that holds its item's ; ends it at its line's end",
+          "[formatter][macro]") {
+    // The next line can only start an item.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& text) {
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    stays("typedef logic `T\nwire w;\nmodule m;\n  foo `I(a)\n  wire q;\n  foo `I(a)\n  bar u();\n"
+          "  foo #(3) `I(a)\n  bar #(3) u();\n  foo #(3) `I(a)\n  p::t [3:0] x;\n  foo #(3) "
+          "`I(a)\n  `CHECK(a)\n  foo #(3) `I\n  foo #(3) `I\n  foo `I\n  p::t `N\n  logic `T\n  "
+          "typedef int i;\n"
+          "  assign `W\n  assign a = b;\n  initial begin\n    x = en `SEMI\n    return;\n  "
+          "end\nendmodule\n");
+    stays("module m(\n  input logic `P\n  input logic b\n);\nendmodule\n");
+    // It cannot: a lone name, an operator; or something waits for it: an
+    // expression, a modifier; a property is one expression.
+    stays("module m;\n  sub `P\n      u(.a(a));\n  wire `T\n      w1, w2;\n  logic `T\n      x = "
+          "1;\n  static `M\n      int x;\n"
+          "  assign x = `A\n             + b;\n  always_comb begin\n    x = `FOO\n        logic "
+          "y;\n    x = `T\n        int'(b);\n"
+          "  end\nendmodule\n");
+}
+
+TEST_CASE("formatter: the line after a macro starts an item only if nothing else fits",
+          "[formatter][macro]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& body) {
+        const std::string text = "module m;\n" + body + "endmodule\n";
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // A cast and a word that stands inside a type start nothing.
+    stays("  assign x = a `PLUS\n             int'(b);\n");
+    stays("  assign x = (a `PLUS\n              int'(b));\n");
+    stays("  logic `KEEP\n      signed [3:0] y;\n");
+    // The word before the macro takes the next line, or cannot.
+    stays("  function `LIFETIME\n      void f();\n  endfunction\n");
+    stays("  typedef `ATTR\n      struct packed {\n    int a;\n  } s_t;\n");
+    stays("  localparam `UNUSED\n      int X = 1;\n  localparam `P\n  localparam `P\n  wire w;\n");
+    stays("  bind `TOP\n      sub u();\n  static `M `N\n      int x;\n");
+    // A macro alone on the next line is an operand or a name when the line
+    // after it goes on.
+    stays("  assign x = a `PLUS\n             `B\n             + c;\n");
+    stays("  foo `P\n      `U(1)\n      (.a(a));\n");
+    // Gates, attributes and qualifiers start items.
+    stays(
+        "  foo #(3) `I(a)\n  not n(a, b);\n  foo #(3) `I(a)\n  (* k *) wire v;\n  foo #(3) `I(a)\n"
+        "  extern function void g();\n");
+}
+
 TEST_CASE("formatter: the formatter places a closer or a timing control's statement after a macro", "[formatter][macro]") {
     // Whatever the macro is, `)` `]` `}` close their bracket and the statement
     // after `@`EV` is the one it controls: those places are the formatter's,

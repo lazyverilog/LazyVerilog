@@ -54,6 +54,10 @@ line is placed by what it is:
 - Where the macro starts an item, a line that starts with an operator (`+ b`, `= 2`, `|-> b`, `#(`)
   continues it, one level in. Any other line starts a new item in the macro's column: the next
   statement, port or constraint.
+- Elsewhere in an item, a line that can only start an item does (`` typedef logic `T `` then `wire w;`,
+  `` foo #(3) `I(a) `` then `bar #(3) u(a);`): the macro holds the `;`. Any other line continues the item,
+  one level in (`` sub `PARAMS `` then `u(.a(a));`), and so does one that the word before the macro waits
+  for (`` function `LIFETIME `` then `void f();`).
 - In a property or sequence every line continues it: it is one expression.
 
 Some places are the formatter's whatever the macro is, so a line break there does not stay: a `,`,
