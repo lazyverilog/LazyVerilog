@@ -283,9 +283,13 @@ The formatter must not let one syntax error spread past its own lines.
 SyntaxPass drops a `(` or `[` still open at a keyword that can never stand
 inside one (`endmodule`, `always_ff`, `assign`, `begin`, ...) or at a `;`
 outside a `for` header, a macro argument and an assertion's property; a
-unit-level keyword drops unclosed braces too. IndentPass closes scopes by
-kind: `endfunction` also closes a `begin` left open inside the function, and
-an extra `end` with no `begin` to close dedents nothing. Guard:
+unit-level keyword drops unclosed braces too. The item parser closes blocks by
+kind (`StructureParser::closed_frame()`): `endfunction` also closes a `begin`
+left open inside the function, an extra `end` with no `begin` to close closes
+nothing, a unit's end keyword that names no open unit (`endclass` in a module)
+closes the innermost unit, and with no unit open it closes everything. The
+levels it leaves are `block_level`; `IndentPass` recovers nothing of its own.
+Guard:
 "broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.
 
 Merge conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>` at

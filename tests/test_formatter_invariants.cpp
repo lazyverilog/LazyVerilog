@@ -1543,6 +1543,8 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
         // statement aligner read; a labelled statement's LabelColon.
         "starts_variable_declaration", "is_var_decl_line", "var_decl_item", "starts_qualified_declaration",
         "counts_as_declared_name", "is_var_decl_leading_keyword",
+        // Block indentation: SyntaxFacts::block_level and in_outer_unit.
+        "closer_matches", "scopes_closed_by", "is_declaration_scope", "brace_less_bodies",
     };
     // Part 3 (the item parser) answered every question of where an item or
     // a statement starts or ends that a consumer asked; there is no
@@ -1707,6 +1709,24 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             offenders.push_back(fn + ": " + (*it)[1].str() + "(tokens[" + (*it)[2].str() + "( -- " + place(pos) + ": " +
                                 source_line(original, pos));
         }
+    }
+
+    // IndentPass is arithmetic on the item parser's facts: it asks no
+    // token's kind, trait, role or bracket, directly or by a predicate.  The
+    // one question it asks is whether a line is a conditional directive.
+    if (const auto indent = class_body(text, "IndentPass")) {
+        const std::regex reads("\\bTK\\b|\\bTokenKind\\b|\\b(kind_is|has_trait|keyword_traits)\\b|"
+                               "\\b(kind|role|macro_role|bracket|disabled_region_scope_keywords)\\b|"
+                               "\\b(?!is_conditional_preprocessor_directive\\b)is_\\w+\\s*\\(");
+        for (std::sregex_iterator it(text.begin() + static_cast<std::ptrdiff_t>(indent->begin),
+                                     text.begin() + static_cast<std::ptrdiff_t>(indent->end), reads), end;
+             it != end; ++it) {
+            const size_t pos = indent->begin + static_cast<size_t>(it->position(0));
+            offenders.push_back("IndentPass: " + it->str() + " -- " + place(pos) + ": " + source_line(original, pos));
+        }
+        for (const std::string& n : calls_in(indent->begin, indent->end))
+            if (n != "is_conditional_preprocessor_directive")
+                offenders.push_back("IndentPass calls " + n + "()");
     }
 
     // The line breaker's cost model (formatter_line_breaker.hpp) is a

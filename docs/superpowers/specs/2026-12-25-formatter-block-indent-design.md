@@ -38,8 +38,8 @@ every item's level, footer and brace-less body. Two owners of one fact.
    opener and the closer of a block stand at the level around it. So a
    header's tokens after its keyword are one level deeper than the keyword:
    a comment between `module m` and `#(` stands there today. A module
-   header's `import`, `#` and port list `(` are the exception: the parser
-   gives them the keyword's level. `item_level` keeps its meaning:
+   header's own `#` and port list `(` are the exception: the parser gives
+   them the keyword's level, and its `import` the keyword's level + 1. `item_level` keeps its meaning:
    WrapPass's search reads it.
 2. `SyntaxFacts::in_outer_unit` (bool), written by the parser: the token is in
    the body of an outermost design unit.
@@ -47,16 +47,22 @@ every item's level, footer and brace-less body. Two owners of one fact.
    `base_indent = level * indent_size`; a conditional directive is at 0. No
    stack, no keyword, no closer table.
 4. Role `HeaderImport` on a module header's `import` keyword.
-   `line_continues()` answers true for it, so C2's column is the general
-   continuation indent past the header's level (point 1), at both values of
-   the option, not an override.
+   C2's column is its `block_level` (point 1), at both values of the option.
+   `line_continues()` answers false for a header's own `import`, `#` and
+   `(`: whatever stands before the keyword (an attribute, `extern`), they
+   are placed from the line the keyword stands on, and when that line is a
+   continuation (`extern // c` / `module m // d` / `(`) WrapPass measures
+   them from its column (`place_header_line()`). Every other header line
+   past a prefix (`virtual class c // c` / `#(`) takes clang-format's one
+   continuation indent, as before.
 5. The merged stream copies `block_level` and `in_outer_unit`, as it does
    the other item facts.
 
 Recovery on broken code is the parser's alone. Where the two owners disagree
 today, the parser's answer wins only if the guard "broken code damages only
 its own lines" holds; else the parser learns the missing recovery rule.
-A design unit's end keyword that names no open unit closes the innermost one.
+A design unit's end keyword that names no open unit closes the innermost one,
+and everything open when no unit is.
 
 Two old levels are wrong on well-formed code, and the parser's replace them
 (ruled 2026-12-25): a block a format-off region opens right after a brace-less

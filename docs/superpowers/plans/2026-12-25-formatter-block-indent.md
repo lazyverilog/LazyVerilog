@@ -21,7 +21,7 @@ Design: `docs/superpowers/specs/2026-12-25-formatter-block-indent-design.md`.
    `endfunction` over an open `begin`. Then a differential check, IndentPass's level against the formula, at both values of
    `default_indent_level_inside_outmost_block`, over fixtures and corpus: fix the parser until zero, or
    list the classes left (malformed input only) in the report. The check stays until task 3.
-2. **`HeaderImport`.** The role, its rule in `line_continues()`, and the header overrides (`import`, `#`,
+2. **`HeaderImport`.** The role, its level (the header's + 1), and the header overrides (`import`, `#`,
    the port list's `(`) go from `run_blocks()`. Delete helpers that lose their last reader.
 3. **IndentPass is arithmetic.** Rewrite `run_blocks()` from the facts; delete the scope stack, closer
    table, outer-unit stack, `brace_less_bodies()`, `SyntaxFacts::nested_level`, the format-off replay and task 1's differential check.
