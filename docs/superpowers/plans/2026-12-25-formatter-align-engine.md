@@ -10,6 +10,12 @@ Spec: `docs/superpowers/specs/2026-12-25-formatter-align-engine-design.md`; code
 - Each migrated aligner deletes its old code in the same task: never two writers for one column.
 - `[formatter]`, `[invariants]`, `[align-oracle]`, `[cst-oracle]`, `[scaling]` green after every task.
 
+## Pull requests (owner approved 2026-12-25)
+
+Tasks 1-9 and the guard/docs part of 11 are ONE refactor PR with no output change. Each behaviour of task 10 is its own small
+PR after it, in the order listed. Review each task when it is done. A finding blocks a merge only if valid code
+gets worse than main; what main does too goes to `handoff/ALL-OPEN.md` and is fixed in a PR of its own.
+
 ## Tasks
 
 1. Engine core (`src/features/formatter_align.hpp`): `CellSpec`, `AlignerSpec`, rows, groups, columns; unit tests on
@@ -24,7 +30,7 @@ Spec: `docs/superpowers/specs/2026-12-25-formatter-align-engine-design.md`; code
 8. port, non-ANSI -> spec.
 9. port, ANSI -> spec; delete the second writer. If a shape's output must change because the two writers disagreed, stop
    at zero drift and move that change to task 10.
-10. Behaviour, one commit each: second-writer leftovers; A1; A2; A3; label rule (label on the first, middle and last line,
+10. Behaviour, one PR each: second-writer leftovers; A1; A2; A3; label rule (label on the first, middle and last line,
     with and without `align_adaptive`, beside a case item label and `assign`). Read every changed corpus file of the
     small sets, group the large ones by shape; list all changed expectations for the PR body.
 11. `align-loose` accepts the fixed packed section; guard "aligners do not classify tokens" (no `kind_is` / `prev_code` in
