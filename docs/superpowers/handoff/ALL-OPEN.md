@@ -257,6 +257,12 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Found 2026-12-25, on main as well: `nvim-client-smoke` fails about half of the time when four run at once
   (`rtltree.path=cwd: expected [sub.sv], got nil`, "RtlTree: no hierarchy found"): `:RtlTree` right after
   the file is opened again gets no hierarchy. A race in the server or in the test: find out which.
+- Found 2026-12-25, on main as well: the server does not end when its client goes away without `exit`:
+  `lazyverilog-lsp < /dev/null` never returns (`exit_event.wait()` in `LazyVerilogServer::run()`; the end
+  of stdin does not notify it). An editor that crashes leaves a server behind for good.
+- Left by #301, needless but safe refusals: a shared file's own name where a class of each project has a
+  member of that name; a name put together by two nested macros; the made name written in a switched-off
+  branch of another module.
 - GitHub issue #18 `max_length_per_line`: covered by `column_limit` (#233)? If so, comment and close
   (**OWNER** OK before commenting).
 
