@@ -5069,6 +5069,21 @@ TEST_CASE("formatter regression: a comment after an event list's or leads the ne
     }
 }
 
+// A bracket only one conditional branch closes is open in the other branch's
+// run: a comment after it leads the code after it in both, so one run settles.
+TEST_CASE("formatter regression: a comment after an opener one conditional branch closes settles",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 40;
+    for (const char* input : {"`U(\n/* k */ $clog2(\n`ifdef X\n`else\n) )\n",
+                              ".a('{\n/* k */ {\n`ifdef X\n`else\n} }),\n",
+                              "`U( /* k */ $clog2( )\n`ifdef X\n);\n`else\n,\n"}) {
+        const std::string out = format_source(input, opts);
+        INFO(out);
+        CHECK(format_source(out, opts) == out);
+    }
+}
+
 TEST_CASE("formatter regression: a modport comma follows a multi-line prototype", "[formatter][regression]") {
     // Q-12: the prototype's whole width went into the signal column, so
     // the comma after its closing `)` was padded far to the right.

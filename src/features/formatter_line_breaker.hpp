@@ -448,11 +448,13 @@ inline bool is_binary_level(const Tok& x, int level) {
 // is -- a separator (an event list's `or` too), a binary operator, a ternary's `?`/`:`, an opener, a
 // `for` clause's `;` -- `right` the next code token.  A block comment between
 // the two belongs with `right`; after an operand it belongs with that.
+// An opener counts closed or not: one that a single conditional branch closes
+// has no closer in the other branches' runs, and the runs must agree.
 inline bool line_may_end_after(const TokenStream& t, size_t left, size_t right) {
     const Tok& l = t[left];
     const SyntaxFacts& s = l.immutable.syntax;
     if (opens_bracket(l.lex.kind))
-        return s.matching_token != npos && s.matching_token != right;
+        return s.matching_token != right;
     if (s.role == TokenRole::ForHeaderSemicolon)
         return s.enclosing_open != npos && role_of(t[s.enclosing_open]) == TokenRole::ForHeaderOpen;
     return separates(s.role) || s.role == TokenRole::EventOr || is_conditional(l) || is_binary_level(l, operator_level_at(t, left));
