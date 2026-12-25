@@ -849,7 +849,7 @@ TEST_CASE("items: what stands before a header's keyword moves none of its lines"
           "extern // c\n    module m // d\n    #(\n      int A = 1\n    )(\n" + ports + "    );\n");
     // An attribute's line is no line of the item's layout.
     CHECK(format_source("(* k *) // c\nmodule m // d\n(input a);\nendmodule\n", opts) ==
-          "(* k *)\n// c\nmodule m // d\n(\n  input a\n);\nendmodule\n");
+          "(* k *) // c\nmodule m // d\n(\n  input a\n);\nendmodule\n");
     // Any other header past a prefix has the one continuation indent.
     CHECK(format_source("virtual class c // c\n#(int A = 1);\nstatic function int // r\nf();\nendfunction\nendclass\n",
                         opts) ==
