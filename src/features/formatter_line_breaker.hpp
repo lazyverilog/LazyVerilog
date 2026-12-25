@@ -729,6 +729,8 @@ private:
 struct ParenState {
     int indent{0};
     size_t anchor{npos};       // the token whose column `indent` was measured from
+    int last_space{0};         // LastSpace: where this level's last line, or its last operand on it, starts
+    size_t last_space_anchor{npos}; // the token there
     int question_column{-1};   // QuestionColumn: where this level's `?` printed
     size_t question_token{npos};
     int precedence{-1};        // a fake parenthesis's level; -1 for the line or a bracket
@@ -749,10 +751,10 @@ struct ParenState {
     int close_column{-1};
 
     auto key() const {
-        return std::make_tuple(indent, anchor, question_column, question_token, precedence, close, bracket,
-                               contains_line_break, break_before_parameter, no_line_break,
-                               no_line_break_in_operand, last_operator_wrapped, chained_conditional, list,
-                               expanded, layout, close_column);
+        return std::make_tuple(indent, anchor, last_space, last_space_anchor, question_column, question_token,
+                               precedence, close, bracket, contains_line_break, break_before_parameter, no_line_break,
+                               no_line_break_in_operand, last_operator_wrapped, chained_conditional, list, expanded,
+                               layout, close_column);
     }
 };
 
@@ -999,6 +1001,7 @@ public:
         start.column = seg_.indent;
         start.line_column = seg_.indent;
         start.stack.top = ParenState{seg_.indent};
+        start.stack.top.last_space = seg_.indent;
         const long long first = advance(start, false);
         place({start, first, npos, false, 0, npos, -1, ListLayout::Whole});
 
@@ -1576,6 +1579,14 @@ private:
         return open && (open->break_before_parameter || open->contains_line_break);
     }
 
+    // Where a level's next lines are indented from (clang: max(LastSpace,
+    // Indent)), and the token that column is measured from.
+    static std::pair<int, size_t> indent_base(const ParenState& s) {
+        if (s.last_space > s.indent)
+            return {s.last_space, s.last_space_anchor};
+        return {s.indent, s.anchor};
+    }
+
     // ContinuationIndenter::getNewLineColumn: where the token after a break
     // starts, and the token that column is measured from.
     std::pair<int, size_t> new_line_column(const LineState& st) const {
@@ -1613,8 +1624,12 @@ private:
         // directive's line, an item of a broken list) has its own first
         // operand there: its lines line up with it.
         const size_t prev = s_.code_before(p);
-        if (prev != npos && s_.level(prev) == kAssignment)
-            return {top.indent + step, top.anchor};
+        if (prev != npos && s_.level(prev) == kAssignment) {
+            // Right after the `=` from the line it stands on, too; after a
+            // comment's line the statement's again.
+            const auto [base, anchor] = s_.comment(p - 1) ? std::pair(top.indent, top.anchor) : indent_base(top);
+            return {base + step, anchor};
+        }
         // An operand with no operator of its own (`` y = `X(a) `` /
         // `` `X(b) ``) has no level of its own: its line takes the
         // statement's continuation indent, as clang's does (it lines a
@@ -1645,6 +1660,8 @@ private:
         st.column = column;
         st.line_column = column;
         st.line_first = p;
+        if (!trailing_comment(p))
+            set_last_space(top, column, p);
         if (s_.binary(prev))
             top.break_before_parameter = false;
         if (s_.question(p) || s_.question(prev))
@@ -1684,6 +1701,29 @@ private:
                 top.no_line_break_in_operand = true;
         }
         st.column += spaces;
+        // Lines after this one are indented from the last operand that
+        // started on it -- from the comment before it, if one leads it.
+        if (p == 0 || prev != p - 1)
+            return;
+        if (s_.conditional(prev) ||
+            (s_.binary(prev) && (s_.level(prev) != kAssignment || !shape_.lparens[p].empty())) ||
+            (!s_.comment(p) && (s_.comma(prev) || condition_opener(prev))))
+            set_last_space(top, st.column, p);
+    }
+
+    void set_last_space(ParenState& level, int column, size_t p) const {
+        level.last_space = column;
+        level.last_space_anchor = s_.index(p);
+    }
+
+    // A comment with no code after it on its line.
+    bool trailing_comment(size_t p) const {
+        return s_.comment(p) && (s_.line_comment(p) || p + 1 == s_.size() || s_.fixed_start(p + 1));
+    }
+
+    // The `(` of an `if` or a `for`.
+    bool condition_opener(size_t p) const {
+        return p != npos && (s_.role(p) == TokenRole::IfHeaderOpen || s_.role(p) == TokenRole::ForHeaderOpen);
     }
 
     // ContinuationIndenter::moveStateToNextToken, and the excess the token
@@ -1735,10 +1775,13 @@ private:
             next.precedence = *level;
             next.bracket = false;
             next.close = npos;
-            if (st.column >= parent.indent) {
+            std::tie(next.indent, next.anchor) = indent_base(parent);
+            if (st.column >= next.indent) {
                 next.indent = st.column;
                 next.anchor = s_.index(p);
             }
+            if (st.column >= next.last_space)
+                set_last_space(next, st.column, p);
             if (*level == kConditional && s_.ternary_colon(prev) && outermost)
                 next.chained_conditional = true; // `: cond_b ? ...` -- no indent of its own
             else if (*level == kConditional || (!skip_first && *level > kAssignment))
@@ -1769,8 +1812,10 @@ private:
             return;
         const ParenState& parent = st.stack.top;
         ParenState next;
-        next.indent = parent.indent + BreakCost::kContinuationIndent;
-        next.anchor = parent.anchor;
+        next.last_space = parent.last_space;
+        next.last_space_anchor = parent.last_space_anchor;
+        next.indent = next.last_space + BreakCost::kContinuationIndent;
+        next.anchor = next.last_space_anchor;
         next.bracket = true;
         next.close = s_.closer(p);
         next.list = list_at_[p];

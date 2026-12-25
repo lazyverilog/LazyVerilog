@@ -1121,3 +1121,53 @@ TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-bre
         CHECK(best[1] / best[0] < 50.0);
     }
 }
+
+TEST_CASE("line breaker: a line is indented from the line its bracket or `=` stands on", "[formatter][line-breaker]") {
+    // clang's LastSpace.  The columns are clang-format's for the same C++.
+    FormatOptions opts;
+    opts.column_limit = 40;
+    auto in_block = [&](const std::string& body) {
+        const std::string out = format_source("module m;\ninitial begin\n" + body + "end\nendmodule\n", opts);
+        CHECK(format_source(out, opts) == out);
+        const std::string head = "module m;\n  initial begin\n";
+        REQUIRE(out.substr(0, head.size()) == head);
+        return out.substr(head.size(), out.find("  end\n", head.size()) - head.size());
+    };
+    // A case item's statement on a line of its own.
+    CHECK(in_block("case (sel) 4'd0: if (Cfg.SupportedActions[0] == 1'b1) y = 1; endcase\n") ==
+          "    case (sel)\n"
+          "      4'd0:\n"
+          "        if (Cfg.SupportedActions[0] ==\n"
+          "            1'b1)\n"
+          "          y = 1;\n"
+          "    endcase\n");
+    // A `=` on a line of its own.
+    CHECK(in_block("v // c\n= bb + cc;\nv // c\n=\n// own\naa;\n") ==
+          "    v // c\n"
+          "        = bb + cc;\n"
+          "    v // c\n"
+          "        =\n"
+          "            // own\n"
+          "        aa;\n");
+    CHECK(in_block("v // c\n= b[ // c\n3];\n") ==
+          "    v // c\n"
+          "        = b[// c\n"
+          "            3];\n");
+    // The last operand that started on the bracket's line.
+    CHECK(in_block("v = a + b[ // c\n3];\nv = c ? b[ // c\n3] : d;\nif (bbbb && a[ // c\n3]) x = 1;\n") ==
+          "    v = a + b[// c\n"
+          "                3];\n"
+          "    v = c ? b[// c\n"
+          "                3]\n"
+          "          : d;\n"
+          "    if (bbbb && a[// c\n"
+          "                    3])\n"
+          "      x = 1;\n");
+    // A comment that leads the operand starts it.
+    CHECK(in_block("v = a + /* c */ b[ // c\n3];\nif (/* c */ a[ // c\n3]) x = 1;\n") ==
+          "    v = a + /* c */ b[// c\n"
+          "                3];\n"
+          "    if ( /* c */ a[// c\n"
+          "        3])\n"
+          "      x = 1;\n");
+}
