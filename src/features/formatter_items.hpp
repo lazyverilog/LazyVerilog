@@ -1650,10 +1650,19 @@ private:
             s.item_level = level_;
             s.item_kind = kind;
             s.starts_item = marked_to_ == first_;
+            if (header_import(marked_to_))
+                s.role = TokenRole::HeaderImport;
             mark_block_level(marked_to_);
             if (!is_comment(t_[marked_to_]))
                 last_noncomment_ = marked_to_;
         }
+    }
+    // The `import` of a module header's own import; one inside the port list
+    // (broken code) is a line of that list.
+    bool header_import(size_t i) const {
+        const size_t header = t_[i].immutable.topology.header_keyword;
+        return kind(i) == TK::ImportKeyword && header != npos &&
+               t_[i].immutable.syntax.enclosing_open == t_[header].immutable.syntax.enclosing_open;
     }
     // block_level and in_outer_unit of token `i` of the item being written,
     // from the blocks the item opened before it.
@@ -1667,7 +1676,8 @@ private:
         // A module header's own `import`, `#` and port list `(` stand with
         // its keyword.
         if (const size_t header = t_[i].immutable.topology.header_keyword;
-            header != npos && (k == TK::ImportKeyword || k == TK::Hash || s.bracket == BracketKind::PortList)) {
+            header != npos &&
+            (s.role == TokenRole::HeaderImport || k == TK::Hash || s.bracket == BracketKind::PortList)) {
             s.block_level = t_[header].immutable.syntax.block_level;
             s.in_outer_unit = t_[header].immutable.syntax.in_outer_unit;
         }

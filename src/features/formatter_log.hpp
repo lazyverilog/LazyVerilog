@@ -141,6 +141,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::ItemComma: return "ItemComma";
     case TokenRole::ListComma: return "ListComma";
     case TokenRole::DeclarationStart: return "DeclarationStart";
+    case TokenRole::HeaderImport: return "HeaderImport";
     case TokenRole::PackedDimensionOpen: return "PackedDimensionOpen";
     }
     return "<unknown-token-role>";

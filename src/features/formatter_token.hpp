@@ -470,6 +470,8 @@ enum class TokenRole : uint8_t {
     DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
                          // declares variables var_declaration lines up: `logic [7:0] a;`,
                          // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
+    HeaderImport,        // the `import` of a module header's own import, `module m import p::*; (...)`
+                         // -- not a module item's, a package's or a DPI one
     PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
 };
 

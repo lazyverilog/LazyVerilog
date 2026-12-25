@@ -5,6 +5,7 @@
 #include <catch2/catch_message.hpp>
 
 #include "config.hpp"
+#include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_branches.hpp"
 #include "features/formatter_passes.hpp"
@@ -801,6 +802,38 @@ TEST_CASE("items: block_level in nested units and headers", "[formatter][items][
     CHECK(tok(v, "m").in_unit);
 }
 
+TEST_CASE("items: a module header's import is a HeaderImport", "[formatter][items][block-level]") {
+    using svfmt::TokenRole;
+    const auto v = items("module m import p::*, q::*; import r::a; #(int W = 1) (input a);\nimport s::*;\nendmodule\n"
+                         "package k;\nimport p::*;\nimport \"DPI-C\" function void f();\nendpackage\n"
+                         "interface i;\nmodport mp (import task t());\nendinterface\n");
+    CHECK(tok(v, "import").role == TokenRole::HeaderImport);
+    CHECK(tok(v, "import", 1).role == TokenRole::HeaderImport);
+    for (int n = 2; n < 6; ++n) {
+        INFO(n);
+        CHECK(tok(v, "import", n).role == TokenRole::None);
+    }
+}
+
+TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {
+    // At both values of the option, nested or not, and after a comment or a
+    // format-off region; a comment above it is the header's.
+    const std::string src = "module m // c\nimport p::*;\n// own\nimport q::*; (input a);\nmodule n import p::*; (input b);\n"
+                            "endmodule\nendmodule\n"
+                            "module k\n// verilog_format: off\n// verilog_format: on\nimport p::*; (input a);\nendmodule\n";
+    FormatOptions opts;
+    const std::string out = "module m // c\n  import p::*;\n  // own\n  import q::*;\n(\n  input a\n);\n"
+                            "  module n\n    import p::*;\n  (\n    input b\n  );\n  endmodule\nendmodule\n"
+                            "module k\n// verilog_format: off\n// verilog_format: on\n  import p::*;\n(\n  input a\n);\n"
+                            "endmodule\n";
+    CHECK(format_source(src, opts) == out);
+    opts.default_indent_level_inside_outmost_block = 0;
+    CHECK(format_source(src, opts) ==
+          "module m // c\n  import p::*;\n// own\n  import q::*;\n(\n  input a\n);\n"
+          "module n\n  import p::*;\n(\n  input b\n);\nendmodule\nendmodule\n"
+          "module k\n// verilog_format: off\n// verilog_format: on\n  import p::*;\n(\n  input a\n);\nendmodule\n");
+}
+
 TEST_CASE("items: block_level inside one item", "[formatter][items][block-level]") {
     // A struct in a port list.
     auto v = items("module m (input struct packed { logic a; } p);\nendmodule\n");
@@ -998,10 +1031,6 @@ TEST_CASE("items: block_level is IndentPass's block indent", "[formatter][items]
                     int level = s.block_level - (inside == 0 && s.in_outer_unit ? 1 : 0);
                     if (svfmt::is_conditional_preprocessor_directive(t))
                         level = 0;
-                    // A header's `import` continues its header's line.
-                    if (t.lex.kind == slang::parsing::TokenKind::ImportKeyword &&
-                        t.immutable.topology.header_keyword != svfmt::npos)
-                        ++level;
                     ++compared;
                     if (level * opts.indent_size != t.mutable_.indent.base_indent) {
                         INFO(src.substr(0, 200));

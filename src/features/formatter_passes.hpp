@@ -1496,6 +1496,11 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     const Tok& t = tokens[i];
     if (i == 0 || is_passthrough(t) || !wrap_starts_line(tokens, opts, i))
         return false;
+    // A module header's `import` starts a line of its own, a clause of the
+    // header: one level past the header's keyword (`module m` /
+    // `  import p::*;` / `#(`), whatever ended the line before it.
+    if (t.immutable.syntax.role == TokenRole::HeaderImport)
+        return true;
     // After a format-off region (`a = b` / `// verilog_format: off` / ... /
     // `// verilog_format: on` / `z = 1;`): the region's text is no code the
     // parser read, so whether it ended the item is unknown; the line starts
@@ -1504,9 +1509,12 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
         return false;
     // `b - c` / `// why` / `+ d;` -- an own-line comment inside an item
     // belongs with the line it sits above, and continues as that line does.
+    // In a header, above an `import` as above `#(`, it is a line of the
+    // header's block (block_level) and continues nothing.
     if (is_comment(t)) {
         const size_t nx = layout_next(tokens, i + 1, tokens.size());
-        return !t.immutable.syntax.starts_item && nx != npos && line_continues(tokens, opts, nx);
+        return !t.immutable.syntax.starts_item && nx != npos &&
+               tokens[nx].immutable.syntax.role != TokenRole::HeaderImport && line_continues(tokens, opts, nx);
     }
     // A directive is a line of its own (`` logic [ `` / `` `ifdef W `` / `63`),
     // and a whitespace-sensitive macro's arguments keep the user's lines.
@@ -1536,8 +1544,8 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
     if (enclosing == depth) {
         // Items whose own lines something else lays out: the header of a
         // scope that opens at its first token, which IndentPass indents
-        // (`function int // ret` / `f();`, `module m` / `import p::*;` /
-        // `#(` / `)(`); an instance, whose lists own its layout (`sub // s` /
+        // (`function int // ret` / `f();`, `module m` / `#(` / `)(`); an
+        // instance, whose lists own its layout (`sub // s` /
         // `u_sub (`); and a case item's labels, a list of their own (`A, //
         // c` / `B:`).
         if (f.immutable.syntax.role == TokenRole::DesignUnitOpen || opens_scope(f) ||
@@ -3147,7 +3155,7 @@ public:
                 t.mutable_.wrap.must_break_before = true;
                 t.mutable_.wrap.must_break_after = true;
             }
-            if (kind_is(t, TK::ImportKeyword) && t.immutable.topology.header_keyword != npos) {
+            if (t.immutable.syntax.role == TokenRole::HeaderImport) {
                 // Header imports are visually separate clauses in the module
                 // declaration, not ordinary same-line statements.  Break
                 // before the `import` keyword so the semicolon cannot be read
@@ -3743,6 +3751,10 @@ private:
                                    is_comment(before) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
                                    before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
+                // A header's `import` is a clause with a line of its own, not
+                // the rest of the line above it.
+                if (tokens[k].immutable.syntax.role == TokenRole::HeaderImport)
+                    break;
                 // A kept break is inside its statement by its kind (after an
                 // operator or `=`, before `?`/`:`), whatever line it leaves:
                 // one before a list's opener too.
@@ -4857,19 +4869,12 @@ public:
             }
 
             t.mutable_.indent.base_indent = (level + t.immutable.syntax.nested_level) * opts_.indent_size;
-            // A header `import` indents one level from its header keyword; the
-            // `#` of the header's parameter ports sits with it.
+            // A header's own `import`, `#` and port list `(` stand with its
+            // keyword (SyntaxFacts::block_level).
             if (const size_t hdr = t.immutable.topology.header_keyword;
-                hdr != npos && kind_is(t, TK::ImportKeyword))
-                t.mutable_.indent.base_indent =
-                    tokens[hdr].mutable_.indent.base_indent + opts_.indent_size;
-            if (const size_t hdr = t.immutable.topology.header_keyword; hdr != npos && kind_is(t, TK::Hash))
+                hdr != npos && (t.immutable.syntax.role == TokenRole::HeaderImport || kind_is(t, TK::Hash) ||
+                                t.immutable.syntax.bracket == BracketKind::PortList))
                 t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
-            // The port list's `(` -- on a line of its own after a header
-            // `import` -- sits with its header, as a `#(` there does.
-            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::PortList)
-                if (size_t hdr = find_header_keyword_before(tokens, i); hdr != npos)
-                    t.mutable_.indent.base_indent = tokens[hdr].mutable_.indent.base_indent;
             const bool design_unit = t.immutable.syntax.role == TokenRole::DesignUnitOpen;
             const bool nested_unit = design_unit && !outer_units.empty();
             // A unit a format-off region opened has no indent of its own:
