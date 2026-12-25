@@ -589,12 +589,13 @@ TEST_CASE("formatter regression: the lines of a directive inside a list item tak
     // `.a(x[` / `` `ifdef A `` / `3` -- the branches and the `]` stay
     // inside `.a`, as they do when a comment breaks the bracket; `.a(`
     // stays whole, the lines inside its only item (clang-format breaks a
-    // list for a break inside an item only before a later item).
+    // list for a break inside an item only before a later item).  They stand
+    // 4 after the line's start, as clang-format has them for `aa(x[`.
     const std::string bracket = format_stable("module m;\n"
                                               "  sub u (.a(x[`ifdef A 3 `else 4 `endif]), .b(y));\n"
                                               "endmodule\n");
     INFO("formatted:\n" << bracket);
-    CHECK(bracket.find("    .a(x[\n`ifdef A\n           3\n`else\n           4\n`endif\n           ]),\n"
+    CHECK(bracket.find("    .a(x[\n`ifdef A\n        3\n`else\n        4\n`endif\n        ]),\n"
                        "    .b(y)\n") != std::string::npos);
     const std::string paren = format_stable("module m;\n"
                                             "  sub u (.a(`ifdef A x `else y `endif), .b(y));\n"
@@ -1322,6 +1323,44 @@ endprimitive
     CHECK(parses_cleanly(input));
     CHECK(parses_cleanly(expected));
     CHECK(format_stable(input) == expected);
+}
+
+// A row's comments are comments: what the row holds is its symbols.
+TEST_CASE("formatter regression: comments and directives in a UDP table", "[formatter][regression]") {
+    auto table = [](const std::string& rows) {
+        return "primitive p(output reg y, input a);\n  table\n" + rows + "  endtable\nendprimitive\n";
+    };
+    const std::pair<const char*, const char*> cases[] = {
+        // Before the `;`, and inside the row.
+        {"0 : 0 // c\n;\n1 : 1;\n", "    0 : 0 // c\n    ;\n    1 : 1;\n"},
+        {"0 // c\n: 0;\n", "    0 // c\n        : 0;\n"},
+        {"(01)  0 : ? : 1 // c\n;\n(1?) // x\n: ? /* y */ : -;\n",
+         "    (01)  0 : ? : 1 // c\n    ;\n    (1?) // x\n        : ? /* y */ : -;\n"},
+        {"0 // c\n// d\n: 0\n// e\n;\n", "    0 // c\n        // d\n        : 0\n    // e\n    ;\n"},
+        {"0 : 0 /* c */ ;\n", "    0 : 0 /* c */;\n"},
+        {"0 /* c\nd */ : 0;\n", "    0 /* c\nd */ : 0;\n"},
+        // A `;` or an `endtable` in one ends nothing.
+        {"0 // a; b\n: 0; // endtable\n1 /* ; */ : 1; // t\n",
+         "    0 // a; b\n        : 0; // endtable\n    1 /* ; */ : 1; // t\n"},
+        // Between the rows.
+        {"/* a */ 0 : 0;\n// b\n1 : 1;\n", "    /* a */\n    0 : 0;\n    // b\n    1 : 1;\n"},
+        {"0 /* c */\n: 0;\n0 /* d */ /* e */ : 1;\n", "    0 /* c */ : 0;\n    0 /* d */ /* e */ : 1;\n"},
+        // A macro on a line of its own is a row, but for one a `:` carries on.
+        {"`ROW(0, (1))\n0 : 1;\n`R\n// c\n`R(1);\n`L\n: 1;\n`L 0 : 1;\n",
+         "    `ROW(0, (1))\n    0 : 1;\n    `R\n    // c\n    `R(1);\n    `L\n        : 1;\n    `L 0 : 1;\n"},
+        // A row on two lines keeps them.
+        {"0  1\n: 0;\n", "    0  1\n        : 0;\n"},
+        {"`ifdef A\n0 : 0;\n`else\n0 : 1;\n`endif\n1 : 1;\n",
+         "`ifdef A\n    0 : 0;\n`else\n    0 : 1;\n`endif\n    1 : 1;\n"},
+    };
+    for (const auto& [rows, want] : cases) {
+        INFO(rows);
+        CHECK(format_stable(table(rows)) == table(want));
+        FormatOptions narrow;
+        narrow.column_limit = 60;
+        CHECK(format_source(table(rows), narrow) == table(want));
+        CHECK(format_source(table(want), narrow) == table(want));
+    }
 }
 
 TEST_CASE("formatter regression: modport port expressions and prototypes stay inline", "[formatter][regression]") {
@@ -2506,6 +2545,45 @@ endmodule
     opts.function_call.layout = "hanging";
     CHECK(parses_cleanly(input));
     CHECK(format_stable(input, opts) == expected);
+}
+
+TEST_CASE("formatter regression: a blank line inside a statement continues the statement", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.column_limit = 50;
+    // The lines after the blank line take the columns the search gives them,
+    // as with a comment after the blank line.
+    const std::string before = "module m;\nassign apb_resp = apb_resp_i_sel ?\n\n";
+    const std::string after = "axi_pkg_RESP_SLVERR_aaaaaaaaaaaa + axi_bbbbb : axi_pkg_RESP_OKAY;\nendmodule\n";
+    const std::string head = R"SV(module m;
+  assign apb_resp =
+             apb_resp_i_sel ?
+
+)SV";
+    const std::string rest = R"SV(                 axi_pkg_RESP_SLVERR_aaaaaaaaaaaa +
+                     axi_bbbbb
+                            : axi_pkg_RESP_OKAY;
+endmodule
+)SV";
+    CHECK(format_stable(before + after, opts) == head + rest);
+    CHECK(format_stable(before + "// c\n" + after, opts) == head + "                 // c\n" + rest);
+    // As clang-format has it: `else if` over a blank line is one statement.
+    CHECK(format_stable("module m;\ninitial begin\nif (a) x = 1;\nelse\n\nif (b) begin\nx = 2;\nend\nend\nendmodule\n",
+                        opts) == R"SV(module m;
+  initial begin
+    if (a)
+      x = 1;
+    else
+
+        if (b) begin
+      x = 2;
+    end
+  end
+endmodule
+)SV");
+    // A blank line that is removed leaves no trace.
+    opts.blank_lines_between_items = 0;
+    CHECK(format_stable(before + after, opts) ==
+          format_stable("module m;\nassign apb_resp = apb_resp_i_sel ?\n" + after, opts));
 }
 
 TEST_CASE("formatter regression: hanging arguments after a multi-line block comment start from its last line", "[formatter][regression]") {
@@ -8705,7 +8783,7 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     // StructureParser (SyntaxPass's item step) is one forward pass.  Timed
     // alone, on streams SyntaxPass has annotated, min of interleaved runs,
-    // two shapes whose ratio does not hang on the cache:
+    // shapes whose ratio does not hang on the cache:
     // - depth: brace-less `if (c)` / `else` nested 25 deep (400 copies)
     //   against 200 deep (50 copies), the same token count, so the cache is
     //   the same on both sides.  A body done pops every header above it, and
@@ -8732,6 +8810,15 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
             s += "assign a" + std::to_string(i) + " = b + c;\n";
         return s + "endmodule\n";
     };
+    // Broken code: closers that close none of the blocks open around them.
+    auto stray = [](int depth, int copies) {
+        std::string s = "module m;\n";
+        for (int copy = 0; copy < copies; ++copy)
+            for (const char* line : {"begin\n", "endgroup\n", "end\n"})
+                for (int d = 0; d < depth; ++d)
+                    s += line;
+        return s + "endmodule\n";
+    };
     auto annotated = [](const std::string& src) {
         FormatOptions opts;
         svfmt::TokenStream tokens = svfmt::TokenCollector(src, opts).collect();
@@ -8746,6 +8833,8 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     };
     const Shape shapes[] = {
         {"nested if/else, depth 25 vs 200 at equal size", nested(25, 400), nested(200, 50), 1.5},
+        // A walk of the open blocks per closer measures far above 3.
+        {"stray closers, depth 25 vs 1000 at equal size", stray(25, 400), stray(1000, 10), 3.0},
         // 30: head measures up to about 21 here, a bigger cache or a heavier
         // miss penalty can add a few; a quadratic step measures 36 or more.
         {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 30.0},
@@ -11067,7 +11156,8 @@ TEST_CASE("item starts: starts_new_statement_keyword case still formats the same
 TEST_CASE("item starts: wrap_starts_line case still formats the same", "[formatter][regression][item-starts]") {
     // A kept blank line and a format-on marker start a line; after a blank line inside a statement the
     // next line continues it.
-    // Expected: the output before consumers read item starts.
+    // Expected: the output before consumers read item starts, but for `+ c`: it
+    // stands under `b`, as after a comment or any other line break.
     FormatOptions opts;
     opts.blank_lines_between_items = 1;
     const std::string input =
@@ -11089,7 +11179,7 @@ TEST_CASE("item starts: wrap_starts_line case still formats the same", "[formatt
         "module m;\n"
         "  assign a = b\n"
         "\n"
-        "    + c;\n"
+        "             + c;\n"
         "  wire w;\n"
         "\n"
         "  wire v;\n"
@@ -12584,6 +12674,37 @@ TEST_CASE("align by item: a scoped target joins the statement group", "[formatte
         "endmodule\n";
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
+}
+
+TEST_CASE("align by item: a statement label does not split the group", "[formatter][regression][align]") {
+    // The owner's decision.  First, in the middle and last.
+    FormatOptions opts;
+    opts.statement.align = true;
+    const std::string first = "module m;\n  initial begin\n";
+    const std::string last = "  end\nendmodule\n";
+    const std::string aligned = first +
+                                "    s0: a     = 1;\n    bbbb      = 2;\n    s1: cc    = 3;\n"
+                                "    @(e) l: d = 3;\n    dddddd    = 4;\n    s2: e     = 5;\n" + last;
+    std::string plain;
+    for (const char c : aligned)
+        if (c != ' ' || plain.empty() || plain.back() != ' ')
+            plain += c;
+    CHECK(format_stable(plain, opts) == aligned);
+    // The label is a prefix, as a case item's and `assign ` are: the target
+    // after it takes lhs_min_width.
+    const std::string labelled = first + "a = 1;\nl1: b = 2;\ncase (s)\n1: a = 1;\n2: l2: b = 2;\nendcase\n" + last;
+    opts.statement.lhs_min_width = 6;
+    CHECK(format_stable(labelled, opts) ==
+          first + "    a          = 1;\n    l1: b      = 2;\n    case (s)\n      1: a          = 1;\n"
+                  "      2: l2: b      = 2;\n    endcase\n" + last);
+    opts.statement.align_adaptive = true;
+    CHECK(format_stable(labelled, opts) ==
+          first + "    a      = 1;\n    l1: b      = 2;\n    case (s)\n      1: a      = 1;\n"
+                  "      2: l2: b      = 2;\n    endcase\n" + last);
+    opts = {};
+    opts.statement.align = true;
+    CHECK(format_stable(first + "case (s)\n1: a = 1;\n22: l: bbb = 2;\nendcase\n" + last, opts) ==
+          first + "    case (s)\n      1: a       = 1;\n      22: l: bbb = 2;\n    endcase\n" + last);
 }
 
 TEST_CASE("align by item: a statement after a timing control and label joins the group", "[formatter][regression][align]") {

@@ -155,8 +155,8 @@ only at the macro's own list lines.
 
 The indent comes from `LineGeometry::line_indent()`: the column the search gave
 a line it placed (`WrapMetadata::line_indent`), else the block indent
-`IndentPass::run_blocks()` set before WrapPass ran (scopes, brace-less
-bodies), or on a line of a broken list `list_indent_rule()`, the rule WrapPass
+`IndentPass::run_blocks()` set before WrapPass ran (the item parser's
+`block_level`), or on a line of a broken list `list_indent_rule()`, the rule WrapPass
 also sets those lines' indents by once it is done (`IndentPass::run_lines()`
 takes them), plus a level on a line that continues its statement. A blank line
 BlankLinePass keeps starts a line.
@@ -201,6 +201,7 @@ that owns it, and these facts are compared with the grammar:
 | `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
+| `block_level` (separate test, "block levels agree with slang's nesting") | how many blocks and brace-less bodies each source token stands in, on the branch slang compiled |
 | `starts_item` (separate test, "items agree with slang statement and member starts") | first token of every statement and member slang reports, both ways, on the branch slang compiled and on the merged stream; the item parser's granularity differs on purpose where `start_difference()` names the class (a footer, `else`, a do-while's `while`, a case item's labels, a constraint block item, a property body; a block opener in its header, a timing control, an ANSI port, a class-item qualifier, a header import, an assertion's null action, a bind's instantiation) |
 
 "One way" facts are wider than the grammar node on purpose:
@@ -284,10 +285,27 @@ The formatter must not let one syntax error spread past its own lines.
 SyntaxPass drops a `(` or `[` still open at a keyword that can never stand
 inside one (`endmodule`, `always_ff`, `assign`, `begin`, ...) or at a `;`
 outside a `for` header, a macro argument and an assertion's property; a
-unit-level keyword drops unclosed braces too. IndentPass closes scopes by
-kind: `endfunction` also closes a `begin` left open inside the function, and
-an extra `end` with no `begin` to close dedents nothing. Guard:
-"broken code damages only its own lines" in `tests/test_formatter_regressions.cpp`.
+unit-level keyword drops unclosed braces too. The item parser closes blocks by
+kind (`StructureParser::closed_block()`, whose comment has the table):
+`endfunction` also closes a `begin` left open inside the function, an extra
+`end` with no `begin` to close closes nothing. What a `[format.macros]` block
+macro opens or closes is not written, so its end closes the innermost block
+whatever opened it, and any closer closes a block it opened; a design unit is
+the exception: only its own kind of keyword ends it, and that looks for its own
+unit first. One that names no open unit (`endclass` in a module) closes a
+macro's innermost block, else the innermost unit, and with no unit open
+nothing, standing at column 0. The levels it leaves are `block_level`;
+`IndentPass` recovers nothing of its own. Guard: "broken code damages only its
+own lines" in `tests/test_formatter_regressions.cpp`.
+
+A keyword or block macro opens or closes its block wherever it stands
+(`StructureParser::mark_block_level()`, the one place): at an item's edge, in a
+macro's argument (`` `W(begin) ``) or hidden in a format-off region. Its place
+is decided once, when it opens (`open_block()`): a block that a macro's
+argument leaves open lies where it would without the macro
+(`` `W(end else begin) ``, `` if (a) `W(if (b) begin) ``). Guard: "a
+macro in place of a block's keyword moves no other line" in
+`tests/test_formatter_invariants.cpp`.
 
 Merge conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>` at
 column 0, then a space or the end of the line) are lexed as one token per

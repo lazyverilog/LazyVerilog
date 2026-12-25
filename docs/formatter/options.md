@@ -39,7 +39,8 @@ endmodule
 
 Number of blank lines kept wherever the source has at least one. `0` removes them. A gap that has no
 blank line is never given one. Blank lines inside parentheses or braces (a port list, a
-concatenation) are always removed, whatever this value is. Range 0 to 100.
+concatenation) are always removed, whatever this value is. After a blank line kept inside a statement
+(`x = a ?`, blank, `b : c;`), the statement goes on as after any other line break. Range 0 to 100.
 
 ```toml
 [format]
@@ -689,10 +690,10 @@ Declarations are not statements: `int a = 1;` and its qualified forms
 lines are aligned here. A `<=` that compares (`size <= 8;` in a constraint) is not
 an assignment and is not aligned.
 
-A labelled statement (`l1: x = 1;`, `@(e) l1: x = 1;`) stays out of the
-group, and the group splits around it. A label after `@e`, `@*` or `##1` is
-not recognised as a label, so that statement joins the group. A scoped target
-(`pkg::x = 1;`, `local::x = 1;`) joins it too. A declaration the formatter
+A label, a statement's (`l1: x = 1;`, `@(e) l1: x = 1;`) or a case item's
+(`1: x = 1;`), is a prefix of the line, as `assign` is: the statement joins the
+group, and `lhs_min_width` counts from the target after the label. A scoped target (`pkg::x = 1;`, `local::x = 1;`)
+joins the group too. A declaration the formatter
 reads as the rest of the statement before it is not aligned as a declaration:
 after a macro with no `;` and a line break (`` x = `FOO `` then
 `logic y = 1;`), `logic y = 1;` is not aligned by
