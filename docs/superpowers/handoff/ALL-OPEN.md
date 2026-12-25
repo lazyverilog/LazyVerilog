@@ -231,6 +231,8 @@ reject a patch that only hides the symptom, even when its output is right.
   `a -> {b, c}` is an expression by the grammar, so the words before the brace cannot decide it; see how slang does.
 - `` ok = r.randomize() with {...} && y; `` puts `&& y` on a line of its own; `std::randomize(x, y) with {..}` at limit 40
   breaks the argument list instead of the block; a block-end macro in such a block stands at the closer's column.
+- 8000 lines of `` foo #(3) `I(a) `` take 2 s to format, quadratic, on main too.
+- Checked and closed: shutdown is not slower after #310 (34 alternating runs each, mean difference -0.06 s, p 0.61).
 - `implicit-project-smoke` flaked once (wall-clock deadlines); `lsp-fuzz-unit`/`lsp-fuzz-smoke` fail
   under parallel ctest load; `nvim-client-smoke` fails 3 of 12 also on main: find causes.
 - Tools Python tests (#291/#297) are not in CTest or CI; run them on Linux; `release.sh` only
