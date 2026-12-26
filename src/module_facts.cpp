@@ -132,6 +132,7 @@ struct ClockedBlock {
 /// The declarations and assignments of one module, flat.  A name a generate
 /// block declares again means two things, so nothing is claimed about it.
 struct ModuleScan {
+    ScopeNames scopes;
     std::unordered_map<Name, std::string> dimensions; ///< packed; of ports and variables
     std::unordered_set<Name> ports;
     std::unordered_set<Name> arrays;
@@ -297,7 +298,7 @@ struct ModuleScan {
 
     void add_block(const ProceduralBlockSyntax& block) {
         auto clocking =
-            read_clocking(block, [&](Name name) { return dimensions.contains(name); });
+            read_clocking(block, [&](Name name) { return dimensions.contains(name); }, scopes);
         if (clocking.edges.empty()) {
             if (block.kind == SyntaxKind::AlwaysFFBlock)
                 ++other_items;
@@ -1166,49 +1167,27 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
 };
 
 /// What @p expr says as a number: written as one, `'0`, `'1`, or a parameter
-/// that the module, or a generate block around @p expr, gives such a value.
-std::optional<int64_t> known_value(const ExpressionSyntax& written, int depth = 0) {
+/// that a scope around @p expr gives such a value.
+std::optional<int64_t> known_value(const ExpressionSyntax& written, ScopeNames& names,
+                                   int depth = 0) {
     const auto* expr = strip_parens(&written);
-    if (!expr || depth > 8)
+    if (!expr || depth > 64) // `parameter A = B, B = A`
         return std::nullopt;
     if (const auto value = number_value(*expr))
         return value;
     if (const auto text = compact_text(*expr); text == "'0" || text == "'1")
         return text == "'1";
     const auto name = plain_identifier(expr);
-    if (name.empty())
-        return std::nullopt;
-    const DeclaratorSyntax* found = nullptr;
-    const auto look = [&](const ParameterDeclarationBaseSyntax& node) {
-        if (const auto* parameter = node.as_if<ParameterDeclarationSyntax>())
-            for (const auto* each : parameter->declarators)
-                if (each->name.valueText() == name)
-                    found = each;
-    };
-    const auto look_in = [&](const auto& members) {
-        for (const auto* member : members)
-            if (const auto* node = member->template as_if<ParameterDeclarationStatementSyntax>())
-                look(*node->parameter);
-    };
-    for (const SyntaxNode* at = expr->parent; at && !found; at = at->parent) {
-        if (const auto* block = at->as_if<GenerateBlockSyntax>())
-            look_in(block->members);
-        else if (const auto* module = at->as_if<ModuleDeclarationSyntax>()) {
-            look_in(module->members);
-            if (const auto* ports = module->header->parameters; ports && !found)
-                for (const auto* each : ports->declarations)
-                    look(*each);
-            break;
-        }
-    }
-    return found && found->initializer ? known_value(*found->initializer->expr, depth + 1)
+    const auto* found = name.empty() ? nullptr : names.parameter(*expr, name);
+    return found && found->initializer ? known_value(*found->initializer->expr, names, depth + 1)
                                        : std::nullopt;
 }
 
 enum class Level { Unknown, High, Low };
 
 /// The level of the signal written @p name at which @p expr holds.
-Level tested_level(const ExpressionSyntax* expr, const std::string& name, int depth = 0) {
+Level tested_level(const ExpressionSyntax* expr, const std::string& name, ScopeNames& scopes,
+                   int depth = 0) {
     expr = strip_parens(expr);
     if (!expr || depth > 16)
         return Level::Unknown;
@@ -1218,7 +1197,7 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
     if (expr->kind == SyntaxKind::UnaryLogicalNotExpression ||
         expr->kind == SyntaxKind::UnaryBitwiseNotExpression)
         return inverted(
-            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, depth + 1));
+            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, scopes, depth + 1));
     if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
         if (expr->kind == SyntaxKind::LogicalOrExpression ||
             expr->kind == SyntaxKind::BinaryOrExpression ||
@@ -1228,10 +1207,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             const ExpressionSyntax* rest = expr;
             for (; rest->kind == expr->kind; rest = rest->as<BinaryExpressionSyntax>().left)
                 if (const auto level = tested_level(rest->as<BinaryExpressionSyntax>().right, name,
-                                                    depth + 1);
+                                                    scopes, depth + 1);
                     level != Level::Unknown)
                     return level;
-            return tested_level(rest, name, depth + 1);
+            return tested_level(rest, name, scopes, depth + 1);
         }
         const bool equal = expr->kind == SyntaxKind::EqualityExpression ||
                            expr->kind == SyntaxKind::CaseEqualityExpression;
@@ -1244,7 +1223,7 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             other = binary->left;
         else if (compact_text(*binary->left) != name)
             return Level::Unknown;
-        const auto value = known_value(*other);
+        const auto value = known_value(*other, scopes);
         const auto level = value == 0   ? Level::Low
                            : value == 1 ? Level::High
                                         : Level::Unknown;
@@ -1255,8 +1234,64 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
 
 } // namespace
 
+const DeclaratorSyntax* ScopeNames::parameter(const SyntaxNode& from, std::string_view name) {
+    for (const SyntaxNode* at = from.parent; at; at = at->parent) {
+        if (at->kind != SyntaxKind::GenerateBlock && at->kind != SyntaxKind::LoopGenerate &&
+            at->kind != SyntaxKind::SequentialBlockStatement &&
+            at->kind != SyntaxKind::ParallelBlockStatement && !at->as_if<ModuleDeclarationSyntax>())
+            continue;
+        const auto [it, added] = declared_.try_emplace(at);
+        if (added)
+            it->second = names_in(*at);
+        if (const auto found = it->second.find(name); found != it->second.end())
+            return found->second;
+        if (at->as_if<ModuleDeclarationSyntax>())
+            break;
+    }
+    return nullptr;
+}
+
+ScopeNames::Names ScopeNames::names_in(const SyntaxNode& scope) {
+    Names names;
+    const auto parameters = [&](const ParameterDeclarationBaseSyntax& node) {
+        if (const auto* values = node.as_if<ParameterDeclarationSyntax>())
+            for (const auto* each : values->declarators)
+                names.try_emplace(each->name.valueText(), each);
+    };
+    const auto others = [&](const auto& declarators) {
+        for (const auto* each : declarators)
+            names.try_emplace(each->name.valueText(), nullptr);
+    };
+    const auto read = [&](const auto& self, const auto& items) -> void {
+        for (const SyntaxNode* item : items) {
+            if (const auto* parameter = item->as_if<ParameterDeclarationStatementSyntax>())
+                parameters(*parameter->parameter);
+            else if (const auto* data = item->as_if<DataDeclarationSyntax>())
+                others(data->declarators);
+            else if (const auto* net = item->as_if<NetDeclarationSyntax>())
+                others(net->declarators);
+            else if (const auto* region = item->as_if<GenerateRegionSyntax>())
+                self(self, region->members);
+        }
+    };
+    if (const auto* module = scope.as_if<ModuleDeclarationSyntax>()) {
+        if (module->header->parameters)
+            for (const auto* each : module->header->parameters->declarations)
+                parameters(*each);
+        read(read, module->members);
+    } else if (const auto* block = scope.as_if<GenerateBlockSyntax>()) {
+        read(read, block->members);
+    } else if (const auto* loop = scope.as_if<LoopGenerateSyntax>()) {
+        names.try_emplace(loop->identifier.valueText(), nullptr);
+    } else if (const auto* statements = scope.as_if<BlockStatementSyntax>()) {
+        read(read, statements->items);
+    }
+    return names;
+}
+
 Clocking read_clocking(const ProceduralBlockSyntax& block,
-                       const std::function<bool(std::string_view)>& is_signal) {
+                       const std::function<bool(std::string_view)>& is_signal,
+                       ScopeNames& scopes) {
     Clocking out;
     if (block.kind != SyntaxKind::AlwaysBlock && block.kind != SyntaxKind::AlwaysFFBlock)
         return out;
@@ -1312,7 +1347,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
             tested[i] = true;
             any = true;
             auto& edge = out.edges[i];
-            const auto level = tested_level(condition, names[i]);
+            const auto level = tested_level(condition, names[i], scopes);
             const bool opposite = edge.posedge != edge.negedge && level != Level::Unknown &&
                                   edge.posedge != (level == Level::High);
             const bool first_loads = takes_signal(*statement.statement);

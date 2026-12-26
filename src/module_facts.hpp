@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 /// What the diagram may claim about a piece of RTL beyond its wires: clocks,
@@ -39,6 +40,22 @@ struct EdgeEvent {
     bool contradicts{false}; ///< `negedge rst` where the code tests `if (rst)`
 };
 
+/// The parameters of a module by the scope that declares them, each scope read
+/// once.  Not to outlive the tree.
+class ScopeNames {
+  public:
+    /// The parameter that @p name is where @p from stands, or null: it is
+    /// something else there, or not declared in the module.
+    const slang::syntax::DeclaratorSyntax* parameter(const slang::syntax::SyntaxNode& from,
+                                                     std::string_view name);
+
+  private:
+    /// Null for what is no parameter.
+    using Names = std::unordered_map<std::string_view, const slang::syntax::DeclaratorSyntax*>;
+    static Names names_in(const slang::syntax::SyntaxNode& scope);
+    std::unordered_map<const slang::syntax::SyntaxNode*, Names> declared_;
+};
+
 /// The event list of a procedural block, told apart into clock and resets.
 struct Clocking {
     std::vector<EdgeEvent> edges; ///< as written; empty: not an edge-triggered block
@@ -58,9 +75,11 @@ struct Clocking {
 /// Reads `always @(posedge clk or negedge rst_n) if (!rst_n) ... else ...`.
 /// With several edges, the resets are the ones the leading `if`s test and the
 /// clock is the one left over; any other shape has edges but no clock.
-/// @p is_signal tells a signal from a constant, by name.
+/// @p is_signal tells a signal from a constant, by name.  @p scopes is of the
+/// module, for all of its blocks.
 Clocking read_clocking(const slang::syntax::ProceduralBlockSyntax& block,
-                       const std::function<bool(std::string_view)>& is_signal);
+                       const std::function<bool(std::string_view)>& is_signal,
+                       ScopeNames& scopes);
 
 /// Calls @p fn for each member of @p members and of the generate blocks in
 /// them, with whether it is inside one.  Does not enter nested modules.

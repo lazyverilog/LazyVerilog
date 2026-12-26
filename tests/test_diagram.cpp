@@ -15,9 +15,12 @@
 
 #include <condition_variable>
 #include <filesystem>
+#include <iostream>
+#include <limits>
 #include <fstream>
 #include <mutex>
 #include <random>
+#include <slang/syntax/SyntaxTree.h>
 
 namespace fs = std::filesystem;
 
@@ -1508,6 +1511,63 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     INFO(joined(top));
     CHECK(has(top, "async reset, active low -> u"));
     CHECK(has(top, "2 flops in a row"));
+}
+
+TEST_CASE("diagram: a reset is compared with the parameter its scope has", "[diagram]") {
+    const auto of = [](const std::string& body) {
+        const auto rows = clock_rows(
+            draw("module m (input clk, r, d, output reg q);\n  localparam ACT = 1'b1, i = 1'b1;\n" +
+                 body + "\nendmodule\n"));
+        REQUIRE(rows.size() == 2);
+        return rows[1];
+    };
+    const std::string on = "always @(posedge clk or negedge r) ";
+    const std::string test = "if (r == ACT) q <= 0; else q <= d;";
+    const std::string low = "async reset, active low -> regs";
+    CHECK(of(on + test) == "async reset, edge and test contradict -> regs");
+    CHECK(of("if (1) begin : g localparam ACT = 1'b0; " + on + test + " end") == low);
+    CHECK(of("if (1) begin : g logic ACT; " + on + test + " end") == low);
+    CHECK(of(on + "begin : b localparam ACT = 1'b0; " + test + " end") == low);
+    CHECK(of("for (genvar i = 0; i < 1; i++) begin : g " + on +
+             "if (r == i) q <= 0; else q <= d; end") == low);
+    // One given by another, and by itself.
+    std::string chain = "localparam A0 = 1'b0";
+    for (int i = 1; i <= 12; ++i)
+        chain += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+    CHECK(of(chain + ";\n" + on + "if (r != A12) q <= d; else q <= 0;") == low);
+    CHECK(of("localparam X = Y, Y = X;\n" + on + "if (r != X) q <= d; else q <= 0;") ==
+          "async reset or load, active low -> regs");
+}
+
+TEST_CASE("diagram: resets compared with a parameter are read in linear time",
+          "[diagram][scaling]") {
+    // Each comparison used to look through the whole module.  Against the same
+    // module with the value written out.
+    const auto ms = [](const std::string& value) {
+        std::string text = "module m (input clk, rst_n);\n  localparam A0 = 1'b0";
+        for (int i = 1; i < 8; ++i)
+            text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+        text += ";\n";
+        for (int i = 0; i < 4000; ++i) {
+            const auto n = std::to_string(i);
+            text += "  reg q" + n + ";\n  always @(posedge clk or negedge rst_n) if (rst_n != " +
+                    value + ") q" + n + " <= rst_n; else q" + n + " <= 1'b0;\n";
+        }
+        const auto tree = slang::syntax::SyntaxTree::fromText(text + "endmodule\n");
+        auto best = std::numeric_limits<double>::max();
+        for (int run = 0; run < 5; ++run) {
+            const auto start = std::chrono::steady_clock::now();
+            CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1);
+            best = std::min(best, std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count());
+        }
+        return best;
+    };
+    const auto literal = ms("1'b0"), parameter = ms("A7");
+    std::cerr << "[scaling] 4000 resets: literal " << literal << " ms, parameter " << parameter
+              << " ms\n";
+    CHECK(parameter / literal < 2.5);
 }
 
 TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {

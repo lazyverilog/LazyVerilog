@@ -77,8 +77,8 @@ These come from the code, never from a signal's name:
 | Shown | When |
 |-------|------|
 | `clock` | The signal's edge triggers an always block, here or inside an instance |
-| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`. The test may compare with a parameter that the module gives a number: `if (rst_n != ACTIVE)` with `parameter ACTIVE = 1'b0` |
-| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load. Also when the test compares with something whose value the module does not give |
+| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`. The test may compare with a parameter that the module gives a number: `if (rst_n != ACTIVE)` with `parameter ACTIVE = 1'b0`. That number is used even where an instance overrides the parameter |
+| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load. Also when the normal case comes first and the test compares with something whose value the module does not give as a number, such as a parameter of a package or `1 - 1` |
 | `edge and test contradict` | The constants are where the reset is not active: `negedge rst` with `if (rst) q <= 0; else q <= d;`, or the other way round. Also `negedge rst` with `if (rst)` and no `else`. When both branches take only constants, as in a state machine, the `else` is taken as the reset and no contradiction is shown |
 | `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries, in a module that does little else |
 | `has a FIFO` | The same in a module that does more, such as a UART or a cache |
@@ -125,7 +125,7 @@ Where a loop reaches an element that another line stands for, a line below the m
 - `these lines may be one element: bus[i] in 2 generate blocks`, for two loops with the same `i`
 
 It is left out when the file does not give the numbers to tell, as for `bus[0]` and `bus[N]`,
-and in a module with more than 32 such elements.
+and for an array with more than 32 such elements.
 
 Known limits:
 

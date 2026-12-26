@@ -2778,7 +2778,7 @@ private:
             return symbol && (symbol->kind == Symbol::Kind::Net ||
                               symbol->kind == Symbol::Kind::Instance ||
                               symbol->kind == Symbol::Kind::Outside);
-        });
+        }, scope_names_);
         const int line = design_.line_of(process.keyword);
         Access access;
         CodeReader reader(*this, scope, access);
@@ -3360,6 +3360,7 @@ private:
 
     Design& design_;
     const ModuleDeclarationSyntax& node_;
+    ScopeNames scope_names_;
     const SourceManager& sm_;
     const std::vector<SourceLocation>& errors_;
     BufferID buffer_;
