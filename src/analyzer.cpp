@@ -2312,9 +2312,11 @@ void Analyzer::parse_worker_loop() {
             const bool deferred_work = !deferred_shards.empty() || !deferred_dependents.empty();
             // The queue stayed empty for kLiveShardIdleDelay, so the user has
             // stopped typing and the deferred shards are worth building.
+            bool unlisted = false;
             for (const auto& [shard_uri, deferred] : std::exchange(deferred_shards, {})) {
                 const auto& [shard_state, listed] = deferred;
                 if (!listed) {
+                    unlisted = true;
                     get_dynamic_index(*shard_state);
                     continue;
                 }
@@ -2344,25 +2346,32 @@ void Analyzer::parse_worker_loop() {
             // delay after the last keystroke, the same trade already accepted
             // for the live shard above.
             if (deferred_work) {
-                std::lock_guard<std::mutex> lock(map_mutex_);
                 // What is left to do is queued then, so it counts from there on;
                 // if queueing fails, nothing is left that would come.
                 struct Shared {
                     Analyzer& analyzer;
                     ~Shared() {
+                        std::lock_guard<std::mutex> lock(analyzer.map_mutex_);
                         analyzer.open_changes_unshared_ = false;
                         analyzer.background_cv_.notify_all();
                     }
                 } shared{*this};
                 bool queued = false;
-                for (const auto& dependent_uri : std::exchange(deferred_dependents, {})) {
-                    if (queue_include_dependents_locked(dependent_uri))
-                        queued = true;
+                {
+                    std::lock_guard<std::mutex> lock(map_mutex_);
+                    for (const auto& dependent_uri : std::exchange(deferred_dependents, {})) {
+                        if (queue_include_dependents_locked(dependent_uri))
+                            queued = true;
+                    }
+                    if (queued) {
+                        ++background_generation_;
+                        start_background_indexer_locked();
+                    }
                 }
-                if (queued) {
-                    ++background_generation_;
-                    start_background_indexer_locked();
-                }
+                // A publish reads the names of the project again; without one, for
+                // a buffer the project does not list, it is done here.
+                if (unlisted && !queued)
+                    refresh_project_names();
             }
             if (deferred_work)
                 last_work = Clock::now();
@@ -11358,6 +11367,8 @@ void Analyzer::background_index_loop() const {
                 }
                 background_cv_.notify_all();
                 lock.unlock();
+                if (installed)
+                    refresh_project_names();
                 if (project_index_install_hook_)
                     project_index_install_hook_();
                 snapshot.reset();
@@ -12104,17 +12115,10 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
         const auto& index = *shard.index;
         for (size_t i = 0; i < index.classes.size(); ++i)
             snapshot->class_slots[index.classes[i].name].emplace_back(shard_slot, i);
-        for (size_t i = 0; i < index.typedefs.size(); ++i)
-            if (is_specialization_typedef(index, index.typedefs[i]))
-                snapshot->specialization_slots[index.typedefs[i].name].emplace_back(shard_slot,
-                                                                                    i);
         // `pa::base_t`: the package-scoped spellings, under package_scoped_key().
         for (const auto& [key, i] : index.package_class_by_scoped_name)
             if (i < index.classes.size())
                 snapshot->class_slots[key].emplace_back(shard_slot, i);
-        for (const auto& [key, i] : index.package_type_by_scoped_name)
-            if (i < index.typedefs.size() && is_specialization_typedef(index, index.typedefs[i]))
-                snapshot->specialization_slots[key].emplace_back(shard_slot, i);
         if (!index.macros.empty())
             snapshot->macro_shard_slots.push_back(shard_slot);
 

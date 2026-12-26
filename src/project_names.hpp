@@ -3,6 +3,7 @@
 #include "analyzer.hpp"
 #include "name_resolver.hpp"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -29,6 +30,8 @@ struct Analyzer::ProjectNames {
 
     // Not kept alive: a text and its tree are large.
     std::vector<std::weak_ptr<const DocumentState>> open;
+    /// Of each what its text says, before macros of other files are expanded.
+    std::vector<std::shared_ptr<const std::vector<names::File>>> written;
     std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
     /// Of a file by its uri, in `extra`.
     std::shared_ptr<const std::unordered_map<std::string, size_t>> place;
@@ -36,7 +39,10 @@ struct Analyzer::ProjectNames {
     /// Files that call macros another file defines were left as they are.
     bool lacks_macros{false};
     const names::Project project;
-    std::mutex mutex; ///< for the resolvers, which remember
+    std::mutex mutex; ///< for what follows, which remembers
+    /// The types of what a file declares, as written, by the place of the name.
+    using Details = std::map<std::pair<int, int>, std::string>;
+    std::unordered_map<std::string, Details> details;
     names::Resolver resolver{project};
     /// For what is shown at one place; see callees().
     names::Resolver display{project, names::Resolver::For::Display};

@@ -603,7 +603,10 @@ Analyzer::ProjectNames::ProjectNames(
     std::shared_ptr<const ProjectParseInputs> inputs)
     : open(states.begin(), states.end()), extra(extra),
       place(std::make_shared<const std::unordered_map<std::string, size_t>>(places_of(*extra))),
-      inputs(std::move(inputs)), project(std::move(files)) {}
+      inputs(std::move(inputs)), project(std::move(files)) {
+    for (const auto& state : states)
+        written.push_back(document_names(*state));
+}
 
 bool Analyzer::ProjectNames::is_of(
     const std::vector<std::shared_ptr<const DocumentState>>& states,
@@ -721,6 +724,23 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
         background_cv_.notify_all();
     }
     return names;
+}
+
+void Analyzer::refresh_project_names() const {
+    std::lock_guard<std::mutex> refreshing(refreshing_names_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(project_names_mutex_);
+        if (!project_names_) // nobody asks
+            return;
+    }
+    std::vector<std::shared_ptr<const DocumentState>> states;
+    std::shared_ptr<const ProjectParseInputs> inputs;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        states = parsed_buffers_locked();
+        inputs = parse_inputs_;
+    }
+    project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
 }
 
 std::vector<std::shared_ptr<const DocumentState>> Analyzer::parsed_buffers_locked() const {
