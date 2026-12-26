@@ -44,3 +44,4 @@
 | the declaration after a macro line is indented as a continuation | #358 | independent review; green on every platform |
 | a modport name without a direction is padded inside its own text (`.      b(y)`) | #359 | independent review; macOS arm64 checked on main |
 | an edit is lost, or a rename waits out its limit, when the buffer is parsed in the background at that moment | #350 | independent review; rename smoke 800 of 800 under load; macOS checked on main |
+| an enum's `=` column takes the `=` of a macro's arguments | #360 | independent review; macOS x64 checked on main. The commit's body on main describes #359 by mistake (stacked branch) |
