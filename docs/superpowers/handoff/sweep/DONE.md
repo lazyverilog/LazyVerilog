@@ -9,3 +9,4 @@
 | a chained `? :` with a macro before a `:` stays on one line past the limit | #318 | 49 operand kinds in 5 places; corpus unchanged; review 7, 9 |
 | a list or case item with a comment's line end laid out unlike one too long for its line | #319 | clang-format 23.1.8; corpus unchanged; review 10 |
 | a break right after an operator that starts its line | #320 | 7 corpus files at a limit, all read; review 10 |
+| a line after a macro that holds the item's `;` stands as a continuation | #321 | slang as judge on 17,800 pairs; corpus unchanged; smallfix review 3 |
