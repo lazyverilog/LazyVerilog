@@ -231,7 +231,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   `cfg.get().active`, `lib::gcfg.active`, `reg_c::inst.active`, `?:` and `` `CFG `` receivers; one header
   layout also edits `cfg.active`; warm-cache enum member lookups empty; two-projects folder loses macro
   constructors; highlight/rename slow with thousands of one field name. (Check which #301 covers.)
-- #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
+- (fix on hand: the resolver decides, in review, own PR after #285) #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
   import + same-name file class offers both; nested class base; array/queue handle without index offers
   element members; `super.` offers own members after a same-named base; two projects declaring the
   same class (ClassFinder, OverrideClassView, `find_class`, scan order, tie order, `h.` completion) —
@@ -240,11 +240,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   written by a macro between two classes; nested generic base can show WRONG names (fix first); macro
   header in two packages; deep typedef chains; inherited-member origin, macro-generated members and
   parameterisation hints left out; uvm_full_example.sv missing.
-- #293 index cache warm start: warm-start-only references gone (core-v-verif 7, OpenTitan 3 places);
-  an include only a fragment parse reaches is not watched; a missing listed file handled last; a newly
-  listed file's facts twice; burst header-shard config depends on worker order; open/close without an
-  edit drops uses (uvm_reg_map 350->183); extra references for uvm_report_object 5->720 and rename
-  does nothing; warm start 17-30% slower.
+- #293 index cache: an include only a fragment parse reaches is not watched; a missing listed file
+  handled last; a newly listed file's facts twice; burst header-shard config depends on worker order.
 - #282 AutoInst positional: VS Code command never clicked; Neovim smokes skipped in CI; translate_off
   refusal not run through synthesis; `` `ifdef `` choosing between includes unseen.
 - #284/#289/#290 diagram: compare-with-parameter reset level unknown; case-generate not evaluated
@@ -253,6 +250,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - (in #334) Found 2026-12-25 (review of #301), on main as well: indexing one file with many modules takes quadratic
   time in `index_build` (5,000 / 10,000 / 20,000 small modules: 1.0 / 3.9 / 15.5 s; `index-bench <dir> 1
   --cache off`): `process_module()` scans the text of the whole file once per module. A netlist can look like that; a rename asked for meanwhile waits for it.
+- Found 2026-12-26, on main as well: references asked right after an edit or an open, before the parse,
+  answer from the text on disk or with nothing. Rename waits or refuses.
 - Found 2026-12-26: `codeAction` and `documentSymbol` answer without the tree while a file is parsed.
 - Found 2026-12-26, on main before #327 as well: a client that keeps sending requests after `exit` can
   hang the server on its way out (1 of 38 runs).

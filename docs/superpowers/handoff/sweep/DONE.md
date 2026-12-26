@@ -8,3 +8,6 @@
 | #232 `ask_to_index_past_limit` waits all session on an unreadable answer | #327 (6934bf5) | `implicit-project-smoke` |
 | `nvim-client-smoke` race: `:RtlTree` right after didOpen | #327 (6934bf5) | four at once: 5 of 12 failed before, 0 of 24 after |
 | scalar `result` / `params` ends the server | #327 (6934bf5) | `request-reply-cli-smoke` |
+| #293 warm start or open/close without an edit loses references; uvm_report_object 5->720; rename does nothing there | #301 (f5f7122) | references of 60 names each in riscv-dv, core-v-verif and UVM: cold, warm and after open/close give the same places; OpenTitan not checked |
+| #293 warm start slower | #301 (f5f7122) | core-v-verif 33 -> 22 ms, riscv-dv 27 -> 21 ms (measured for #301) |
+| GitHub issue #18 | closed on GitHub | covered by `column_limit` |
