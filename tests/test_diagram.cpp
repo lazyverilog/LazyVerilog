@@ -8,11 +8,11 @@
 #include "analyzer.hpp"
 #include "diagram_trace.hpp"
 #include "features/diagram.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -807,19 +807,17 @@ TEST_CASE("diagram: drawing scales with the size of the module", "[diagram][scal
                     ");\n  assign m" + std::to_string(i) + " = n" + std::to_string(i) + " & a;\n";
         return text + "endmodule\n";
     };
-    const auto time = [&](int blocks) {
-        Analyzer analyzer;
+    const auto drawing = [&](Analyzer& analyzer, int blocks) {
         analyzer.open(kUri, text_of(blocks));
-        const auto state = analyzer.get_state(kUri);
-        auto best = std::chrono::steady_clock::duration::max();
-        for (int run = 0; run < 5; ++run) {
-            const auto start = std::chrono::steady_clock::now();
-            diagram::render(diagram::read_modules(analyzer, *state), {.width = 120, .full = true});
-            best = std::min(best, std::chrono::steady_clock::now() - start);
-        }
-        return double(best.count());
+        return [&analyzer, state = analyzer.get_state(kUri)] {
+            return scaling::cost([&] {
+                diagram::render(diagram::read_modules(analyzer, *state),
+                                {.width = 120, .full = true});
+            });
+        };
     };
-    CHECK(time(2000) / time(500) < 12);
+    Analyzer small, large;
+    scaling::check("diagram", 2.0, 4, drawing(small, 500), drawing(large, 2000));
 }
 
 // ── Found in review: each was drawn wrong, or left out without a word ────────
@@ -1723,20 +1721,15 @@ TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
 }
 
 TEST_CASE("diagram: full of one bus on many blocks grows with its size", "[diagram][scaling]") {
-    const auto cost = [](int cells) {
+    const auto drawing = [](int cells) {
         std::string text = "module c (input a, output y); assign y = a; endmodule\n"
                            "module m (input a);\n  wire [" + std::to_string(cells) + ":0] n;\n";
         for (int i = 0; i < cells; ++i)
             text += "  c u" + std::to_string(i) + " (.a(a), .y(n[" + std::to_string(i) + "]));\n";
         // The blocks past the limit are ends too, only not drawn.
-        const auto modules = model(text + "endmodule\n");
-        double best = 1e9;
-        for (int run = 0; run < 3; ++run) {
-            const auto start = std::chrono::steady_clock::now();
-            diagram::render(modules, {.width = 120, .full = true});
-            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        }
-        return best;
+        return [modules = model(text + "endmodule\n")] {
+            return scaling::cost([&] { diagram::render(modules, {.width = 120, .full = true}); });
+        };
     };
-    CHECK(cost(3200) < cost(400) * 8 * 3); // quadratic: 64 times
+    scaling::check("diagram, one bus", 3.0, 8, drawing(400), drawing(3200));
 }
