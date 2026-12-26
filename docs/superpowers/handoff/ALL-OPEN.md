@@ -353,6 +353,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   only if it already has a shard; the question is whether the file is listed. Own PR.
 - Rename refuses with "cannot find the declaration" right after the project loads, rarely (main: 1 of 2400 runs under load; failed
   Windows CI of #338 once): "idle" is announced before open headers are parsed again. Own PR, first in implementer C's list.
+- Nightly fuzz of 2026-12-26 (main 4d4b67c): references and rename read a value that is gone when a design unit is declared twice
+  (`Project::parts()` returns a view of its argument, `add_twins()` gives it a temporary; since #301). In work.
 - Review 17: formatting time grows with the square of the bracket depth or a little worse (`(` 14,000 deep: 3 s, main too).
 - Found in review 16: (a) with no column limit, nested blocks still cost the square of their depth (main too). (b) The nested-block
   guards miss two milder faults: reading every token of a skipped body (2.7 of 3) or the lists inside it (2.3 of 3).

@@ -25,3 +25,4 @@
 | a `with` block in any bracket of an expression is an operand | #333 | corpus unchanged; 19 of 10,000 random statements changed on a second run before, none now; review 14 |
 | an unclosed `[` or `(` inside a closed pair spoiled the lines after it | #335 | corpus unchanged; one bracket removed from 3000 texts: 36 better, 0 worse; review 15 |
 | a file the parser gives up on kept every waiting request to its limit (30 s for a rename) | #338 | test asks before and after the failure; Windows failed once on the rename race of main, not this |
+| the scaling guards measured wall time and failed on busy machines | #337 | CPU time, files of the same size; each guard run with its fault put back; the highest on linux-x64 is 0.75 of its limit |
