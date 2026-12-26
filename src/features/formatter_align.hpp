@@ -90,6 +90,8 @@ enum RowBreak : uint8_t {
 
 constexpr size_t no_cell = static_cast<size_t>(-1);
 
+// GapRoom, GridSnap, RowLead, fixed_sections and pushed_off exist because the
+// aligners differ today, not because each rule is wanted.
 struct AlignerSpec {
     std::vector<CellSpec> cells;
     // The RowBreaks that end a group.  A new scope and a row that gives way

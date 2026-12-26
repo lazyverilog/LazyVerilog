@@ -13400,6 +13400,23 @@ TEST_CASE("align by item: a connection with a format-off region inside has no wi
     }
 }
 
+TEST_CASE("align by item: an attribute before a modport's direction moves no column", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.modport.align = true;
+    opts.modport.direction_min_width = 0;
+    opts.modport.signal_min_width = 0;
+    opts.modport.align_adaptive = false;
+    const std::string input = "interface i;\n"
+                              "  modport m (\n"
+                              "    (* k = 1 *) input a,\n"
+                              "    output bbbb,\n"
+                              "    inout  ccc\n"
+                              "  );\n"
+                              "endinterface\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
     // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.

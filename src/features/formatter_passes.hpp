@@ -4821,11 +4821,7 @@ public:
     void run(TokenStream& tokens) {
         for (auto& t : tokens)
             t.mutable_.align = AlignMetadata{};
-        const std::vector<size_t> starts = line_starts(tokens);
-        // True when `k`'s line gives way (yield_line()).
-        auto yields = [&](size_t k) {
-            return k < starts.size() && starts[k] < yielded_.size() && yielded_[starts[k]];
-        };
+        starts_ = line_starts(tokens);
         // Aligns each run of `rows` between the rows that give way, as a
         // group of its own.
         auto align_runs = [](const auto& rows, auto row_yields, auto align) {
@@ -5524,20 +5520,6 @@ public:
             }
         }
 
-        // `input logic clk, rst_n,` -- WrapPass keeps the bare names of one
-        // declaration on its row.  True when `item` sits on the row of the
-        // item before it.
-        auto shares_row = [&](const auto& prev, const auto& item) {
-            if (prev.comma == npos || tokens[item.first].mutable_.wrap.must_break_before ||
-                tokens[prev.comma].mutable_.wrap.must_break_after)
-                return false;
-            // A `//` comment or a directive ends the row whatever the flags say.
-            for (size_t k = prev.last + 1; k < item.first; ++k)
-                if (tokens[k].lex.is_directive || is_line_comment(tokens[k]))
-                    return false;
-            return true;
-        };
-
         auto align_declaration_items = [&](WrapListKind list_kind) {
             for (size_t open = 0; open < tokens.size(); ++open) {
                 if (tokens[open].mutable_.wrap.list_kind != list_kind ||
@@ -5603,7 +5585,7 @@ public:
                     // The names after the first are one field with it: the
                     // row's comma is the one that ends the last of them.
                     size_t run = n;
-                    while (run + 1 < items.size() && shares_row(items[run], items[run + 1]))
+                    while (run + 1 < items.size() && shares_row(tokens, items[run], items[run + 1]))
                         ++run;
                     const bool has_run = run != n;
                     const size_t row_comma = items[run].comma;
@@ -6123,65 +6105,115 @@ public:
                 }
                 });
             }
-
-            if (tokens[open].mutable_.wrap.list_kind == WrapListKind::ModportBody &&
-                opts_.modport.align) {
-                struct M { size_t dir, sig, comma; int dirw, sigw; bool column; };
-                std::vector<M> ms;
-                for (const auto& item : items) {
-                    // `.b(x),` / `c,` on a line of its own goes on with the
-                    // direction before it: it has neither column.
-                    size_t dir = item.first;
-                    while (dir <= item.last && tokens[dir].immutable.syntax.role != TokenRole::ModportDirection)
-                        ++dir;
-                    size_t sig = layout_next(tokens, dir + 1, item.last + 1);
-                    if (sig == npos) continue;
-                    int dw = token_width(tokens[dir]);
-                    int sw = rendered_width(tokens, sig, item.last + 1);
-                    // `import task send(` ... `),` -- a prototype WrapPass
-                    // broke over several lines has no width to put in the
-                    // signal column: its comma follows the `)` that ends it,
-                    // and it must not widen the column for the other items.
-                    bool multi_line = false;
-                    for (size_t k = sig + 1; k <= item.last && !multi_line; ++k)
-                        multi_line = starts_line(tokens, k);
-                    // `output addr, wdata, valid,` -- names sharing the row
-                    // are no column either; their commas stay with them.
-                    const size_t n = static_cast<size_t>(&item - items.data());
-                    if (multi_line || (n + 1 < items.size() && shares_row(item, items[n + 1]))) {
-                        ms.push_back({dir, sig, npos, dw, 0, false});
-                        continue;
-                    }
-                    ms.push_back({dir, sig, item.comma, dw, sw, true});
-                }
-                int base = tokens[items.front().first].mutable_.indent.base_indent;
-                align_runs(ms, [&](const M& m) { return yields(m.dir); }, [&](const std::vector<M>& ms) {
-                int dirw = option_width(opts_.modport.direction_min_width, opts_);
-                AlignField sigw(option_width(opts_.modport.signal_min_width, opts_), opts_.modport.align_adaptive);
-                for (const auto& m : ms) {
-                    dirw = std::max(dirw, m.dirw + 1);
-                    if (m.column)
-                        sigw.add(m.sigw);
-                }
-                dirw = option_width(dirw, opts_);
-                // Only the shared column goes on the grid: an adaptive comma
-                // snapped per row would stand apart from its name (`a ,`).
-                sigw.widest = option_width(sigw.widest, opts_);
-                for (const auto& m : ms) {
-                    const int local_sigw = sigw.width(m.sigw);
-                    tokens[m.sig].mutable_.align.enabled = true;
-                    tokens[m.sig].mutable_.align.target_column = base + dirw;
-                    if (m.comma != npos) {
-                        tokens[m.comma].mutable_.align.enabled = true;
-                        tokens[m.comma].mutable_.align.target_column = base + dirw + local_sigw;
-                    }
-                }
-                });
-            }
         }
+        align_modports(tokens);
         shift_column_anchored_lines(tokens, opts_.blank_lines_between_items);
     }
 private:
+    // True when `k`'s line gives way (yield_line()).
+    bool yields(size_t k) const {
+        return k < starts_.size() && starts_[k] < yielded_.size() && yielded_[starts_[k]];
+    }
+
+    // ---- one row per element of a broken list --------------------------------
+    // What the aligners below hand the engine (formatter_align.hpp).  Which
+    // token is an anchor is a role SyntaxPass wrote; they only measure.
+
+    // Puts the columns the engine finds for `rows` on their tokens.
+    static void place_columns(TokenStream& tokens, const AlignerSpec& spec, const std::vector<AlignRow>& rows) {
+        for (const AlignedColumn& c : AlignEngine(spec).run(rows)) {
+            tokens[c.token].mutable_.align.enabled = true;
+            tokens[c.token].mutable_.align.target_column = c.column;
+        }
+    }
+    int grid() const { return opts_.tab_align ? opts_.indent_size : 0; }
+
+    // Calls `align(open, items)` for each broken list of `kind`.
+    template <class Align>
+    static void for_each_list(const TokenStream& tokens, WrapListKind kind, Align align) {
+        for (size_t open = 0; open < tokens.size(); ++open) {
+            const WrapMetadata& wrap = tokens[open].mutable_.wrap;
+            const size_t close = tokens[open].immutable.syntax.matching_token;
+            if (wrap.list_kind == kind && wrap.list_open == open && close != npos)
+                align(open, top_level_list_items(tokens, open + 1, close));
+        }
+    }
+    // The indent is the element's, not that of the token its first field starts
+    // with, which can stand mid-line (`(* k *) input a`).  `field` is on the
+    // line that gives way, which the element can start above.
+    AlignRow element_row(const TokenStream& tokens, size_t open, const ListItem& item, size_t field,
+                         size_t cells) const {
+        AlignRow row;
+        row.indent = tokens[item.first].mutable_.indent.base_indent;
+        row.scope = open;
+        row.yields = yields(field);
+        row.cells.resize(cells);
+        return row;
+    }
+    // The element's token with `role`, or npos.
+    static size_t find_role(const TokenStream& tokens, const ListItem& item, TokenRole role) {
+        for (size_t k = item.first; k <= item.last; ++k)
+            if (tokens[k].immutable.syntax.role == role)
+                return k;
+        return npos;
+    }
+    // Does a line break stand between `first` and `last`?  The field there
+    // has no width on the row, and what follows it is on another line.
+    static bool breaks_within(const TokenStream& tokens, size_t first, size_t last) {
+        for (size_t k = first + 1; k <= last; ++k)
+            if (!is_passthrough(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
+                                               tokens[k - 1].mutable_.wrap.must_break_after))
+                return true;
+        return false;
+    }
+    // `input logic clk, rst_n,` -- WrapPass keeps the bare names of one
+    // declaration on its row.  True when `item` sits on the row of the item
+    // before it.
+    static bool shares_row(const TokenStream& tokens, const ListItem& prev, const ListItem& item) {
+        if (prev.comma == npos || tokens[item.first].mutable_.wrap.must_break_before ||
+            tokens[prev.comma].mutable_.wrap.must_break_after)
+            return false;
+        // A `//` comment or a directive ends the row whatever the flags say.
+        for (size_t k = prev.last + 1; k < item.first; ++k)
+            if (tokens[k].lex.is_directive || is_line_comment(tokens[k]))
+                return false;
+        return true;
+    }
+
+    // `input  a,` -- direction | name | `,`
+    void align_modports(TokenStream& tokens) const {
+        if (!opts_.modport.align)
+            return;
+        AlignerSpec spec;
+        spec.cells = {{.min_width = opts_.modport.direction_min_width, .gap = 1},
+                      {.min_width = opts_.modport.signal_min_width, .adaptive = opts_.modport.align_adaptive}};
+        spec.grid = grid();
+        for_each_list(tokens, WrapListKind::ModportBody, [&](size_t open, const std::vector<ListItem>& items) {
+            std::vector<AlignRow> rows;
+            for (size_t n = 0; n < items.size(); ++n) {
+                // `.b(x),` / `c,` on a line of its own goes on with the
+                // direction before it: it has neither column.
+                const ListItem& item = items[n];
+                const size_t direction = find_role(tokens, item, TokenRole::ModportDirection);
+                const size_t name = direction == npos ? npos : layout_next(tokens, direction + 1, item.last + 1);
+                if (name == npos)
+                    continue;
+                AlignRow row = element_row(tokens, open, item, direction, 2);
+                row.cells[0] = {.width = token_width(tokens[direction]), .anchor = name};
+                // `import task send(` ... `),` broken over lines, and names
+                // sharing the row, `output addr, wdata,`: their commas stay
+                // with them.
+                if (breaks_within(tokens, name, item.last) ||
+                    (n + 1 < items.size() && shares_row(tokens, item, items[n + 1])))
+                    row.cells[1].counted = false;
+                else
+                    row.cells[1] = {.width = rendered_width(tokens, name, item.last + 1), .anchor = item.comma};
+                rows.push_back(row);
+            }
+            place_columns(tokens, spec, rows);
+        });
+    }
+
     // WrapPass measures a hanging list's column (and a block call's name
     // column) from the spacing alone, before any padding exists:
     //
@@ -6259,6 +6291,7 @@ private:
         }
     }
     const FormatOptions& opts_;
+    std::vector<size_t> starts_; // line_starts() of the run
     std::vector<bool> yielded_; // by a line's first token: the line gives way (yield_line())
 };
 
