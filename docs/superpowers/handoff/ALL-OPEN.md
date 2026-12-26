@@ -236,7 +236,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   element members; `super.` offers own members after a same-named base; two projects declaring the
   same class (ClassFinder, OverrideClassView, `find_class`, scan order, tie order, `h.` completion) —
   suggested as its own PR; not checked on OpenTitan; a header outside every project loses macro-made names.
-- #285 inlay hints / signature: virtual interface tasks in an open file; covergroup `sample`; typedef
+- (fix on hand: the resolver decides, next PR after #334) #285 inlay hints / signature: virtual interface tasks in an open file; covergroup `sample`; typedef
   written by a macro between two classes; nested generic base can show WRONG names (fix first); macro
   header in two packages; deep typedef chains; inherited-member origin, macro-generated members and
   parameterisation hints left out; uvm_full_example.sv missing.
@@ -250,18 +250,12 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - #284/#289/#290 diagram: compare-with-parameter reset level unknown; case-generate not evaluated
   (false "may be one element"); "in 2 loops" wording for generate blocks; lines over 120 characters
   silently dropped; framebuf marked FIFO; partly undriven bus; deep expression stack overflow.
-- #232 implicit project: if the client's answer to "Index anyway?" cannot be parsed, the promise is
-  never set and the folder waits all session (`ask_to_index_past_limit`, src/server.cpp): add a
-  timeout/fallback and a test.
-- Found 2026-12-25 (review of #301), on main as well: indexing one file with many modules takes quadratic
+- (in #334) Found 2026-12-25 (review of #301), on main as well: indexing one file with many modules takes quadratic
   time in `index_build` (5,000 / 10,000 / 20,000 small modules: 1.0 / 3.9 / 15.5 s; `index-bench <dir> 1
   --cache off`): `process_module()` scans the text of the whole file once per module. A netlist can look like that; a rename asked for meanwhile waits for it.
-- Found 2026-12-25, on main as well: `nvim-client-smoke` fails about half of the time when four run at once
-  (`rtltree.path=cwd: expected [sub.sv], got nil`, "RtlTree: no hierarchy found"): `:RtlTree` right after
-  the file is opened again gets no hierarchy. A race in the server or in the test: find out which.
-- Found 2026-12-25, on main as well: the server does not end when its client goes away without `exit`:
-  `lazyverilog-lsp < /dev/null` never returns (`exit_event.wait()` in `LazyVerilogServer::run()`; the end
-  of stdin does not notify it). An editor that crashes leaves a server behind for good.
+- Found 2026-12-26: `codeAction` and `documentSymbol` answer without the tree while a file is parsed.
+- Found 2026-12-26, on main before #327 as well: a client that keeps sending requests after `exit` can
+  hang the server on its way out (1 of 38 runs).
 - Left by #301, needless but safe refusals: a shared file's own name where a class of each project has a
   member of that name; a name put together by two nested macros; the made name written in a switched-off
   branch of another module.
