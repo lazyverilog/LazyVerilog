@@ -206,6 +206,11 @@ Not ready. The model in it: a line end after a comment is a fact of the comment,
 - Main too: an own-line comment as the last thing in `@( )` stands at the statement's column.
 
 **Parked 2026-12-26 (alignment goes first): server and tests.** Recorded, not fixed.
+- **The nightly run is red until this is fixed** (step Invariants, since #301; 205 checks over cva6 and ibex): references use the
+  new resolver, `definition_of()` does not. In the arguments of a macro that is not defined, `` `COV(~a & hit) ``, `hit` is a
+  reference but has no definition; about 55 of 59 failures in ibex are `definition-backlink`. Three more: a rename is refused
+  ("cannot tell whose ... is used") where a definition is found; one: the edits differ from the references. No regression of
+  "go to definition": the build before #301 gives none there either. Fix: `definition_of()` asks the resolver, too.
 - Ready but not in a PR: `fix/timing-guards` (4947824): the indexing guard measures CPU time; the `calls` shape is dropped, as it
   gave 4.99 against its limit of 5 with the fault put back. The listed flakes did not come back in 36 runs under load.
 - Half done: `test/tools-in-ctest` (3a6a64b): the tools' own tests in CTest and in the CI path filter; `implicit_project_smoke`

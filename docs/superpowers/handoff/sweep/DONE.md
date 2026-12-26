@@ -38,3 +38,4 @@
 | a file that cannot be read with its macros is read again after every edit | #351 | two tests fail without the fix; macOS checked on main |
 | AutoFunc: second `;`, broken expressions and conditions, columns after CJK text (section 5) | #352 | 18000 generated calls, 1500 cut statements; macOS checked on main |
 | formatting a statement with many nested blocks or items is quadratic | #341 | same output on 1376 corpus files in four configurations and 42000 random files; Linux, Windows and macOS arm64 green |
+| the nightly run does not run the test suite under the sanitizers | #353 | trial run: 2117 test cases pass; its Invariants step is red as on main (ALL-OPEN, parked server items) |
