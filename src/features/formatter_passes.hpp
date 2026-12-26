@@ -1935,33 +1935,6 @@ inline void mark_use_clause_colons(TokenStream& tokens) {
     }
 }
 
-// The keyword that owns a `#(` in a class header: `class` for the class's own
-// parameter port list (`class base #(type T = int)`), `extends`/`implements`
-// for a specialization of another class (`extends p #(T)`).  npos when the
-// `#(` is not in a class header.
-inline size_t class_header_parameter_list_owner(const TokenStream& tokens, size_t open) {
-    size_t hash = prev_code(tokens, open);
-    if (hash == npos || !kind_is(tokens[hash], TK::Hash))
-        return npos;
-    for (size_t n = hash; n > 0; --n) {
-        size_t i = n - 1;
-        if (!is_code_token(tokens[i])) continue;
-        if (kind_is(tokens[i], TK::Semicolon))
-            break;
-        if (kind_is(tokens[i], TK::ExtendsKeyword) || kind_is(tokens[i], TK::ImplementsKeyword) ||
-            kind_is(tokens[i], TK::ClassKeyword))
-            return i;
-    }
-    return npos;
-}
-
-// `class base #(type T = int, int W = 8)` -- the class's own parameter ports.
-// SyntaxPass writes the answer as BracketKind::ClassParameterPorts; read that.
-inline bool is_class_header_parameter_list(const TokenStream& tokens, size_t open) {
-    const size_t owner = class_header_parameter_list_owner(tokens, open);
-    return owner != npos && kind_is(tokens[owner], TK::ClassKeyword);
-}
-
 // SyntaxPass is the early fact-freeze pass.  It writes SyntaxFacts,
 // TopologyFacts, and CommentFacts from immutable lexemes/input trivia.  These
 // are parser-ish facts, not formatter decisions; downstream formatting-policy
@@ -2134,50 +2107,53 @@ class SyntaxPass final {
     //
     // Only a brace of no kind (a Concat to be) or a BraceBlock takes one.
     static void mark_list_bodies(TokenStream& tokens) {
-        auto enum_body = [&](size_t brace) {
-            for (size_t j = brace; j > 0; --j) {
-                const size_t k = j - 1;
-                if (!is_code_token(tokens[k]))
-                    continue;
-                if (kind_is(tokens[k], TK::EnumKeyword))
-                    return tokens[k].immutable.syntax.brace_depth == tokens[brace].immutable.syntax.brace_depth;
-                if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
-                    return false;
-            }
-            return false;
-        };
-        auto constraint_brace = [&](size_t brace) {
-            for (size_t n = brace; n > 0; --n) {
-                const size_t i = n - 1;
-                if (!is_code_token(tokens[i]))
-                    continue;
-                if (kind_is(tokens[i], TK::Semicolon) || kind_is(tokens[i], TK::OpenBrace))
-                    return false;
-                if (kind_is(tokens[i], TK::CoverPointKeyword))
-                    return follows_coverpoint_expression(tokens, i, brace);
-                if (kind_is(tokens[i], TK::DistKeyword) || kind_is(tokens[i], TK::ConstraintKeyword))
-                    return true;
-            }
-            return false;
-        };
+        size_t enumeration = npos; // the `enum`, no `;` or assignment since
+        size_t constraint = npos;  // the keyword, no `;` or `{` since
         for (size_t i = 0; i < tokens.size(); ++i) {
-            BracketKind& kind = tokens[i].immutable.syntax.bracket;
-            if (!kind_is(tokens[i], TK::OpenBrace) || (kind != BracketKind::None && kind != BracketKind::BraceBlock))
+            if (!is_code_token(tokens[i]))
                 continue;
-            if (kind == BracketKind::None && enum_body(i))
-                kind = BracketKind::EnumBody;
-            else if (constraint_brace(i))
-                kind = BracketKind::ConstraintBrace;
+            const TK k = tokens[i].lex.kind;
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            if (k == TK::OpenBrace &&
+                (kind == BracketKind::None || kind == BracketKind::BraceBlock)) {
+                if (kind == BracketKind::None && enumeration != npos &&
+                    tokens[enumeration].immutable.syntax.brace_depth ==
+                        tokens[i].immutable.syntax.brace_depth)
+                    kind = BracketKind::EnumBody;
+                else if (constraint != npos &&
+                         (!kind_is(tokens[constraint], TK::CoverPointKeyword) ||
+                          follows_coverpoint_expression(tokens, constraint, i)))
+                    kind = BracketKind::ConstraintBrace;
+            }
+            if (k == TK::EnumKeyword)
+                enumeration = i;
+            else if (k == TK::Semicolon || is_assignment_op(k))
+                enumeration = npos;
+            if (k == TK::CoverPointKeyword || k == TK::DistKeyword || k == TK::ConstraintKeyword)
+                constraint = i;
+            else if (k == TK::Semicolon || k == TK::OpenBrace)
+                constraint = npos;
         }
     }
 
-    // Once the kinds are final: a class's own `#(` is ClassParameterPorts (its
-    // `)` too).
+    // Once the kinds are final: a class's own `#(` (`class base #(type T =
+    // int)`) is ClassParameterPorts (its `)` too).  The keyword that owns a
+    // `#(` in a class header is the last one since the `;` before: `class`
+    // for its own parameter ports, `extends`/`implements` for a
+    // specialization of another class (`extends p #(T)`).
     static void mark_class_parameter_ports(TokenStream& tokens) {
+        bool after_class = false;
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& t = tokens[i];
-            if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::ParamList &&
-                is_class_header_parameter_list(tokens, i)) {
+            if (!is_code_token(t))
+                continue;
+            if (kind_is(t, TK::ClassKeyword))
+                after_class = true;
+            else if (kind_is(t, TK::Semicolon) || kind_is(t, TK::ExtendsKeyword) ||
+                     kind_is(t, TK::ImplementsKeyword))
+                after_class = false;
+            else if (after_class && kind_is(t, TK::OpenParenthesis) &&
+                     t.immutable.syntax.bracket == BracketKind::ParamList) {
                 t.immutable.syntax.bracket = BracketKind::ClassParameterPorts;
                 const size_t close = t.immutable.syntax.matching_token;
                 if (close != npos && close > i && close < tokens.size())
@@ -3689,8 +3665,8 @@ private:
         for (size_t first = begin; first < end_of_range;) {
             place_header_line(tokens, geo, first);
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
-            std::vector<size_t> skipped;
-            std::vector<size_t> directive_lines;
+            std::vector<TokenRange> skipped;
+            std::vector<TokenRange> directive_lines;
             // The closers of the broken lists the statement has opened, the
             // innermost last -- a broken statement block's too, whose body
             // the statement's search steps over (`bodies`): its `}` line
@@ -3707,22 +3683,24 @@ private:
                         // The comments after its `{` are on the line it ends.
                         const size_t body = line_end(k) + 1;
                         bodies.emplace_back(body, close);
-                        for (size_t j = body; j < close; ++j)
-                            skipped.push_back(j);
+                        if (body < close)
+                            skipped.push_back({body, close});
                         k = close - 1;
                     }
                 }
             };
             note_lists(lines.front().first, lines.front().second);
-            for (size_t k = lines.back().second + 1; k < tokens.size();) {
+            // Where the next statement starts: past the directives after this
+            // one too, which hold nothing to search.
+            size_t k = lines.back().second + 1;
+            while (k < tokens.size()) {
                 if (!bodies.empty() && k < bodies.back().second && k >= bodies.back().first) {
                     k = bodies.back().second; // the body: its statements are searched after
                     continue;
                 }
                 const size_t end = line_end(k);
                 if (is_conditional_preprocessor_directive(tokens[k])) {
-                    for (size_t j = k; j <= end; ++j)
-                        directive_lines.push_back(j);
+                    directive_lines.push_back({k, end + 1});
                     k = end + 1;
                     continue;
                 }
@@ -3808,7 +3786,7 @@ private:
                 }
                 statements(a, close);
             }
-            first = lines.back().second + 1;
+            first = k;
         }
         };
         statements(0, tokens.size());
@@ -3994,7 +3972,8 @@ private:
     // inside any nested scope, or a broken statement block inside
     // parentheses, whose body is skipped and searched on its own and whose
     // `}` line continues the statement), one item at each level.
-    bool searchable(const Search& s, size_t first, size_t last, const std::vector<size_t>& skipped,
+    bool searchable(const Search& s, size_t first, size_t last,
+                    const std::vector<TokenRange>& skipped,
                     const std::vector<size_t>& line_starts) const {
         const TokenStream& tokens = s.tokens;
         // One item at each level, as clang-format searches one statement at
@@ -4011,9 +3990,12 @@ private:
         std::vector<uint16_t> levels;
         if (tokens[first].immutable.syntax.item_kind != ItemKind::BlockFooter)
             levels.push_back(tokens[first].immutable.syntax.item_level);
+        auto skip = skipped.begin();
         for (size_t k = first; k <= last; ++k) {
-            if (std::find(skipped.begin(), skipped.end(), k) != skipped.end())
-                continue;
+            for (; skip != skipped.end() && skip->first == k; ++skip)
+                k = skip->end;
+            if (k > last)
+                break;
             const Tok& t = tokens[k];
             if (k > first && t.immutable.syntax.starts_item) {
                 if (std::find(levels.begin(), levels.end(), t.immutable.syntax.item_level) != levels.end())
@@ -4039,24 +4021,35 @@ private:
         return true;
     }
 
-    // The candidates wholly inside [first, last]: `lists` is in opener order
-    // (decide_list() runs over the stream), so only those opened in the
-    // range are read.  break_block() takes a `dist` out through `list_of`.
-    static std::vector<ListCandidate> lists_within(const Search& s, size_t first, size_t last) {
+    // The candidates wholly inside [first, last] and opened outside what it
+    // skips: `lists` is in opener order (decide_list() runs over the stream),
+    // so only those opened in what is left are read.  break_block() takes a
+    // `dist` out through `list_of`.
+    static std::vector<ListCandidate> lists_within(const Search& s, size_t first, size_t last,
+                                                   const std::vector<TokenRange>& skipped) {
         std::vector<ListCandidate> out;
-        auto list = std::lower_bound(s.lists.begin(), s.lists.end(), first,
-                                     [](const ListCandidate& l, size_t k) { return l.open < k; });
-        for (; list != s.lists.end() && list->open <= last; ++list)
-            if (list->close <= last && s.list_of[list->open] >= 0)
-                out.push_back(*list);
+        auto opened_in = [&](size_t from, size_t end) {
+            auto list =
+                std::lower_bound(s.lists.begin(), s.lists.end(), from,
+                                 [](const ListCandidate& l, size_t k) { return l.open < k; });
+            for (; list != s.lists.end() && list->open < end; ++list)
+                if (list->close <= last && s.list_of[list->open] >= 0)
+                    out.push_back(*list);
+        };
+        for (const TokenRange& range : skipped) {
+            opened_in(first, range.first);
+            first = range.end;
+        }
+        opened_in(first, last + 1);
         return out;
     }
 
     // A statement of several lines, searched whole; false when the search
     // does not take it (its lines are then searched one by one).
     template <class ApplyList>
-    bool break_statement(TokenStream& tokens, const Search& s, const std::vector<std::pair<size_t, size_t>>& lines,
-                         const std::vector<size_t>& skipped, ApplyList& apply_list,
+    bool break_statement(TokenStream& tokens, const Search& s,
+                         const std::vector<std::pair<size_t, size_t>>& lines,
+                         const std::vector<TokenRange>& skipped, ApplyList& apply_list,
                          std::vector<size_t>& overflow) const {
         const size_t first = lines.front().first;
         const size_t last = lines.back().second;
@@ -4069,7 +4062,8 @@ private:
         for (size_t n = 1; n < lines.size(); ++n)
             seg.fixed_starts.push_back(lines[n].first);
         seg.skipped = skipped;
-        const BreakPlan plan = solve_segment(tokens, opts_, s.measure, seg, lists_within(s, first, last));
+        const BreakPlan plan =
+            solve_segment(tokens, opts_, s.measure, seg, lists_within(s, first, last, skipped));
         if (plan.indents.empty())
             return false;
         overflowing_blocks(tokens, plan, overflow);
@@ -4211,8 +4205,8 @@ private:
         const bool case_item = tokens[first].immutable.syntax.item_kind == ItemKind::CaseItem;
         if (!code || (indent + width <= opts_.line_limit() && !(case_item && owns_body)))
             return;
-        const BreakPlan plan =
-            solve_segment(tokens, opts_, s.measure, Segment{first, last, indent}, lists_within(s, first, last));
+        const BreakPlan plan = solve_segment(tokens, opts_, s.measure, Segment{first, last, indent},
+                                             lists_within(s, first, last, {}));
         if (plan.placed.empty()) {
             refused();
             return;

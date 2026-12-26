@@ -1951,8 +1951,10 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             // mapping each to a position (skipped tokens left out) and the
             // code position before and after it.  The search reads tokens
             // only through these positions.
-            {"read", "first + 1", 1},                // the segment's size
-            {"read", "for (const size_t k : ", 2},   // Segment::skipped / fixed_starts, lists not the stream
+            {"position", "after - 1", 1},            // placed_, not the stream
+            {"read", "last + 1", 1},                 // the segment's end
+            {"read", "for (const TokenRange& out : ", 1}, // Segment::skipped, a list not the stream
+            {"read", "for (const size_t k : ", 1},   // Segment::fixed_starts, a list not the stream
             {"read", "++k", 1},                      // token index -> position
             {"read", "++p", 1},                      // widths, gaps, levels, code before
             {"read", "q--", 1},                      // code after
