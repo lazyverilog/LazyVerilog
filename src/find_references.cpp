@@ -768,11 +768,13 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
             add(get_dynamic_index(*state), state->uri, [&](const std::string& at) {
                 return at == state->uri || (!this_file_only && !open.contains(at));
             });
-    if (!this_file_only)
-        for (const auto& extra : *extra_index_snapshot_ptr())
+    if (!this_file_only) {
+        const auto extras = extra_index_snapshot_ptr(); // held: an edit drops the cached one
+        for (const auto& extra : *extras)
             if (!open.contains(extra.uri))
                 add(extra.index_ref(), extra.uri,
                     [&](const std::string& at) { return !open.contains(at); });
+    }
     sort_places(result);
     return result;
 }
