@@ -348,18 +348,24 @@ struct ListCandidate {
     std::vector<size_t> line_starts{};
     size_t first_item{npos};
 };
+// Tokens [first, end).
+struct TokenRange {
+    size_t first;
+    size_t end;
+};
 // Tokens [first, last]; `first` starts a line at column `indent`.  A
 // statement whose lines a fixed break ends (a trailing `//` comment, a kept
 // macro break, a directive) is one segment: `fixed_starts` are the tokens
 // in it that start a line whatever the search does -- breaks it must take,
 // whose lines take the column a break there would -- and `skipped` the
-// tokens it does not place (a directive's own lines).
+// tokens it does not place (a directive's own lines, a broken block's body),
+// in order.
 struct Segment {
     size_t first;
     size_t last;
     int indent;
     std::vector<size_t> fixed_starts{};
-    std::vector<size_t> skipped{};
+    std::vector<TokenRange> skipped{};
 };
 // A token the plan places: the column after it, and whether it starts a line.
 struct PlacedToken {
@@ -479,7 +485,7 @@ inline bool breaks_inside(const Tok& open) {
 // left out), and the facts of each the search reads, read once.
 class SegmentTokens {
 public:
-    SegmentTokens(const TokenStream& t, const LineMeasure& m, const Segment& seg) : t_(t), first_(seg.first) {
+    SegmentTokens(const TokenStream& t, const LineMeasure& m, const Segment& seg) : t_(t) {
         read(m, seg);
     }
 
@@ -519,7 +525,14 @@ public:
     }
     // The position of token `k`, npos when the segment does not place it.
     size_t position(size_t k) const {
-        return k < first_ || k - first_ >= pos_.size() ? npos : pos_[k - first_];
+        const auto after =
+            std::upper_bound(placed_.begin(), placed_.end(), k,
+                             [](size_t key, const Placed& run) { return key < run.first; });
+        if (after == placed_.begin())
+            return npos;
+        const Placed& run = *(after - 1);
+        const size_t p = run.position + (k - run.first);
+        return p < (after == placed_.end() ? n_ : after->position) ? p : npos;
     }
     // How far `to` prints after `from` were the tokens between on one line.
     int span(size_t from, size_t to) const { return offset_[to] - offset_[from]; }
@@ -527,22 +540,23 @@ public:
 private:
     // Reads the segment's positions and their facts, in order.
     void read(const LineMeasure& m, const Segment& seg) {
-        const size_t span = seg.last - seg.first + 1;
-        std::vector<bool> skip(span, false);
-        for (const size_t k : seg.skipped)
-            if (k >= seg.first && k <= seg.last)
-                skip[k - seg.first] = true;
-        pos_.assign(span, npos);
-        for (size_t k = 0; k < span; ++k)
-            if (!skip[k]) {
-                pos_[k] = idx_.size();
-                idx_.push_back(seg.first + k);
-            }
+        auto place = [&](size_t first, size_t end) {
+            if (first < end)
+                placed_.push_back({first, idx_.size()});
+            for (size_t k = first; k < end; ++k)
+                idx_.push_back(k);
+        };
+        size_t next = seg.first;
+        for (const TokenRange& out : seg.skipped) {
+            place(next, out.first);
+            next = out.end;
+        }
+        place(next, seg.last + 1);
         n_ = idx_.size();
         fixed_.assign(n_, false);
         for (const size_t k : seg.fixed_starts)
-            if (k > seg.first && k <= seg.last && pos_[k - seg.first] != npos)
-                fixed_[pos_[k - seg.first]] = true;
+            if (const size_t p = position(k); p != npos && p > 0)
+                fixed_[p] = true;
         width_.resize(n_);
         gap_.assign(n_, 0);
         level_.assign(n_, kOperand);
@@ -573,11 +587,16 @@ private:
 
     int operator_level(size_t p) const { return operator_level_at(t_, index(p)); }
 
+    // Tokens in a row the segment places: the first one and its position.
+    struct Placed {
+        size_t first;
+        size_t position;
+    };
+
     const TokenStream& t_;
-    size_t first_;
     size_t n_{0};
     std::vector<size_t> idx_; // position -> token index
-    std::vector<size_t> pos_; // token index - first_ -> position (npos: skipped)
+    std::vector<Placed> placed_; // the rows between what the segment skips, in order
     std::vector<bool> fixed_;
     std::vector<int> width_;
     std::vector<int> gap_;
