@@ -43,13 +43,14 @@ struct Owner {
     // An initializer's `=`: its declarator is an enum's member.
     bool enum_member = false;
     // The declarator the token belongs to -- its name, or its initializer's
-    // `=` -- declares a variable, a net or a member (declares_variables()).
+    // `=` -- declares a variable, a net, a member or a port in a body
+    // (declares_variables()).
     bool of_variable = false;
 };
 
-// Does `node` declare variables var_declaration lines up: a variable, net,
+// Does `node` declare variables var_declaration lines up -- a variable, net,
 // member or genvar declaration whose type is not a struct, union or enum
-// written out in it?
+// written out in it -- or a port in a body?
 bool declares_variables(const SyntaxNode& node) {
     const slang::syntax::DataTypeSyntax* type = nullptr;
     switch (node.kind) {
@@ -66,7 +67,8 @@ bool declares_variables(const SyntaxNode& node) {
     case SyntaxKind::LocalVariableDeclaration:
         type = node.as<slang::syntax::LocalVariableDeclarationSyntax>().type;
         break;
-    case SyntaxKind::GenvarDeclaration: return true;
+    case SyntaxKind::GenvarDeclaration:
+    case SyntaxKind::PortDeclaration: return true;
     default: return false;
     }
     return type->kind != SyntaxKind::StructType && type->kind != SyntaxKind::UnionType &&
@@ -230,8 +232,9 @@ const std::vector<Fact>& facts() {
                      o.owner == SyntaxKind::ModportClockingPort) &&
                     o.kind != TokenKind::Comma && o.kind != TokenKind::Identifier;
          }},
-        // A variable, net or member declaration's names and initializers --
-        // not a port's, a parameter's, a typedef's or a `for` header's.
+        // A variable, net, member or body port declaration's names and
+        // initializers -- not an ANSI port's, a parameter's, a typedef's or a
+        // `for` header's.
         {"declarator name",
          [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::DeclaratorName; },
          [](const Owner& o) { return o.kind == TokenKind::Identifier && o.of_variable; }},

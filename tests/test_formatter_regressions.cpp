@@ -12974,3 +12974,88 @@ TEST_CASE("align by item: a macro on a line of its own is no part of the enum me
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
 }
+
+TEST_CASE("align by item: a non-ANSI port's name is its declarator's", "[formatter][regression][align]") {
+    // Not a word of its default, type or attribute, nor what a `,` inside
+    // `{...}` or `(...)` ends.  The default rides in the name field, as in an
+    // ANSI port.
+    struct Shape {
+        const char* port;
+        const char* shared;   // align_adaptive = false, no minimum
+        const char* adaptive; // each on its own, with minimums
+    };
+    const Shape shapes[] = {
+        {"output reg q = DEF;",
+         "  output reg q = DEF;\n  input      z      ;\n",
+         "  output  reg             q = DEF                   ;\n  input                   z                         ;\n"},
+        {"output reg [1:0] r = {a, b};",
+         "  output reg [1:0] r = {a, b};\n  input            z         ;\n",
+         "  output  reg     [1:0]   r = {a, b}                ;\n  input                   z                         ;\n"},
+        {"input my_cls#(int, 3)::t x;",
+         "  input my_cls #(int, 3)::t x;\n  input                     z;\n",
+         "  input   my_cls #(int, 3)::t x                     ;\n  input                   z                         ;\n"},
+        {"output logic `CAT(a, b);",
+         "  output logic `CAT(a, b);\n  input        z         ;\n",
+         "  output  logic           `CAT(a, b)                ;\n  input                   z                         ;\n"},
+        {"output reg a = 1, b = {c, d};",
+         "  output reg a = 1, b = {c, d};\n  input      z    ;\n",
+         "  output  reg             a = 1                     , b = {c, d}                ;\n  input                   z                         ;\n"},
+        {"output reg \\esc+a = 1;",
+         "  output reg \\esc+a = 1;\n  input      z         ;\n",
+         "  output  reg             \\esc+a = 1                ;\n  input                   z                         ;\n"},
+        {"output reg \\esc+b , \\c+ = {e, f}, d;",
+         "  output reg \\esc+b , \\c+ = {e, f}, d      ;\n  input      z      ;\n",
+         "  output  reg             \\esc+b                    , \\c+ = {e, f}              , d                         ;\n  input                   z                         ;\n"},
+        {"output reg v = \\esc+z ;",
+         "  output reg v = \\esc+z ;\n  input      z          ;\n",
+         "  output  reg             v = \\esc+z                ;\n  input                   z                         ;\n"},
+        {"output reg s [2] = '{0, 1}, t;",
+         "  output reg s [2] = '{0, 1}, t ;\n  input      z    ;\n",
+         "  output  reg             s           [2] = '{0, 1} , t                         ;\n  input                   z                         ;\n"},
+        {"output `T(a, b) l = 1;",
+         "  output `T(a, b) l = 1;\n  input           z    ;\n",
+         "  output  `T(a, b)        l = 1                     ;\n  input                   z                         ;\n"},
+        {"output reg q /* c */ = 1 /* d */; // t",
+         "  output reg q /* c */ = 1 /* d */; // t\n  input      z            ;\n",
+         "  output  reg             q /* c */ = 1 /* d */     ; // t\n  input                   z                         ;\n"},
+        {"output (* k = {a, b} *) reg w = 1;",
+         "  output (* k = {a, b} *) reg w = 1;\n  input                       z    ;\n",
+         "  output  (* k = {a, b} *) reg w = 1                ;\n  input                   z                         ;\n"},
+    };
+    for (const Shape& shape : shapes) {
+        for (const bool adaptive : {false, true}) {
+            FormatOptions opts;
+            opts.default_indent_level_inside_outmost_block = 1;
+            opts.port_declaration.align = true;
+            opts.port_declaration.align_adaptive = adaptive;
+            opts.port_declaration.section1_min_width = adaptive ? 8 : 0;
+            opts.port_declaration.section2_min_width = adaptive ? 8 : 0;
+            opts.port_declaration.section3_min_width = adaptive ? 8 : 0;
+            opts.port_declaration.section4_min_width = adaptive ? 12 : 0;
+            opts.port_declaration.section5_min_width = adaptive ? 14 : 0;
+            const std::string out =
+                format_stable("module m(a);\n" + std::string(shape.port) + "\ninput z;\nendmodule\n", opts);
+            CHECK(out == "module m(\n  a\n);\n" + std::string(adaptive ? shape.adaptive : shape.shared) + "endmodule\n");
+        }
+    }
+}
+
+TEST_CASE("align by item: names after a non-ANSI port's second dimension have their width",
+          "[formatter][regression][align]") {
+    // They stand after the text before them, all of it.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 6;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module m(\n  a\n);\n"
+                              "  output reg a [2], z     ;\n"
+                              "  output reg b [2][3], z     ;\n"
+                              "  output reg c [2] /* c */, z     ;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}

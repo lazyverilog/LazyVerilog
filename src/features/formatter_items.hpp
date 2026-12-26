@@ -1439,7 +1439,8 @@ private:
     // attributes: does a declaration var_declaration lines up start there?
     // Read up to the next item's or member's start.  Its first token takes
     // DeclarationStart, its packed dimension's `[` PackedDimensionOpen, and
-    // its declarators their own roles (declarators()).
+    // its declarators their own roles (declarators()).  A port declared in a
+    // body (`output reg q = 1;`) takes them but for DeclarationStart.
     void declarations() {
         std::vector<size_t> units;
         for (size_t x = 0; x < size(); ++x)
@@ -1456,15 +1457,18 @@ private:
                 first = n;
             }
             VariableDeclaration d;
-            if (role(first) != TokenRole::None || !declares_variable(first, end, d))
+            if (role(first) != TokenRole::None)
                 continue;
-            set_role(first, TokenRole::DeclarationStart);
+            if (declares_variable(first, end, d))
+                set_role(first, TokenRole::DeclarationStart);
+            else if (!declares_port(first, end, d))
+                continue;
             if (d.packed != npos && role(d.packed) == TokenRole::None)
                 set_role(d.packed, TokenRole::PackedDimensionOpen);
             declarators(d.name, d.end);
         }
     }
-    // What declares_variable() read: the packed dimension's `[` (npos
+    // What declares_variable() or declares_port() read: the packed dimension's `[` (npos
     // without one), the first declarator's name, and the `;`, or where the
     // read stopped when none came.
     struct VariableDeclaration {
@@ -1474,17 +1478,21 @@ private:
     };
     // `a, b [2] = '{0, 1}` -- each declarator from the first one's `name` up
     // to `end`: its name takes DeclaratorName, the `=` before its
-    // initializer InitializerAssign.
+    // initializer InitializerAssign.  What starts with no name (`a, , b`,
+    // while the user types) is no declarator, and ends none after it.
     void declarators(size_t name, size_t end) {
-        while (name != npos && is_identifier_like(t_[name])) {
-            if (role(name) == TokenRole::None)
-                set_role(name, TokenRole::DeclaratorName);
-            const size_t comma = first_top_level_comma(name, end);
+        for (size_t begin = name; begin < end;) {
+            const size_t first = next_code_before(begin, end);
+            const size_t comma = first_top_level_comma(begin, end);
+            begin = comma + 1;
+            if (first == npos || !is_identifier_like(t_[first]))
+                continue;
+            if (role(first) == TokenRole::None)
+                set_role(first, TokenRole::DeclaratorName);
             size_t eq = npos;
-            declaration_semicolon(name, comma, eq);
+            declaration_semicolon(first, comma, eq);
             if (eq != npos)
                 set_role(eq, TokenRole::InitializerAssign);
-            name = comma < end ? next_code_before(comma + 1, end) : npos;
         }
     }
     static bool opens_group(TK k) {
@@ -1554,6 +1562,26 @@ private:
                 return k;
         }
         return npos;
+    }
+    // `input my_cls#(int, 3)::t [1:0] a = f(x, y), b;` -- a port declared in a
+    // body, read up to `end`.  A clocking block's `input v;` is a signal.
+    bool declares_port(size_t first, size_t end, VariableDeclaration& out) const {
+        const SyntaxFacts& at = t_[first].immutable.syntax;
+        if (!is_port_direction(kind(first)) || at.paren_depth != 0 || at.in_clocking_block)
+            return false;
+        size_t eq = npos;
+        const size_t semi = declaration_semicolon(first, end, eq);
+        if (semi == npos)
+            return false;
+        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? semi : eq));
+        if (name == npos)
+            return false;
+        size_t packed = npos;
+        for (size_t k = first + 1; k < name && packed == npos; ++k)
+            if (kind(k) == TK::OpenBracket && t_[k].immutable.syntax.enclosing_open == at.enclosing_open)
+                packed = k;
+        out = {packed, name, semi};
+        return true;
     }
     // Does a variable declaration var_declaration lines up start at `first`
     // (past attributes), read up to `end`?  `out` gets what it read.  A

@@ -687,22 +687,6 @@ inline size_t var_decl_semicolon(const TokenStream& tokens, size_t first, size_t
     return npos;
 }
 
-// The first `,` in [begin, end) outside a `[...]`, else `end`: the end of a
-// non-ANSI port declaration's first declarator (`input [W-1:0] a, b;`).
-inline size_t first_comma_outside_brackets(const TokenStream& tokens, size_t begin, size_t end) {
-    for (size_t k = begin; k < end; ++k) {
-        if (!is_code_token(tokens[k])) continue;
-        if (kind_is(tokens[k], TK::OpenBracket)) {
-            k = group_close_before(tokens, k, end);
-            if (k == npos)
-                break;
-        } else if (kind_is(tokens[k], TK::Comma)) {
-            return k;
-        }
-    }
-    return end;
-}
-
 // The last top-level name in [begin, end), dimensions skipped.
 inline size_t previous_decl_name(const TokenStream& tokens, size_t begin, size_t end) {
     for (size_t n = end; n > begin; --n) {
@@ -5282,32 +5266,32 @@ public:
                 if (semi == npos)
                     return out;
 
-                const size_t first_delim = first_comma_outside_brackets(tokens, ln.first + 1, semi);
-
-                size_t first_name = previous_decl_name(tokens, ln.first + 1, first_delim);
+                // The item parser says which token is a name, which `=` starts
+                // its default and which `,` ends it.
+                size_t first_name = npos, first_delim = semi, eq = semi, packed_dim = npos;
+                for (size_t k = ln.first + 1; k < semi && first_delim == semi; ++k) {
+                    const TokenRole role = tokens[k].immutable.syntax.role;
+                    if (role == TokenRole::DeclaratorName && first_name == npos)
+                        first_name = k;
+                    else if (role == TokenRole::PackedDimensionOpen)
+                        packed_dim = k;
+                    else if (role == TokenRole::InitializerAssign)
+                        eq = k;
+                    else if (role == TokenRole::ItemComma)
+                        first_delim = k;
+                }
                 if (first_name == npos)
                     return out;
 
                 size_t type_first = layout_next(tokens, ln.first + 1, first_name);
-                size_t packed_dim = npos;
-                for (size_t k = ln.first + 1; k < first_name; ++k) {
-                    if (kind_is(tokens[k], TK::OpenBracket)) {
-                        packed_dim = k;
-                        break;
-                    }
-                }
-                if (type_first != npos && packed_dim != npos && type_first >= packed_dim)
-                    type_first = npos;
-                if (type_first == first_name)
+                if (type_first == packed_dim)
                     type_first = npos;
 
                 size_t unpacked_dim = npos;
-                for (size_t k = first_name + 1; k < first_delim; ++k) {
-                    if (kind_is(tokens[k], TK::OpenBracket)) {
+                for (size_t k = first_name + 1; k < std::min(eq, first_delim) && unpacked_dim == npos; ++k)
+                    if (kind_is(tokens[k], TK::OpenBracket) &&
+                        innermost_open(tokens, k) == innermost_open(tokens, first_name))
                         unpacked_dim = k;
-                        break;
-                    }
-                }
 
                 out.valid = true;
                 out.line_index = line_index;
@@ -5329,7 +5313,14 @@ public:
                     if (packed_close != npos && packed_close < first_name)
                         out.packed_width = rendered_width(tokens, packed_dim, first_name);
                 }
-                out.name_width = token_width(tokens[first_name]);
+                // A default rides in the name field, as in an ANSI port:
+                // `q = 1`, but not `m [2] = '{0, 1}`.
+                size_t name_last = kind_is(tokens[first_name], TK::MacroUsage)
+                                       ? macro_invocation_end(tokens, first_name)
+                                       : first_name;
+                if (eq < first_delim && unpacked_dim == npos)
+                    name_last = layout_prev(tokens, first_delim);
+                out.name_width = rendered_width(tokens, first_name, name_last + 1);
                 return out;
             };
 
@@ -5469,11 +5460,9 @@ public:
                     // this line's text ends before it; an overflow moves only
                     // the boundaries it actually overlaps.
                     int text_end = name_col + pl.name_width + escaped_name_gap(tokens, pl.first_delim);
-                    if (pl.unpacked_dim != npos) {
-                        const size_t close = tokens[pl.unpacked_dim].immutable.syntax.matching_token;
-                        if (close != npos)
-                            text_end = unpacked_col + rendered_width(tokens, pl.unpacked_dim, close + 1);
-                    }
+                    if (pl.unpacked_dim != npos)
+                        text_end = unpacked_col + rendered_width(tokens, pl.unpacked_dim, pl.first_delim) +
+                                   escaped_name_gap(tokens, pl.first_delim);
                     tokens[pl.first_delim].mutable_.align.enabled = true;
                     tokens[pl.first_delim].mutable_.align.target_column =
                         std::max(preferred_first_sep_col, text_end);
@@ -5487,8 +5476,14 @@ public:
                     size_t delim = pl.first_delim;
                     size_t item_begin = delim + 1;
                     while (delim != pl.semi) {
-                        const size_t next_delim = first_comma_outside_brackets(tokens, item_begin, pl.semi);
-                        size_t name = previous_decl_name(tokens, item_begin, next_delim);
+                        size_t name = npos, next_delim = item_begin;
+                        for (; next_delim < pl.semi; ++next_delim) {
+                            const TokenRole role = tokens[next_delim].immutable.syntax.role;
+                            if (role == TokenRole::DeclaratorName)
+                                name = next_delim;
+                            else if (role == TokenRole::ItemComma)
+                                break;
+                        }
                         if (name != npos) {
                             tokens[name].mutable_.align.enabled = true;
                             tokens[name].mutable_.align.target_column = next_name_col;

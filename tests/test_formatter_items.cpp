@@ -862,10 +862,16 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     CHECK(names("genvar i, j;\ntri0 #(1, 2) n1, n2;") == "i j n1 n2");
     CHECK(names("(* keep = 1 *) logic e;") == "e");
     CHECK(names("logic `CAT(foo, _q), g;") == "`CAT g");
+    CHECK(names("logic a, , b;") == "a b");
     CHECK(names("typedef struct packed { logic x, y; } s_t;") == "x y");
     CHECK(assigns("int a = 1, b, c = (d == e) ? f : g;") == 2);
-    // What declares no variable has neither.
-    for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));", "input a;",
+    // A port declared in a body, not a clocking block's signal.
+    CHECK(names("input my_cls#(int, 3)::t [1:0] a = {x, y}, b;") == "a b");
+    CHECK(names("output (* k = {a, b} *) reg q [2] = '{0, 1};") == "q");
+    CHECK(assigns("output reg a = 1, b, c = f(d, e);") == 2);
+    CHECK(names("clocking cb @(posedge c); input v, w; endclocking").empty());
+    // What declares neither has none.
+    for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));",
                              "always_comb begin x = 1; y[2] <= z; end", "typedef enum { A = 1, B } e_t;",
                              "typedef logic [3:0] n_t;", "function int f(int p = 1); return p; endfunction"}) {
         INFO(body);
