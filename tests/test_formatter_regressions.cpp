@@ -12932,3 +12932,20 @@ TEST_CASE("align by item: the names after an escaped one keep their minimum widt
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
 }
+
+TEST_CASE("align by item: a comment after an escaped name ends it, so its delimiter needs no blank",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module m(\n  a\n);\n"
+                              "  input logic aaaaaaaa, \\b+ /* c */, d;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
