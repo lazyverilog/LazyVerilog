@@ -68,3 +68,18 @@ the whole element as one field over the direction and signal columns.
 18. **A member after a macro line and a comment line stands one level too far left** (enum; `` `MEMBERS(1, 2) // t `` / `// own` /
     `D[2] = 4,`). Main does it too. Same root as finding 16: list elements split only at commas, so a macro on its own line and
     the element below it are one element. Splitting them there would make the scan for the member's own line (#363) unnecessary.
+
+## 17. A declaration in a nested block after an unclosed `(` joins the outer group (invalid text, mended by task 7)
+
+```systemverilog
+(* k *) int h = f(x, // z
+initial begin int a; automatic logic [2:0] bb = 1; end
+```
+
+Main aligns `int a` with `int h`, a group at another indent, and not with `bb` beside it. The engine ends a group where the
+indent changes, so `a` and `bb` share their columns. Valid text cannot have this.
+
+## 18. A declaration's `,` followed by another statement (invalid text, differs since task 7)
+
+`my_t x, assign #3 yyy = a;` -- main takes the `=` for the declaration's and aligns it. The parser gives it no
+InitializerAssign: what follows the `,` is no declarator. So the `;` stands where it does for `my_t x;`.

@@ -63,6 +63,9 @@ input   a,                            //   modport leaves the `,` at its text
 ```
 
 - Docs: "alignment column widths are rounded up to the next multiple of `indent_size`". No exception is named.
+- `align_enums()` decides two more things for this layout: with `tab_align` the blank before `=` counts as 1 even with
+  `assignment_operator_spacing = "none"`, and `end_room` leaves up to `indent_size - 2` columns before the `,`. Both go with
+  the rule.
 - **Rule**: the shared width and the minimum go on the grid, in every aligner. A width one row's own text decides does not:
   it lines up with nothing, and a delimiter must stay at its text (`input   a,`, decided).
 - Goes: `GridSnap`, `end_room`. Changes with `tab_align` only: enum commas; ports with an unpacked dimension; adaptive
@@ -186,3 +189,16 @@ output ddd
 - Skill: with `align_adaptive = false` the `,` of every line in a group share one column (decided). This one does not.
 - **Rule**: the whole element is one field over the direction and signal columns, as an interface port's type is over direction,
   type and dimension (`span`, which the engine has): `c         , // y`. Its `,` then stands with the others.
+
+## 13. An escaped name in an enum
+
+```systemverilog
+\esc ,                                // no member has a value: the blank that ends the name counts in the column
+bbbb ,
+
+\esc      ,                           // one has: it does not count
+bbbb = 1,
+```
+
+- Every other delimiter column counts it (`escaped_name_gap()`).
+- **Rule**: count it always. Goes: `has_values` in `align_enums()`. Changes only enums whose widest name is escaped.
