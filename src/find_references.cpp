@@ -1190,7 +1190,7 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
     const auto open = open_now();
     const auto asked = open.find(uri);
     const auto state = asked != open.end() ? asked->second : nullptr;
-    changed = state && !state->tree && !parse_failed(uri);
+    changed = parse_pending(uri, state.get());
     const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
     if (!name)
         return {};

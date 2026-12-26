@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 
 static const std::string kUri = "file:///test.sv";
@@ -608,6 +609,32 @@ TEST_CASE("a file that includes a header bare and then its package gives the pac
     REQUIRE(state != nullptr);
     CHECK(parses_active(*state));
     CHECK(unknown_macro_count(*state) == 0);
+}
+
+TEST_CASE("a request waiting for a parse goes on when the parser gives up", "[sync]") {
+    const std::string uri = "file:///tmp/gives_up.sv";
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri,
+                           "module m;\nassign a = " + std::string(20000, '(') + "b;\nendmodule\n");
+    CHECK(analyzer.parse_pending(uri));
+    // Waits before the parse has failed, and is told when it has.
+    auto waiting = std::async(std::launch::async, [&] {
+        return analyzer.get_parsed_state(uri, std::chrono::seconds(30));
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    analyzer.set_parse_paused(false);
+    // Long before its limit; the time only bounds a failure.
+    REQUIRE(waiting.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
+    CHECK(analyzer.parse_failed(uri));
+    CHECK_FALSE(analyzer.parse_pending(uri));
+    CHECK_FALSE(waiting.get()->tree);
+
+    // One that asks after the failure does not wait at all.
+    auto late = std::async(std::launch::async, [&] {
+        return analyzer.get_parsed_state(uri, std::chrono::seconds(30));
+    });
+    CHECK(late.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
 }
 
 // stop() closes every way to start a thread, also one no thread has used yet:
