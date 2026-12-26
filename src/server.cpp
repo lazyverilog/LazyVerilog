@@ -452,6 +452,10 @@ struct StderrLog : public lsp::Log {
 };
 
 
+/// How long a save or a command, which the user waits for, waits for the parse of
+/// its file.  See the willSaveWaitUntil handler for the bounds.
+static constexpr std::chrono::milliseconds kUserParseWait{800};
+
 struct LazyVerilogServer::Impl {
     StderrLog log;
     // Completion providers are immutable after construction.  Keep the engine
@@ -473,7 +477,10 @@ struct LazyVerilogServer::Impl {
     RequestPool request_pool{available_cpu_count() > 1 ? 2u : 1u};
     std::shared_ptr<StdOutStream> output = std::make_shared<StdOutStream>();
     std::shared_ptr<StdInStream> input = std::make_shared<StdInStream>();
-    Condition<bool> exit_event;
+    enum class End { Exit, InputEnded };
+    /// Why run() returns.  Shared with the thread that reads the input, which
+    /// may see its end after this object is gone.
+    std::shared_ptr<Condition<End>> end = std::make_shared<Condition<End>>();
     /// The last textDocument/selectionRange answer; see that handler.  Only
     /// the dispatch thread touches it (max_workers=1 above).
     SelectionRanges last_selection_answer;
@@ -582,6 +589,8 @@ LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
                       << position_encoding_name(*encoding) << "\n";
         }
     });
+    impl_->remote_endpoint.setInputEnded(
+        [end = impl_->end] { end->notify(std::make_unique<Impl::End>(Impl::End::InputEnded)); });
     impl_->remote_endpoint.startProcessingMessages(impl_->input, impl_->output);
 }
 
@@ -628,7 +637,12 @@ LazyVerilogServer::~LazyVerilogServer() {
 }
 
 void LazyVerilogServer::run() {
-    impl_->exit_event.wait();
+    // A client that went away without `exit` still sent what is queued: that is
+    // handled first, `exit` included when both came at once.
+    if (*impl_->end->wait() == Impl::End::InputEnded) {
+        impl_->remote_endpoint.finishMessages();
+        impl_->request_pool.shutdown();
+    }
 
     // Stopped here, on the thread that started it, and never from a handler.
     //
@@ -1693,7 +1707,7 @@ void LazyVerilogServer::register_handlers() {
         }
         // Stopping the transport is deliberately NOT done here; run() does it.
         // See the comment there.
-        impl_->exit_event.notify(std::make_unique<bool>(true));
+        impl_->end->notify(std::make_unique<Impl::End>(Impl::End::Exit));
     });
 
     // ── workspace/didChangeConfiguration ─────────────────────────────────────
@@ -2027,7 +2041,7 @@ void LazyVerilogServer::register_handlers() {
                 // never waits.
                 std::shared_ptr<const DocumentState> parsed;
                 if (file_config->autoarg.autoarg_on_save)
-                    parsed = analyzer_.get_parsed_state(uri, std::chrono::milliseconds(800));
+                    parsed = analyzer_.get_parsed_state(uri, kUserParseWait);
                 const DocumentState* ast =
                     parsed && parsed->tree && parsed->text == state->text ? parsed.get()
                                                                           : nullptr;
@@ -2446,6 +2460,13 @@ void LazyVerilogServer::register_handlers() {
                 }
                 return out;
             };
+
+            // The user asks once, often right behind the didOpen or the edit
+            // that started the parse, and most commands read the tree: without
+            // it they found nothing.  A first argument that names no open file
+            // waits for nothing.  Formatting reads only the text.
+            if (cmd != "lazyverilog.format")
+                analyzer_.get_parsed_state(get_string(0), kUserParseWait);
 
             auto lint_result_json =
                 [&](const std::vector<std::shared_ptr<const DocumentState>>& states) {

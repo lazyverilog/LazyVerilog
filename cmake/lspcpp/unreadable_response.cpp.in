@@ -1,0 +1,27 @@
+// ── LazyVerilog patch: a response that cannot be read is an error ─────────
+// LspCpp logged it and dropped it, so whoever waits for the answer to the
+// request waited for good.
+static std::unique_ptr<LspMessage> lazyverilogParseResponse(
+    MessageJsonHandler& handler, std::string const& method, Reader& reader, lsRequestId const& id
+)
+{
+    std::string reason = "no parser";
+    try
+    {
+        if (auto msg = handler.parseResponseMessage(method, reader))
+        {
+            return msg;
+        }
+    }
+    catch (std::exception const& e)
+    {
+        reason = e.what();
+    }
+    auto error = std::make_unique<Rsp_Error>();
+    error->id = id;
+    error->error.code = lsErrorCodes::ParseError;
+    error->error.message = "Unreadable response to " + method + ": " + reason;
+    return error;
+}
+// ── end LazyVerilog patch ─────────────────────────────────────────────────
+

@@ -139,8 +139,9 @@ def run(binary: str, ws: Path, mode: str | None, timeout: float) -> dict:
 LIMIT = 5000  # ImplicitScanLimits::max_source_files
 
 
-def run_past_limit(binary: str, ws: Path, answer: str | None, timeout: float) -> dict:
-    """Open top.sv in a tree past the file limit and answer the question."""
+def run_past_limit(binary: str, ws: Path, answer, timeout: float) -> dict:
+    """Open top.sv in a tree past the file limit and answer the question with the title `answer`, or
+    with `answer` itself when it is no string."""
     top = ws / "rtl" / "top.sv"
     uri = top.as_uri()
     client = Client([str(Path(binary).resolve())], str(ws), capture_stderr=True)
@@ -148,7 +149,7 @@ def run_past_limit(binary: str, ws: Path, answer: str | None, timeout: float) ->
 
     def reply(params):
         asked.append(params)
-        return {"title": answer} if answer else None
+        return {"title": answer} if isinstance(answer, str) else answer
 
     client.request_answers["window/showMessageRequest"] = reply
     client.request("initialize", {
@@ -176,7 +177,7 @@ def run_past_limit(binary: str, ws: Path, answer: str | None, timeout: float) ->
             out["definition"] = True
             break
         # A "no" is settled once the question was answered and the scan done.
-        if asked and not answer:
+        if asked and not isinstance(answer, str):
             client.wait_quiet(1.0, cap=10.0)
             out["definition"] = reaches_sub()
             break
@@ -271,6 +272,15 @@ def main() -> int:
             failures.append("past the limit, dismissed: the tree was indexed anyway")
         if dismissed["warnings"]:
             failures.append(f"past the limit, dismissed: warned after the question: {dismissed['warnings']}")
+
+        # A reply that cannot be read counts as a client that cannot ask.
+        for answer in ({"title": {"not": "a string"}}, 5):
+            unread = run_past_limit(args.binary, big, answer, args.timeout)
+            if unread["definition"] or unread["after_rescan"]:
+                failures.append(f"past the limit, reply {answer}: the tree was indexed anyway")
+            if not any("too large to index" in w for w in unread["warnings"]):
+                failures.append(f"past the limit, reply {answer}: no warning; the server still waits "
+                                f"for the answer: {unread['warnings']}")
 
         written = [str(p) for p in ws.rglob(".cache")]
         if written:

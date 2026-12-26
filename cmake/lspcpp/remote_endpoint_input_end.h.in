@@ -1,0 +1,22 @@
+
+    // ── LazyVerilog patch: the end of the input ───────────────────────────
+    //
+    /// Called once on the thread that drains the input stream, when nothing
+    /// more will come from it.  Messages read before may still be queued.
+    ///
+    /// The reader outlives this object (stop() detaches it), so the callback
+    /// must own what it touches.  Set it before startProcessingMessages().
+    void setInputEnded(std::function<void()> ended)
+    {
+        input_ended_ = std::move(ended);
+    }
+
+    /// Wait until every message that was read has been handled.  Only after
+    /// the input ended, and never from a handler: no message is handled later.
+    void finishMessages();
+
+private:
+    std::function<void()> input_ended_;
+
+public:
+    // ── end LazyVerilog patch ─────────────────────────────────────────────

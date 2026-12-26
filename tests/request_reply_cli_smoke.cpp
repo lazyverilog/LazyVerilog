@@ -290,6 +290,101 @@ bool change_without_open_is_ignored(const fs::path& server_bin, const fs::path& 
                      "ghost_buffer");
 }
 
+/// A client that goes away without `exit` -- an editor that crashed -- ends the
+/// server too, after every request it had sent is answered.
+void input_end_ends_the_server(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string doc_uri  = "file://" + (work / "m.sv").generic_string();
+    const std::string start =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"rootUri":")" + root_uri + R"(","capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,)"
+              R"("text":"module m;\nendmodule\n"}}})");
+    std::string requests;
+    for (int i = 0; i < 20; ++i)
+        requests += frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(70 + i) +
+                          R"(,"method":"textDocument/)" +
+                          (i % 2 ? "foldingRange" : "documentSymbol") +
+                          R"(","params":{"textDocument":{"uri":")" + doc_uri + R"("}}})");
+
+    // A server that stays makes run_command() wait until CTest's time limit.
+    const std::string nothing;
+    expect(run_command(server_bin, "", &nothing).exit_code == 0,
+           "the server ends when its input ends before the first message");
+    // In the middle of a message as well.
+    for (const std::string& tail : {std::string(), std::string("Content-Length: 500\r\n\r\n{")}) {
+        const std::string session = start + requests + tail;
+        const auto result = run_command(server_bin, "", &session);
+        expect(result.exit_code == 0, "the server ends when its input ends");
+        for (int i = 0; i < 20; ++i)
+            expect(!reply_for(result.stdout_text, 70 + i).empty(),
+                   "request " + std::to_string(70 + i) + " is answered before the server ends");
+    }
+}
+
+/// A command sent right behind the didOpen, or an edit, of the file it is about
+/// waits for the parse: the user asks once, and "nothing found" is wrong.
+void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string doc_uri  = "file://" + (work / "top.sv").generic_string();
+    // Padded, so that the parse is still running when the command arrives.
+    std::string body = R"(module top;\n  logic d, q;\n  sub u_sub ();\n)";
+    for (int i = 0; i < 4000; ++i)
+        body += R"(  always_comb begin\n    x = )" + std::to_string(i) + R"(;\n  end\n)";
+    body += R"(endmodule\nmodule sub;\nendmodule\n)";
+    const auto command = [&](int id, const std::string& name) {
+        return frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
+                     R"(,"method":"workspace/executeCommand","params":{"command":"lazyverilog.)" +
+                     name + R"(","arguments":[")" + doc_uri + R"("]}})");
+    };
+    const std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"rootUri":")" + root_uri + R"(","capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,"text":")" +
+              body + R"("}}})") +
+        command(100, "rtlTree") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{)"
+              R"("textDocument":{"uri":")" + doc_uri + R"(","version":2},)"
+              R"("contentChanges":[{"range":{"start":{"line":0,"character":0},)"
+              R"("end":{"line":0,"character":0}},"text":"// edit\n"}]}})") +
+        command(101, "rtlTreeReverse") +
+        frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
+    const auto result = run_command(server_bin, "", &session);
+    expect(contains(reply_for(result.stdout_text, 100), "u_sub"),
+           "rtlTree right behind didOpen shows the hierarchy");
+    expect(contains(reply_for(result.stdout_text, 101), "top"),
+           "rtlTreeReverse right behind an edit shows the hierarchy");
+}
+
+/// Params of another type than they should have do not end the server: the request
+/// is answered as an empty one.  `null` and `[]` are what clients send for nothing.
+void unreadable_requests_are_answered(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string hover = R"(,"method":"textDocument/hover","params":)";
+    const std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"clientInfo":null,"rootUri":")" + root_uri + R"(","capabilities":[]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":[]})") +
+        frame(R"({"jsonrpc":"2.0","id":110)" + hover + "5}") +
+        frame(R"({"jsonrpc":"2.0","id":111)" + hover + R"({"textDocument":7,"position":[]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":"text"})") +
+        frame(R"({"jsonrpc":"2.0","id":112,"method":"shutdown","params":null})") +
+        frame(R"({"jsonrpc":"2.0","method":"exit","params":null})");
+    const auto result = run_command(server_bin, "", &session);
+    expect(result.exit_code == 0, "the server survives params of a wrong type");
+    expect(contains(reply_for(result.stdout_text, 1), "capabilities"),
+           "initialize with empty members is answered");
+    for (const int id : {110, 111})
+        expect(!reply_for(result.stdout_text, id).empty(),
+               "request " + std::to_string(id) + " with params of a wrong type is answered");
+    expect(contains(reply_for(result.stdout_text, 112), "result"),
+           "shutdown with null params is answered");
+}
+
 struct Case {
     int         id;
     std::string method;
@@ -429,6 +524,11 @@ int main(int argc, char** argv) {
 
     expect(change_without_open_is_ignored(server_bin, work),
            "a didChange for an unopened file does not create a buffer");
+
+    commands_wait_for_the_parse(server_bin, work);
+    unreadable_requests_are_answered(server_bin, work);
+
+    input_end_ends_the_server(server_bin, work);
 
     fs::remove_all(work);
 
