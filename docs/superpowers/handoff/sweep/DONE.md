@@ -15,3 +15,4 @@
 | data race on the publish deadline (background_publish_due_time_) | #301 | fixed on main by a copy before the wait; own PR dropped |
 | a macro in a `for` header starts an item | #325 | corpus unchanged; smallfix reviews 3 and 4 |
 | trailing blanks of a `//` comment count in the width | #323 | corpus unchanged; 13 of 14,000 generated statements unsettled before, 0 after; review 12 |
+| the `;` after a property's nested `case` | #326 | corpus unchanged; smallfix review 3 |
