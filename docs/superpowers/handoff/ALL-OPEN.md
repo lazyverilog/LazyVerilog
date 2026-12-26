@@ -351,8 +351,6 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Found in the RtlTree review (main's `close()` reads the same, not run there): a listed file opened while its first read runs and
   closed before its shard is built stays out of the index until something else reads it. `Analyzer::close()` queues the file again
   only if it already has a shard; the question is whether the file is listed. Own PR.
-- Rename refuses with "cannot find the declaration" right after the project loads, rarely (main: 1 of 2400 runs under load; failed
-  Windows CI of #338 once): "idle" is announced before open headers are parsed again. Own PR, first in implementer C's list.
 - Review of the rename race fix: `Analyzer::stop()` does not wake a request that waits for a parse held back by the debounce; it sits out its limit (main too).
 - Windows has a 1 MB stack: 400 calls with blocks nested in each other end the server there with a column limit (#340 and the nested-blocks PR after #341 fix it).
   Before a PR on recursive code, run its tests with `ulimit -s 1024` on Linux.
