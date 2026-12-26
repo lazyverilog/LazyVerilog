@@ -6079,8 +6079,16 @@ public:
                     size_t eq = npos;
                     for (size_t k = item.first; k <= item.last; ++k)
                         if (tokens[k].immutable.syntax.role == TokenRole::EnumValueAssign) { eq = k; break; }
-                    int nw = eq == npos ? rendered_width(tokens, item.first, item.last + 1)
-                                         : rendered_width(tokens, item.first, eq);
+                    // `` `M(1) `` on a line of its own, `NAME = 3,` -- the
+                    // member's row starts at the last of the lines before its
+                    // `=`: what stands above it is no part of the name field.
+                    size_t first = item.first;
+                    const size_t name_end = eq == npos ? item.last + 1 : eq;
+                    for (size_t k = first + 1; k < name_end; ++k)
+                        if (is_code_token(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
+                                                         tokens[k - 1].mutable_.wrap.must_break_after))
+                            first = k;
+                    int nw = rendered_width(tokens, first, name_end);
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
                     if (!has_values)
                         nw += escaped_name_gap(tokens, item.comma);
@@ -6096,7 +6104,7 @@ public:
                         multiline = !is_passthrough(tokens[k]) &&
                                     (tokens[k].mutable_.wrap.must_break_before ||
                                      tokens[k - 1].mutable_.wrap.must_break_after);
-                    es.push_back({item.first, item.last, eq, item.comma, nw, vw, multiline});
+                    es.push_back({first, item.last, eq, item.comma, nw, vw, multiline});
                 }
                 int base = tokens[items.front().first].mutable_.indent.base_indent;
                 // The gaps around `=` follow assignment_operator_spacing.
