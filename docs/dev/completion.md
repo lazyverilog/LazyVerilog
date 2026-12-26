@@ -294,7 +294,7 @@ No provider: the engine asks the resolver that also answers references and renam
 - `Analyzer::members_of_class()` lists the members of the class around the cursor, for a name
   with nothing before it. It is asked at every keystroke and so takes the project's names as
   they were last put together; a publish has the background do that again. The class is
-  found by where it is (the packages, modules and classes around it and its name, or the `C::f`
+  found by where it is (the packages, modules, generate blocks and classes around it and its name, or the `C::f`
   of a body outside of it). Only when the text had no such class at that time, or one that
   extended something else, does the request put them together.
 

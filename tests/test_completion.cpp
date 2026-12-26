@@ -4555,6 +4555,41 @@ package p2; class base; int el_f; endclass class c extends base; int own_f; func
  int y; endclass)",
          {"elem_t"},
          {}},
+        {"a constructor outside its class",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class c extends base; int own_f; extern function new(string n); endclass
+function c::new(string n); super.new(n); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a constructor outside its class, with nothing in it",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class c extends base; int own_f; extern function new(); endclass
+function c::new(); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a constructor of a class in a class",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class o; class c extends base; int own_f; extern function new(string n); endclass endclass
+function o::c::new(string n); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a class in one of two generate blocks",
+         {{"b.sv", "class base; int el_f; endclass class base2; int b2_f; endclass\n"}},
+         R"(module m;
+if (1) begin : g class c extends base; function void f(); | endfunction endclass end
+else begin : h class c extends base2; endclass end
+endmodule)",
+         {"el_f"},
+         {"b2_f"}},
+        {"an element, where the parser reads no declaration",
+         {{"b.sv", "class B; int b_f; endclass class A; B c; endclass class Y; int y_f; endclass class X; Y c; endclass\n"}},
+         R"(class k;
+ X arr[2]; A i;
+ arr[i].c.|
+ int y;
+endclass)",
+         {},
+         {"b_f"}},
         {"a comment before the next statement",
          {},
          R"(class it; int el_f; endclass class c; it h; int z; function void f(); h.| // z

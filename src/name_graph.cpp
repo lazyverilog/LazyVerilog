@@ -76,8 +76,10 @@ class Extract {
 
     /// @p part has entries of the whole graph, whose ids it uses.  What it
     /// writes stands in the scope @p around; @p elsewhere are other scopes that
-    /// are not opened in this file.
-    Graph operator()(Graph part, Id around, const std::vector<Id>& elsewhere) {
+    /// are not opened in this file.  @p bodies are of the methods it writes
+    /// outside of their class, kept when nothing is in them yet.
+    Graph operator()(Graph part, Id around, const std::vector<Id>& elsewhere,
+                     const std::vector<Id>& bodies) {
         ++turn_;
         out_ = {};
         out_.scopes.push_back({});
@@ -105,6 +107,8 @@ class Extract {
         }
         for (auto& each : part.includes)
             each.scope = scope(each.scope);
+        for (const auto id : bodies)
+            scope(id);
         part.scopes = std::move(out_.scopes);
         part.exprs = std::move(out_.exprs);
         sort(part);
@@ -1823,43 +1827,47 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             return kind == TokenKind::Dot || kind == TokenKind::DoubleColon;
         };
         auto before = TokenKind::Unknown;
-        Id left = kNone; // what stands before the separator
-        std::unordered_map<size_t, Id> before_arguments; // of it, by where they end
+        // Of a path, by the index of the token behind it.
+        std::unordered_map<size_t, Id> paths;
         for (size_t i = 0; i < skipped.tokens.size(); ++i) {
             const auto& token = skipped.tokens[i];
-            if (const auto it = before_arguments.find(i); it != before_arguments.end())
-                left = it->second;
             if (Builder::is_name(token)) {
                 builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
                 builder.use(token, separates(before) ? Role::Unhandled : Role::Skipped);
                 // `pkg::cls:: x;` in a class, where the parser sees no declaration.
-                left = builder.expr(!separates(before)       ? ExprKind::Name
-                                    : before == TokenKind::Dot ? ExprKind::Member
-                                                               : ExprKind::Scoped,
-                                    builder.string(token.valueText()),
-                                    separates(before) ? left : kNone);
-                // `#(...)`, which makes no other class of it for what is asked here.
-                auto next = i + 1;
-                if (next + 1 < skipped.tokens.size() &&
-                    skipped.tokens[next].kind == TokenKind::Hash &&
-                    skipped.tokens[next + 1].kind == TokenKind::OpenParenthesis) {
-                    int depth = 0;
-                    for (++next; next < skipped.tokens.size(); ++next) {
-                        const auto kind = skipped.tokens[next].kind;
-                        depth += int(kind == TokenKind::OpenParenthesis) -
-                                 int(kind == TokenKind::CloseParenthesis);
-                        if (depth == 0)
-                            break;
+                Id base = kNone;
+                if (separates(before))
+                    if (const auto it = paths.find(i - 1); it != paths.end())
+                        base = it->second;
+                if (!separates(before) || base != kNone) {
+                    const auto path = builder.expr(!separates(before)         ? ExprKind::Name
+                                                   : before == TokenKind::Dot ? ExprKind::Member
+                                                                              : ExprKind::Scoped,
+                                                   builder.string(token.valueText()), base);
+                    // `#(...)`, which makes no other class of it for what is asked here.
+                    auto next = i + 1;
+                    if (next + 1 < skipped.tokens.size() &&
+                        skipped.tokens[next].kind == TokenKind::Hash &&
+                        skipped.tokens[next + 1].kind == TokenKind::OpenParenthesis) {
+                        int depth = 0;
+                        for (++next; next < skipped.tokens.size(); ++next) {
+                            const auto kind = skipped.tokens[next].kind;
+                            depth += int(kind == TokenKind::OpenParenthesis) -
+                                     int(kind == TokenKind::CloseParenthesis);
+                            if (depth == 0)
+                                break;
+                        }
+                        ++next;
                     }
-                    before_arguments.emplace(++next, left);
+                    paths.emplace(next, path);
+                    if (next < skipped.tokens.size() && separates(skipped.tokens[next].kind))
+                        builder.behind(
+                            skipped.tokens[next],
+                            next + 1 < skipped.tokens.size() ? skipped.tokens[next + 1] : Token(),
+                            skipped.tokens[next].kind == TokenKind::Dot ? ExprKind::Member
+                                                                        : ExprKind::Scoped,
+                            path);
                 }
-                if (next < skipped.tokens.size() && separates(skipped.tokens[next].kind))
-                    builder.behind(skipped.tokens[next],
-                                   next + 1 < skipped.tokens.size() ? skipped.tokens[next + 1]
-                                                                    : Token(),
-                                   skipped.tokens[next].kind == TokenKind::Dot ? ExprKind::Member
-                                                                               : ExprKind::Scoped,
-                                   left);
             }
             before = token.kind;
         }
@@ -1928,6 +1936,12 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             graphs[site.by].includes.push_back(
                 {site.file, site.scope == 0 ? around[site.by] : site.scope});
         }
+    std::vector<std::vector<Id>> bodies(graphs.size());
+    for (Id id = 0; id < whole.scopes.size(); ++id)
+        if (const auto home = homes.scopes[id];
+            home < graphs.size() && around[home] != kNone && id != around[home] &&
+            whole.scopes[id].kind == ScopeKind::Subroutine && whole.scopes[id].base != kNone)
+            bodies[home].push_back(id);
     std::vector<bool> wanted(graphs.size(), only.empty());
     for (const auto& uri : only)
         if (const auto it = index.source_file_ids.find(uri); it != index.source_file_ids.end())
@@ -1939,7 +1953,8 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             continue;
         auto graph = around[home] == kNone
                          ? Graph{}
-                         : extract(std::move(graphs[home]), around[home], elsewhere[home]);
+                         : extract(std::move(graphs[home]), around[home], elsewhere[home],
+                                   bodies[home]);
         if (graph.scopes.empty())
             graph.scopes.push_back({});
         const auto map = [&](uint32_t& file) {

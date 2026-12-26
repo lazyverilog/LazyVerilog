@@ -918,7 +918,13 @@ static std::vector<std::string> class_path(const slang::syntax::SyntaxNode* node
             path.emplace_back(cls->name.valueText());
         else if (const auto* module = node->as_if<ModuleDeclarationSyntax>())
             path.emplace_back(module->header->name.valueText());
-        else if (const auto* body = node->as_if<FunctionDeclarationSyntax>())
+        else if (const auto* block = node->as_if<GenerateBlockSyntax>()) {
+            const std::string name(block->beginName ? block->beginName->name.valueText()
+                                   : block->label   ? block->label->name.valueText()
+                                                    : std::string_view{});
+            if (!name.empty() && !name.starts_with('#'))
+                path.push_back(name);
+        } else if (const auto* body = node->as_if<FunctionDeclarationSyntax>())
             if (const auto* name = body->prototype->name->as_if<ScopedNameSyntax>())
                 path.push_back(std::string(name->left->getLastToken().valueText()) +
                                "::" + std::string(name->right->getLastToken().valueText()));

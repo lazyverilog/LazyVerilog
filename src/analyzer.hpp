@@ -620,7 +620,7 @@ class Analyzer {
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
                                          std::pair<int, int> behind) const;
     /// Of the class at @p path in @p state's text: the names of the packages,
-    /// modules and classes around it and its own, or `C::f` for the body of `f`
+    /// modules, generate blocks and classes around it and its own, or `C::f` for the body of `f`
     /// outside of `C`.  Asked at every keystroke, so it is read from the names
     /// last put together, unless this text had no such class then or it extended
     /// another one.

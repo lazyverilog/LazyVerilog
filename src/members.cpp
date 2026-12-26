@@ -7,8 +7,6 @@
 
 #include <algorithm>
 #include <map>
-#include <span>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -59,50 +57,51 @@ void spell(const names::Graph& graph, names::Id id, std::string& out) {
     }
 }
 
-/// Whether the packages, modules and classes around @p scope, and itself, are @p path.
-bool is_at(const names::Graph& graph, names::Id scope, std::span<const std::string> path) {
-    for (; scope != names::kNone; scope = graph.scopes[scope].parent) {
-        const auto& each = graph.scopes[scope];
-        if (each.kind != names::ScopeKind::Package && each.kind != names::ScopeKind::Module &&
-            each.kind != names::ScopeKind::Interface && each.kind != names::ScopeKind::Class)
-            continue;
-        if (path.empty() || graph.text(each.name) != path.back())
-            return false;
-        path = path.first(path.size() - 1);
-    }
-    return path.empty();
-}
-
-/// The class at @p path; see Analyzer::members_of_class().
+/// The class at @p path, or the bodies `C::f` there; see Analyzer::members_of_class().
 struct ClassPlace {
-    std::vector<names::Id> scopes;        ///< of its declaration
-    std::vector<const names::Use*> named; ///< the `f` of a body `C::f`
-    std::vector<std::string> bases;       ///< what each of them extends, or the `C`, as written
+    std::vector<names::Id> scopes;
+    std::vector<std::string> bases; ///< what each of them extends, or the `C`, as written
 };
 
-ClassPlace find_class(const names::Graph& graph, std::span<const std::string> path) {
-    ClassPlace found;
-    if (path.empty())
-        return found;
-    if (const auto split = path.back().find("::"); split != std::string::npos) {
-        const auto cls = std::string_view(path.back()).substr(0, split);
-        const auto [first, last] =
-            graph.used(graph.find(std::string_view(path.back()).substr(split + 2)));
-        for (const auto* use = first; use != last; ++use)
-            if (use->role == names::Role::Scoped && use->qualifier != names::kNone &&
-                graph.exprs[use->qualifier].name != names::kNone &&
-                graph.text(graph.exprs[use->qualifier].name) == cls &&
-                is_at(graph, use->scope, path.first(path.size() - 1))) {
-                found.named.push_back(use);
-                spell(graph, use->qualifier, found.bases.emplace_back());
-            }
-        return found;
+/// What a scope adds to a path: nothing for one without a name of its own.
+std::string step_of(const names::Graph& graph, const names::Scope& scope) {
+    const auto name = graph.text(scope.name);
+    switch (scope.kind) {
+    case names::ScopeKind::Package:
+    case names::ScopeKind::Module:
+    case names::ScopeKind::Interface:
+    case names::ScopeKind::Class:
+        return std::string(name);
+    case names::ScopeKind::Generate:
+        return name.starts_with('#') ? std::string{} : std::string(name);
+    case names::ScopeKind::Subroutine:
+        if (scope.base != names::kNone && graph.exprs[scope.base].name != names::kNone)
+            return std::string(graph.text(graph.exprs[scope.base].name)) +
+                   "::" + std::string(name);
+        return {};
+    default:
+        return {};
     }
-    for (names::Id id = 0; id < graph.scopes.size(); ++id)
-        if (graph.scopes[id].kind == names::ScopeKind::Class && is_at(graph, id, path)) {
-            found.scopes.push_back(id);
-            spell(graph, graph.scopes[id].base, found.bases.emplace_back());
-        }
+}
+
+ClassPlace find_class(const names::Graph& graph, const std::vector<std::string>& path) {
+    ClassPlace found;
+    for (names::Id id = 0; id < graph.scopes.size(); ++id) {
+        const auto kind = graph.scopes[id].kind;
+        if (path.empty() ||
+            (kind != names::ScopeKind::Class && kind != names::ScopeKind::Subroutine) ||
+            step_of(graph, graph.scopes[id]) != path.back())
+            continue;
+        size_t left = path.size();
+        bool same = true;
+        for (auto at = id; same && at != names::kNone; at = graph.scopes[at].parent)
+            if (const auto step = step_of(graph, graph.scopes[at]); !step.empty())
+                same = left > 0 && step == path[--left];
+        if (!same || left != 0)
+            continue;
+        found.scopes.push_back(id);
+        spell(graph, graph.scopes[id].base, found.bases.emplace_back());
+    }
     return found;
 }
 
@@ -184,11 +183,8 @@ Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const Documen
     const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
     Members result;
     for (const auto shard : names->project.shards_of(uri)) {
-        const auto place = find_class(names->project.graph(shard), path);
-        for (const auto scope : place.scopes)
+        for (const auto scope : find_class(names->project.graph(shard), path).scopes)
             add_members(*names, names->display.members_of_this(shard, scope).levels, result);
-        for (const auto* use : place.named)
-            add_members(*names, names->display.members(shard, *use).levels, result);
     }
     return result;
 }
