@@ -231,23 +231,23 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   `cfg.get().active`, `lib::gcfg.active`, `reg_c::inst.active`, `?:` and `` `CFG `` receivers; one header
   layout also edits `cfg.active`; warm-cache enum member lookups empty; two-projects folder loses macro
   constructors; highlight/rename slow with thousands of one field name. (Check which #301 covers.)
-- (fix on hand: local/completion 43599bc, 2198/2198, reviewed three times, ready; own PR after #336) #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
+- (fix on hand: patches/completion.patch, on #343 + main 85f8225, 2211/2211, reviewed three times; own PR after the diagram) #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
   import + same-name file class offers both; nested class base; array/queue handle without index offers
   element members; `super.` offers own members after a same-named base; two projects declaring the
   same class (ClassFinder, OverrideClassView, `find_class`, scan order, tie order, `h.` completion) —
   suggested as its own PR; not checked on OpenTitan; a header outside every project loses macro-made names.
-- (in #336, reviewed) #285 inlay hints / signature: virtual interface tasks in an open file; covergroup `sample`; typedef
+- (merged in #336) #285 inlay hints / signature: virtual interface tasks in an open file; covergroup `sample`; typedef
   written by a macro between two classes; nested generic base can show WRONG names (fix first); macro
   header in two packages; deep typedef chains; inherited-member origin, macro-generated members and
   parameterisation hints left out; uvm_full_example.sv missing.
 - #293 index cache: an include only a fragment parse reaches is not watched; a missing listed file
-  handled last; a newly listed file's facts twice; burst header-shard config depends on worker order.
+  handled last (done: #344); a newly listed file's facts twice; burst header-shard config depends on worker order.
 - #282 AutoInst positional: VS Code command never clicked; Neovim smokes skipped in CI; translate_off
   refusal not run through synthesis; `` `ifdef `` choosing between includes unseen.
-- (fix on hand: local/diagram b88b7aa, 2195/2195, reviewed except its last commit, which makes flop_chains() linear; own PR) #284/#289/#290 diagram: compare-with-parameter reset level
+- (fix on hand: patches/diagram.patch, on #343 + main 85f8225, 2211/2211, reviewed except its last commit, which groups always blocks by clock; own PR after #343) #284/#289/#290 diagram: compare-with-parameter reset level
   unknown; "in 2 loops" wording for generate blocks; lines over 120 characters silently dropped.
   Left as limits: framebuf marked FIFO (not reproduced with a small example); partly undriven bus (documented).
-- (fix on hand: local/server 360ab22, reviewed, ready; conflicts with main in tests/request_reply_cli_smoke.cpp; own PR) Found 2026-12-26, on main as well: references asked right after an edit or an open, before the parse,
+- (#343; the owner approved merging it once its CI is green) Found 2026-12-26, on main as well: references asked right after an edit or an open, before the parse,
   answer from the text on disk or with nothing. Rename waits or refuses.
 - (same fix) Found 2026-12-26: `codeAction` and `documentSymbol` answer without the tree while a file is parsed.
 - (same fix) Found 2026-12-26, on main before #327 as well: a client that keeps sending requests after `exit` can

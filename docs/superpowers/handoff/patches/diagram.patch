@@ -1,0 +1,1002 @@
+From 9010f372374341414a7255a75ff26d4acd91e43a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 07:39:03 +0000
+Subject: [PATCH 1/4] fix(diagram): long lines are said, and a reset compared
+ with a parameter is found
+
+- "these lines may be one element" was left out when it got longer than 120
+  characters. It goes on in the next line now, and says "generate blocks", as
+  an `if` is no loop.
+- `if (rst_n != ACTIVE)` is read as a test of the level that the module gives
+  the parameter. Without a value it stays "reset or load".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDdGkDvvq3AcmZKq7Eo
+---
+ docs/diagram/index.md          | 10 +++----
+ src/features/diagram_model.cpp | 22 +++++++--------
+ src/module_facts.cpp           | 50 ++++++++++++++++++++++++++++++----
+ tests/test_diagram.cpp         | 27 ++++++++++++++----
+ 4 files changed, 81 insertions(+), 28 deletions(-)
+
+diff --git a/docs/diagram/index.md b/docs/diagram/index.md
+index 9776757..3feb7fa 100644
+--- a/docs/diagram/index.md
++++ b/docs/diagram/index.md
+@@ -77,8 +77,8 @@ These come from the code, never from a signal's name:
+ | Shown | When |
+ |-------|------|
+ | `clock` | The signal's edge triggers an always block, here or inside an instance |
+-| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;` |
+-| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load |
++| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`. The test may compare with a parameter that the module gives a number: `if (rst_n != ACTIVE)` with `parameter ACTIVE = 1'b0` |
++| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load. Also when the test compares with something whose value the module does not give |
+ | `edge and test contradict` | The constants are where the reset is not active: `negedge rst` with `if (rst) q <= 0; else q <= d;`, or the other way round. Also `negedge rst` with `if (rst)` and no `else`. When both branches take only constants, as in a state machine, the `else` is taken as the reset and no contradiction is shown |
+ | `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries, in a module that does little else |
+ | `has a FIFO` | The same in a module that does more, such as a UART or a cache |
+@@ -122,10 +122,10 @@ apart by how they are written, and lines that may be one element meet only at th
+ Where a loop reaches an element that another line stands for, a line below the module says so:
+ 
+ - `these lines may be one element: bus[i] and bus[j]`
+-- `these lines may be one element: bus[i] in 2 loops`, for two loops with the same `i`
++- `these lines may be one element: bus[i] in 2 generate blocks`, for two loops with the same `i`
+ 
+-It is left out when it would be long, and when the file does not give the numbers to tell, as for
+-`bus[0]` and `bus[N]`.
++It is left out when the file does not give the numbers to tell, as for `bus[0]` and `bus[N]`,
++and in a module with more than 32 such elements.
+ 
+ Known limits:
+ 
+diff --git a/src/features/diagram_model.cpp b/src/features/diagram_model.cpp
+index 95d2fee..281d50a 100644
+--- a/src/features/diagram_model.cpp
++++ b/src/features/diagram_model.cpp
+@@ -1715,7 +1715,7 @@ private:
+         std::vector<const Scope*> scopes{}; ///< where it is used
+     };
+ 
+-    /// `arr[i] in 2 loops, arr[j] and arr[0]`.
++    /// `arr[i] in 2 generate blocks, arr[j] and arr[0]`.
+     static std::string group_text(const std::vector<Element>& elements,
+                                   const std::vector<size_t>& group) {
+         std::vector<std::pair<std::string, int>> names;
+@@ -1733,7 +1733,7 @@ private:
+             out += i == 0 ? "" : i + 1 == names.size() ? " and " : ", ";
+             out += names[i].first;
+             if (names[i].second > 1)
+-                out += " in " + std::to_string(names[i].second) + " loops";
++                out += " in " + std::to_string(names[i].second) + " generate blocks";
+         }
+         return out;
+     }
+@@ -1763,8 +1763,7 @@ private:
+     /// Lines that may stand for one thing: `arr[i]` of one loop and `arr[j]` of
+     /// the next.  Each group has only what may be the same as all others in it.
+     void note_shared_elements() {
+-        constexpr size_t kMost = 32;     // each is compared with each
+-        constexpr size_t kLongest = 120; // a longer line helps nobody
++        constexpr size_t kMost = 32; // each is compared with each
+         int budget = 200'000;
+         for (const auto& [block, elements] : elements_) {
+             const size_t count = elements.size();
+@@ -1805,12 +1804,10 @@ private:
+                     if (std::find(groups.begin(), groups.end(), words) == groups.end())
+                         groups.push_back(words);
+                 }
+-            auto text = std::string("these lines may be one ") +
+-                        (elements[0].member.empty() ? "element: " : "signal: ");
+-            for (size_t i = 0; i < groups.size(); ++i)
+-                text += (i ? "; " : "") + groups[i];
+-            if (!groups.empty() && text.size() <= kLongest)
+-                out_.notes.push_back(std::move(text));
++            if (!groups.empty())
++                out_.notes.push_back(std::string("these lines may be one ") +
++                                     (elements[0].member.empty() ? "element: " : "signal: ") +
++                                     join(groups, "; "));
+         }
+     }
+ 
+@@ -3347,7 +3344,8 @@ private:
+             out_.notes.push_back(std::string(what) + " is not drawn: " + line_list(lines));
+     }
+ 
+-    template <typename Names> static std::string join(const Names& names) {
++    template <typename Names>
++    static std::string join(const Names& names, const char* between = ", ") {
+         std::string out;
+         size_t count = 0;
+         for (const auto& name : names) {
+@@ -3355,7 +3353,7 @@ private:
+                 out += " and " + std::to_string(names.size() - count) + " more";
+                 break;
+             }
+-            out += (count++ ? ", " : "") + name;
++            out += (count++ ? between : "") + name;
+         }
+         return out;
+     }
+diff --git a/src/module_facts.cpp b/src/module_facts.cpp
+index 1dca615..8b7f5f1 100644
+--- a/src/module_facts.cpp
++++ b/src/module_facts.cpp
+@@ -1165,6 +1165,46 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
+     }
+ };
+ 
++/// What @p expr says as a number: written as one, `'0`, `'1`, or a parameter
++/// that the module, or a generate block around @p expr, gives such a value.
++std::optional<int64_t> known_value(const ExpressionSyntax& written, int depth = 0) {
++    const auto* expr = strip_parens(&written);
++    if (!expr || depth > 8)
++        return std::nullopt;
++    if (const auto value = number_value(*expr))
++        return value;
++    if (const auto text = compact_text(*expr); text == "'0" || text == "'1")
++        return text == "'1";
++    const auto name = plain_identifier(expr);
++    if (name.empty())
++        return std::nullopt;
++    const DeclaratorSyntax* found = nullptr;
++    const auto look = [&](const ParameterDeclarationBaseSyntax& node) {
++        if (const auto* parameter = node.as_if<ParameterDeclarationSyntax>())
++            for (const auto* each : parameter->declarators)
++                if (each->name.valueText() == name)
++                    found = each;
++    };
++    const auto look_in = [&](const auto& members) {
++        for (const auto* member : members)
++            if (const auto* node = member->template as_if<ParameterDeclarationStatementSyntax>())
++                look(*node->parameter);
++    };
++    for (const SyntaxNode* at = expr->parent; at && !found; at = at->parent) {
++        if (const auto* block = at->as_if<GenerateBlockSyntax>())
++            look_in(block->members);
++        else if (const auto* module = at->as_if<ModuleDeclarationSyntax>()) {
++            look_in(module->members);
++            if (const auto* ports = module->header->parameters; ports && !found)
++                for (const auto* each : ports->declarations)
++                    look(*each);
++            break;
++        }
++    }
++    return found && found->initializer ? known_value(*found->initializer->expr, depth + 1)
++                                       : std::nullopt;
++}
++
+ enum class Level { Unknown, High, Low };
+ 
+ /// The level of the signal written @p name at which @p expr holds.
+@@ -1204,12 +1244,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
+             other = binary->left;
+         else if (compact_text(*binary->left) != name)
+             return Level::Unknown;
+-        other = strip_parens(other);
+-        const auto value = number_value(*other);
+-        const auto text = compact_text(*other);
+-        const auto level = value == 0 || text == "'0"   ? Level::Low
+-                           : value == 1 || text == "'1" ? Level::High
+-                                                        : Level::Unknown;
++        const auto value = known_value(*other);
++        const auto level = value == 0   ? Level::Low
++                           : value == 1 ? Level::High
++                                        : Level::Unknown;
+         return differs ? inverted(level) : level;
+     }
+     return compact_text(*expr) == name ? Level::High : Level::Unknown;
+diff --git a/tests/test_diagram.cpp b/tests/test_diagram.cpp
+index 4844eb2..0b8278b 100644
+--- a/tests/test_diagram.cpp
++++ b/tests/test_diagram.cpp
+@@ -1450,7 +1450,8 @@ TEST_CASE("diagram: an asynchronous load is not called a reset", "[diagram]") {
+ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
+     using Rows = std::vector<std::string>;
+     const auto of = [](const std::string& edge, const std::string& body) {
+-        const auto picture = draw("module m (input clk, r, s, d, e, output reg q);\n"
++        const auto picture = draw("module m #(parameter bit ONE = 1'b1) (input clk, r, s, d, e, output reg q);\n"
++                                  "  localparam ZERO = LOW, LOW = 1'b0;\n"
+                                   "  always @(posedge clk or " + edge + ") " + body + "\nendmodule\n");
+         auto rows = clock_rows(picture);
+         REQUIRE_FALSE(rows.empty());
+@@ -1471,6 +1472,15 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
+     CHECK(of("posedge r", "if (!r) q <= d; else q <= 0;") == high);
+     CHECK(of("posedge r", "begin if (~r) begin q <= d; end else begin q <= 0; end end") == high);
+     CHECK(of("posedge r", "if (r == 1'b0) q <= d; else q <= 0;") == high);
++    // Against a parameter: its value tells, and without one nothing does.
++    const Rows load{"async reset or load, active low -> regs"};
++    CHECK(of("negedge r", "if (r == ON) q <= 0; else q <= d;") == low);
++    CHECK(of("negedge r", "if (r != ON) q <= d; else q <= 0;") == load);
++    CHECK(of("negedge r", "if (r != ZERO) q <= d; else q <= 0;") == low);
++    CHECK(of("posedge r", "if (r != ONE) q <= d; else q <= 0;") == high);
++    CHECK(of("posedge r", "if (r == ONE) q <= d; else q <= 0;") ==
++          Rows{"async reset or load, active high -> regs"});
++    CHECK(of("negedge r", "if (r == ZERO) q <= d; else q <= 0;") == load);
+     // Several statements, each with a reset of its own.
+     CHECK(of("negedge r", "begin if (r) q <= d; else q <= 0; if (!r) q <= 1; else q <= e; end") == low);
+     // The next reset is in the branch that runs.
+@@ -1527,14 +1537,20 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
+     CHECK(of(loop("i", "N", drive("i")) + loop("j", "N", drive("j")) + drive("0")) ==
+           "arr[i], arr[j] and arr[0]");
+     // One name in several loops is said once.
+-    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 loops");
++    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 generate blocks");
+     CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i")) + loop("i", "2", drive("i")) +
+-             loop("k", "4", drive("k"))) == "arr[i] in 3 loops and arr[k]");
++             loop("k", "4", drive("k"))) == "arr[i] in 3 generate blocks and arr[k]");
+     // A chain, from its first element to its last.
+     CHECK(of(drive("0") + loop("i", "N-1", drive("i") + drive("i+1")) + drive("N-1")) ==
+           "arr[0] and arr[i]; arr[i] and arr[i+1]; arr[i+1] and arr[N-1]");
+     CHECK(of(drive("0") + drive("1-1")) == "arr[0] and arr[1-1]");
+ 
++    // Two blocks without a loop.
++    const auto block = [&](const std::string& body) {
++        return "  if (N > 1) begin : g" + std::to_string(++count) + " localparam P = 1; " + body + "end\n";
++    };
++    CHECK(of(block(drive("P")) + block(drive("P"))) == "arr[P] in 2 generate blocks");
++
+     // Two that cannot be the same are never in one group.
+     CHECK(of(drive("0") + drive("1") + loop("p", "2", drive("p"))) ==
+           "arr[0] and arr[p]; arr[1] and arr[p]");
+@@ -1607,10 +1623,11 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
+         sum += "+Z";
+     CHECK(of(drive("0" + sum) + drive("1" + sum) + loop("i", "N" + sum, drive("i")) + "if (N" + sum +
+              ") begin " + drive("2") + "end\n") == "arr[i] and arr[2]");
+-    // Too long to help.
++    // However long it gets: it goes on in the next line.
+     const std::string longer = "a_rather_long_name_of_an_offset_that_goes_on";
+     CHECK(of("  localparam " + longer + " = 0;\n" + loop("i", "4", drive("i+" + longer)) +
+-             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) == "");
++             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) ==
++          "arr[i+" + longer + "],");
+ 
+     // Two signals of one element are two signals.
+     const std::string pair = "module pair (output y, q);\n  assign y = 1; assign q = 0;\nendmodule\n"
+-- 
+2.43.0
+
+
+From c50a9e1df3f1c13fccdd89fcdefe42911399c94a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 10:54:33 +0000
+Subject: [PATCH 2/4] perf(diagram): the parameters of a module are read once
+ for all of its resets
+
+Each reset compared with a parameter looked through the whole module, once
+more for each parameter the value came from: 8000 such blocks took 283 ms to
+index instead of 94. Each scope is now read once. It also knows what is no
+parameter, so a signal, a genvar or a block's own parameter of the same name
+is not taken for the module's.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDdGkDvvq3AcmZKq7Eo
+---
+ docs/diagram/index.md          |   6 +-
+ src/features/diagram_model.cpp |   3 +-
+ src/module_facts.cpp           | 109 ++++++++++++++++++++++-----------
+ src/module_facts.hpp           |  23 ++++++-
+ tests/test_diagram.cpp         |  60 ++++++++++++++++++
+ 5 files changed, 158 insertions(+), 43 deletions(-)
+
+diff --git a/docs/diagram/index.md b/docs/diagram/index.md
+index 3feb7fa..fe4aa0b 100644
+--- a/docs/diagram/index.md
++++ b/docs/diagram/index.md
+@@ -77,8 +77,8 @@ These come from the code, never from a signal's name:
+ | Shown | When |
+ |-------|------|
+ | `clock` | The signal's edge triggers an always block, here or inside an instance |
+-| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`. The test may compare with a parameter that the module gives a number: `if (rst_n != ACTIVE)` with `parameter ACTIVE = 1'b0` |
+-| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load. Also when the test compares with something whose value the module does not give |
++| `reset` | An asynchronous reset: its edge is in the event list and the block tests it first. The reset branch is the `if`, or the `else` when the normal case comes first: `negedge rst_n` with `if (rst_n) q <= d; else q <= 0;`. The test may compare with a parameter that the module gives a number: `if (rst_n != ACTIVE)` with `parameter ACTIVE = 1'b0`. That number is used even where an instance overrides the parameter |
++| `reset or load` | The same, but the reset branch takes a signal and not only constants, so it may be an asynchronous load. Also when the normal case comes first and the test compares with something whose value the module does not give as a number, such as a parameter of a package or `1 - 1` |
+ | `edge and test contradict` | The constants are where the reset is not active: `negedge rst` with `if (rst) q <= 0; else q <= d;`, or the other way round. Also `negedge rst` with `if (rst)` and no `else`. When both branches take only constants, as in a state machine, the `else` is taken as the reset and no contradiction is shown |
+ | `FIFO` | A memory with a write and a read pointer that each step under their own condition, and logic that compares the pointers or counts the entries, in a module that does little else |
+ | `has a FIFO` | The same in a module that does more, such as a UART or a cache |
+@@ -125,7 +125,7 @@ Where a loop reaches an element that another line stands for, a line below the m
+ - `these lines may be one element: bus[i] in 2 generate blocks`, for two loops with the same `i`
+ 
+ It is left out when the file does not give the numbers to tell, as for `bus[0]` and `bus[N]`,
+-and in a module with more than 32 such elements.
++and for an array with more than 32 such elements.
+ 
+ Known limits:
+ 
+diff --git a/src/features/diagram_model.cpp b/src/features/diagram_model.cpp
+index 281d50a..87c6f0d 100644
+--- a/src/features/diagram_model.cpp
++++ b/src/features/diagram_model.cpp
+@@ -2778,7 +2778,7 @@ private:
+             return symbol && (symbol->kind == Symbol::Kind::Net ||
+                               symbol->kind == Symbol::Kind::Instance ||
+                               symbol->kind == Symbol::Kind::Outside);
+-        });
++        }, scope_names_);
+         const int line = design_.line_of(process.keyword);
+         Access access;
+         CodeReader reader(*this, scope, access);
+@@ -3360,6 +3360,7 @@ private:
+ 
+     Design& design_;
+     const ModuleDeclarationSyntax& node_;
++    ScopeNames scope_names_;
+     const SourceManager& sm_;
+     const std::vector<SourceLocation>& errors_;
+     BufferID buffer_;
+diff --git a/src/module_facts.cpp b/src/module_facts.cpp
+index 8b7f5f1..4509b8c 100644
+--- a/src/module_facts.cpp
++++ b/src/module_facts.cpp
+@@ -132,6 +132,7 @@ struct ClockedBlock {
+ /// The declarations and assignments of one module, flat.  A name a generate
+ /// block declares again means two things, so nothing is claimed about it.
+ struct ModuleScan {
++    ScopeNames scopes;
+     std::unordered_map<Name, std::string> dimensions; ///< packed; of ports and variables
+     std::unordered_set<Name> ports;
+     std::unordered_set<Name> arrays;
+@@ -297,7 +298,7 @@ struct ModuleScan {
+ 
+     void add_block(const ProceduralBlockSyntax& block) {
+         auto clocking =
+-            read_clocking(block, [&](Name name) { return dimensions.contains(name); });
++            read_clocking(block, [&](Name name) { return dimensions.contains(name); }, scopes);
+         if (clocking.edges.empty()) {
+             if (block.kind == SyntaxKind::AlwaysFFBlock)
+                 ++other_items;
+@@ -1166,49 +1167,27 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
+ };
+ 
+ /// What @p expr says as a number: written as one, `'0`, `'1`, or a parameter
+-/// that the module, or a generate block around @p expr, gives such a value.
+-std::optional<int64_t> known_value(const ExpressionSyntax& written, int depth = 0) {
++/// that a scope around @p expr gives such a value.
++std::optional<int64_t> known_value(const ExpressionSyntax& written, ScopeNames& names,
++                                   int depth = 0) {
+     const auto* expr = strip_parens(&written);
+-    if (!expr || depth > 8)
++    if (!expr || depth > 64) // `parameter A = B, B = A`
+         return std::nullopt;
+     if (const auto value = number_value(*expr))
+         return value;
+     if (const auto text = compact_text(*expr); text == "'0" || text == "'1")
+         return text == "'1";
+     const auto name = plain_identifier(expr);
+-    if (name.empty())
+-        return std::nullopt;
+-    const DeclaratorSyntax* found = nullptr;
+-    const auto look = [&](const ParameterDeclarationBaseSyntax& node) {
+-        if (const auto* parameter = node.as_if<ParameterDeclarationSyntax>())
+-            for (const auto* each : parameter->declarators)
+-                if (each->name.valueText() == name)
+-                    found = each;
+-    };
+-    const auto look_in = [&](const auto& members) {
+-        for (const auto* member : members)
+-            if (const auto* node = member->template as_if<ParameterDeclarationStatementSyntax>())
+-                look(*node->parameter);
+-    };
+-    for (const SyntaxNode* at = expr->parent; at && !found; at = at->parent) {
+-        if (const auto* block = at->as_if<GenerateBlockSyntax>())
+-            look_in(block->members);
+-        else if (const auto* module = at->as_if<ModuleDeclarationSyntax>()) {
+-            look_in(module->members);
+-            if (const auto* ports = module->header->parameters; ports && !found)
+-                for (const auto* each : ports->declarations)
+-                    look(*each);
+-            break;
+-        }
+-    }
+-    return found && found->initializer ? known_value(*found->initializer->expr, depth + 1)
++    const auto* found = name.empty() ? nullptr : names.parameter(*expr, name);
++    return found && found->initializer ? known_value(*found->initializer->expr, names, depth + 1)
+                                        : std::nullopt;
+ }
+ 
+ enum class Level { Unknown, High, Low };
+ 
+ /// The level of the signal written @p name at which @p expr holds.
+-Level tested_level(const ExpressionSyntax* expr, const std::string& name, int depth = 0) {
++Level tested_level(const ExpressionSyntax* expr, const std::string& name, ScopeNames& scopes,
++                   int depth = 0) {
+     expr = strip_parens(expr);
+     if (!expr || depth > 16)
+         return Level::Unknown;
+@@ -1218,7 +1197,7 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
+     if (expr->kind == SyntaxKind::UnaryLogicalNotExpression ||
+         expr->kind == SyntaxKind::UnaryBitwiseNotExpression)
+         return inverted(
+-            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, depth + 1));
++            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, scopes, depth + 1));
+     if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
+         if (expr->kind == SyntaxKind::LogicalOrExpression ||
+             expr->kind == SyntaxKind::BinaryOrExpression ||
+@@ -1228,10 +1207,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
+             const ExpressionSyntax* rest = expr;
+             for (; rest->kind == expr->kind; rest = rest->as<BinaryExpressionSyntax>().left)
+                 if (const auto level = tested_level(rest->as<BinaryExpressionSyntax>().right, name,
+-                                                    depth + 1);
++                                                    scopes, depth + 1);
+                     level != Level::Unknown)
+                     return level;
+-            return tested_level(rest, name, depth + 1);
++            return tested_level(rest, name, scopes, depth + 1);
+         }
+         const bool equal = expr->kind == SyntaxKind::EqualityExpression ||
+                            expr->kind == SyntaxKind::CaseEqualityExpression;
+@@ -1244,7 +1223,7 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
+             other = binary->left;
+         else if (compact_text(*binary->left) != name)
+             return Level::Unknown;
+-        const auto value = known_value(*other);
++        const auto value = known_value(*other, scopes);
+         const auto level = value == 0   ? Level::Low
+                            : value == 1 ? Level::High
+                                         : Level::Unknown;
+@@ -1255,8 +1234,64 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
+ 
+ } // namespace
+ 
++const DeclaratorSyntax* ScopeNames::parameter(const SyntaxNode& from, std::string_view name) {
++    for (const SyntaxNode* at = from.parent; at; at = at->parent) {
++        if (at->kind != SyntaxKind::GenerateBlock && at->kind != SyntaxKind::LoopGenerate &&
++            at->kind != SyntaxKind::SequentialBlockStatement &&
++            at->kind != SyntaxKind::ParallelBlockStatement && !at->as_if<ModuleDeclarationSyntax>())
++            continue;
++        const auto [it, added] = declared_.try_emplace(at);
++        if (added)
++            it->second = names_in(*at);
++        if (const auto found = it->second.find(name); found != it->second.end())
++            return found->second;
++        if (at->as_if<ModuleDeclarationSyntax>())
++            break;
++    }
++    return nullptr;
++}
++
++ScopeNames::Names ScopeNames::names_in(const SyntaxNode& scope) {
++    Names names;
++    const auto parameters = [&](const ParameterDeclarationBaseSyntax& node) {
++        if (const auto* values = node.as_if<ParameterDeclarationSyntax>())
++            for (const auto* each : values->declarators)
++                names.try_emplace(each->name.valueText(), each);
++    };
++    const auto others = [&](const auto& declarators) {
++        for (const auto* each : declarators)
++            names.try_emplace(each->name.valueText(), nullptr);
++    };
++    const auto read = [&](const auto& self, const auto& items) -> void {
++        for (const SyntaxNode* item : items) {
++            if (const auto* parameter = item->as_if<ParameterDeclarationStatementSyntax>())
++                parameters(*parameter->parameter);
++            else if (const auto* data = item->as_if<DataDeclarationSyntax>())
++                others(data->declarators);
++            else if (const auto* net = item->as_if<NetDeclarationSyntax>())
++                others(net->declarators);
++            else if (const auto* region = item->as_if<GenerateRegionSyntax>())
++                self(self, region->members);
++        }
++    };
++    if (const auto* module = scope.as_if<ModuleDeclarationSyntax>()) {
++        if (module->header->parameters)
++            for (const auto* each : module->header->parameters->declarations)
++                parameters(*each);
++        read(read, module->members);
++    } else if (const auto* block = scope.as_if<GenerateBlockSyntax>()) {
++        read(read, block->members);
++    } else if (const auto* loop = scope.as_if<LoopGenerateSyntax>()) {
++        names.try_emplace(loop->identifier.valueText(), nullptr);
++    } else if (const auto* statements = scope.as_if<BlockStatementSyntax>()) {
++        read(read, statements->items);
++    }
++    return names;
++}
++
+ Clocking read_clocking(const ProceduralBlockSyntax& block,
+-                       const std::function<bool(std::string_view)>& is_signal) {
++                       const std::function<bool(std::string_view)>& is_signal,
++                       ScopeNames& scopes) {
+     Clocking out;
+     if (block.kind != SyntaxKind::AlwaysBlock && block.kind != SyntaxKind::AlwaysFFBlock)
+         return out;
+@@ -1312,7 +1347,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
+             tested[i] = true;
+             any = true;
+             auto& edge = out.edges[i];
+-            const auto level = tested_level(condition, names[i]);
++            const auto level = tested_level(condition, names[i], scopes);
+             const bool opposite = edge.posedge != edge.negedge && level != Level::Unknown &&
+                                   edge.posedge != (level == Level::High);
+             const bool first_loads = takes_signal(*statement.statement);
+diff --git a/src/module_facts.hpp b/src/module_facts.hpp
+index 1f2921f..2575bb2 100644
+--- a/src/module_facts.hpp
++++ b/src/module_facts.hpp
+@@ -10,6 +10,7 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <unordered_map>
+ #include <vector>
+ 
+ /// What the diagram may claim about a piece of RTL beyond its wires: clocks,
+@@ -39,6 +40,22 @@ struct EdgeEvent {
+     bool contradicts{false}; ///< `negedge rst` where the code tests `if (rst)`
+ };
+ 
++/// The parameters of a module by the scope that declares them, each scope read
++/// once.  Not to outlive the tree.
++class ScopeNames {
++  public:
++    /// The parameter that @p name is where @p from stands, or null: it is
++    /// something else there, or not declared in the module.
++    const slang::syntax::DeclaratorSyntax* parameter(const slang::syntax::SyntaxNode& from,
++                                                     std::string_view name);
++
++  private:
++    /// Null for what is no parameter.
++    using Names = std::unordered_map<std::string_view, const slang::syntax::DeclaratorSyntax*>;
++    static Names names_in(const slang::syntax::SyntaxNode& scope);
++    std::unordered_map<const slang::syntax::SyntaxNode*, Names> declared_;
++};
++
+ /// The event list of a procedural block, told apart into clock and resets.
+ struct Clocking {
+     std::vector<EdgeEvent> edges; ///< as written; empty: not an edge-triggered block
+@@ -58,9 +75,11 @@ struct Clocking {
+ /// Reads `always @(posedge clk or negedge rst_n) if (!rst_n) ... else ...`.
+ /// With several edges, the resets are the ones the leading `if`s test and the
+ /// clock is the one left over; any other shape has edges but no clock.
+-/// @p is_signal tells a signal from a constant, by name.
++/// @p is_signal tells a signal from a constant, by name.  @p scopes is of the
++/// module, for all of its blocks.
+ Clocking read_clocking(const slang::syntax::ProceduralBlockSyntax& block,
+-                       const std::function<bool(std::string_view)>& is_signal);
++                       const std::function<bool(std::string_view)>& is_signal,
++                       ScopeNames& scopes);
+ 
+ /// Calls @p fn for each member of @p members and of the generate blocks in
+ /// them, with whether it is inside one.  Does not enter nested modules.
+diff --git a/tests/test_diagram.cpp b/tests/test_diagram.cpp
+index 0b8278b..d591d0f 100644
+--- a/tests/test_diagram.cpp
++++ b/tests/test_diagram.cpp
+@@ -15,9 +15,12 @@
+ 
+ #include <condition_variable>
+ #include <filesystem>
++#include <iostream>
++#include <limits>
+ #include <fstream>
+ #include <mutex>
+ #include <random>
++#include <slang/syntax/SyntaxTree.h>
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -1510,6 +1513,63 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
+     CHECK(has(top, "2 flops in a row"));
+ }
+ 
++TEST_CASE("diagram: a reset is compared with the parameter its scope has", "[diagram]") {
++    const auto of = [](const std::string& body) {
++        const auto rows = clock_rows(
++            draw("module m (input clk, r, d, output reg q);\n  localparam ACT = 1'b1, i = 1'b1;\n" +
++                 body + "\nendmodule\n"));
++        REQUIRE(rows.size() == 2);
++        return rows[1];
++    };
++    const std::string on = "always @(posedge clk or negedge r) ";
++    const std::string test = "if (r == ACT) q <= 0; else q <= d;";
++    const std::string low = "async reset, active low -> regs";
++    CHECK(of(on + test) == "async reset, edge and test contradict -> regs");
++    CHECK(of("if (1) begin : g localparam ACT = 1'b0; " + on + test + " end") == low);
++    CHECK(of("if (1) begin : g logic ACT; " + on + test + " end") == low);
++    CHECK(of(on + "begin : b localparam ACT = 1'b0; " + test + " end") == low);
++    CHECK(of("for (genvar i = 0; i < 1; i++) begin : g " + on +
++             "if (r == i) q <= 0; else q <= d; end") == low);
++    // One given by another, and by itself.
++    std::string chain = "localparam A0 = 1'b0";
++    for (int i = 1; i <= 12; ++i)
++        chain += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
++    CHECK(of(chain + ";\n" + on + "if (r != A12) q <= d; else q <= 0;") == low);
++    CHECK(of("localparam X = Y, Y = X;\n" + on + "if (r != X) q <= d; else q <= 0;") ==
++          "async reset or load, active low -> regs");
++}
++
++TEST_CASE("diagram: resets compared with a parameter are read in linear time",
++          "[diagram][scaling]") {
++    // Each comparison used to look through the whole module.  Against the same
++    // module with the value written out.
++    const auto ms = [](const std::string& value) {
++        std::string text = "module m (input clk, rst_n);\n  localparam A0 = 1'b0";
++        for (int i = 1; i < 8; ++i)
++            text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
++        text += ";\n";
++        for (int i = 0; i < 4000; ++i) {
++            const auto n = std::to_string(i);
++            text += "  reg q" + n + ";\n  always @(posedge clk or negedge rst_n) if (rst_n != " +
++                    value + ") q" + n + " <= rst_n; else q" + n + " <= 1'b0;\n";
++        }
++        const auto tree = slang::syntax::SyntaxTree::fromText(text + "endmodule\n");
++        auto best = std::numeric_limits<double>::max();
++        for (int run = 0; run < 5; ++run) {
++            const auto start = std::chrono::steady_clock::now();
++            CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1);
++            best = std::min(best, std::chrono::duration<double, std::milli>(
++                                      std::chrono::steady_clock::now() - start)
++                                      .count());
++        }
++        return best;
++    };
++    const auto literal = ms("1'b0"), parameter = ms("A7");
++    std::cerr << "[scaling] 4000 resets: literal " << literal << " ms, parameter " << parameter
++              << " ms\n";
++    CHECK(parameter / literal < 2.5);
++}
++
+ TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
+     // The line below the module, without its first words; empty: no line.
+     const auto line_of = [](const std::string& text, const std::string& start) {
+-- 
+2.43.0
+
+
+From c6c123e87102bc2e0b6df584360a54cc7db92e39 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 11:32:59 +0000
+Subject: [PATCH 3/4] perf(diagram): the flops of a module are read in linear
+ time
+
+Each flop looked through all assignments of its module for another that drives
+its source, and each shift register for who reads its last bit. A file with
+8000 flops in one module took a second to index, now 45 ms.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDdGkDvvq3AcmZKq7Eo
+---
+ src/module_facts.cpp   | 32 +++++++++++++-----------
+ tests/test_diagram.cpp | 57 ++++++++++++++++++++++--------------------
+ 2 files changed, 48 insertions(+), 41 deletions(-)
+
+diff --git a/src/module_facts.cpp b/src/module_facts.cpp
+index 4509b8c..d62502c 100644
+--- a/src/module_facts.cpp
++++ b/src/module_facts.cpp
+@@ -428,6 +428,13 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+         for (const auto& [name, count] : left.count)
+             driven[name] += count;
+     }
++    // `assign out = r[N-1];` by `r`: the bit read, and `out`.
++    std::unordered_map<Name, std::vector<std::pair<std::string, Name>>> bit_readers;
++    for (const auto& assignment : scan.assignments)
++        if (assignment.process == -1 && assignment.conditions.empty())
++            if (const auto to = plain_identifier(assignment.left); !to.empty())
++                if (auto [name, bit] = selected(assignment.right); !name.empty())
++                    bit_readers[name].emplace_back(std::move(bit), to);
+ 
+     for (size_t index = 0; index < scan.clocked.size(); ++index) {
+         const auto& block = scan.clocked[index];
+@@ -518,14 +525,11 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+                 continue;
+             if (other_uses(to, 2) != 1)
+                 continue;
+-            for (const auto& reader : scan.assignments) {
+-                const auto [name, bit] = selected(reader.right);
+-                if (reader.process == -1 && name == to && bit == top &&
+-                    reader.conditions.empty() && !plain_identifier(reader.left).empty())
+-                    out.push_back({std::string(from),
+-                                   std::string(plain_identifier(reader.left)), width_of(top),
+-                                   std::string(block.clock), std::string(to)});
+-            }
++            if (const auto readers = bit_readers.find(to); readers != bit_readers.end())
++                for (const auto& [bit, reader] : readers->second)
++                    if (bit == top)
++                        out.push_back({std::string(from), std::string(reader), width_of(top),
++                                       std::string(block.clock), std::string(to)});
+         }
+ 
+         std::unordered_map<Name, Name> next;
+@@ -534,6 +538,11 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+             next.try_emplace(from, to);
+             flops.insert(to);
+         }
++        std::unordered_set<Name> registered; // by this clock, on either edge
++        for (const auto& assignment : scan.assignments)
++            if (assignment.process >= 0 &&
++                scan.clocked[size_t(assignment.process)].clock == block.clock)
++                registered.insert(plain_identifier(assignment.left));
+         for (const auto& [first, head] : steps) {
+             if (flops.contains(head))
+                 continue;
+@@ -547,12 +556,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+             }
+             // A source this clock already registers is a delay, still flops in
+             // a row, but the chain would begin before what is shown.
+-            const bool registered = std::any_of(
+-                scan.assignments.begin(), scan.assignments.end(), [&](const Assignment& other) {
+-                    return other.process >= 0 && plain_identifier(other.left) == head &&
+-                           scan.clocked[size_t(other.process)].clock == block.clock;
+-                });
+-            if (depth >= 2 && !registered)
++            if (depth >= 2 && !registered.contains(head))
+                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
+                                std::string(block.clock), std::string(last)});
+         }
+diff --git a/tests/test_diagram.cpp b/tests/test_diagram.cpp
+index d591d0f..2c2bd1d 100644
+--- a/tests/test_diagram.cpp
++++ b/tests/test_diagram.cpp
+@@ -15,8 +15,6 @@
+ 
+ #include <condition_variable>
+ #include <filesystem>
+-#include <iostream>
+-#include <limits>
+ #include <fstream>
+ #include <mutex>
+ #include <random>
+@@ -1539,35 +1537,40 @@ TEST_CASE("diagram: a reset is compared with the parameter its scope has", "[dia
+           "async reset or load, active low -> regs");
+ }
+ 
+-TEST_CASE("diagram: resets compared with a parameter are read in linear time",
+-          "[diagram][scaling]") {
+-    // Each comparison used to look through the whole module.  Against the same
+-    // module with the value written out.
+-    const auto ms = [](const std::string& value) {
+-        std::string text = "module m (input clk, rst_n);\n  localparam A0 = 1'b0";
++TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][scaling]") {
++    // Each flop used to look through all assignments of the module, and each
++    // reset compared with a parameter through all of its members.
++    const auto indexing = [](const std::string& text) {
++        const auto tree = slang::syntax::SyntaxTree::fromText(text);
++        return [text, tree] {
++            return scaling::cost(
++                [&] { CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1); });
++        };
++    };
++    const auto with = [](std::string text, const std::string& from, const std::string& to) {
++        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size())
++            text.replace(at, from.size(), to);
++        return text;
++    };
++    const auto module = [&](int count, const std::string& item) {
++        std::string text = "module m (input clk, rst_n, d);\n  localparam A0 = 1'b0";
+         for (int i = 1; i < 8; ++i)
+             text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+         text += ";\n";
+-        for (int i = 0; i < 4000; ++i) {
+-            const auto n = std::to_string(i);
+-            text += "  reg q" + n + ";\n  always @(posedge clk or negedge rst_n) if (rst_n != " +
+-                    value + ") q" + n + " <= rst_n; else q" + n + " <= 1'b0;\n";
+-        }
+-        const auto tree = slang::syntax::SyntaxTree::fromText(text + "endmodule\n");
+-        auto best = std::numeric_limits<double>::max();
+-        for (int run = 0; run < 5; ++run) {
+-            const auto start = std::chrono::steady_clock::now();
+-            CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1);
+-            best = std::min(best, std::chrono::duration<double, std::milli>(
+-                                      std::chrono::steady_clock::now() - start)
+-                                      .count());
+-        }
+-        return best;
++        for (int i = 0; i < count; ++i)
++            text += with(item, "#", std::to_string(i));
++        return text + "endmodule\n";
+     };
+-    const auto literal = ms("1'b0"), parameter = ms("A7");
+-    std::cerr << "[scaling] 4000 resets: literal " << literal << " ms, parameter " << parameter
+-              << " ms\n";
+-    CHECK(parameter / literal < 2.5);
++    const std::string flop = "  reg q#; always @(posedge clk or negedge rst_n) "
++                             "if (rst_n != 1'b0) q# <= d; else q# <= 1'b0;\n";
++    const std::string shift = "  reg [3:0] r#; wire o#; always @(posedge clk) "
++                              "r# <= {r#[2:0], d};\n  assign o# = r#[3];\n";
++    const auto small = module(500, flop), large = module(8000, flop);
++    scaling::check("flops", 3, 16, indexing(small), indexing(large));
++    scaling::check("shift registers", 3, 16, indexing(module(500, shift)),
++                   indexing(module(8000, shift)));
++    scaling::check("resets against a parameter", 2, 1, indexing(large),
++                   indexing(module(8000, with(flop, "1'b0)", "A7)"))));
+ }
+ 
+ TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
+-- 
+2.43.0
+
+
+From 929c347856354d36a4fc2449571f9bec52a4ab74 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 12:36:56 +0000
+Subject: [PATCH 4/4] perf(diagram): the always blocks of a module are grouped
+ by clock once
+
+Each block looked back for the first one of its clock, and each clock went
+through all assignments: 8000 flops with a clock each took over a second.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDdGkDvvq3AcmZKq7Eo
+---
+ src/module_facts.cpp   | 82 +++++++++++++++++++++---------------------
+ tests/test_diagram.cpp | 22 +++++++-----
+ 2 files changed, 55 insertions(+), 49 deletions(-)
+
+diff --git a/src/module_facts.cpp b/src/module_facts.cpp
+index d62502c..0c88060 100644
+--- a/src/module_facts.cpp
++++ b/src/module_facts.cpp
+@@ -10,6 +10,7 @@
+ #include <deque>
+ #include <functional>
+ #include <map>
++#include <tuple>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <utility>
+@@ -436,36 +437,42 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+                 if (auto [name, bit] = selected(assignment.right); !name.empty())
+                     bit_readers[name].emplace_back(std::move(bit), to);
+ 
+-    for (size_t index = 0; index < scan.clocked.size(); ++index) {
+-        const auto& block = scan.clocked[index];
+-        if (block.clock.empty() || scan.twice.contains(block.clock))
++    // Flops of one clock edge, in however many always blocks.
++    struct Edge {
++        Name clock;
++        Occurrences in_reset;
++        std::vector<const Assignment*> assignments;
++    };
++    std::vector<Edge> edges;
++    std::vector<int> edge_of(scan.clocked.size(), -1);
++    std::map<std::tuple<Name, bool, bool>, int> known;
++    for (size_t i = 0; i < scan.clocked.size(); ++i) {
++        const auto& block = scan.clocked[i];
++        // A flop that is loaded passes on more than its input.
++        if (block.clock.empty() || scan.twice.contains(block.clock) ||
++            std::ranges::any_of(block.clocking.resets, &EdgeEvent::loads))
+             continue;
+-        // Flops of one clock edge, in however many always blocks.
+-        const auto same_clock = [&](int process) {
+-            if (process < 0)
+-                return false;
+-            const auto& other = scan.clocked[size_t(process)];
+-            // A flop that is loaded passes on more than its input.
+-            if (std::any_of(other.clocking.resets.begin(), other.clocking.resets.end(),
+-                            [](const EdgeEvent& reset) { return reset.loads; }))
+-                return false;
+-            return other.clock == block.clock &&
+-                   other.clocking.clock->posedge == block.clocking.clock->posedge &&
+-                   other.clocking.clock->negedge == block.clocking.clock->negedge;
+-        };
+-        const auto first_of_clock = [&] {
+-            for (size_t i = 0; i < index; ++i)
+-                if (same_clock(int(i)))
+-                    return false;
+-            return true;
+-        };
+-        if (!same_clock(int(index)) || !first_of_clock())
++        const auto [it, added] = known.try_emplace(
++            {block.clock, block.clocking.clock->posedge, block.clocking.clock->negedge},
++            int(edges.size()));
++        if (added)
++            edges.push_back({block.clock, {}, {}});
++        edge_of[i] = it->second;
++        for (const auto& [name, count] : block.in_reset.count)
++            edges[size_t(it->second)].in_reset.count[name] += count;
++    }
++    // What each clock registers, on either edge.
++    std::unordered_map<Name, std::unordered_set<Name>> registered;
++    for (const auto& assignment : scan.assignments) {
++        if (assignment.process < 0)
+             continue;
+-        Occurrences in_reset;
+-        for (size_t i = index; i < scan.clocked.size(); ++i)
+-            if (same_clock(int(i)))
+-                for (const auto& [name, count] : scan.clocked[i].in_reset.count)
+-                    in_reset.count[name] += count;
++        registered[scan.clocked[size_t(assignment.process)].clock].insert(
++            plain_identifier(assignment.left));
++        if (const int edge = edge_of[size_t(assignment.process)]; edge >= 0)
++            edges[size_t(edge)].assignments.push_back(&assignment);
++    }
++
++    for (const auto& edge : edges) {
+         std::vector<std::pair<Name, Name>> steps; // target, source; in order
+         const auto usable = [&](Name name) {
+             return !name.empty() && !scan.twice.contains(name) && !scan.arrays.contains(name) &&
+@@ -478,12 +485,12 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+         };
+         // Reads of @p name other than by the next flop, and by resets.
+         const auto other_uses = [&](Name name, int expected) {
+-            return all.of(name) - in_reset.of(name) - expected;
++            return all.of(name) - edge.in_reset.of(name) - expected;
+         };
+ 
+-        for (const auto& assignment : scan.assignments) {
+-            if (!same_clock(assignment.process) || !assignment.nonblocking ||
+-                !assignment.conditions.empty())
++        for (const auto* each : edge.assignments) {
++            const auto& assignment = *each;
++            if (!assignment.nonblocking || !assignment.conditions.empty())
+                 continue;
+             const auto to = plain_identifier(assignment.left);
+             if (const auto from = plain_identifier(assignment.right); !from.empty()) {
+@@ -529,7 +536,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+                 for (const auto& [bit, reader] : readers->second)
+                     if (bit == top)
+                         out.push_back({std::string(from), std::string(reader), width_of(top),
+-                                       std::string(block.clock), std::string(to)});
++                                       std::string(edge.clock), std::string(to)});
+         }
+ 
+         std::unordered_map<Name, Name> next;
+@@ -538,11 +545,6 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+             next.try_emplace(from, to);
+             flops.insert(to);
+         }
+-        std::unordered_set<Name> registered; // by this clock, on either edge
+-        for (const auto& assignment : scan.assignments)
+-            if (assignment.process >= 0 &&
+-                scan.clocked[size_t(assignment.process)].clock == block.clock)
+-                registered.insert(plain_identifier(assignment.left));
+         for (const auto& [first, head] : steps) {
+             if (flops.contains(head))
+                 continue;
+@@ -556,9 +558,9 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
+             }
+             // A source this clock already registers is a delay, still flops in
+             // a row, but the chain would begin before what is shown.
+-            if (depth >= 2 && !registered.contains(head))
++            if (depth >= 2 && !registered.at(edge.clock).contains(head))
+                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
+-                               std::string(block.clock), std::string(last)});
++                               std::string(edge.clock), std::string(last)});
+         }
+     }
+     return out;
+diff --git a/tests/test_diagram.cpp b/tests/test_diagram.cpp
+index 2c2bd1d..bce7fd3 100644
+--- a/tests/test_diagram.cpp
++++ b/tests/test_diagram.cpp
+@@ -1552,25 +1552,29 @@ TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][s
+             text.replace(at, from.size(), to);
+         return text;
+     };
+-    const auto module = [&](int count, const std::string& item) {
++    // `#` in @p items is the number of the copy.
++    const auto module = [&](int count, const std::vector<std::string>& items) {
+         std::string text = "module m (input clk, rst_n, d);\n  localparam A0 = 1'b0";
+         for (int i = 1; i < 8; ++i)
+             text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+         text += ";\n";
+-        for (int i = 0; i < count; ++i)
+-            text += with(item, "#", std::to_string(i));
++        for (const auto& item : items)
++            for (int i = 0; i < count; ++i)
++                text += with(item, "#", std::to_string(i));
+         return text + "endmodule\n";
+     };
+     const std::string flop = "  reg q#; always @(posedge clk or negedge rst_n) "
+                              "if (rst_n != 1'b0) q# <= d; else q# <= 1'b0;\n";
+     const std::string shift = "  reg [3:0] r#; wire o#; always @(posedge clk) "
+                               "r# <= {r#[2:0], d};\n  assign o# = r#[3];\n";
+-    const auto small = module(500, flop), large = module(8000, flop);
+-    scaling::check("flops", 3, 16, indexing(small), indexing(large));
+-    scaling::check("shift registers", 3, 16, indexing(module(500, shift)),
+-                   indexing(module(8000, shift)));
+-    scaling::check("resets against a parameter", 2, 1, indexing(large),
+-                   indexing(module(8000, with(flop, "1'b0)", "A7)"))));
++    const auto linear = [&](const char* what, const std::vector<std::string>& items) {
++        scaling::check(what, 3, 16, indexing(module(500, items)), indexing(module(8000, items)));
++    };
++    linear("flops", {flop});
++    linear("flops of a clock each", {"  wire c#; reg q#; always @(posedge c#) q# <= d;\n"});
++    linear("shift registers", {shift});
++    scaling::check("resets against a parameter", 2, 1, indexing(module(8000, {flop})),
++                   indexing(module(8000, {with(flop, "1'b0)", "A7)")})));
+ }
+ 
+ TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
+-- 
+2.43.0
+
