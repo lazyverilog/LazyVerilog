@@ -761,13 +761,25 @@ class Analyzer {
     /// Half a minute unless a test sets it.
     void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
 
+    /// What to tell the user when an answer misses what is still to be read.
+    static constexpr const char* kStillReading =
+        "the project is still being read; try again in a moment";
+
     /// Whether the newest text of the open file @p uri is still to be parsed.
     bool parse_pending(const std::string& uri) const;
     /// The same for @p state, which the caller took from @p uri before.
     bool parse_pending(const std::string& uri, const DocumentState* state) const;
 
-    /// Whether files are still to be indexed or published.  Never waits.
+    /// Whether the published project index is behind: files are still to be
+    /// indexed or published.  For what reads that index, such as a rename.
+    /// Never waits.
     bool background_index_busy() const;
+
+    /// Whether a file the projects list is still to be read, and until then
+    /// neither a shard nor an open buffer's tree says what is in it.  For what
+    /// reads those directly, such as the RTL tree; a file only read again is
+    /// served by the shard it has.  Never waits.
+    bool files_unread() const;
 
     /// Whether the parser gave up on the newest text of @p uri: no tree will come.
     bool parse_failed(const std::string& uri) const;
@@ -982,6 +994,7 @@ class Analyzer {
     void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
     bool parse_pending_locked(const std::string& uri, const DocumentState* state) const;
+    bool background_index_busy_locked() const;
     void background_index_loop() const;
     /// Install every shard the on-disk cache can still vouch for and drop those
     /// files from @p background_pending_files_.  Runs on one worker with
@@ -1270,14 +1283,12 @@ class Analyzer {
     // leaves the set when a worker pops it, so an edit that lands mid-parse
     // still re-queues the file.
     mutable std::unordered_set<std::string> background_pending_set_;
-    // Number of workers currently parsing a file.  Idle/publish decisions need
-    // the count, not a flag, because several workers drain the queue at once.
-    mutable int background_index_active_{0};
+    // The files the workers are parsing now, one entry per worker: a file
+    // queued again meanwhile can be here twice.
+    mutable std::vector<std::string> background_active_files_;
     mutable bool background_publish_requested_{false};
     /// Expand::Known left files out; see project_names().
     mutable bool background_expansion_requested_{false};
-    /// Nothing queued, running or being built.
-    bool background_idle_locked() const;
     // Publishes building their snapshot with map_mutex_ released; idle waits
     // for them, so a waiter reads the snapshot they install and no longer
     // finds the one it replaced alive.

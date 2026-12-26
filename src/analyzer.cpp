@@ -10168,8 +10168,7 @@ void Analyzer::wait_for_background_index_idle() const {
     std::unique_lock<std::mutex> lock(map_mutex_);
     background_cv_.wait(lock, [&] {
         // Once stopped, nobody takes what is queued.
-        return background_stop_.load() ||
-               background_idle_locked();
+        return background_stop_.load() || !background_index_busy_locked();
     });
 }
 
@@ -10207,8 +10206,7 @@ bool Analyzer::wait_until_read(const std::string& uri,
             }
             const bool idle = background_cv_.wait_until(lock, deadline, [&] {
                 // Once stopped, nobody takes what is queued.
-                return background_stop_.load() ||
-                       background_idle_locked();
+                return background_stop_.load() || !background_index_busy_locked();
             });
             --read_waiters_;
             if (!idle || background_stop_.load())
@@ -10234,13 +10232,34 @@ bool Analyzer::parse_pending_locked(const std::string& uri, const DocumentState*
 
 bool Analyzer::background_index_busy() const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    return !background_idle_locked();
+    return background_index_busy_locked();
 }
 
-bool Analyzer::background_idle_locked() const {
-    return background_pending_files_.empty() && background_index_active_ == 0 &&
-           !background_publish_requested_ && !background_expansion_requested_ &&
-           background_publish_building_ == 0;
+bool Analyzer::background_index_busy_locked() const {
+    return !background_pending_files_.empty() || !background_active_files_.empty() ||
+           background_publish_requested_ || background_expansion_requested_ ||
+           background_publish_building_ != 0;
+}
+
+bool Analyzer::files_unread() const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    const auto unread = [&](const std::string& path) {
+        if (!extra_file_set_.contains(path))
+            return false;
+        const auto uri = uri_from_path(path);
+        const auto open = docs_.find(uri);
+        const bool has_tree = open != docs_.end() && open->second && open->second->tree;
+        return !has_tree && !extra_cache_.contains(uri);
+    };
+    // All who may still read one: a worker, the queue, the parse of its buffer.
+    // While a project loads, one of the first files says so.
+    return std::any_of(background_active_files_.begin(), background_active_files_.end(), unread) ||
+           std::any_of(background_pending_files_.begin(), background_pending_files_.end(),
+                       unread) ||
+           std::any_of(docs_.begin(), docs_.end(), [&](const auto& doc) {
+               return parse_pending_locked(doc.first, doc.second.get()) &&
+                      unread(doc.second->normalized_path);
+           });
 }
 
 std::vector<const Analyzer::ExtraFileCacheEntry*>
@@ -11246,7 +11265,7 @@ void Analyzer::background_index_loop() const {
         // Whether this worker took the burst's warmup file; see
         // background_warmup_generation_.
         bool warmup_owner = false;
-        // Whether this worker is still counted in background_index_active_.
+        // Whether this worker's file is still in background_active_files_.
         bool counted_active = false;
         // Filelist entries this worker took off the queue to parse as headers;
         // see ListedHeader::Adopted.  Emptied once they are committed, so any
@@ -11436,10 +11455,10 @@ void Analyzer::background_index_loop() const {
             // lands while this parse is in flight must be able to re-queue the
             // file rather than be swallowed as a duplicate.
             background_pending_set_.erase(path_string);
-            ++background_index_active_;
-            counted_active = true;
             const auto path = normalize_filesystem_path(path_string);
             path_string = path.string();
+            background_active_files_.push_back(path_string);
+            counted_active = true;
             uri = uri_from_path(path);
             generation = background_generation_;
             if (config_generation != generation) {
@@ -11487,7 +11506,8 @@ void Analyzer::background_index_loop() const {
             if (!counted_active)
                 return;
             counted_active = false;
-            --background_index_active_;
+            background_active_files_.erase(std::find(background_active_files_.begin(),
+                                                     background_active_files_.end(), path_string));
         };
 
         const auto release_warmup_locked = [&] {
@@ -11605,7 +11625,7 @@ void Analyzer::background_index_loop() const {
                     requeue_discarded_locked(headers_to_build);
                 release_warmup_locked();
                 release_active_locked();
-                if (background_pending_files_.empty() && background_index_active_ == 0)
+                if (background_pending_files_.empty() && background_active_files_.empty())
                     schedule_background_project_publish_locked();
                 background_cv_.notify_all();
             }
@@ -11852,7 +11872,7 @@ void Analyzer::background_index_loop() const {
             // With several workers draining the queue, "drained" also requires
             // that no sibling worker is still parsing a file.
             release_active_locked();
-            if (background_pending_files_.empty() && background_index_active_ == 0)
+            if (background_pending_files_.empty() && background_active_files_.empty())
                 schedule_background_project_publish_locked();
             background_cv_.notify_all();
         }
@@ -11928,7 +11948,7 @@ void Analyzer::background_index_loop() const {
             requeue_adopted_locked();
             release_warmup_locked();
             release_active_locked();
-            if (background_pending_files_.empty() && background_index_active_ == 0)
+            if (background_pending_files_.empty() && background_active_files_.empty())
                 schedule_background_project_publish_locked();
             background_cv_.notify_all();
         }

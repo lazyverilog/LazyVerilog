@@ -26,7 +26,7 @@ ctest --test-dir build                     # all
 - `provide_folding_range()` uses the token scan only — no AST/cache. Don't add an AST pass. Fold columns are UTF-16 units, excluding `\r\n`.
 - `foldingRangeProvider`/`inlayHintProvider` are always advertised `true`; `[folding].enable`/`[inlay_hint].enable` are honored in the handler by returning nothing. Dynamic registration was removed on purpose — don't reintroduce it.
 - No AST walks / whole-project merges on request paths; consume published snapshots. Cache merged open-buffer indexes per URI.
-- Scaling guards are ratios vs. a structurally identical input (min of N runs), never absolute ms. Guards: `[scaling]`, `[folding][scaling]`, `-R config-root-cli-smoke`.
+- Scaling guards are ratios vs. a structurally identical input, never absolute ms, and measure CPU time, not wall time: `scaling::check()` in `tests/scaling.hpp` (the calling thread's; `scaling::Clock::Process` when the work runs on the indexer's threads). Guards: `[scaling]`, `[folding][scaling]`, `-R config-root-cli-smoke`.
 - Details: `docs/dev/startup-perf.md`, `docs/dev/edit-perf.md`, `PERF.md`.
 
 ## Project Roots (multi-project)

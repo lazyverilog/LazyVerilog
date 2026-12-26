@@ -1,12 +1,11 @@
 #include "analyzer.hpp"
 #include "features/document_highlight.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
-#include <catch2/catch_test_macros.hpp>
 #include <algorithm>
-#include <chrono>
+#include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <vector>
 
@@ -27,46 +26,19 @@ std::string text_of(const std::string& text, const lsRange& range) {
     return text.substr(pos + range.start.character, range.end.character - range.start.character);
 }
 
-/// Fastest of @p runs samples of @p small and of @p large, alternated, as
-/// large / small.  Interleaved, a runner that slows part way through hits both
-/// sides; the minimum, because everything a shared runner adds only makes a
-/// sample slower.  Every sample is printed: a failure is usually about the
-/// spread, and one number cannot show it.
-double interleaved_ratio(const char* label, int runs, const std::function<double()>& small,
-                         const std::function<double()>& large) {
-    (void)small(); // warm both before the first measured round
-    (void)large();
-    std::vector<double> small_samples;
-    std::vector<double> large_samples;
-    for (int round = 0; round < runs; ++round) {
-        small_samples.push_back(small());
-        large_samples.push_back(large());
-    }
-    const double small_ms = *std::min_element(small_samples.begin(), small_samples.end());
-    const double large_ms = *std::min_element(large_samples.begin(), large_samples.end());
-    const double ratio = large_ms / small_ms;
-    std::cout << "\n[" << label << "] " << small_ms << " ms -> " << large_ms
-              << " ms  ratio=" << ratio << "\n  small:";
-    for (double sample : small_samples)
-        std::cout << " " << sample;
-    std::cout << "\n  large:";
-    for (double sample : large_samples)
-        std::cout << " " << sample;
-    std::cout << "\n";
-    return ratio;
-}
-
-/// Milliseconds for @p calls highlights at @p params, each finding @p expected.
-double highlight_ms(Analyzer& analyzer, const lsTextDocumentPositionParams& params, int calls,
-                    size_t expected) {
-    const auto start = std::chrono::steady_clock::now();
+/// @p calls highlights at @p params, each finding @p expected.  On the process
+/// clock: find_references() reads files on other threads.
+double highlight_cost(Analyzer& analyzer, const lsTextDocumentPositionParams& params, int calls,
+                      size_t expected) {
     size_t found = 0;
-    for (int k = 0; k < calls; ++k)
-        found += provide_document_highlight(analyzer, params).size();
-    const double ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    const double cost = scaling::cost(
+        [&] {
+            for (int k = 0; k < calls; ++k)
+                found += provide_document_highlight(analyzer, params).size();
+        },
+        scaling::Clock::Process);
     REQUIRE(found == expected * calls);
-    return ms;
+    return cost;
 }
 
 } // namespace
@@ -162,25 +134,14 @@ struct ClosedUsers {
 
 TEST_CASE("document highlight: cost does not grow with closed project files",
           "[document-highlight][scaling]") {
-    constexpr int kSmall = 25;
-    constexpr int kLarge = 400; // 16x the closed files and their uses
-    // One highlight is ~0.04 ms, below what one sample should be; 20 per
-    // sample (~1 ms, short enough to fit between preemptions on a loaded
-    // machine) and 60 alternated rounds, so the minimum is a clean sample on
-    // both sides.
-    constexpr int kCalls = 20;
-    constexpr int kRuns = 60;
-
-    ClosedUsers small(kSmall);
-    ClosedUsers large(kLarge);
-    const double ratio = interleaved_ratio(
-        "highlight scaling", kRuns,
-        [&] { return highlight_ms(small.analyzer, at(small.uri, 0, 7), kCalls, 2); },
-        [&] { return highlight_ms(large.analyzer, at(large.uri, 0, 7), kCalls, 2); });
-
+    ClosedUsers small(25);
+    ClosedUsers large(400); // 16x the closed files and their uses
     // Highlight answers for one file, so closed shards should not be scanned:
     // ~1.  Scanning them all is ~16.
-    CHECK(ratio < 4.0);
+    scaling::check(
+        "highlight, closed users", 4.0, 1,
+        [&] { return highlight_cost(small.analyzer, at(small.uri, 0, 7), 20, 2); },
+        [&] { return highlight_cost(large.analyzer, at(large.uri, 0, 7), 20, 2); });
 }
 
 namespace {
@@ -243,27 +204,15 @@ struct RegisterFile {
 
 TEST_CASE("document highlight: cost grows linearly with same-named candidates",
           "[document-highlight][scaling]") {
-    // 4x the classes, the file and the candidates.  One small sample is four
-    // highlights against one on the large file, so both take about as long
-    // and linear is ~1: timed one against one (linear ~4), the longer large
-    // sample was the likelier one to catch a stall.
-    constexpr int kSmall = 25;
-    constexpr int kFactor = 4;
-    constexpr int kRuns = 15;
-
-    RegisterFile small(kSmall);
-    RegisterFile large(kSmall * kFactor);
-    const double ratio = interleaved_ratio(
-        "highlight member scaling", kRuns,
-        [&] { return highlight_ms(small.analyzer, at(small.uri, 7, 10), kFactor, 2); },
-        [&] { return highlight_ms(large.analyzer, at(large.uri, 7, 10), 1, 2); });
-
-    // Resolving each candidate with its own walk of the file is ~4 (16 before
-    // the per-sample factor).  2 is the 8.0 this limit was over one-to-one
-    // samples, divided by that factor.
-    CHECK(ratio < 2.0);
+    // 8x the classes, the file and the candidates.
+    RegisterFile small(200);
+    RegisterFile large(1600);
+    // Resolving each candidate with its own walk of the file is ~8.
+    scaling::check(
+        "highlight, same-named candidates", 2.5, 8,
+        [&] { return highlight_cost(small.analyzer, at(small.uri, 7, 10), 1, 2); },
+        [&] { return highlight_cost(large.analyzer, at(large.uri, 7, 10), 1, 2); });
 }
-
 
 namespace {
 
@@ -315,20 +264,12 @@ struct ClosedOverrides {
 
 TEST_CASE("document highlight: a method's cost does not grow with its override subtree",
           "[document-highlight][scaling]") {
-    constexpr int kSmall = 25;
-    constexpr int kLarge = 400; // 16x the closed overrides
-    // One highlight is ~0.08 ms; 20 per sample (~1.6 ms), 30 alternated rounds.
-    constexpr int kCalls = 20;
-    constexpr int kRuns = 30;
-
-    ClosedOverrides small(kSmall);
-    ClosedOverrides large(kLarge);
-    const double ratio = interleaved_ratio(
-        "highlight override scaling", kRuns,
-        [&] { return highlight_ms(small.analyzer, at(small.uri, 1, 24), kCalls, 3); },
-        [&] { return highlight_ms(large.analyzer, at(large.uri, 1, 24), kCalls, 3); });
-
+    ClosedOverrides small(25);
+    ClosedOverrides large(400); // 16x the closed overrides
     // Highlight walks up from this file's occurrences: ~1.  Walking the root's
     // whole subtree on every cursor move is ~16.
-    CHECK(ratio < 4.0);
+    scaling::check(
+        "highlight, overrides", 4.0, 1,
+        [&] { return highlight_cost(small.analyzer, at(small.uri, 1, 24), 20, 3); },
+        [&] { return highlight_cost(large.analyzer, at(large.uri, 1, 24), 20, 3); });
 }

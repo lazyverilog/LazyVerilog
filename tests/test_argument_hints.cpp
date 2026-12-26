@@ -8,11 +8,11 @@
 #include "features/inlay_hints.hpp"
 #include "features/signature_help.hpp"
 #include "formal_arguments.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
-#include <algorithm>
 #include <atomic>
-#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <climits>
 #include <filesystem>
@@ -2267,51 +2267,55 @@ TEST_CASE("argument hints: an unsaved change in another open file is seen", "[in
 
 namespace {
 
-/// Fastest of @p runs asking for the hints of a register model of @p registers
-/// classes right after an edit, against the closed UVM.
-double fastest_register_model_ms(int registers, int runs) {
-    const ClosedFiles closed({{"uvm_pkg.sv", kUvm}});
+/// A register model of @p registers classes, open against the closed UVM.
+struct RegisterModel {
+    ClosedFiles closed{Files{{"uvm_pkg.sv", kUvm}}};
     Analyzer analyzer;
-    analyzer.set_extra_files(closed.paths);
-    analyzer.wait_for_background_index_idle();
+    size_t registers;
     std::string text = "package ral_pkg;\nimport uvm_pkg::*;\n";
-    for (int i = 0; i < registers; ++i)
-        text += "class reg_" + std::to_string(i) + " extends uvm_reg;\n"
-                "  rand uvm_reg_field f" + std::to_string(i) + ";\n"
-                "  function void build();\n"
-                "    this.f" + std::to_string(i) +
-                ".configure(this, 8, 0, \"RW\", 0, 8'h0, 1, 1, 0);\n"
-                "    uvm_re_match(\"a*\", \"b\");\n"
-                "  endfunction\nendclass\n";
-    text += "endpackage\n";
-    const auto uri = closed.uri("ral.sv");
-    analyzer.open(uri, text);
-    double fastest = 1e9;
-    for (int run = 0; run < runs; ++run) {
+    std::string uri = closed.uri("ral.sv");
+
+    explicit RegisterModel(int count) : registers(size_t(count)) {
+        analyzer.set_extra_files(closed.paths);
+        analyzer.wait_for_background_index_idle();
+        for (int i = 0; i < count; ++i)
+            text += "class reg_" + std::to_string(i) +
+                    " extends uvm_reg;\n"
+                    "  rand uvm_reg_field f" +
+                    std::to_string(i) +
+                    ";\n"
+                    "  function void build();\n"
+                    "    this.f" +
+                    std::to_string(i) +
+                    ".configure(this, 8, 0, \"RW\", 0, 8'h0, 1, 1, 0);\n"
+                    "    uvm_re_match(\"a*\", \"b\");\n"
+                    "  endfunction\nendclass\n";
+        text += "endpackage\n";
+        analyzer.open(uri, text);
+    }
+
+    /// All its hints right after an edit.
+    double hints_cost() {
         text += "\n";
         analyzer.change(uri, text);
         REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(60)));
-        const auto start = std::chrono::steady_clock::now();
-        const auto hints = provide_inlay_hints(analyzer, uri, 0, INT_MAX - 1);
-        fastest = std::min(fastest, std::chrono::duration<double, std::milli>(
-                                        std::chrono::steady_clock::now() - start)
-                                        .count());
-        REQUIRE(hints.size() == size_t(registers) * 10);
+        size_t hints = 0;
+        const double cost = scaling::cost(
+            [&] { hints = provide_inlay_hints(analyzer, uri, 0, INT_MAX - 1).size(); });
+        REQUIRE(hints == registers * 10);
+        return cost;
     }
-    return fastest;
-}
+};
 
 } // namespace
 
 TEST_CASE("argument hints: a register model costs what its length does",
           "[inlay][arguments][scaling]") {
-    constexpr int kSmall = 150, kLarge = 1200, kRuns = 5;
-    const double small = fastest_register_model_ms(kSmall, kRuns);
-    const double large = fastest_register_model_ms(kLarge, kRuns);
-    std::cout << "\n[argument hint scaling] registers " << kSmall << " -> " << kLarge << ": "
-              << small << " -> " << large << " ms (ratio " << large / small << ")\n";
-    // 8 when each call costs the same; a walk of the file per call is 64.
-    CHECK(large / small < 24.0);
+    RegisterModel small(150), large(1200);
+    // A walk of the file per call is 8.
+    scaling::check(
+        "argument hints", 3.0, 8, [&] { return small.hints_cost(); },
+        [&] { return large.hints_cost(); });
 }
 
 // ── Reading a port list ──────────────────────────────────────────────────────
