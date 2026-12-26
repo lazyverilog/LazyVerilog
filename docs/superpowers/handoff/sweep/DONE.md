@@ -10,3 +10,4 @@
 | a list or case item with a comment's line end laid out unlike one too long for its line | #319 | clang-format 23.1.8; corpus unchanged; review 10 |
 | a break right after an operator that starts its line | #320 | 7 corpus files at a limit, all read; review 10 |
 | a line after a macro that holds the item's `;` stands as a continuation | #321 | slang as judge on 17,800 pairs; corpus unchanged; smallfix review 3 |
+| `end while (...)` past the limit is never broken | #322 | clang-format 23.1.8; 2 corpus files at no limit, user's breaks kept; review 11 |
