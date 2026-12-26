@@ -1750,6 +1750,9 @@ private:
                 continue;
             const TK kk = kind(k);
             if (opens_group(kk)) {
+                // `static enum {A, B} x;` spans lines, as `enum {A, B} x;`.
+                if (bracket(k) == BracketKind::EnumBody || bracket(k) == BracketKind::StructBody)
+                    return false;
                 const bool select = kk == TK::OpenBracket;
                 k = close_before(k, stop);
                 if (k == npos)

@@ -889,6 +889,7 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     // What declares neither has none.
     for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));",
                              "always_comb begin x = 1; y[2] <= z; end", "typedef enum { A = 1, B } e_t;",
+                             "enum { A, B } x;", "static enum { A, B } x = A;",
                              "typedef logic [3:0] n_t;", "function int f(int p = 1); return p; endfunction"}) {
         INFO(body);
         CHECK(names(body).empty());
