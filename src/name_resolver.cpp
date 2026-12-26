@@ -172,43 +172,9 @@ bool is_type(DeclKind kind) {
     }
 }
 
-/// Methods every array, queue or associative array has.
+/// Methods every array, queue or associative array has, and its iterator.
 bool is_array_method(std::string_view name) {
-    static constexpr std::array methods{"size",
-                                        "num",
-                                        "delete",
-                                        "exists",
-                                        "first",
-                                        "last",
-                                        "next",
-                                        "prev",
-                                        "insert",
-                                        "pop_front",
-                                        "pop_back",
-                                        "push_front",
-                                        "push_back",
-                                        "find",
-                                        "find_index",
-                                        "find_first",
-                                        "find_first_index",
-                                        "find_last",
-                                        "find_last_index",
-                                        "min",
-                                        "max",
-                                        "unique",
-                                        "unique_index",
-                                        "reverse",
-                                        "sort",
-                                        "rsort",
-                                        "shuffle",
-                                        "sum",
-                                        "product",
-                                        "and",
-                                        "or",
-                                        "xor",
-                                        "map",
-                                        "index"};
-    return std::ranges::find(methods, name) != methods.end();
+    return name == "index" || std::ranges::find(array_methods(), name) != array_methods().end();
 }
 
 /// Methods of a string, an enum, an event.
@@ -257,6 +223,11 @@ struct Deeper {
 ScopeRef Resolver::parent(ScopeRef ref) const {
     const auto parent = project_.scope(ref).parent;
     return parent == kNone ? ScopeRef{} : opening({ref.shard, parent});
+}
+
+std::span<const std::string_view> array_methods() {
+    static constexpr std::array<std::string_view, 33> methods{"size", "num", "delete", "exists", "first", "last", "next", "prev", "insert", "pop_front", "pop_back", "push_front", "push_back", "find", "find_index", "find_first", "find_first_index", "find_last", "find_last_index", "min", "max", "unique", "unique_index", "reverse", "sort", "rsort", "shuffle", "sum", "product", "and", "or", "xor", "map"};
+    return methods;
 }
 
 Resolver::EnvPtr Resolver::env_of(ScopeRef cls, EnvPtr env) {
@@ -830,8 +801,11 @@ Resolver::Lineage Resolver::find_lineage(const Type& of) {
                 self(self, base);
     };
     for (auto cls = of; cls.kind == Type::Class;) {
-        if (!add(cls))
+        if (!add(cls)) {
+            // Nothing more is inherited in a circle, unlike past the limit.
+            result.ends = seen.size() < kMaxClasses;
             break;
+        }
         add_interfaces(add_interfaces, cls);
         if (project_.scope(cls.scope).base == kNone) {
             result.ends = seen.size() < kMaxClasses;
@@ -844,7 +818,7 @@ Resolver::Lineage Resolver::find_lineage(const Type& of) {
         }
     }
     if (!result.ends)
-        result.end = {Type::Unknown, {}, 0, {}, "a class inherits from itself", {}};
+        result.end = {Type::Unknown, {}, 0, {}, "a class has too many base classes", {}};
     return result;
 }
 
@@ -1373,6 +1347,7 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     }
     case Role::Wildcard:
     case Role::Foreign:
+    case Role::Unwritten:
         return {};
     case Role::Given: {
         auto here = lookup(at, name, false);
@@ -1399,6 +1374,122 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
         return {Meaning::Unknown, {}, "this way of writing it is not known"};
     }
     result.undeclared = result.kind == Meaning::Foreign && undeclared(at, use.qualifier);
+    return result;
+}
+
+// ── what a dot can be followed by ───────────────────────────────────────────
+
+void Resolver::add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen) {
+    if (!seen.insert(scope).second)
+        return;
+    std::vector<DeclRef> decls;
+    for (const auto& part : project_.parts(scope)) {
+        const auto& graph = project_.graph(part.shard);
+        for (uint32_t i = 0; i < graph.decls.size(); ++i)
+            if (graph.decls[i].scope == part.scope)
+                decls.push_back({part.shard, i});
+    }
+    result.levels.push_back(std::move(decls));
+}
+
+void Resolver::add_package(Members& result, std::string_view package, const Context& at,
+                           std::set<ScopeRef>& seen) {
+    for (const auto& decl : in_unit(at, package, true).decls) {
+        if (project_.decl(decl).kind != DeclKind::Package)
+            continue;
+        const auto scope = opening({decl.shard, project_.decl(decl).inner});
+        if (seen.contains(scope))
+            continue;
+        add_scope(result, scope, seen);
+        std::vector<const Import*> imports;
+        bool everything = false; // `export *::*;`
+        for (const auto& part : project_.parts(scope)) {
+            const auto& graph = project_.graph(part.shard);
+            const auto [first, last] = graph.imported(part.scope);
+            for (const auto* each = first; each != last; ++each)
+                everything |= each->exported && each->package == kNone;
+        }
+        for (const auto& part : project_.parts(scope)) {
+            const auto& graph = project_.graph(part.shard);
+            const auto [first, last] = graph.imported(part.scope);
+            for (const auto* each = first; each != last; ++each) {
+                if (each->package == kNone || !(each->exported || everything))
+                    continue;
+                if (each->item == kNone)
+                    add_package(result, graph.text(each->package), at, seen);
+                else {
+                    std::set<ScopeRef> none;
+                    result.levels.push_back(in_package(graph.text(each->package),
+                                                       graph.text(each->item), false, at, none)
+                                                .decls);
+                }
+            }
+        }
+    }
+}
+
+void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& seen) {
+    if (of.dims > 0) {
+        result.array = true;
+        return;
+    }
+    switch (of.kind) {
+    case Type::Unknown:
+    case Type::Builtin:
+    case Type::Outside:
+        return;
+    case Type::Any:
+    case Type::Given:
+        for (const auto& each : of.types)
+            add_members(result, each, seen);
+        return;
+    case Type::Open:
+        for (const auto& each : possible(of.parameter))
+            add_members(result, each, seen);
+        return;
+    case Type::Space:
+        add_scope(result, of.scope, seen);
+        return;
+    case Type::Class: {
+        const auto all = lineage(of);
+        for (const auto& each : all.classes)
+            add_scope(result, each.scope, seen);
+        if (!all.ends)
+            add_members(result, all.end, seen);
+        return;
+    }
+    }
+}
+
+Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
+    Members result;
+    const auto& graph = project_.graph(shard);
+    if (use.qualifier == kNone)
+        return result;
+    auto of = use.qualifier;
+    bool dot = use.role == Role::Member;
+    if (use.role == Role::Unwritten) {
+        dot = graph.exprs[of].kind == ExprKind::Member;
+        of = graph.exprs[of].base;
+    }
+    if (of == kNone)
+        return result;
+    const Context at{shard, use.scope, {}, use.line, use.col};
+    std::set<ScopeRef> seen;
+    if (dot) {
+        add_members(result, receiver(at, of), seen);
+        return result;
+    }
+    const auto& expr = graph.exprs[of];
+    if (expr.kind == ExprKind::Name || expr.kind == ExprKind::TypeName) {
+        const auto name = graph.text(expr.name);
+        const auto holder = lookup(at, name, true);
+        if (!holder.decls.empty() && project_.decl(holder.decls.front()).kind == DeclKind::Package)
+            add_package(result, name, at, seen);
+        else
+            add_members(result, type_of(holder, at), seen);
+    } else
+        add_members(result, type(at, of), seen);
     return result;
 }
 
@@ -1871,7 +1962,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
         const auto& graph = project_.graph(i);
         const auto [first, last] = graph.used(graph.find(""));
         for (const auto* use = first; use != last; ++use) {
-            if (use->role != Role::Wildcard)
+            if (use->role != Role::Wildcard && use->role != Role::Unwritten)
                 continue;
             const auto& call = graph.exprs[use->qualifier];
             bool named = false;

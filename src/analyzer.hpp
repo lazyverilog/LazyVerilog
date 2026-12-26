@@ -494,6 +494,10 @@ class ClassFinder {
     std::unique_ptr<Impl> impl_;
 };
 
+namespace names {
+enum class DeclKind : uint8_t;
+}
+
 class Analyzer {
   public:
     Analyzer();
@@ -596,6 +600,26 @@ class Analyzer {
 
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
+
+    /// What can be written after a `.` or a `::`.
+    struct Members {
+        struct Member {
+            std::string name;
+            names::DeclKind kind{};
+            std::string detail; ///< its type, as written
+            int level{0};       ///< how many classes up it is declared
+        };
+        std::vector<Member> members; ///< the nearest first, one of each name
+        bool array{false};           ///< an array or a queue: its methods
+        bool scope{false};           ///< after `::`
+        bool super{false};           ///< after `super.`, where a `new` can stand
+    };
+    /// Of the `.` or `::` that ends at @p behind, a 0-based line and column, in @p state's
+    /// tree; @p next is where the text goes on, which is the member's name when one is written.
+    /// Nothing when no value and no scope stands before it, as in `u(.p(x))`.
+    std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
+                                         std::pair<int, int> behind,
+                                         std::pair<int, int> next) const;
 
     /// What a call calls.
     struct Callee {

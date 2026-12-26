@@ -321,6 +321,18 @@ struct Builder : SyntaxVisitor<Builder> {
         graph.uses.push_back(each);
         homes.uses.push_back(home(token));
     }
+    /// `a.` or `a::`, up to @p separator, with nothing behind it.
+    void unwritten(const Token& separator, ExprKind kind, Id left) {
+        if (!separator || separator.isMissing() || !separator.location().valid())
+            return;
+        Use each;
+        each.scope = scope;
+        each.qualifier = expr(kind, kNone, left);
+        each.role = Role::Unwritten;
+        each.macro = macro_writing(separator);
+        add(each, separator);
+        graph.uses.back().col += int(separator.rawText().size());
+    }
     static bool role_in_call(const Use& use) {
         return (use.role == Role::Plain || use.role == Role::Path) && use.macro == kNone;
     }
@@ -665,6 +677,9 @@ struct Builder : SyntaxVisitor<Builder> {
             head(*node.left);
         const auto role = scope_operator ? Role::Scoped : Role::Member;
         if (const auto* right = node.right->as_if<IdentifierNameSyntax>()) {
+            if (right->identifier.isMissing())
+                unwritten(node.separator, scope_operator ? ExprKind::Scoped : ExprKind::Member,
+                          left);
             use(right->identifier, role, left);
         } else if (const auto* select = node.right->as_if<IdentifierSelectNameSyntax>()) {
             use(select->identifier, role, left);
@@ -675,6 +690,9 @@ struct Builder : SyntaxVisitor<Builder> {
             named_parameters(cls->parameters,
                              expr(scope_operator ? ExprKind::Scoped : ExprKind::Member,
                                   string(cls->identifier.valueText()), left));
+        } else if (node.right->kind == SyntaxKind::SuperHandle) {
+            // `this.` being written, with `super.x` on the next line.
+            unwritten(node.separator, ExprKind::Member, left);
         }
     }
     /// What stands before a dot.
@@ -690,7 +708,10 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const MemberAccessExpressionSyntax& node) {
         head(*node.left);
-        use(node.name, Role::Member, value(node.left));
+        const auto left = value(node.left);
+        if (node.name.isMissing())
+            unwritten(node.dot, ExprKind::Member, left);
+        use(node.name, Role::Member, left);
     }
     /// The type of an interface @p of seen through @p modport.
     Id through(const DotMemberClauseSyntax* modport, Id of) {

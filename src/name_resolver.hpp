@@ -133,6 +133,9 @@ struct Meaning {
     bool undeclared{false};
 };
 
+/// The methods of arrays and queues, LRM 7.9, 7.10 and 7.12.
+std::span<const std::string_view> array_methods();
+
 class Resolver {
   public:
     enum class For : uint8_t {
@@ -146,6 +149,14 @@ class Resolver {
     /// Of a use of a type parameter's member, the members of every type the
     /// project gives it: `decls` can hold several that are unrelated.
     Meaning resolve(uint32_t shard, const Use& use);
+
+    /// What can be written after the `.` or `::` of @p use, whose own name does not
+    /// matter: the declarations of the nearest class first, then of what it extends.
+    struct Members {
+        std::vector<std::vector<DeclRef>> levels;
+        bool array{false}; ///< the methods of an array or a queue
+    };
+    Members members(uint32_t shard, const Use& use);
 
     /// The declarations that are one name with @p decls: they change together.
     /// Not @p everywhere: only those above them, in what a class extends and in the
@@ -292,6 +303,10 @@ class Resolver {
         bool ends{false};          ///< whether that says there is nothing more
     };
     Lineage lineage(const Type& cls);
+    void add_members(Members& result, const Type& of, std::set<ScopeRef>& seen);
+    void add_scope(Members& result, ScopeRef scope, std::set<ScopeRef>& seen);
+    void add_package(Members& result, std::string_view package, const Context& at,
+                     std::set<ScopeRef>& seen);
     Lineage find_lineage(const Type& cls);
     EnvPtr env(ScopeRef cls, EnvPtr around, Id args, const Context& at);
     /// What is known of the specialization of @p cls, given @p env.

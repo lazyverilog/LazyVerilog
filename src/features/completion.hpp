@@ -111,7 +111,7 @@ class CompletionEngine {
     /// Build the completion list for the given cursor position.  @p design is
     /// the file's project's [design] (config_for(uri)): which files are headers.
     CompletionList complete(const lsTextDocumentPositionParams& params,
-                            const DocumentState& state,
+                            const std::shared_ptr<const DocumentState>& snapshot,
                             const Analyzer& analyzer,
                             const CancellationToken& tok,
                             const DesignConfig& design) const;
