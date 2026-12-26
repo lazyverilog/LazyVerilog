@@ -5991,121 +5991,7 @@ public:
             });
         }
 
-        for (size_t open = 0; open < tokens.size(); ++open) {
-            if (tokens[open].mutable_.wrap.list_open != open)
-                continue;
-            size_t close = tokens[open].immutable.syntax.matching_token;
-            if (close == npos) continue;
-            auto items = top_level_list_items(tokens, open + 1, close);
-            if (items.empty()) continue;
-
-            if (tokens[open].mutable_.wrap.list_kind == WrapListKind::EnumBody &&
-                opts_.enum_declaration.align) {
-                struct E { size_t first, last, eq, comma; int namew, valw; bool multiline; };
-                std::vector<E> es;
-                const bool adaptive = opts_.enum_declaration.align_adaptive;
-                const bool has_values = std::any_of(items.begin(), items.end(), [&](const ListItem& item) {
-                    return std::any_of(tokens.begin() + item.first, tokens.begin() + item.last + 1,
-                                       [](const Tok& t) {
-                                           return t.immutable.syntax.role == TokenRole::EnumValueAssign;
-                                       });
-                });
-                for (const auto& item : items) {
-                    size_t eq = npos;
-                    for (size_t k = item.first; k <= item.last; ++k)
-                        if (tokens[k].immutable.syntax.role == TokenRole::EnumValueAssign) { eq = k; break; }
-                    // `` `M(1) `` on a line of its own, `NAME = 3,` -- the
-                    // member's row starts at the last of the lines before its
-                    // `=`: what stands above it is no part of the name field.
-                    size_t first = item.first;
-                    const size_t name_end = eq == npos ? item.last + 1 : eq;
-                    for (size_t k = first + 1; k < name_end; ++k)
-                        if (is_code_token(tokens[k]) && starts_line(tokens, k))
-                            first = k;
-                    int nw = rendered_width(tokens, first, name_end);
-                    int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
-                    if (!has_values)
-                        nw += escaped_name_gap(tokens, item.comma);
-                    // `Name =` / `long_value,` -- an item whose value goes on
-                    // past its `=` line has no value width there, and its
-                    // comma is on another line: measured as if flat, its
-                    // value widened every row's field and padded the commas
-                    // past the limit.  Its name still lines up.  (A break
-                    // before the `=` -- a macro line the item starts with --
-                    // is no broken value.)  A format-off region inside is
-                    // lines of its own, and before a directive no value is
-                    // left on the line at all.
-                    bool multiline = eq != npos && layout_next(tokens, eq + 1, item.last + 1) == npos;
-                    for (size_t k = eq == npos ? item.last + 1 : eq + 1; k <= item.last && !multiline; ++k)
-                        multiline = starts_line(tokens, k);
-                    es.push_back({first, item.last, eq, item.comma, nw, vw, multiline});
-                }
-                int base = tokens[items.front().first].mutable_.indent.base_indent;
-                // The gaps around `=` follow assignment_operator_spacing.
-                auto gap_before = [&](size_t k) {
-                    return tokens[k].mutable_.space.spaces_before;
-                };
-                int eq_gap = 1, value_gap = 1;
-                for (const auto& e : es) {
-                    const size_t value = e.eq == npos ? npos : layout_next(tokens, e.eq + 1, e.last + 1);
-                    if (value != npos) {
-                        eq_gap = gap_before(e.eq);
-                        value_gap = gap_before(value);
-                        break;
-                    }
-                }
-                align_runs(es, [&](const E& e) { return yields(e.first); }, [&](const std::vector<E>& es) {
-                AlignField namew(option_width(opts_.enum_declaration.enum_name_min_width, opts_), adaptive);
-                AlignField valw(option_width(opts_.enum_declaration.enum_value_min_width, opts_), adaptive);
-                for (const auto& e : es) {
-                    namew.add(e.namew);
-                    if (!e.multiline)
-                        valw.add(e.valw);
-                }
-                for (const auto& e : es) {
-                    const int local_namew = namew.width(e.namew);
-                    const int local_valw = valw.width(e.valw);
-                    int eq_target = base + (opts_.tab_align ? snap_to_grid(local_namew + 1, opts_.indent_size)
-                                                            : local_namew + eq_gap);
-                    if (e.eq != npos) {
-                        tokens[e.eq].mutable_.align.enabled = true;
-                        tokens[e.eq].mutable_.align.target_column = eq_target;
-                    }
-                    if (e.multiline)
-                        continue;
-                    // `= 3'd4` is 1 + value_gap + the value wide.  tab_align
-                    // puts the comma just before a grid column, one indent
-                    // past the value -- but never inside `= 3'd4` itself,
-                    // where that rule left it at indent 2.
-                    // With no value column the comma follows the name field;
-                    // there is no `=` to keep a blank for.
-                    const bool no_value_column = e.eq == npos && local_valw == 0;
-                    const int value_span = no_value_column ? 0 : 1 + value_gap + local_valw;
-                    const int comma_target =
-                        no_value_column ? base + (adaptive ? local_namew : option_width(local_namew, opts_))
-                        : opts_.tab_align
-                            ? eq_target + std::max(snap_to_grid(std::max(1, local_valw) + opts_.indent_size,
-                                                                opts_.indent_size),
-                                                   snap_to_grid(value_span + 1, opts_.indent_size)) - 1
-                            : eq_target + value_span;
-                    if (e.comma != npos) {
-                        tokens[e.comma].mutable_.align.enabled = true;
-                        tokens[e.comma].mutable_.align.target_column = comma_target;
-                    } else {
-                        // The last item has no comma; its trailing comment
-                        // goes where it would sit after one, in line with
-                        // the comments of the items above.
-                        const size_t c = e.last + 1;
-                        if (c < close && is_trailing_comment(tokens[c]) &&
-                            !tokens[c].mutable_.wrap.must_break_before) {
-                            tokens[c].mutable_.align.enabled = true;
-                            tokens[c].mutable_.align.target_column = comma_target + 2;
-                        }
-                    }
-                }
-                });
-            }
-        }
+        align_enums(tokens);
         align_modports(tokens);
         shift_column_anchored_lines(tokens, opts_.blank_lines_between_items);
     }
@@ -6157,12 +6043,21 @@ private:
                 return k;
         return npos;
     }
+    // The trailing comment of the list's last element, which has no comma: it
+    // stands where it would after one, in line with those above.
+    static size_t last_element_comment(const TokenStream& tokens, size_t open, const ListItem& item) {
+        const size_t k = item.last + 1;
+        return k < tokens[open].immutable.syntax.matching_token && is_trailing_comment(tokens[k]) &&
+                       !tokens[k].mutable_.wrap.must_break_before
+                   ? k
+                   : npos;
+    }
     // Does a line break stand between `first` and `last`?  The field there
-    // has no width on the row, and what follows it is on another line.
+    // has no width on the row, and what follows it is on another line.  A
+    // format-off region is lines of its own.
     static bool breaks_within(const TokenStream& tokens, size_t first, size_t last) {
         for (size_t k = first + 1; k <= last; ++k)
-            if (!is_passthrough(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
-                                               tokens[k - 1].mutable_.wrap.must_break_after))
+            if (tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after)
                 return true;
         return false;
     }
@@ -6178,6 +6073,79 @@ private:
             if (tokens[k].lex.is_directive || is_line_comment(tokens[k]))
                 return false;
         return true;
+    }
+
+    // `NAME = 3'd4,` -- name | `=` and value | `,`
+    void align_enums(TokenStream& tokens) const {
+        const auto& options = opts_.enum_declaration;
+        if (!options.align)
+            return;
+        for_each_list(tokens, WrapListKind::EnumBody, [&](size_t open, const std::vector<ListItem>& items) {
+            // The gaps around `=` follow assignment_operator_spacing: the
+            // first valued member's.
+            int eq_gap = 1, value_gap = 1;
+            bool has_values = false;
+            for (const ListItem& item : items) {
+                const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
+                const size_t value = eq == npos ? npos : layout_next(tokens, eq + 1, item.last + 1);
+                has_values |= eq != npos;
+                if (value != npos) {
+                    eq_gap = tokens[eq].mutable_.space.spaces_before;
+                    value_gap = tokens[value].mutable_.space.spaces_before;
+                    break;
+                }
+            }
+            const int name_gap = opts_.tab_align ? 1 : eq_gap;
+            AlignerSpec spec;
+            // A member without a value keeps its `,` at the name while no
+            // member of the group reaches a value column.  tab_align puts the
+            // comma just before a grid column, one indent past the value.
+            spec.cells = {{.min_width = option_width(options.enum_name_min_width, opts_) + name_gap,
+                           .gap = name_gap,
+                           .adaptive = options.align_adaptive,
+                           .room = GapRoom::Filled,
+                           .snap = GridSnap::Own},
+                          {.min_width = options.enum_value_min_width > 0
+                                            ? 1 + value_gap + option_width(options.enum_value_min_width, opts_)
+                                            : 0,
+                           .adaptive = options.align_adaptive,
+                           .snap = GridSnap::End,
+                           .end_room = 1 + std::max(0, opts_.indent_size - 2 - value_gap)}};
+            spec.grid = grid();
+            std::vector<AlignRow> rows;
+            for (const ListItem& item : items) {
+                const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
+                const size_t name_end = eq == npos ? item.last + 1 : eq;
+                // `` `M(1) `` on a line of its own, `NAME = 3,` -- the
+                // member's row starts at the last of the lines before its
+                // `=`: what stands above it is no part of the name field.
+                size_t first = item.first;
+                for (size_t k = first + 1; k < name_end; ++k)
+                    if (is_code_token(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
+                                                     tokens[k - 1].mutable_.wrap.must_break_after))
+                        first = k;
+                AlignRow row = element_row(tokens, open, item, first, 2);
+                row.cells[0] = {.width = rendered_width(tokens, first, name_end), .anchor = eq};
+                // The blank an escaped name ends with is counted only while no
+                // member has a value, as it always was.
+                if (!has_values)
+                    row.cells[0].width += escaped_name_gap(tokens, item.comma);
+                // `Name =` / `long_value,` -- a value that goes on past the
+                // line, or stands past a directive, has no width here, and
+                // its comma is on another line.
+                if (eq != npos && (layout_next(tokens, eq + 1, item.last + 1) == npos ||
+                                   breaks_within(tokens, eq, item.last))) {
+                    row.cells[1].counted = false;
+                } else {
+                    row.cells[1].width = eq == npos ? 0 : 1 + value_gap + rendered_width(tokens, eq + 1, item.last + 1);
+                    row.cells[1].anchor = item.comma;
+                    if (item.comma == npos)
+                        row.trailing = last_element_comment(tokens, open, item);
+                }
+                rows.push_back(row);
+            }
+            place_columns(tokens, spec, rows);
+        });
     }
 
     // `input  a,` -- direction | name | `,`
