@@ -32,3 +32,6 @@
 | rename refuses with "cannot find the declaration" right after the project loads | #345 | test holds each step; 2400 runs each under load; Windows and macOS CI green; review found no drift of the counts |
 | a deeply nested expression or macro argument at a column limit ends the process | #340 | the reproducer is a test; run with small stacks (512 KB, 1 MB); all platforms green |
 | references, highlights and rename read freed memory (three places) | #349 | address sanitizer clean over the whole suite except scaling and invariants; all platforms green |
+| deeply nested `` `ifdef `` chains make the formatter slow | #346 | scaling guard by depth; Windows green after one record per open chain; same output on 1850 files; macOS checked on main |
+| a long comment or name overflows the stack in std::regex | #347 | boost::regex behind one owner; small-stack tests; macOS checked on main |
+| a file closed before its first shard is missing from the index | #348 | test by order; macOS arm64 checked on main |
