@@ -1552,25 +1552,29 @@ TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][s
             text.replace(at, from.size(), to);
         return text;
     };
-    const auto module = [&](int count, const std::string& item) {
+    // `#` in @p items is the number of the copy.
+    const auto module = [&](int count, const std::vector<std::string>& items) {
         std::string text = "module m (input clk, rst_n, d);\n  localparam A0 = 1'b0";
         for (int i = 1; i < 8; ++i)
             text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
         text += ";\n";
-        for (int i = 0; i < count; ++i)
-            text += with(item, "#", std::to_string(i));
+        for (const auto& item : items)
+            for (int i = 0; i < count; ++i)
+                text += with(item, "#", std::to_string(i));
         return text + "endmodule\n";
     };
     const std::string flop = "  reg q#; always @(posedge clk or negedge rst_n) "
                              "if (rst_n != 1'b0) q# <= d; else q# <= 1'b0;\n";
     const std::string shift = "  reg [3:0] r#; wire o#; always @(posedge clk) "
                               "r# <= {r#[2:0], d};\n  assign o# = r#[3];\n";
-    const auto small = module(500, flop), large = module(8000, flop);
-    scaling::check("flops", 3, 16, indexing(small), indexing(large));
-    scaling::check("shift registers", 3, 16, indexing(module(500, shift)),
-                   indexing(module(8000, shift)));
-    scaling::check("resets against a parameter", 2, 1, indexing(large),
-                   indexing(module(8000, with(flop, "1'b0)", "A7)"))));
+    const auto linear = [&](const char* what, const std::vector<std::string>& items) {
+        scaling::check(what, 3, 16, indexing(module(500, items)), indexing(module(8000, items)));
+    };
+    linear("flops", {flop});
+    linear("flops of a clock each", {"  wire c#; reg q#; always @(posedge c#) q# <= d;\n"});
+    linear("shift registers", {shift});
+    scaling::check("resets against a parameter", 2, 1, indexing(module(8000, {flop})),
+                   indexing(module(8000, {with(flop, "1'b0)", "A7)")})));
 }
 
 TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {

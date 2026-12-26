@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -436,36 +437,42 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 if (auto [name, bit] = selected(assignment.right); !name.empty())
                     bit_readers[name].emplace_back(std::move(bit), to);
 
-    for (size_t index = 0; index < scan.clocked.size(); ++index) {
-        const auto& block = scan.clocked[index];
-        if (block.clock.empty() || scan.twice.contains(block.clock))
-            continue;
-        // Flops of one clock edge, in however many always blocks.
-        const auto same_clock = [&](int process) {
-            if (process < 0)
-                return false;
-            const auto& other = scan.clocked[size_t(process)];
-            // A flop that is loaded passes on more than its input.
-            if (std::any_of(other.clocking.resets.begin(), other.clocking.resets.end(),
-                            [](const EdgeEvent& reset) { return reset.loads; }))
-                return false;
-            return other.clock == block.clock &&
-                   other.clocking.clock->posedge == block.clocking.clock->posedge &&
-                   other.clocking.clock->negedge == block.clocking.clock->negedge;
-        };
-        const auto first_of_clock = [&] {
-            for (size_t i = 0; i < index; ++i)
-                if (same_clock(int(i)))
-                    return false;
-            return true;
-        };
-        if (!same_clock(int(index)) || !first_of_clock())
-            continue;
+    // Flops of one clock edge, in however many always blocks.
+    struct Edge {
+        Name clock;
         Occurrences in_reset;
-        for (size_t i = index; i < scan.clocked.size(); ++i)
-            if (same_clock(int(i)))
-                for (const auto& [name, count] : scan.clocked[i].in_reset.count)
-                    in_reset.count[name] += count;
+        std::vector<const Assignment*> assignments;
+    };
+    std::vector<Edge> edges;
+    std::vector<int> edge_of(scan.clocked.size(), -1);
+    std::map<std::tuple<Name, bool, bool>, int> known;
+    for (size_t i = 0; i < scan.clocked.size(); ++i) {
+        const auto& block = scan.clocked[i];
+        // A flop that is loaded passes on more than its input.
+        if (block.clock.empty() || scan.twice.contains(block.clock) ||
+            std::ranges::any_of(block.clocking.resets, &EdgeEvent::loads))
+            continue;
+        const auto [it, added] = known.try_emplace(
+            {block.clock, block.clocking.clock->posedge, block.clocking.clock->negedge},
+            int(edges.size()));
+        if (added)
+            edges.push_back({block.clock, {}, {}});
+        edge_of[i] = it->second;
+        for (const auto& [name, count] : block.in_reset.count)
+            edges[size_t(it->second)].in_reset.count[name] += count;
+    }
+    // What each clock registers, on either edge.
+    std::unordered_map<Name, std::unordered_set<Name>> registered;
+    for (const auto& assignment : scan.assignments) {
+        if (assignment.process < 0)
+            continue;
+        registered[scan.clocked[size_t(assignment.process)].clock].insert(
+            plain_identifier(assignment.left));
+        if (const int edge = edge_of[size_t(assignment.process)]; edge >= 0)
+            edges[size_t(edge)].assignments.push_back(&assignment);
+    }
+
+    for (const auto& edge : edges) {
         std::vector<std::pair<Name, Name>> steps; // target, source; in order
         const auto usable = [&](Name name) {
             return !name.empty() && !scan.twice.contains(name) && !scan.arrays.contains(name) &&
@@ -478,12 +485,12 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
         };
         // Reads of @p name other than by the next flop, and by resets.
         const auto other_uses = [&](Name name, int expected) {
-            return all.of(name) - in_reset.of(name) - expected;
+            return all.of(name) - edge.in_reset.of(name) - expected;
         };
 
-        for (const auto& assignment : scan.assignments) {
-            if (!same_clock(assignment.process) || !assignment.nonblocking ||
-                !assignment.conditions.empty())
+        for (const auto* each : edge.assignments) {
+            const auto& assignment = *each;
+            if (!assignment.nonblocking || !assignment.conditions.empty())
                 continue;
             const auto to = plain_identifier(assignment.left);
             if (const auto from = plain_identifier(assignment.right); !from.empty()) {
@@ -529,7 +536,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 for (const auto& [bit, reader] : readers->second)
                     if (bit == top)
                         out.push_back({std::string(from), std::string(reader), width_of(top),
-                                       std::string(block.clock), std::string(to)});
+                                       std::string(edge.clock), std::string(to)});
         }
 
         std::unordered_map<Name, Name> next;
@@ -538,11 +545,6 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             next.try_emplace(from, to);
             flops.insert(to);
         }
-        std::unordered_set<Name> registered; // by this clock, on either edge
-        for (const auto& assignment : scan.assignments)
-            if (assignment.process >= 0 &&
-                scan.clocked[size_t(assignment.process)].clock == block.clock)
-                registered.insert(plain_identifier(assignment.left));
         for (const auto& [first, head] : steps) {
             if (flops.contains(head))
                 continue;
@@ -556,9 +558,9 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             }
             // A source this clock already registers is a delay, still flops in
             // a row, but the chain would begin before what is shown.
-            if (depth >= 2 && !registered.contains(head))
+            if (depth >= 2 && !registered.at(edge.clock).contains(head))
                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
-                               std::string(block.clock), std::string(last)});
+                               std::string(edge.clock), std::string(last)});
         }
     }
     return out;
