@@ -233,7 +233,7 @@ reject a patch that only hides the symptom, even when its output is right.
   breaks the argument list instead of the block; a block-end macro in such a block stands at the closer's column.
 - 8000 lines of `` foo #(3) `I(a) `` take 2 s to format, quadratic, on main too.
 - Checked and closed: shutdown is not slower after #310 (34 alternating runs each, mean difference -0.06 s, p 0.61).
-- A blank at the end of a `//` comment counts in the comment's width, and the output drops it, so past a column limit the second
+- (in review, own PR) A blank at the end of a `//` comment counts in the comment's width, and the output drops it, so past a column limit the second
   run can choose another layout (up to 26 of 4000 generated statements at 80; 0 without the blank). The lexer should measure the
   text the renderer prints. Reproduce, then a small PR of its own.
 - An empty statement after a broken case label (`{a, // c` / `b}:` / `;`) goes on a line of its own; clang keeps `b}:;`.

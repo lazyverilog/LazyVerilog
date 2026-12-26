@@ -7,3 +7,5 @@
 | a UVM/statement macro as an argument or a list item takes a line of its own | #317 | 1376 corpus files unchanged; 18,000 generated blocks and 5000 macro arguments; review 7-9 |
 | a `with { }` or `cross { }` of macros is laid out as a concatenation | #317 | same |
 | a chained `? :` with a macro before a `:` stays on one line past the limit | #318 | 49 operand kinds in 5 places; corpus unchanged; review 7, 9 |
+| a list or case item with a comment's line end laid out unlike one too long for its line | #319 | clang-format 23.1.8; corpus unchanged; review 10 |
+| a break right after an operator that starts its line | #320 | 7 corpus files at a limit, all read; review 10 |
