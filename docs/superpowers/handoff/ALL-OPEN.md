@@ -61,11 +61,12 @@ reject a patch that only hides the symptom, even when its output is right.
   free functions in other headers escape; CLAUDE.md "every free function they reach" overclaims.
 - Option B: replace SyntaxPass's merged-stream `` `ifdef `` machine (`mark_pattern_key_colons()`,
   `continuation_context()`'s `` `endif `` rule) now that facts are copied from runs.
-- `case_frame()` in `formatter_items.hpp` is O(n*depth); `[scaling]` "item parser is linear" flaked
-  (3.27 vs 3.0). **Do this one first.** Also: `macro_in_expression` is O(N^2) for N macro calls on
-  separate broken lines; own-line comments inside one statement are quadratic (3.5x main at 20k+
-  comment lines); 200 nested blocks in calls take 1.1 s vs main 0.06 s (#304); linearity guard misses a
-  depth cost below ~1/3 of parse time; `lists_within` scaling guard has only ~2x headroom.
+- `case_frame()` and `macro_in_expression` are linear on main (measured; the latter since #321). Nested blocks in calls, the item
+  parser guard's blind spot and `lists_within` headroom: fixed in `fix/formatter-scaling` / `test/scaling-guards-cpu-time`, in
+  review. Open: own-line comments inside one statement are quadratic (20,000 comments: 0.39 s after an operator, 0.86 s before
+  the `;`); cause `line_continues()`, which asks each comment about the code after it. Root fix: each token's code neighbour as a
+  fact computed once, after the comment-owner change.
+- Crash on main: a macro nested 6000 or more deep in its own arguments at `column_limit = 60` ends in signal 11.
 - A DV macro argument holding `;`: its comments sit 2 columns right of the code.
 - Item parser minors (ledger T5/T9, final wave unclear): `decide()` recurses through runs of
   undecided macros though its header says no recursion; macros decided on demand get no
