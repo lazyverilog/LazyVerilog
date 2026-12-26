@@ -230,3 +230,12 @@ Nothing blocking. Seen, not blocking:
 ```
 - `static enum {A, B} x;` (also `rand`, `protected`, `local`) takes DeclaratorName; the oracle says an enum's declaration has none. No output change.
 Checked: 0 of 4000 port groups differ from the same ports as an ANSI list (up to the `;`); the roles against slang on 2649 random files; linear on 18 broken and long shapes.
+
+# fix/ansi-port-measure, 1df8545 on c7bb564: READY
+Not blocking: a comment over several lines between type and name of a port with no direction now widens its whole group by the comment's last line; a port with a direction does not do that, so "as in a port with a direction" holds for one-line comments only.
+```systemverilog
+  my_t /* a
+                               long last line */ a,
+  my_t                                           cccc   // main: `my_t cccc`
+```
+The older second loop writes only for rows the first one skips (one port after a macro line); without it the same 98 of 5000 texts change before and after this PR.
