@@ -10,6 +10,13 @@ Spec: `docs/superpowers/specs/2026-12-25-formatter-align-engine-design.md`; code
 - Each migrated aligner deletes its old code in the same task: never two writers for one column.
 - `[formatter]`, `[invariants]`, `[align-oracle]`, `[cst-oracle]`, `[scaling]` green after every task.
 
+## State at the start (2026-12-26, main 1ec2601)
+
+- Started ahead of all other work on the owner's word; bugs found on the way are recorded in `handoff/ALL-OPEN.md`, not fixed.
+- The label rule is done (#316): `LabelColon` is a lead already. Task 10 only keeps its tests.
+- `AlignPass` is at `formatter_passes.hpp` 4810; the audit's line numbers are older, find the code by name.
+- #341 and #346 touch the formatter and are about to merge; neither touches `AlignPass`.
+
 ## Pull requests (owner approved 2026-12-25)
 
 Tasks 1-9 and the guard/docs part of 11 are ONE refactor PR with no output change. Each behaviour of task 10 is its own small
