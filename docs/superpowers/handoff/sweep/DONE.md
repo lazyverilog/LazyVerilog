@@ -41,3 +41,4 @@
 | the nightly run does not run the test suite under the sanitizers | #353 | trial run: 2117 test cases pass; its Invariants step is red as on main (ALL-OPEN, parked server items) |
 | deeply nested inline constraint blocks overflow the stack with a column limit | #354 | 2000 levels on 512 KB; green on every platform |
 | a line end inside `@( )`, or a format-off region in a statement, makes the line breaker refuse the statement | #356 | independent review; one corpus file changes at limit 60; macOS checked on main |
+| the declaration after a macro line is indented as a continuation | #358 | independent review; green on every platform |
