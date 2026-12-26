@@ -13,6 +13,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | `test_main.cpp` | Catch2 placeholder entry point (no test cases here) |
 | `scaling.hpp`, `test_scaling.cpp` | The helper every `[scaling]` guard measures with |
 | `test_formatter.cpp` | Formatter pass tests — idempotency and correctness |
+| `test_formatter_align.cpp` | The alignment engine (`formatter_align.hpp`) on hand-made rows |
 | `test_lint.cpp` | Linter/diagnostics tests |
 | `test_config.cpp` | Config loading and defaults tests |
 | `test_autoff.cpp` | Auto flip-flop connection feature tests |

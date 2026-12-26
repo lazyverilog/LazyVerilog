@@ -1,5 +1,6 @@
 #pragma once
 
+#include "formatter_align.hpp"
 #include "formatter_breaks.hpp"
 #include "formatter_items.hpp"
 #include "formatter_line_breaker.hpp"
@@ -540,11 +541,6 @@ inline bool follows_coverpoint_expression(const TokenStream& tokens, size_t keyw
            !kind_is(tokens[before], TK::Colon) && !is_binary_op(tokens[before].lex.kind);
 }
 
-inline int snap_to_grid(int value, int indent_size) {
-    if (indent_size <= 0) return value;
-    return ((value + indent_size - 1) / indent_size) * indent_size;
-}
-
 inline int option_width(int value, const FormatOptions& opts) {
     return opts.tab_align ? snap_to_grid(value, opts.indent_size) : value;
 }
@@ -553,19 +549,6 @@ inline int option_width(int value, const FormatOptions& opts) {
 // section no line fills takes no blank either -- `input  logic  clk` got one
 // for its empty packed dimension.
 inline int empty_or_gap(int widest) { return widest > 0 ? widest + 1 : 0; }
-
-// One column of an aligned group.  Members are measured with
-// rendered_width(); the column is at least `min_width` and, unless adaptive,
-// as wide as the widest member, so every row shares it.  Grid snapping stays
-// with the caller: aligners snap different parts of a row.
-struct AlignField {
-    int min_width;
-    bool adaptive;
-    int widest;
-    AlignField(int min, bool adaptive_) : min_width(min), adaptive(adaptive_), widest(min) {}
-    void add(int w) { widest = std::max(widest, w); }
-    int width(int own) const { return adaptive ? std::max(min_width, own) : widest; }
-};
 
 // A token printed on the line it shares with its neighbours: code, or a
 // block comment that keeps its place.  A line comment ends its line.
