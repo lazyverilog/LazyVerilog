@@ -197,6 +197,22 @@ Not ready. The model in it: a line end after a comment is a fact of the comment,
 - Main too: a long event list never breaks at `or` or `,`, only at operators.
 - Main too, statement alignment: a line that starts with `]` before `=` is padded (`e[2 // c` / `] = 0;`). For part A's list.
 
+**Parked 2026-12-26 (alignment goes first): server and tests.** Recorded, not fixed.
+- Ready but not in a PR: `fix/timing-guards` (4947824): the indexing guard measures CPU time; the `calls` shape is dropped, as it
+  gave 4.99 against its limit of 5 with the fault put back. The listed flakes did not come back in 36 runs under load.
+- Half done: `test/tools-in-ctest` (3a6a64b): the tools' own tests in CTest and in the CI path filter; `implicit_project_smoke`
+  waits for the server's signs. Missing: full run, commit message, PR text; whether a rename gets the longer fuzz limit.
+- `stop()` does not wake a waiter whose parse the debounce holds back.
+- A listed file deleted on disk keeps its closed buffer's module in the index.
+- When the background refreshes a buffer that was parsed already (its header changed), `parse_complete_cb_` is not called: an open
+  file outside the filelist may keep old diagnostics. Read in the code, not reproduced.
+- A changed include that is itself listed queues only that file, not its closed includers (`refresh_changed_extra_files()`; not reproduced).
+- A code action on a call formats the whole file: 1 s at 10000 lines, 0.8 s of it formatting. Idea: `codeAction/resolve`.
+- AutoFunc finds functions by name in open files only: go through `Analyzer::callees()`. `t(.a(1), 2)` is refused with the wrong reason.
+- Test gaps: the matrix lacks `tab_align` with fixed widths; 84/88 oracle files are named where 86 are tracked; fixes made after the
+  reviews of #252, #253 and #254 were not reviewed again; mutation and oracle tests cover only files that parse alone; the drift
+  corpus is three RISC-V cores; 249 external syntax shapes are not in the fixtures.
+
 ## 4. Formatter: owner decisions (answered 2026-12-25)
 
 - #304 constraint blocks: **keep** (a block of 2+ constraints in parentheses breaks even when it fits,
