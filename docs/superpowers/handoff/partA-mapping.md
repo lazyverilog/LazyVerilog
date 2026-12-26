@@ -114,3 +114,35 @@ from its own indent, today from the first row's. The last port's trailing commen
 - Random configs on mutated text: 11000 runs, 8 differ; 5000 of them on corpus files, 0 differ. Six of the eight were
   printed and all six are the difference above; the other two were not looked at.
 - The formatter tests passed on an earlier shadow build; not run again after the last engine edits.
+
+## Escaped names (review of tasks 1 and 2; for tasks 8 and 9)
+
+The random texts had no escaped name longer than one letter. With them the shadow build differs in ports only (39 of
+11000). Two causes, and one shape not looked into:
+
+- **The row builder's, task 9** (`section5_min_width = 0`: no delimiter column). The blank after `\esc+a ` was handed over
+  as the delimiter's own blank (`RowCell::gap`), so it is lost where the row has no such anchor. The blank belongs to the
+  name: the builder adds it to the name's `width`, in every row, whatever follows. The engine needs nothing new.
+- **Main's, task 8** (non-ANSI, several names, a minimum or adaptive): `input logic \esc+aaaa , \b , c;`. Main counts the
+  second name from where the `,` would stand without the blank, so its delimiter is one column short of the minimum;
+  the engine counts from where the `,` stands. The engine is right. Zero drift would need main's mistake in the model:
+  fix it on main first, or accept it as a named difference.
+- Not looked into: a `,` after a comment of two lines after an escaped name (1 of 39).
+
+## Task 3: the known difference, seen again
+
+Two of 3000 random list texts differ (modport), both a list whose rows have different indents. Reduced, both are invalid in
+every branch: a modport opened inside another one that is still open, across `` `else ``. Main measured the text from the first
+row's indent, the engine from the row's own, so `, input z` is no longer padded for a list 11 columns further right.
+
+## Tasks 4 and 5: what the random texts corrected
+
+- **A row past its column keeps its own blank** (`RowCell::gap`, SpacingPass's), not the spec's `gap`, which is only what a
+  field leaves on the columns. The engine used the larger of the two, so with `tab_align` and
+  `assignment_operator_spacing = "none"` a member standing right of the columns got `A =1` for main's `A=1`, in valid code
+  (a macro, a directive, a member). The builders of tasks 6 to 9 hand over `gap` where a row can be pushed.
+- **A connection is an element that starts with `.`**, not one with `NamedItemDot`. The role misses the `.` after a macro that
+  ends with its own comma and a directive (`` `PORTS `` / `` `ifdef X `` / `.b (y),`), again valid code. A regression test holds it.
+- Left: an element whose name field is broken over lines, `` `M(1) `` / `CCCC = 3`, at another indent than the group's first
+  row. Main measures the macro's line into the name field and pads the `=` too far; the engine two or more columns further.
+  Neither is right (findings, 13).

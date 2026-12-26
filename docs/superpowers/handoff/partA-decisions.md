@@ -1,0 +1,188 @@
+# Part A: where today's aligners disagree
+
+Each point is an option of the engine that exists only because two aligners do different things today. The refactor keeps
+all of them. Outputs are main's (tab width 4, minimums 0 unless said). "Rule" is the one I would keep.
+
+"Decided" means the owner's rule already says it (skill `formatter-alignment-rules` or the design file).
+
+## 1. Text before the row (`RowLead`, `pushed_off`)
+
+```systemverilog
+a       = 1;                          // statement: the label counts, every row moves
+lbl: cc = 2;
+
+(* keep *) logic     a ;              // variable: the attribute counts for nothing;
+my_long_type_t [3:0] bb;              //   the row uses the shared columns it can reach
+
+.A    (1),                            // parameter override: the row keeps its own columns,
+/* dd */ .BBBB (2),                   //   moved right by the comment
+
+A     = 1,                            // enum, modport: the comment is not measured at all
+/* c */ BBBBB = 2,
+
+input  logic a      ,                 // ANSI port: as the variable, but a row that is pushed off
+/* c */ output logic bbbbbb,          //   the columns still widens them
+```
+
+- Docs/skill: a label and `assign ` count (decided). An attribute is no part of the declaration, and a row it pushes past
+  the name column widens nothing but the type column (decided). Nothing is said about a comment.
+- **Rule**: two kinds of text. A label or `assign ` belongs to the statement and counts. An attribute or a comment does
+  not, and follows the attribute rule in every aligner.
+- Goes: `RowLead::Shifts`, `pushed_off` as an option (it holds for every aligner). Changes: rows led by a comment in
+  parameter overrides, enum, modport and ports; ports with an attribute.
+
+## 2. The blank before an absent `=` or `[` (`GapRoom`)
+
+```systemverilog
+int aaaa    ;                         // variable: every row has the blank once one row has `=`
+int b    = 1;
+
+AAAA    ,                             // enum: the same, but only while a value has a width in reach;
+B    = 1                              //   adaptive: `AAAAA,`
+
+input logic aaaa   ,                  // port: only the rows with a `[` count the blank,
+input logic b   [2]                   //   so `[` can stand right after the widest name
+```
+
+- Docs/skill: `var_declaration` documents its rule ("the `=` column leaves one space after the widest names, even when
+  those names have no initializer"). A line with no value attaches its delimiter when adaptive (decided).
+- **Rule**: the documented one for all: once a row of the group has the anchor, every row leaves the blank; an adaptive
+  row without the anchor does not. Ports get `b    [2]`, one column more.
+- Goes: `GapRoom`. Also mends findings 3 (`int a  ;` beside a broken initializer), if a broken field is no reason for a column.
+
+## 3. `tab_align` (`GridSnap`)
+
+```systemverilog
+input   logic   bbbbb   [33]          // port: every column on the grid, but the dimension's own width is not
+
+A       = 1    ,                      // enum: the column AFTER the comma is on the grid, not the comma
+BB      = 2
+
+.a  (x  ),                            // adaptive: instance and enum `=` snap each row's own column,
+input   a,                            //   modport leaves the `,` at its text
+```
+
+- Docs: "alignment column widths are rounded up to the next multiple of `indent_size`". No exception is named.
+- **Rule**: the shared width and the minimum go on the grid, in every aligner. A width one row's own text decides does not:
+  it lines up with nothing, and a delimiter must stay at its text (`input   a,`, decided).
+- Goes: `GridSnap`, `end_room`. Changes with `tab_align` only: enum commas; ports with an unpacked dimension; adaptive
+  statement, instance, enum and variable rows past their minimum.
+
+## 4. An adaptive row past its minimum (`fixed_sections`)
+
+Minimums 6, `align_adaptive = true`:
+
+```systemverilog
+input logic       a      ,            // port, variable: only the columns the text runs into move;
+input long_type_t b                   //   the next one is back in its place
+
+.a    (x     ),                       // instance, enum: everything after it moves by the same amount
+.long_name (y     ),
+```
+
+- Docs: "a section wider than its minimum widens only its own line" (port); the instance example shows the second form;
+  the skill's "fixed sections" speaks of declarations.
+- **Rule**: fixed sections for all. The columns after a long field then still line up with the rows beside it. It changes the
+  documented instance example: `.very_long_text (          ),` becomes `.very_long_text (),`.
+- This is the least certain one: with large minimums the difference is easy to see, and the documentation shows today's form.
+
+## 5. An ANSI list with no direction
+
+```systemverilog
+module n(/* ... */                    // section1_min_width = 0, section3 = 5:
+  my_t  x                             // one blank too many (finding 8); expected `my_t x`
+```
+
+- Docs/skill: `0` means only "no minimum" (decided).
+- **Rule**: no direction in the group, no column for it. Goes: the 1 column the row builder adds.
+
+## 6. The minimum and the blank
+
+`tab_align`, all minimums 4:
+
+```systemverilog
+.a  (x      ),                        // instance: the blank is part of the 4
+a       = 1;                          // statement, enum name: it comes on top, 4 + 1, so 8 on the grid
+```
+
+- Docs: `lhs_min_width` is the "width of the left-hand side field"; its example (`lhs_min_width = 6`: `a      = 1;`, 6 + 1)
+  shows the blank on top. For ports and instances it is counted in.
+- **Rule**: keep both. They are documented widths users have set; a change moves every such file. No engine option hangs on it.
+
+## 7. One row alone (`min_rows`)
+
+`tab_align`, minimums 0:
+
+```systemverilog
+int a   = 1 ;                         // variable, instance, enum: on the grid
+a = 1;                                // statement: left alone
+```
+
+- Docs: "consecutive assignment lines" for statements only.
+- **Rule**: a row alone is a group of one, for all. Seen with `tab_align` only. Goes: `min_rows`.
+
+## 8. Several names on a row (`tail`)
+
+```systemverilog
+input logic a, bbb ,                  // ANSI port, variable: all names are one field
+
+input  logic a  , bbb;                // non-ANSI port: each name has a column of its own
+output logic cc ;
+```
+
+- Docs: "the names of one declaration share the name section" (variable). Nothing for ports.
+- **Rule**: the documented one for all. Goes: `tail`.
+
+## 9. The last element's trailing comment (`trailing`)
+
+```systemverilog
+input logic a  , // a                 // ANSI port, enum: the comment stands where it would after a `,`
+input logic bb   // b
+
+.a  (x ), // a                        // instance, modport: it follows the text
+.bb (yy) // b
+```
+
+- **Rule**: ports' and enum's, for all. No option goes; instance and modport hand over the comment, too.
+
+## 10. What ends a group (`ends_at`)
+
+```systemverilog
+input logic a      ,                  // lists, variable: a comment line ends nothing
+// comment
+input logic bbbbbb
+
+a = 1;                                // statement, non-ANSI port: it does
+// comment
+bbbbbb = 2;
+```
+
+- Decided (A2, conditional directives): a comment line, a blank line and a directive end a group, in every aligner.
+- Two cases nobody has decided:
+  - **The later lines of a broken row** (`c = x +` / `y;`): end a group of statements, not of variables. Rule: they end it, for
+    all; the rows are no neighbours.
+  - **A `verilog_format: off` region**: ends nothing today, `a      = 1;` / region / `bbbbbb = 2;` line up across it. Rule: it
+    ends a group, as a comment line does (its markers are comment lines).
+
+## 11. Which token is a name (role `DeclaratorName`)
+
+```systemverilog
+logic a `SUFFIX, b;                   // the macro after `a` stands in the name column
+logic   a, b `ATTR;                   // the first word does
+```
+
+- The role follows today's columns: the last word before the first delimiter, but the first word of a later name.
+- **Rule**: the first word that can be a name after the type, for both. A macro after it is text of the name field. The
+  parser cannot know what `` `SUFFIX`` is, but I expect this form to be the common one (`` logic a `KEEP; ``).
+
+## 12. A modport element with no direction
+
+```systemverilog
+input  a  , // x
+c, // y                               // no column of its own, not even the `,`
+output ddd
+```
+
+- Skill: with `align_adaptive = false` the `,` of every line in a group share one column (decided). This one does not.
+- **Rule**: the whole element is one field over the direction and signal columns, as an interface port's type is over direction,
+  type and dimension (`span`, which the engine has): `c         , // y`. Its `,` then stands with the others.

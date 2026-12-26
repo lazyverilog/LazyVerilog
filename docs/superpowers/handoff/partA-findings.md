@@ -31,9 +31,24 @@ depend on the minimums, so the shape is what counts in the outputs below.
     `output logic res_o` -> `output logic res_o` with no columns. Without the comment -> `output      logic                   res_o`.
     Expected: the same with and without it. `lines_to_give_way()` takes a run of neighbouring lines past the limit for a group;
     the aligners' groups go past comments and broken rows. The engine knows its groups, so it can say which rows are one.
-11. **The `,` column pushes a trailing comment past the limit and the line does not give way** (review of #359/#360; enum and
+
+11. **Non-ANSI port, several names, the first one escaped**, a section minimum set with `align_adaptive`: the second name's
+    delimiter is one column short of its minimum (mapping, "Escaped names"): all minimums 6, `input logic \esc+aaaa , \b , c;`
+    -> `\b    , c      ;`. Expected `\b     , c      ;`, as wide as `c`'s field.
+12. **`pushed_off` is measured twice, which is not always enough**, `var_declaration.align`, all min 0:
+    `logic a;` / `(* aaaaaaaaaaaaaaaaaa *) logic [WWWWWWWWWWWWWWWWWWWWW:0] b;` / `(* aaaaaaaaaaaa *) logic c = 111111111111111111111111111;`
+    -> `logic a                              ;`. Expected `logic a;`: both other lines are pushed off, but `c` only shows it
+    once `b` widens nothing any more. The engine keeps it (zero drift).
+
+Fixed before the refactor, on branches of their own: a modport element without a direction (`.      b(y)`), and the `=` in
+a macro's arguments between enum members. The two never had a number here.
+
+13. **An enum member after a macro on its own line, with no comma between them**, `enum_declaration.align`: the macro's width
+    counts in the name field: `` enum { `M(1) `` / `CCCC = 3, B = 1 }` ->
+    `CCCC   = 3,` / `B          = 1`: neither shares a column nor is tight. Expected: the field starts at `CCCC`, or has no width.
+14. **The `,` column pushes a trailing comment past the limit and the line does not give way** (review of #359/#360; enum and
     modport aligners, column_limit 40): only the code's width is compared, not the `// t` after the `,`. Main does it too.
-12. **`function` in a second prototype after one `import` has no `is_prototype` fact** (`import task t(), function int f()`),
+15. **`function` in a second prototype after one `import` has no `is_prototype` fact** (`import task t(), function int f()`),
     although slang says it is one. Seen on 7f07812, which does not touch that fact.
 
 For the owner, after the refactor PR (goes with the questions of partA-decisions): the skill gives every row of a modport group
