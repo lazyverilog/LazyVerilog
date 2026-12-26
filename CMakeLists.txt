@@ -641,6 +641,36 @@ if(_end_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: a value that should be an object and is not is an error.
+#
+# LspCpp's JsonReader looked for members in whatever value was there, so a
+# `"params": 5` or a `"result": 5` crashed the server.  It throws now, as for a
+# value of any other wrong type.  `null` and `[]` have no members: clients send
+# them for what they leave out, `[]` for an empty Lua table.  Idempotent.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_obj_cpp "${lspcpp_SOURCE_DIR}/src/jsonrpc/serializer.cpp")
+set(_obj_map_anchor "void JsonReader::IterMap(std::function<void(char const*, Reader&)> fn)\n{\n")
+set(_obj_member_anchor
+    "void JsonReader::DoMember(char const* name, std::function<void(Reader&)> fn)\n{\n")
+set(_obj_check
+    "    // LazyVerilog patch: not an object\n    if (m_->IsNull() || (m_->IsArray() && m_->Empty()))\n    {\n        return;\n    }\n    if (!m_->IsObject())\n    {\n        throw std::invalid_argument(\"object\");\n    }\n")
+file(READ "${_obj_cpp}" _obj_content)
+string(FIND "${_obj_content}" "LazyVerilog patch: not an object" _obj_done)
+if(_obj_done EQUAL -1)
+    string(FIND "${_obj_content}" "${_obj_map_anchor}" _obj_map_at)
+    string(FIND "${_obj_content}" "${_obj_member_anchor}" _obj_member_at)
+    if(_obj_map_at EQUAL -1 OR _obj_member_at EQUAL -1)
+        message(FATAL_ERROR
+            "Could not patch LspCpp's JsonReader for values that are no objects. The pinned LspCpp "
+            "revision has probably moved and the anchors no longer match its source. Re-derive "
+            "them before bumping GIT_TAG.")
+    endif()
+    string(REPLACE "${_obj_map_anchor}" "${_obj_map_anchor}${_obj_check}" _obj_content "${_obj_content}")
+    string(REPLACE "${_obj_member_anchor}" "${_obj_member_anchor}${_obj_check}" _obj_content "${_obj_content}")
+    file(WRITE "${_obj_cpp}" "${_obj_content}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: LspCpp's per-thread Context must not be a thread_local with a destructor.
 #
 # MinGW's emulated TLS frees a thread's storage before it runs that thread's

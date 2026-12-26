@@ -274,12 +274,13 @@ def main() -> int:
             failures.append(f"past the limit, dismissed: warned after the question: {dismissed['warnings']}")
 
         # A reply that cannot be read counts as a client that cannot ask.
-        unread = run_past_limit(args.binary, big, {"title": {"not": "a string"}}, args.timeout)
-        if unread["definition"] or unread["after_rescan"]:
-            failures.append("past the limit, unreadable reply: the tree was indexed anyway")
-        if not any("too large to index" in w for w in unread["warnings"]):
-            failures.append("past the limit, unreadable reply: no warning; the server still waits "
-                            f"for the answer: {unread['warnings']}")
+        for answer in ({"title": {"not": "a string"}}, 5):
+            unread = run_past_limit(args.binary, big, answer, args.timeout)
+            if unread["definition"] or unread["after_rescan"]:
+                failures.append(f"past the limit, reply {answer}: the tree was indexed anyway")
+            if not any("too large to index" in w for w in unread["warnings"]):
+                failures.append(f"past the limit, reply {answer}: no warning; the server still waits "
+                                f"for the answer: {unread['warnings']}")
 
         written = [str(p) for p in ws.rglob(".cache")]
         if written:

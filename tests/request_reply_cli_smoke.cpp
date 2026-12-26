@@ -360,6 +360,31 @@ void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& wor
            "rtlTreeReverse right behind an edit shows the hierarchy");
 }
 
+/// Params of another type than they should have do not end the server: the request
+/// is answered as an empty one.  `null` and `[]` are what clients send for nothing.
+void unreadable_requests_are_answered(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string hover = R"(,"method":"textDocument/hover","params":)";
+    const std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"clientInfo":null,"rootUri":")" + root_uri + R"(","capabilities":[]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":[]})") +
+        frame(R"({"jsonrpc":"2.0","id":110)" + hover + "5}") +
+        frame(R"({"jsonrpc":"2.0","id":111)" + hover + R"({"textDocument":7,"position":[]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":"text"})") +
+        frame(R"({"jsonrpc":"2.0","id":112,"method":"shutdown","params":null})") +
+        frame(R"({"jsonrpc":"2.0","method":"exit","params":null})");
+    const auto result = run_command(server_bin, "", &session);
+    expect(result.exit_code == 0, "the server survives params of a wrong type");
+    expect(contains(reply_for(result.stdout_text, 1), "capabilities"),
+           "initialize with empty members is answered");
+    for (const int id : {110, 111})
+        expect(!reply_for(result.stdout_text, id).empty(),
+               "request " + std::to_string(id) + " with params of a wrong type is answered");
+    expect(contains(reply_for(result.stdout_text, 112), "result"),
+           "shutdown with null params is answered");
+}
+
 struct Case {
     int         id;
     std::string method;
@@ -501,6 +526,7 @@ int main(int argc, char** argv) {
            "a didChange for an unopened file does not create a buffer");
 
     commands_wait_for_the_parse(server_bin, work);
+    unreadable_requests_are_answered(server_bin, work);
 
     input_end_ends_the_server(server_bin, work);
 
