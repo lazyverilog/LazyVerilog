@@ -35,3 +35,5 @@
 | deeply nested `` `ifdef `` chains make the formatter slow | #346 | scaling guard by depth; Windows green after one record per open chain; same output on 1850 files; macOS checked on main |
 | a long comment or name overflows the stack in std::regex | #347 | boost::regex behind one owner; small-stack tests; macOS checked on main |
 | a file closed before its first shard is missing from the index | #348 | test by order; macOS arm64 checked on main |
+| a file that cannot be read with its macros is read again after every edit | #351 | two tests fail without the fix; macOS checked on main |
+| AutoFunc: second `;`, broken expressions and conditions, columns after CJK text (section 5) | #352 | 18000 generated calls, 1500 cut statements; macOS checked on main |
