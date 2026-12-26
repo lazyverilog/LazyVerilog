@@ -199,6 +199,9 @@ reject a patch that only hides the symptom, even when its output is right.
 - Codecov: **no coverage target**; keep the status checks informational. The owner's local session
   installs the Codecov GitHub App itself.
 - Issue #18: the local session comments that `column_limit` (#233) covers it and closes it.
+- Arguments of a broken call (owner, 2026-12-26: "함수호출 들여쓰기 바꾸지마"): **keep** them one level in from the call's
+  name. clang-format puts them one level in from the start of the line; this is a decided difference, not a bug. Do not
+  change it, do not ask again (prototype branch `fix/call-indent-2` is dropped).
 - Release stays excluded.
 
 ## 5. Formatter-side LSP and tools

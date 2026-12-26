@@ -31,3 +31,4 @@
 | a filelist whose last file is missing: nothing found in closed files until the next edit | #344 | test fails on main 20 of 20; one publish for each of six ways a load can end |
 | rename refuses with "cannot find the declaration" right after the project loads | #345 | test holds each step; 2400 runs each under load; Windows and macOS CI green; review found no drift of the counts |
 | a deeply nested expression or macro argument at a column limit ends the process | #340 | the reproducer is a test; run with small stacks (512 KB, 1 MB); all platforms green |
+| references, highlights and rename read freed memory (three places) | #349 | address sanitizer clean over the whole suite except scaling and invariants; all platforms green |
