@@ -2502,11 +2502,15 @@ void Analyzer::close(const std::string& uri) {
         const bool listed = extra_file_set_.contains(path);
         if (listed)
             queue_background_file_locked(path, /*front=*/false);
-        // What includes it has read the buffer, saved or not.
-        const bool included = edited && read_as_header_again_locked(uri);
-        if (included)
+        // What includes it has read the buffer, saved or not; a file that is
+        // being read now may have, too, and nothing says so yet.  What the
+        // buffer gave goes even if no file is there to read again.
+        if (edited) {
+            read_as_header_again_locked(uri);
             ++background_generation_;
-        if (listed || included) {
+            schedule_background_project_publish_locked();
+        }
+        if (listed || edited) {
             start_background_indexer_locked();
             background_cv_.notify_all();
         }

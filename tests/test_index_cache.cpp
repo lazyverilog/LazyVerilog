@@ -2896,6 +2896,37 @@ TEST_CASE("index cache: nothing of an unsaved buffer is left when it is closed",
     }
 }
 
+TEST_CASE("index cache: unsaved text goes though no project file includes the buffer",
+          "[index-cache]") {
+    CacheProject project("closed-unsaved-unlisted");
+    project.write("part.svh", "class part; endclass\n");
+    project.write("other.sv", "module other; endmodule\n");
+    project.write("top.sv", "package p;\n`include \"part.svh\"\nendpackage\n");
+    const auto uri = [&](const char* name) {
+        return uri_from_path((project.root() / name).string());
+    };
+    const auto has_typed = [](const Analyzer& analyzer) {
+        const auto snapshot = analyzer.project_index_snapshot();
+        for (const auto& shard : snapshot->shards)
+            for (const auto& each : shard.index->classes)
+                if (each.name == "typed")
+                    return true;
+        return false;
+    };
+    Analyzer analyzer;
+    project.index(analyzer, {"other.sv"});
+    analyzer.enqueue_parse(uri("top.sv"), "package p;\n`include \"part.svh\"\nendpackage\n");
+    REQUIRE(analyzer.get_parsed_state(uri("top.sv"), std::chrono::seconds(10)));
+    analyzer.enqueue_parse(uri("part.svh"), "class part; endclass\n");
+    REQUIRE(analyzer.get_parsed_state(uri("part.svh"), std::chrono::seconds(10)));
+    analyzer.enqueue_parse(uri("part.svh"), "class part; endclass\nclass typed; endclass\n");
+    REQUIRE(analyzer.get_parsed_state(uri("part.svh"), std::chrono::seconds(10)));
+    analyzer.wait_for_background_index_idle();
+    analyzer.close(uri("part.svh"));
+    analyzer.wait_for_background_index_idle();
+    CHECK_FALSE(has_typed(analyzer));
+}
+
 TEST_CASE("index cache: a listed file read by two workers at once has one shard",
           "[index-cache][cold-warm]") {
     // part.sv's own parse is held until pkg.sv, on another worker, has made the
