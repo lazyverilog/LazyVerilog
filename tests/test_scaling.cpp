@@ -84,13 +84,16 @@ TEST_CASE("scaling helper: tells quadratic from linear and does not count waitin
                          [] { return scaling::cost([] { spin(kSteps * 4); }); }) < 2.0);
     CHECK(scaling::ratio("helper, quadratic", 2.0, 4, small,
                          [] { return scaling::cost([] { spin(kSteps * 16); }); }) > 2.0);
-    // Off the CPU for far longer than the work takes, as on a busy machine.
-    CHECK(scaling::ratio("helper, waiting", 2.0, 1, small, [] {
+    // Off the CPU for far longer than the work takes, as on a busy machine:
+    // counted, the wait is some 80 times the work.  Not measured against the
+    // work itself: a CPU that wakes up is slow at first, which is real CPU time
+    // (2.2 times on a CI machine).
+    CHECK(scaling::ratio("helper, waiting", 10.0, 1, small, [] {
               return scaling::cost([] {
                   spin(kSteps);
                   std::this_thread::sleep_for(std::chrono::milliseconds(20));
               });
-          }) < 2.0);
+          }) < 10.0);
     // The work of another thread is the process's, not the caller's.
     const auto elsewhere = [] { std::thread([] { spin(kSteps * 4); }).join(); };
     CHECK(scaling::ratio("helper, another thread", 2.0, 1, small,
