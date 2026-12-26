@@ -1046,7 +1046,7 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
                                                      const std::string& new_name,
                                                      std::string& refusal, bool& changed) const {
     const auto state = get_state(uri);
-    changed = state && !state->tree && !parse_failed(uri);
+    changed = parse_pending(uri, state.get());
     const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
     if (!name)
         return {};

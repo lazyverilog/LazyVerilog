@@ -2367,6 +2367,7 @@ void Analyzer::parse_worker_loop() {
             std::lock_guard<std::mutex> lock(map_mutex_);
             if (latest_version_.contains(job.uri))
                 failed_version_[job.uri] = job.version;
+            parse_committed_cv_.notify_all();
             throw;
         }
         state->doc_version = job.version;
@@ -2568,10 +2569,8 @@ Analyzer::get_parsed_state(const std::string& uri, std::chrono::milliseconds tim
     // timeout skips the call: MinGW's timed wait sleeps a scheduler tick
     // (measured 4-20 ms) even when asked for none.
     if (timeout.count() > 0) {
-        parse_committed_cv_.wait_for(lock, timeout, [&] {
-            const auto latest = current();
-            return !latest || latest->tree;
-        });
+        parse_committed_cv_.wait_for(lock, timeout,
+                                     [&] { return !parse_pending_locked(uri, current().get()); });
     }
 
     state = current();
@@ -11030,6 +11029,10 @@ void Analyzer::wait_for_background_index_idle() const {
 
 bool Analyzer::parse_failed(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
+    return parse_failed_locked(uri);
+}
+
+bool Analyzer::parse_failed_locked(const std::string& uri) const {
     const auto failed = failed_version_.find(uri);
     const auto latest = latest_version_.find(uri);
     return failed != failed_version_.end() && latest != latest_version_.end() &&
@@ -11040,17 +11043,13 @@ bool Analyzer::wait_until_read(const std::string& uri,
                                std::chrono::milliseconds at_most) const {
     const auto deadline =
         std::chrono::steady_clock::now() + std::min(at_most, read_wait_limit_.load());
-    const auto parsed = [&] {
-        const auto state = get_state(uri);
-        return !state || state->tree || parse_failed(uri);
-    };
     // Both at one time: indexing an includer has its open header parsed again.
     while (true) {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now());
         if (left.count() <= 0)
             return false;
-        if (!parsed())
+        if (parse_pending(uri))
             get_parsed_state(uri, left);
         {
             std::unique_lock<std::mutex> lock(map_mutex_);
@@ -11070,9 +11069,22 @@ bool Analyzer::wait_until_read(const std::string& uri,
             if (!idle || background_stop_.load())
                 return false;
         }
-        if (parsed())
+        if (!parse_pending(uri))
             return true;
     }
+}
+
+bool Analyzer::parse_pending(const std::string& uri) const {
+    return parse_pending(uri, get_state(uri).get());
+}
+
+bool Analyzer::parse_pending(const std::string& uri, const DocumentState* state) const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    return parse_pending_locked(uri, state);
+}
+
+bool Analyzer::parse_pending_locked(const std::string& uri, const DocumentState* state) const {
+    return state && !state->tree && !parse_failed_locked(uri);
 }
 
 bool Analyzer::background_index_busy() const {

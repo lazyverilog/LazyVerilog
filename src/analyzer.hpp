@@ -581,7 +581,7 @@ class Analyzer {
     /// handler that gives up there answers every request during typing with
     /// nothing, and the client renders that.
     ///
-    /// Waits up to @p timeout for the reparse to commit, then falls back to the
+    /// Waits up to @p timeout for the reparse to commit or fail, then falls back to the
     /// last snapshot that did parse -- one keystroke stale, which is what the
     /// user was looking at a moment ago, rather than empty.  Returns whatever
     /// `get_state()` would when neither exists.
@@ -768,6 +768,11 @@ class Analyzer {
                                                      std::chrono::milliseconds::max()) const;
     /// Half a minute unless a test sets it.
     void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
+
+    /// Whether the newest text of the open file @p uri is still to be parsed.
+    bool parse_pending(const std::string& uri) const;
+    /// The same for @p state, which the caller took from @p uri before.
+    bool parse_pending(const std::string& uri, const DocumentState* state) const;
 
     /// Whether files are still to be indexed or published.  Never waits.
     bool background_index_busy() const;
@@ -989,6 +994,8 @@ class Analyzer {
     void start_background_indexer_locked() const;
     void schedule_background_reindex_locked() const;
     void schedule_background_project_publish_locked() const;
+    bool parse_failed_locked(const std::string& uri) const;
+    bool parse_pending_locked(const std::string& uri, const DocumentState* state) const;
     void background_index_loop() const;
     /// Install every shard the on-disk cache can still vouch for and drop those
     /// files from @p background_pending_files_.  Runs on one worker with
@@ -1509,7 +1516,7 @@ private:
     std::mutex parse_mutex_;
     std::condition_variable parse_cv_;
     /// Notified under map_mutex_ whenever a parse commits a snapshot into
-    /// docs_, so get_parsed_state() can wait for the reparse it raced rather
+    /// docs_ or fails, so get_parsed_state() can wait for the reparse it raced rather
     /// than poll for it.  Paired with map_mutex_, not parse_mutex_.
     mutable std::condition_variable parse_committed_cv_;
     std::atomic<bool> parse_stop_{false};
