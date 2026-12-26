@@ -637,10 +637,17 @@ TEST_CASE("a request waiting for a parse goes on when the parser gives up", "[sy
     CHECK(late.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
 }
 
+// A directory by the name the server has for it: macOS's temporary directory
+// is behind a symbolic link.
+static std::filesystem::path temp_dir(const char* name) {
+    return normalize_filesystem_path(std::filesystem::temp_directory_path() / name);
+}
+
 // A reparse and an edit come from two threads, and the text is installed under
 // another lock than the queue has.
 TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
-    const std::string uri = "file:///tmp/lost_edit/a.sv";
+    const auto dir = temp_dir("lost_edit");
+    const std::string uri = uri_from_path((dir / "a.sv").string());
     Analyzer analyzer;
     analyzer.open(uri, "module m;\nendmodule\n");
     analyzer.set_parse_paused(true);
@@ -649,7 +656,7 @@ TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
         if (enqueued++ == 0)
             analyzer.enqueue_parse(uri, "module edited;\nendmodule\n");
     });
-    analyzer.reparse_open_documents_under("/tmp/lost_edit");
+    analyzer.reparse_open_documents_under(dir);
     REQUIRE(enqueued == 2);
     analyzer.set_parse_paused(false);
 
@@ -663,7 +670,9 @@ TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
 // ends in between was of the same text, with the inputs from before.
 TEST_CASE("a parse that ends while a reparse is asked for does not cancel it", "[sync]") {
     const std::string text = "module m;\nendmodule\n";
-    const std::string uris[] = {"file:///tmp/reparse_twice/a.sv", "file:///tmp/reparse_twice/b.sv"};
+    const auto dir = temp_dir("reparse_twice");
+    const std::string uris[] = {uri_from_path((dir / "a.sv").string()),
+                                uri_from_path((dir / "b.sv").string())};
     Analyzer analyzer;
     for (const auto& uri : uris)
         analyzer.open(uri, text);
@@ -673,7 +682,7 @@ TEST_CASE("a parse that ends while a reparse is asked for does not cancel it", "
         if (enqueued++ == 0) // the one not queued yet
             analyzer.open(analyzer.parse_pending(uris[0]) ? uris[1] : uris[0], text);
     });
-    analyzer.reparse_open_documents_under("/tmp/reparse_twice");
+    analyzer.reparse_open_documents_under(dir);
     CHECK(enqueued == 2);
     for (const auto& uri : uris)
         CHECK(analyzer.parse_pending(uri));
@@ -1156,11 +1165,12 @@ TEST_CASE("an edit the background indexer parses twice is announced", "[sync]") 
 
 TEST_CASE("closing a buffer the background indexer parsed first leaves nothing to wait for",
           "[sync]") {
-    const std::string uri = "file:///tmp/first_parse_closed/a.sv";
+    const auto file = (temp_dir("first_parse_closed") / "a.sv").string();
+    const std::string uri = uri_from_path(file);
     Analyzer analyzer;
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, "module m;\nendmodule\n");
-    analyzer.set_extra_files({"/tmp/first_parse_closed/a.sv"});
+    analyzer.set_extra_files({file});
     REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(60))->tree);
     analyzer.close(uri);
     CHECK(analyzer.wait_until_read(std::chrono::seconds(60)));
