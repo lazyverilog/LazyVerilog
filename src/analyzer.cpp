@@ -11849,8 +11849,20 @@ void Analyzer::background_index_loop() const {
                         const auto listed = std::find_if(
                             listed_dependencies.begin(), listed_dependencies.end(),
                             [&](const auto& entry) { return entry.first == header.uri; });
-                        const bool committed =
+                        const bool closed =
                             listed != listed_dependencies.end() && !docs_.contains(header.uri);
+                        // Alone it can take an `include` that this file's
+                        // reading of it skips.  Only the parse of a file claims
+                        // what it includes, so this one gets its own turn.
+                        const bool committed =
+                            closed && std::ranges::all_of(
+                                          header.own_index->include_dependencies,
+                                          [&](const std::string& dependency) {
+                                              return state->include_dependency_set.contains(
+                                                  dependency);
+                                          });
+                        if (closed && !committed)
+                            queue_background_file_locked(listed->second, /*front=*/true);
                         if (committed) {
                             put_extra_cache_locked(header.uri, ExtraFileCacheEntry{
                                                                    .path = listed->second,
@@ -11867,7 +11879,7 @@ void Analyzer::background_index_loop() const {
                         listed_parse_stands_alone_[header.uri] = {generation, header.stands_alone};
                         // Standing alone, the file's shard *is* the header's
                         // shard; a second copy is what this path exists to drop.
-                        if (committed && header.stands_alone) {
+                        if (closed && header.stands_alone) {
                             invalidate_extra_snapshots_locked();
                             continue;
                         }

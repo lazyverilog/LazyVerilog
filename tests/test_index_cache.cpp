@@ -2665,6 +2665,65 @@ TEST_CASE("index cache: a file its includer's macros have read more of is indexe
     }
 }
 
+TEST_CASE("index cache: what a listed file includes only on its own is indexed and watched",
+          "[index-cache][cold-warm]") {
+    // The package's reading of the listed file skips only.svh; the file's own
+    // reading takes it.  When the package came first, its worker made both
+    // readings, and only.svh had no shard and no one to tell of an edit.
+    for (const bool stands_alone : {true, false}) {
+        for (const bool pkg_first : {true, false}) {
+            CAPTURE(stands_alone, pkg_first);
+            CacheProject project("own-include-" + std::to_string(stands_alone) +
+                                 std::to_string(pkg_first));
+            const std::string pad = "/*" + std::string(4000, 'x') + "*/\n";
+            project.write("pkg.sv", "`define IN_PKG\n`define DECL(n) int n;\npackage p;\n"
+                                    "`include \"part.sv\"\nendpackage\n" +
+                                        (pkg_first ? pad : std::string{}));
+            project.write("part.sv", "`ifndef IN_PKG\n`include \"only.svh\"\n`endif\n" +
+                                         std::string(stands_alone ? "class part; endclass\n"
+                                                                  : "`DECL(part)\n") +
+                                         (pkg_first ? std::string{} : pad));
+            project.write("only.svh", "class only_old; endclass\n");
+            const std::vector<std::string> files{"pkg.sv", "part.sv"};
+            const auto root_uri = uri_from_path(project.root().string()) + "/";
+            const auto only_uri = uri_from_path((project.root() / "only.svh").string());
+
+            // Cold, and then from the shards the first launch wrote.
+            std::vector<std::string> cold;
+            for (int launch = 0; launch < 2; ++launch) {
+                CAPTURE(launch);
+                Analyzer analyzer;
+                const auto snapshot = project.index(analyzer, files);
+                CHECK(shards_for(snapshot, only_uri) == 1);
+                const auto facts = snapshot_facts(snapshot, root_uri);
+                if (launch == 0)
+                    cold = facts;
+                INFO(first_difference(cold, facts));
+                CHECK(facts == cold);
+            }
+            for (int launch = 0; launch < 2; ++launch) {
+                CAPTURE(launch);
+                if (launch == 1)
+                    std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+                project.write("only.svh", "class only_old; endclass\n");
+                Analyzer analyzer;
+                project.index(analyzer, files);
+                project.write("only.svh", "class only_new; endclass\n");
+                analyzer.refresh_changed_extra_files({only_uri});
+                analyzer.wait_for_background_index_idle();
+                const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+                const auto has = [&](std::string_view name) {
+                    return std::ranges::any_of(facts, [&](const auto& fact) {
+                        return fact.find(name) != std::string::npos;
+                    });
+                };
+                CHECK(has("only_new"));
+                CHECK_FALSE(has("only_old"));
+            }
+        }
+    }
+}
+
 TEST_CASE("index cache: a fragment's shard goes stale when its package's macro header changes",
           "[index-cache][cold-warm]") {
     // Two packages include one fragment, each defining what it uses in a
