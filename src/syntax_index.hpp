@@ -360,9 +360,6 @@ inline std::string package_scoped_key(std::string_view package, std::string_view
     return key;
 }
 
-/// `pa::base_t #(x)` as a package_scoped_key() (`pa\nbase_t`); empty when
-/// @p written has no package qualifier.
-std::string package_scoped_name(std::string_view written);
 
 /// A module name declared in an `ifdef branch that was not taken.  The module
 /// another file declares under that name is then one of two.
@@ -526,24 +523,6 @@ struct ProjectMacros {
     std::span<const uint32_t> prefix_range(std::string_view prefix) const;
 };
 
-/// A member a class inherits, as completion offers it.  `depth` counts the
-/// `extends` hops from the class that was asked about (its own base is 1).
-struct InheritedMember {
-    std::string name;
-    std::string detail;
-    int depth{1};
-    bool is_method{false};
-    bool is_task{false};
-};
-
-/// `typedef drv_base #(item_c) base_t;` outside any class of @p index: a name
-/// a class may extend, or a handle may be declared with, in place of the
-/// specialized class.
-inline bool is_specialization_typedef(const SyntaxIndex& index, const TypedefEntry& td) {
-    return td.resolved.find("#(") != std::string::npos &&
-           (td.parent_scope.empty() || !index.class_by_name.count(td.parent_scope));
-}
-
 struct ProjectIndexSnapshot {
     struct Shard {
         std::string path;
@@ -580,10 +559,6 @@ struct ProjectIndexSnapshot {
     /// request thread every time.  A package's class is also filed under its
     /// package_scoped_key(), for a qualified `pa::base_c`; same below.
     std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>> class_slots;
-    /// Every specialization typedef (`typedef drv_base #(item_c) base_t;`) by
-    /// name, as (shard slot, index into its typedefs).  Class-scoped ones
-    /// (`type_id`) are left out.  Filled at publish like class_slots.
-    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>> specialization_slots;
     /// The slots of the shards that define a macro, in shard order.
     std::vector<size_t> macro_shard_slots;
 
@@ -613,28 +588,6 @@ struct ProjectIndexSnapshot {
     /// like find_module(), never filtered: the name a class's `extends` gives
     /// can be declared by two projects at once.
     const ClassEntry* find_class(const std::string& name, std::string_view from_path) const;
-
-    /// The specialization typedef @p name nearest @p from_path, or null; ranked
-    /// like find_class().
-    const TypedefEntry* find_specialization(const std::string& name,
-                                            std::string_view from_path) const;
-
-    /// The class type text @p written (`drv_base #(x)`, `pa::base_t`) names,
-    /// through a specialization typedef if it is one.  The package-qualified
-    /// name is asked first, then the bare one; each as a class, then as a
-    /// typedef.  Null when neither finds a class.
-    const ClassEntry* find_class_written(std::string_view written,
-                                         std::string_view from_path) const;
-
-    /// Fields and methods the class type text @p base_name names and its bases
-    /// declare, nearest level first, a name only once (the nearest declaration
-    /// wins).  Every level is resolved with find_class_written() against
-    /// @p from_path, so an `extends` may name a specialization typedef.
-    /// Computed on first use and kept for the life of this snapshot -- a
-    /// publish replaces the snapshot, and with it the answer -- so a completion
-    /// per identifier keystroke costs a map lookup, not a climb.
-    std::shared_ptr<const std::vector<InheritedMember>>
-    inherited_members(const std::string& base_name, std::string_view from_path) const;
 
     /// Every macro defined in a shard whose project root (per @p project_of,
     /// given a shard's path) is @p root, one per name.  Cached per root and

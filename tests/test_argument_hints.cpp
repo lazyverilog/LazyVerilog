@@ -1973,11 +1973,17 @@ TEST_CASE("argument hints: a closed file whose expansion the parser gives up on 
     }
     CHECK(shown(analyzer, uri, text) == use + "\n\n\n");
 
-    // A definition it can be read with is another try.
+    // A definition it can be read with is another try, made with the publish of
+    // that definition: the first answer has it already.
+    const int before = published;
     std::ofstream(files.paths[0], std::ios::binary) << "`define DEEP(n) int n;\n";
     analyzer.refresh_changed_extra_files({files.uri("defs.svh")});
     analyzer.wait_for_background_index_idle();
-    CHECK(rounds() == 2);
+    // The index, and what was read again; both are reported after idle.
+    for (int tries = 0; tries < 500 && published - before < 2; ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(published - before == 2);
+    CHECK(rounds() == 1);
 }
 
 TEST_CASE("argument hints: an open file whose expansion the parser gives up on is tried once",
