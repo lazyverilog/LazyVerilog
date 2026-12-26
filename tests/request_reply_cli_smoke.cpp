@@ -324,6 +324,42 @@ void input_end_ends_the_server(const fs::path& server_bin, const fs::path& work)
     }
 }
 
+/// A command sent right behind the didOpen, or an edit, of the file it is about
+/// waits for the parse: the user asks once, and "nothing found" is wrong.
+void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string doc_uri  = "file://" + (work / "top.sv").generic_string();
+    // Padded, so that the parse is still running when the command arrives.
+    std::string body = R"(module top;\n  logic d, q;\n  sub u_sub ();\n)";
+    for (int i = 0; i < 4000; ++i)
+        body += R"(  always_comb begin\n    x = )" + std::to_string(i) + R"(;\n  end\n)";
+    body += R"(endmodule\nmodule sub;\nendmodule\n)";
+    const auto command = [&](int id, const std::string& name) {
+        return frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
+                     R"(,"method":"workspace/executeCommand","params":{"command":"lazyverilog.)" +
+                     name + R"(","arguments":[")" + doc_uri + R"("]}})");
+    };
+    const std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"rootUri":")" + root_uri + R"(","capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,"text":")" +
+              body + R"("}}})") +
+        command(100, "rtlTree") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{)"
+              R"("textDocument":{"uri":")" + doc_uri + R"(","version":2},)"
+              R"("contentChanges":[{"range":{"start":{"line":0,"character":0},)"
+              R"("end":{"line":0,"character":0}},"text":"// edit\n"}]}})") +
+        command(101, "rtlTreeReverse") +
+        frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
+    const auto result = run_command(server_bin, "", &session);
+    expect(contains(reply_for(result.stdout_text, 100), "u_sub"),
+           "rtlTree right behind didOpen shows the hierarchy");
+    expect(contains(reply_for(result.stdout_text, 101), "top"),
+           "rtlTreeReverse right behind an edit shows the hierarchy");
+}
+
 struct Case {
     int         id;
     std::string method;
@@ -463,6 +499,8 @@ int main(int argc, char** argv) {
 
     expect(change_without_open_is_ignored(server_bin, work),
            "a didChange for an unopened file does not create a buffer");
+
+    commands_wait_for_the_parse(server_bin, work);
 
     input_end_ends_the_server(server_bin, work);
 

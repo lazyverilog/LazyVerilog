@@ -452,6 +452,10 @@ struct StderrLog : public lsp::Log {
 };
 
 
+/// How long a save or a command, which the user waits for, waits for the parse of
+/// its file.  See the willSaveWaitUntil handler for the bounds.
+static constexpr std::chrono::milliseconds kUserParseWait{800};
+
 struct LazyVerilogServer::Impl {
     StderrLog log;
     // Completion providers are immutable after construction.  Keep the engine
@@ -2037,7 +2041,7 @@ void LazyVerilogServer::register_handlers() {
                 // never waits.
                 std::shared_ptr<const DocumentState> parsed;
                 if (file_config->autoarg.autoarg_on_save)
-                    parsed = analyzer_.get_parsed_state(uri, std::chrono::milliseconds(800));
+                    parsed = analyzer_.get_parsed_state(uri, kUserParseWait);
                 const DocumentState* ast =
                     parsed && parsed->tree && parsed->text == state->text ? parsed.get()
                                                                           : nullptr;
@@ -2456,6 +2460,13 @@ void LazyVerilogServer::register_handlers() {
                 }
                 return out;
             };
+
+            // The user asks once, often right behind the didOpen or the edit
+            // that started the parse, and most commands read the tree: without
+            // it they found nothing.  A first argument that names no open file
+            // waits for nothing.  Formatting reads only the text.
+            if (cmd != "lazyverilog.format")
+                analyzer_.get_parsed_state(get_string(0), kUserParseWait);
 
             auto lint_result_json =
                 [&](const std::vector<std::shared_ptr<const DocumentState>>& states) {
