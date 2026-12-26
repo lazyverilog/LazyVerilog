@@ -270,10 +270,25 @@ struct Builder : SyntaxVisitor<Builder> {
             whole_names.try_emplace(*whole, token.valueText());
             return string(sm.getMacroName(*whole));
         }
-        auto at = token.location();
-        while (sm.isMacroArgLoc(at))
+        auto at = token.location(), argument = at;
+        while (sm.isMacroArgLoc(at)) {
+            argument = at;
             at = sm.getOriginalLoc(at);
-        return sm.isMacroLoc(at) ? string(sm.getMacroName(at)) : kNone;
+        }
+        if (sm.isMacroLoc(at))
+            return string(sm.getMacroName(at));
+        // `define M(A = f()): what the call leaves out is not written there.
+        if (argument != at && !written_at_call(argument, at))
+            return string(sm.getMacroName(argument));
+        return kNone;
+    }
+    /// Whether @p at, where the text of the macro argument @p argument is, is in
+    /// the call as the file has it.
+    bool written_at_call(slang::SourceLocation argument, slang::SourceLocation at) const {
+        slang::SourceRange call{argument, argument};
+        while (sm.isMacroLoc(call.start()))
+            call = sm.getExpansionRange(call.start());
+        return at.buffer() == call.start().buffer() && call.start() <= at && at < call.end();
     }
     uint32_t home(const Token& token) { return files.for_token(index, sm, token); }
 
@@ -334,7 +349,7 @@ struct Builder : SyntaxVisitor<Builder> {
         decl.name = string(name);
         decl.scope = scope;
         decl.macro = decl.name;
-        decl.file = home(token);
+        decl.file = files.for_declaration_token(index, sm, token);
         std::tie(decl.line, decl.col) = token_pos_line1_col0(sm, token);
         graph.decls.push_back(decl);
         homes.decls.push_back(home(token));
@@ -739,7 +754,10 @@ struct Builder : SyntaxVisitor<Builder> {
     }
     void handle(const InvocationExpressionSyntax& node) {
         walk(node.left.get());
-        call_arguments(node.arguments, value(node.left));
+        const auto callee = value(node.left);
+        if (graph.exprs[callee].name != kNone && graph.text(graph.exprs[callee].name) == "new")
+            constructor(node.left->getLastToken(), callee);
+        call_arguments(node.arguments, callee);
         if (calls.empty() || !node.arguments)
             return;
         const auto at = sm.getFullyOriginalLoc(node.left->getFirstToken().location());
@@ -754,6 +772,17 @@ struct Builder : SyntaxVisitor<Builder> {
                     chain = expr(ExprKind::Arg, kNone, of, chain);
         given_to[call] = chain;
     }
+    void constructor(const Token& token, Id callee) {
+        if (token.kind != TokenKind::NewKeyword || token.isMissing())
+            return;
+        Use each;
+        each.name = string("new");
+        each.scope = scope;
+        each.qualifier = callee;
+        each.role = Role::New;
+        each.macro = macro_writing(token);
+        add(each, token);
+    }
     /// The object an unqualified `new` makes, while its assignment is visited.
     Id made{kNone};
     void handle(const NewClassExpressionSyntax& node) {
@@ -762,6 +791,7 @@ struct Builder : SyntaxVisitor<Builder> {
             callee =
                 made == kNone ? expr(ExprKind::Other) : expr(ExprKind::Member, string("new"), made);
         const auto outer = std::exchange(made, kNone);
+        constructor(node.scopedNew->getLastToken(), callee);
         walk(node.scopedNew.get());
         call_arguments(node.argList, callee);
         made = outer;
@@ -769,6 +799,8 @@ struct Builder : SyntaxVisitor<Builder> {
     /// The value a pattern without a type fills, while its assignment is visited.
     Id filled{kNone};
     void assigned(const SyntaxNode* node, Id object) {
+        while (const auto* inner = node ? node->as_if<ParenthesizedExpressionSyntax>() : nullptr)
+            node = inner->expression;
         if (!node)
             return;
         const auto outer_made =
@@ -778,6 +810,14 @@ struct Builder : SyntaxVisitor<Builder> {
         node->visit(*this);
         made = outer_made;
         filled = outer_filled;
+    }
+    /// The function a `return` returns from, by its name: what `f = x` assigns to.
+    Id returned{kNone};
+    void handle(const ReturnStatementSyntax& node) {
+        if (returned == kNone)
+            walk(node.returnValue);
+        else
+            assigned(node.returnValue, returned);
     }
     void handle(const BinaryExpressionSyntax& node) {
         walk(node.left.get());
@@ -906,8 +946,10 @@ struct Builder : SyntaxVisitor<Builder> {
             declarator(*each, of, packed_dims(node), kind);
     }
     void declarator(const DeclaratorSyntax& node, Id of, size_t packed, DeclKind kind) {
-        if (auto* decl = declare(node.name, kind, of, packed + node.dimensions.size()))
+        if (auto* decl = declare(node.name, kind, of, packed + node.dimensions.size())) {
             decl->keys = keys(node.dimensions, packed);
+            decl->has_default = kind == DeclKind::Formal && node.initializer;
+        }
         walk_all(node.dimensions);
         if (node.initializer) {
             auto object = expr(ExprKind::Object, kNone, of);
@@ -1127,9 +1169,12 @@ struct Builder : SyntaxVisitor<Builder> {
     }
 
     void instances(const SeparatedSyntaxList<HierarchicalInstanceSyntax>& list, Id of) {
+        // A checker in a procedure, and `f f(1);` as `f` is being typed before the
+        // `f(1);` of the next line: known from there on.
+        const auto kind = in_procedure() ? DeclKind::Local : DeclKind::Instance;
         for (const auto* each : list) {
             if (each->decl) {
-                declare(each->decl->name, DeclKind::Instance, of, each->decl->dimensions.size());
+                declare(each->decl->name, kind, of, each->decl->dimensions.size());
                 walk_all(each->decl->dimensions);
             }
             for (const auto* connection : each->connections) {
@@ -1405,7 +1450,12 @@ struct Builder : SyntaxVisitor<Builder> {
         }
         inside(inner, [&] {
             formals(proto.portList);
+            const auto name = graph.scopes[inner].name;
+            const auto outer = std::exchange(returned, name == kNone || is_constructor(proto)
+                                                           ? kNone
+                                                           : expr(ExprKind::Name, name));
             walk_all(node.items);
+            returned = outer;
             end_label(node.endBlockName);
         });
     }

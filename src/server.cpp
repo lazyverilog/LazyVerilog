@@ -506,8 +506,6 @@ LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
         // A publish while idle (another file's index changed) still refreshes
         // at once.
         schedule_inlay_hint_refresh();
-        // The shard of an open header's includer may be what just arrived.
-        analyzer_.reparse_open_headers_missing_includer();
 
         // A project-index publish can change lint results in already-open
         // documents even when the edited file is a different open/filelist
@@ -1389,6 +1387,14 @@ void LazyVerilogServer::clear_published_diagnostics_for_owner(const std::string&
     }
 }
 
+/// An answer the client shows as an error, with the reason.
+static Rsp_Error request_failed(std::string reason) {
+    Rsp_Error failed;
+    failed.error.code = static_cast<lsErrorCodes>(-32803); // LSP RequestFailed
+    failed.error.message = std::move(reason);
+    return failed;
+}
+
 void LazyVerilogServer::register_handlers() {
     auto* remote = &impl_->remote_endpoint;
     auto& ep = *remote;
@@ -2177,10 +2183,7 @@ void LazyVerilogServer::register_handlers() {
                                             optional<PrepareRenameResult>(std::move(*prepared)));
         } catch (const RenameRefused& e) {
             // An error, not a null result, so the client shows why.
-            Rsp_Error refused;
-            refused.error.code = static_cast<lsErrorCodes>(-32803); // LSP RequestFailed
-            refused.error.message = e.what();
-            return refused;
+            return request_failed(e.what());
         } catch (const std::exception& e) {
             std::cerr << "[lazyverilog] prepareRename error: " << e.what() << "\n";
         }
@@ -2201,10 +2204,7 @@ void LazyVerilogServer::register_handlers() {
             // Answer with an error: the default response has no result, which
             // lspcpp cannot serialize, so the client got no reply at all.
             std::cerr << "[lazyverilog] rename error: " << e.what() << "\n";
-            Rsp_Error refused;
-            refused.error.code = static_cast<lsErrorCodes>(-32803); // LSP RequestFailed
-            refused.error.message = e.what();
-            return refused;
+            return request_failed(e.what());
         }
         return rsp;
     });
@@ -2417,7 +2417,8 @@ void LazyVerilogServer::register_handlers() {
     });
 
     // ── workspace/executeCommand ──────────────────────────────────────────────
-    ep.registerHandler([&, show_warning](const wp_executeCommand::request& req) {
+    ep.registerHandler([&, show_warning](const wp_executeCommand::request& req)
+                           -> lsp::ResponseOrError<wp_executeCommand::response> {
         wp_executeCommand::response rsp;
         rsp.id = req.id;
         // executeCommand result is optional in the protocol, but LspCpp serializes an unset Any as
@@ -2744,6 +2745,11 @@ void LazyVerilogServer::register_handlers() {
                     rsp.result.SetJsonString(json, lsp::Any::kObjectType);
             } else if (cmd == "lazyverilog.rtlTree" || cmd == "lazyverilog.rtlTreeReverse") {
                 std::string uri = get_string(0);
+                // Asked before the tree is built: a file read meanwhile may be
+                // missing from it.  Answered at once, since every request
+                // behind this one would wait too.
+                const bool pending = analyzer_.parse_pending(uri);
+                const bool unread = analyzer_.files_unread();
                 if (auto tree = cmd == "lazyverilog.rtlTree" ? analyzer_.rtl_tree(uri)
                                                              : analyzer_.rtl_tree_reverse(uri)) {
                     const auto file_config = config_for(uri);
@@ -2751,6 +2757,12 @@ void LazyVerilogServer::register_handlers() {
                         rtl_tree_json(*tree, file_config->rtltree.show_file,
                                       file_config->rtltree.show_instance_name),
                         lsp::Any::kObjectType);
+                    if (unread)
+                        show_warning(std::string("The RTL tree may be incomplete: ") +
+                                     Analyzer::kStillReading);
+                } else if (pending) {
+                    // Not a null result, which the client shows as no hierarchy.
+                    return request_failed(Analyzer::kStillReading);
                 }
             } else if (cmd == "lazyverilog.autowire" || cmd == "lazyverilog.autowirepreview") {
                 std::string uri = get_string(0);

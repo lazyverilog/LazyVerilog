@@ -85,16 +85,18 @@ TEST_CASE("scaling helper: tells quadratic from linear and does not count waitin
     CHECK(scaling::ratio("helper, quadratic", 2.0, 4, small,
                          [] { return scaling::cost([] { spin(kSteps * 16); }); }) > 2.0);
     // Off the CPU for far longer than the work takes, as on a busy machine.
-    CHECK(scaling::ratio("helper, waiting", 2.0, 1, small, [] {
+    // Counted, the wait is some 80 times the work; the limit leaves room for a
+    // CPU that is slow after a wake-up.
+    CHECK(scaling::ratio("helper, waiting", 10.0, 1, small, [] {
               return scaling::cost([] {
                   spin(kSteps);
                   std::this_thread::sleep_for(std::chrono::milliseconds(20));
               });
-          }) < 2.0);
-    // The work of another thread is the process's, not the caller's.
-    const auto elsewhere = [] { std::thread([] { spin(kSteps * 4); }).join(); };
-    CHECK(scaling::ratio("helper, another thread", 2.0, 1, small,
-                         [&] { return scaling::cost(elsewhere, scaling::Clock::Process); }) > 2.0);
-    CHECK(scaling::ratio("helper, another thread unseen", 2.0, 1, small,
-                         [&] { return scaling::cost(elsewhere); }) < 2.0);
+          }) < 10.0);
+    // The work of another thread is the process's, not the caller's.  The same
+    // work on both sides, so the speed of the CPU does not matter.
+    const auto elsewhere = [] { std::thread([] { spin(kSteps * 16); }).join(); };
+    CHECK(scaling::ratio("helper, another thread", 10.0, 1,
+                         [&] { return scaling::cost(elsewhere); },
+                         [&] { return scaling::cost(elsewhere, scaling::Clock::Process); }) > 10.0);
 }

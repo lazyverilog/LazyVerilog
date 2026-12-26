@@ -465,7 +465,6 @@ struct RtlTreeNode {
     bool truncated{false};
 };
 
-struct DefinitionTreeQueries;
 struct FormalArgument;
 
 /// The class declarations one request asks about, in the asking file, the other
@@ -598,25 +597,18 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
-    /// The subroutine called at @p line:@p col, the position of its name in
-    /// `recv.f(...)`, `C::f(...)`, `super.new(...)` or `target = new(...)`.
-    ///
-    /// Differs from definition_of() in two ways.  `new` is a name here: the
-    /// constructor of the class assigned to.  And a receiver or target whose
-    /// type is not known gives nothing, where a click still tries the bare name:
-    /// a caller about to show parameters must not show some other subroutine's.
-    std::optional<Location> callee_definition(const std::string& uri, int line, int col) const;
-
-    /// The formals of the subroutine called at each of @p callees, sorted
-    /// (line, column) positions as callee_definition() takes them, against
-    /// @p state's tree.  Null for one that is not known.
-    ///
-    /// The same inference, asked about many calls at once.  Also answers a bare
-    /// `f(...)` in a class: its method, inherited or not, or a subroutine of
-    /// its package or of one that package imports.
-    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
-    callee_formals(const DocumentState& state,
-                   const std::vector<std::pair<int, int>>& callees) const;
+    /// What a call calls.
+    struct Callee {
+        Location location;
+        /// Null when it is not known: a caller about to show parameters must not
+        /// show some other subroutine's.
+        std::shared_ptr<const std::vector<FormalArgument>> formals;
+    };
+    /// The subroutine called at each of @p positions, a (line, column) of its name
+    /// in `f(...)`, `recv.f(...)`, `C::f(...)`, `super.new(...)` or
+    /// `target = new(...)`, against @p state's tree.
+    std::vector<Callee> callees(const std::shared_ptr<const DocumentState>& state,
+                                const std::vector<std::pair<int, int>>& positions) const;
 
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
@@ -761,21 +753,40 @@ class Analyzer {
     /// the background worker to become idle.  Returns once stop() began, too.
     void wait_for_background_index_idle() const;
 
-    /// Wait for the tree of @p uri and for the queued index work; false if
-    /// either is still to come after the limit below.  For a rename, which must
-    /// see every use: one asked for while a project loads is answered when it has.
-    bool wait_until_read(const std::string& uri, std::chrono::milliseconds at_most =
-                                                     std::chrono::milliseconds::max()) const;
+    /// Wait until everything is read: every open file parsed, and the published
+    /// index up to date with it; false if some of it is still to come after the
+    /// limit below.  For a rename, which must see every use: one asked for while
+    /// a project loads is answered when it has.
+    bool
+    wait_until_read(std::chrono::milliseconds at_most = std::chrono::milliseconds::max()) const;
     /// Half a minute unless a test sets it.
     void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
 
+    /// What to tell the user when an answer misses what is still to be read.
+    static constexpr const char* kStillReading =
+        "the project is still being read; try again in a moment";
+
+    // Three questions about what is still to come.  None of them waits, and none
+    // counts work that only brings an answer up to date: wait_until_read() does.
+
     /// Whether the newest text of the open file @p uri is still to be parsed.
+    /// For what answers from that file's tree.
     bool parse_pending(const std::string& uri) const;
     /// The same for @p state, which the caller took from @p uri before.
     bool parse_pending(const std::string& uri, const DocumentState* state) const;
 
-    /// Whether files are still to be indexed or published.  Never waits.
-    bool background_index_busy() const;
+    /// Whether a file the projects list is still to be read, and until then
+    /// neither a shard nor an open buffer's tree says what is in it.  For what
+    /// reads those directly, such as the RTL tree; a file only read again is
+    /// served by the shard it has.  Never waits.
+    bool files_unread() const;
+
+    /// Whether the published project index is still to get a file it has never
+    /// had: one the projects list is unread, or one was read and not published
+    /// yet.  For what reads that index and tells the user that a name is missing
+    /// from it, such as a diagram; ask before reading it.  A file only read or
+    /// published again is not one.
+    bool files_unpublished() const;
 
     /// Whether the parser gave up on the newest text of @p uri: no tree will come.
     bool parse_failed(const std::string& uri) const;
@@ -956,10 +967,6 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
-    /// What a definition is for: see callee_definition() for a callee.  A click
-    /// also takes a guess when nothing better is found.
-    enum class DefinitionUse { Click, Callee };
-
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
     /// what decides which project a name resolves into; the caller owns it
@@ -969,9 +976,7 @@ class Analyzer {
     std::optional<Location>
     definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                         std::span<const ExtraFileInfo* const> ranked,
-                        const std::string* skip_extra_uri = nullptr,
-                        DefinitionTreeQueries* tree_queries = nullptr,
-                        DefinitionUse use = DefinitionUse::Click) const;
+                        const std::string* skip_extra_uri = nullptr) const;
 
     struct ExtraFileCacheEntry {
         std::string path;
@@ -996,6 +1001,13 @@ class Analyzer {
     void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
     bool parse_pending_locked(const std::string& uri, const DocumentState* state) const;
+    /// Whether anything follows from what was read: the change of a parsed open
+    /// file is still to reach its shard and the files that include it, or files
+    /// are still to be indexed or published.  For the waits only.
+    bool background_index_busy_locked() const;
+    /// Whether a listed file that a worker, the queue or the parse of its buffer
+    /// is still to read is one that @p missing says of.
+    template <typename Missing> bool any_file_to_read_locked(const Missing& missing) const;
     void background_index_loop() const;
     /// Install every shard the on-disk cache can still vouch for and drop those
     /// files from @p background_pending_files_.  Runs on one worker with
@@ -1026,8 +1038,10 @@ class Analyzer {
         std::vector<ProjectIndexSnapshot::Shard> shards;
         std::shared_ptr<const ProjectIndexSnapshot> base;
         std::vector<Patch> patches;
-        /// Header shards lead the shard list; this many of them.
+        /// ProjectIndexSnapshot::header_count of @p shards.
         size_t header_count{0};
+        /// What project_index_files_published_ is once this is installed.
+        uint64_t files_stored{0};
     };
     /// map_mutex_ held; O(changed shards) when the shard layout is unchanged.
     ProjectIndexPublishInput project_index_publish_input_locked() const;
@@ -1070,10 +1084,6 @@ class Analyzer {
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
-    /// callee_formals() without the answer remembered on @p state.
-    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
-    compute_callee_formals(const DocumentState& state,
-                           const std::vector<std::pair<int, int>>& callees) const;
     std::shared_ptr<const std::vector<ExtraFileInfo>> build_extra_file_snapshot_locked() const;
     /// The current ExtraFileInfo snapshot, built or brought up to date.
     /// Requires map_mutex_.
@@ -1207,17 +1217,51 @@ class Analyzer {
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;
     mutable std::shared_ptr<ProjectNames> project_names_;
+    /// Which files that call macros another file defines are read with them.
+    enum class Expand : uint8_t {
+        All,
+        /// The open ones, and of the others those that have been: for what is
+        /// asked at every edit.  The background loop is told to read the rest.
+        Known,
+    };
+    /// Sorts @p states.
+    std::shared_ptr<ProjectNames>
+    project_names(std::vector<std::shared_ptr<const DocumentState>>& states,
+                  const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
+                  const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
+    /// The buffers that have a tree.
+    std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;
     /// A file's graph read again with definitions it did not see, by its uri.
     struct ExpandedNames {
         std::weak_ptr<const names::Graph> of;
         std::string definitions;
-        std::shared_ptr<const names::Graph> graph;
+        std::shared_ptr<const names::Graph> graph; ///< null when that adds nothing
     };
-    mutable std::unordered_map<std::string, ExpandedNames> expanded_names_;
-    /// Has each of @p files that calls macros another file defines read with them.
-    void expand_macros(std::vector<names::File>& files,
+    using ExpandedByUri = std::unordered_map<std::string, std::shared_ptr<const ExpandedNames>>;
+    mutable ExpandedByUri expanded_names_; ///< under project_names_mutex_
+    /// What decides which definition a file gets: while it is the same, what was
+    /// read with them holds.
+    struct MacroSources {
+        /// Open files that define macros, with a hash of the definitions.
+        std::vector<std::pair<std::string, size_t>> open;
+        std::vector<std::weak_ptr<const SyntaxIndex>> closed;
+        std::shared_ptr<const ProjectParseInputs> inputs;
+        bool operator==(const MacroSources& other) const;
+    };
+    static MacroSources
+    macro_sources(const std::vector<std::shared_ptr<const DocumentState>>& states,
+                  const std::vector<ExtraIndexInfo>& extra,
+                  const std::shared_ptr<const ProjectParseInputs>& inputs);
+    mutable MacroSources expanded_from_; ///< of expanded_names_, under the same mutex
+    /// Held while Expand::All reads files, so that two do not read the same ones.
+    mutable std::mutex expanding_mutex_;
+    /// Gives @p files their graphs as @p expand says, and @p known what it read.
+    /// @p current: `known` was read with the definitions there are now.
+    /// Whether a file was left as it was, or as it may no longer be.
+    bool expand_macros(std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
-                       const std::vector<ExtraIndexInfo>& extra) const;
+                       const std::vector<ExtraIndexInfo>& extra, Expand expand,
+                       bool current, ExpandedByUri& known) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
@@ -1236,8 +1280,11 @@ class Analyzer {
     // full gather), or replaced one in place (uri, is header shard).
     mutable bool project_index_layout_dirty_{true};
     mutable std::set<std::pair<std::string, bool>> project_index_changed_shards_;
-    // Header shards at the front of the last gathered shard list.
-    mutable size_t project_index_header_count_{0};
+    // Counts the shards stored of a file that the installed snapshot did not
+    // have, and how many of them the installed one was gathered after:
+    // files_unpublished() is whether some are missing.
+    mutable uint64_t project_index_files_stored_{0};
+    mutable uint64_t project_index_files_published_{0};
 
     // clangd-style background index state.
     //
@@ -1254,17 +1301,23 @@ class Analyzer {
     // leaves the set when a worker pops it, so an edit that lands mid-parse
     // still re-queues the file.
     mutable std::unordered_set<std::string> background_pending_set_;
-    // Number of workers currently parsing a file.  Idle/publish decisions need
-    // the count, not a flag, because several workers drain the queue at once.
-    mutable int background_index_active_{0};
+    // The files the workers are parsing now, one entry per worker: a file
+    // queued again meanwhile can be here twice.
+    mutable std::vector<std::string> background_active_files_;
     mutable bool background_publish_requested_{false};
+    /// Expand::Known left files out; see project_names().
+    mutable bool background_expansion_requested_{false};
     // Publishes building their snapshot with map_mutex_ released; idle waits
     // for them, so a waiter reads the snapshot they install and no longer
     // finds the one it replaced alive.
     mutable int background_publish_building_{0};
+    // An open file was parsed, and what follows from that is still to be done
+    // or queued: its shard, the files that include it, the open headers it
+    // includes.  Set with the new tree, cleared once all of it is queued.
+    bool open_changes_unshared_{false};
     mutable int background_publish_debounce_ms_{0};
     /// Requests in wait_until_read(): while there are any, nothing is debounced.
-    mutable int read_waiters_{0};
+    mutable std::atomic<int> read_waiters_{0};
     std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
     mutable std::chrono::steady_clock::time_point background_publish_due_time_{};
     mutable uint64_t background_generation_{0};
@@ -1513,8 +1566,8 @@ private:
 
     // Parse job queue — coalesced per URI
     std::unordered_map<std::string, ParseJob> parse_pending_;
-    std::mutex parse_mutex_;
-    std::condition_variable parse_cv_;
+    mutable std::mutex parse_mutex_;
+    mutable std::condition_variable parse_cv_;
     /// Notified under map_mutex_ whenever a parse commits a snapshot into
     /// docs_ or fails, so get_parsed_state() can wait for the reparse it raced rather
     /// than poll for it.  Paired with map_mutex_, not parse_mutex_.

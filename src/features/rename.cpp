@@ -13,13 +13,10 @@
 /// How long an offer to rename waits for the project to be read.
 constexpr std::chrono::milliseconds kOfferWait{300};
 
-constexpr const char* kStillReading =
-    "the project is still being read; try the rename again in a moment";
-
 /// A rename before every file is read would miss the uses in the others.
-static void require_everything_read(const Analyzer& analyzer, const std::string& uri) {
-    if (!analyzer.wait_until_read(uri))
-        throw RenameRefused(kStillReading);
+static void require_everything_read(const Analyzer& analyzer) {
+    if (!analyzer.wait_until_read())
+        throw RenameRefused(Analyzer::kStillReading);
 }
 
 std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
@@ -27,12 +24,12 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
                                                   bool implicit_project) {
     // While the project is read, the rename itself waits and tells: waiting here
     // would hold up every other request before a name is typed.
-    const bool read = analyzer.wait_until_read(params.textDocument.uri.raw_uri_, kOfferWait);
+    const bool read = analyzer.wait_until_read(kOfferWait);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
     if (!ident || ident->name.empty()) {
         if (!read)
-            throw RenameRefused(kStillReading);
+            throw RenameRefused(Analyzer::kStillReading);
         return std::nullopt;
     }
     if (read) {
@@ -128,7 +125,7 @@ std::optional<std::string_view> text_in_range(std::string_view text, const lsRan
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
                                bool implicit_project) {
     lsWorkspaceEdit workspace_edit;
-    require_everything_read(analyzer, params.textDocument.uri.raw_uri_);
+    require_everything_read(analyzer);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
                                         params.position.character);
     if (!ident || ident->name.empty())

@@ -109,7 +109,8 @@ parse of the header **on its own**, not from the includer's tree — a restricte
 build of an includer keeps every declaration it finds, so deriving the header's
 shard from one produced a copy of that includer under the header's URI.
 
-A header that cannot stand alone — a port list, a module opened in one file and
+A header that cannot stand alone (`reads_alone()`) — text it skips without its
+includer's macros, a port list, a module opened in one file and
 closed in another, a class body a package `include`s — has no tree of its own to
 index, and only for those is the shard still derived from the includer that
 pulled them in.  The parse itself is the test: a tree, and no error-severity

@@ -322,7 +322,7 @@ class env_c;
         agent_c::peer.drv.go(/*@0|task go(int drv_x)*/1);
         p::pkg_drv.go(/*@0|task go(int drv_x)*/1);
         p::missing.go(/*@none*/1);
-        agents[i].self().drv.go(/*@none*/1);
+        agents[i].self().drv.go(/*@0|task go(int drv_x)*/1);
         drv.go(/*@0|task go(string other_x)*/"o");
     endtask
 endclass

@@ -11,6 +11,7 @@
 // hand: a hand-built index only ever exercises the fields whoever wrote the
 // test remembered.
 #include "name_graph.hpp"
+#include "formal_arguments.hpp"
 #include "index_cache.hpp"
 #include "syntax_index.hpp"
 #include "syntax_index_shared.hpp"
@@ -2629,6 +2630,38 @@ TEST_CASE("index cache: definition finds a member only the package's reading of 
         REQUIRE(def.has_value());
         CHECK(std::filesystem::path(path_from_file_uri(def->uri)).filename() == "vseqr.sv");
         CHECK(def->line == 1);
+    }
+}
+
+TEST_CASE("index cache: a file its includer's macros have read more of is indexed as read there",
+          "[index-cache][cold-warm][definition]") {
+    // Without an error either way, only the skipped text tells the two readings
+    // apart.  Listed as well as `include`d, listed first, and open.
+    const std::string item = "class item;\n`ifdef WITH_GO\n"
+                             "  function void go(int len, int gap); endfunction\n`endif\nendclass\n";
+    const std::string use = "class user;\n  item h;\n  function void f(); h.go(1, 2); endfunction\nendclass\n";
+    const std::string pkg = "`define WITH_GO\npackage p;\n  `include \"item.svh\"\n"
+                            "  `include \"user.svh\"\nendpackage\n";
+    for (const auto& files : {std::vector<std::string>{"pkg.sv"}, {"pkg.sv", "item.svh"},
+                              {"item.svh", "pkg.sv"}}) {
+        CacheProject project("header-ifdef");
+        project.write("item.svh", item);
+        project.write("user.svh", use);
+        project.write("pkg.sv", pkg);
+        const auto use_uri = uri_from_path((project.root() / "user.svh").string());
+        const auto item_uri = uri_from_path((project.root() / "item.svh").string());
+        for (int launch = 0; launch < 3; ++launch) {
+            CAPTURE(files, launch);
+            Analyzer analyzer;
+            if (launch == 2)
+                analyzer.open(item_uri, item);
+            project.index(analyzer, files);
+            analyzer.open(use_uri, use);
+            const auto callees = analyzer.callees(analyzer.get_parsed_state(use_uri), {{2, 23}});
+            REQUIRE(callees.size() == 1);
+            REQUIRE(callees[0].formals);
+            CHECK(callees[0].formals->size() == 2);
+        }
     }
 }
 

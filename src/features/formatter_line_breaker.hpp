@@ -672,63 +672,102 @@ private:
         }
     }
 
+    // An expression being parsed.  clang's parse() and
+    // parseConditionalExpr() call themselves for what they hold; the input
+    // sets how deep that goes, so the expressions open around the current
+    // token are kept here, not on the call stack.
+    struct Expression {
+        int level;
+        // Where it goes on once the expression it asked for is parsed.
+        enum class At : uint8_t { Start, Operand, Bracket, Question, Colon, End } at{At::Start};
+        size_t start{npos};
+        size_t latest{npos}; // the last operator at `level`; a conditional's `?`
+        int index{0};
+    };
+
     void parse(int level) {
-        while (!at_end() && s_.kind(cur_) == TK::ReturnKeyword)
-            advance();
-        if (at_end() || level > kArrowAndPeriodLevel)
-            return;
-        if (level == kConditional) {
-            parse_conditional();
-            return;
+        std::vector<Expression> open{{level}};
+        while (!open.empty()) {
+            if (const std::optional<int> inner = go_on(open.back()))
+                open.push_back({*inner});
+            else
+                open.pop_back();
         }
-        const size_t start = cur_;
-        size_t latest = npos;
-        int index = 0;
-        while (!at_end()) {
-            parse(level + 1);
-            if (at_end())
-                break;
-            const int current = s_.level(cur_);
-            if (s_.closes(cur_) || (current != kOperand && current < level) ||
-                (current == kConditional && level == kAssignment && s_.ternary_colon(cur_)))
-                break;
-            if (s_.opens(cur_)) {
-                while (!at_end() && !s_.closes(cur_)) {
-                    advance();
-                    parse(kUnknown);
-                }
-                advance();
-            } else {
-                if (current == level) {
-                    if (latest != npos)
-                        next_operator[latest] = true;
-                    latest = cur_;
-                    operator_index[cur_] = index;
-                    ++index;
-                }
-                advance();
-            }
-        }
-        if (latest != npos && (!at_end() || level > kUnknown))
-            add_fake_paren(start, level);
     }
 
-    void parse_conditional() {
-        const size_t start = cur_;
-        parse(kLogicalOr);
-        if (at_end() || !s_.question(cur_))
-            return;
-        const size_t q = cur_;
+    // Parses `e` up to the next expression inside it, whose level it
+    // returns; nullopt when `e` is done.
+    std::optional<int> go_on(Expression& e) {
+        using At = Expression::At;
+        if (e.at == At::Start) {
+            while (!at_end() && s_.kind(cur_) == TK::ReturnKeyword)
+                advance();
+            if (at_end() || e.level > kArrowAndPeriodLevel)
+                return std::nullopt;
+            e.start = cur_;
+            e.at = e.level == kConditional ? At::Question : At::Operand;
+            return e.level + 1;
+        }
+        if (e.level == kConditional)
+            return go_on_conditional(e);
+        if (at_end())
+            return end(e);
+        if (e.at == At::Bracket) {
+            if (!s_.closes(cur_)) {
+                advance();
+                return kUnknown;
+            }
+        } else {
+            const int current = s_.level(cur_);
+            if (s_.closes(cur_) || (current != kOperand && current < e.level) ||
+                (current == kConditional && e.level == kAssignment && s_.ternary_colon(cur_)))
+                return end(e);
+            if (s_.opens(cur_)) {
+                e.at = At::Bracket;
+                advance();
+                return kUnknown;
+            }
+            if (current == e.level) {
+                if (e.latest != npos)
+                    next_operator[e.latest] = true;
+                e.latest = cur_;
+                operator_index[cur_] = e.index;
+                ++e.index;
+            }
+        }
         advance();
-        parse(kAssignment);
-        if (at_end() || !s_.ternary_colon(cur_))
-            return;
-        question_of_colon[cur_] = q;
-        colon_of_question[q] = cur_;
-        question_of_start[start] = q;
+        if (at_end())
+            return end(e);
+        e.at = At::Operand;
+        return e.level + 1;
+    }
+
+    std::nullopt_t end(const Expression& e) {
+        if (e.latest != npos && (!at_end() || e.level > kUnknown))
+            add_fake_paren(e.start, e.level);
+        return std::nullopt;
+    }
+
+    std::optional<int> go_on_conditional(Expression& e) {
+        using At = Expression::At;
+        if (e.at == At::Question) {
+            if (at_end() || !s_.question(cur_))
+                return std::nullopt;
+            e.latest = cur_;
+            e.at = At::Colon;
+        } else if (e.at == At::Colon) {
+            if (at_end() || !s_.ternary_colon(cur_))
+                return std::nullopt;
+            question_of_colon[cur_] = e.latest;
+            colon_of_question[e.latest] = cur_;
+            question_of_start[e.start] = e.latest;
+            e.at = At::End;
+        } else {
+            add_fake_paren(e.start, kConditional);
+            return std::nullopt;
+        }
         advance();
-        parse(kAssignment);
-        add_fake_paren(start, kConditional);
+        return kAssignment;
     }
 
     const SegmentTokens& s_;
