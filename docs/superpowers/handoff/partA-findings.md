@@ -10,6 +10,8 @@ depend on the minimums, so the shape is what counts in the outputs below.
 2. **A non-ANSI port's default value is read as its name**, `port_declaration.align`, all min 0:
    `output reg q = DEF; input logic v = K, w;` -> `output reg q =   DEF ;` / `input  logic v = K   , w   ;`.
    Expected: the name column at `q`, the default after it.
+   Wider than that: the first `,` outside `[...]` ends the first declarator, so `= {a, b}`, `` `CAT(a, b) `` and
+   `my_cls#(int, 3)::t x` are cut inside the group: `r = { a        , b};`. Valid code.
 3. **`;` with an extra blank when the group's only initializer is broken**, `var_declaration.align`, column_limit 60:
    `int a;` / `int bb = f(<long>);` -> `int a  ;` / `int bb = f(`. Expected `int a ;` (widest name `bb`, no `=` column for `a`).
 4. **An enum member after a macro and a comment line loses its indent** (not alignment):
@@ -69,7 +71,7 @@ the whole element as one field over the direction and signal columns.
     `D[2] = 4,`). Main does it too. Same root as finding 16: list elements split only at commas, so a macro on its own line and
     the element below it are one element. Splitting them there would make the scan for the member's own line (#363) unnecessary.
 
-## 17. A declaration in a nested block after an unclosed `(` joins the outer group (invalid text, mended by task 7)
+## 19. A declaration in a nested block after an unclosed `(` joins the outer group (invalid text, mended by task 7)
 
 ```systemverilog
 (* k *) int h = f(x, // z
@@ -79,7 +81,7 @@ initial begin int a; automatic logic [2:0] bb = 1; end
 Main aligns `int a` with `int h`, a group at another indent, and not with `bb` beside it. The engine ends a group where the
 indent changes, so `a` and `bb` share their columns. Valid text cannot have this.
 
-## 18. A declaration's `,` followed by another statement (invalid text, differs since task 7)
+## 20. A declaration's `,` followed by another statement (invalid text, differs since task 7)
 
 `my_t x, assign #3 yyy = a;` -- main takes the `=` for the declaration's and aligns it. The parser gives it no
 InitializerAssign: what follows the `,` is no declarator. So the `;` stands where it does for `my_t x;`.

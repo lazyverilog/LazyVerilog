@@ -202,3 +202,18 @@ bbbb = 1,
 
 - Every other delimiter column counts it (`escaped_name_gap()`).
 - **Rule**: count it always. Goes: `has_values` in `align_enums()`. Changes only enums whose widest name is escaped.
+
+## 14. A port's default value
+
+```systemverilog
+output reg q = 1 ,                    // today, both kinds of port: the default is text of the name field (section 4)
+output reg abc   ,
+
+output reg q   = 1,                   // the docs: section 5 is "Trailing (unpacked dimensions, `= default`, etc.)"
+output reg abc    ,
+```
+
+- After an unpacked dimension the default counts in no column: `m [2] = '{0, 1},`.
+- Docs (`options.md`, `[format.port_declaration]`) and code disagree, for ANSI and non-ANSI ports alike. The skill says nothing.
+- **Rule**: the docs' one. It is what `var_declaration` does with an initializer, and a long default then no longer moves the
+  other names' delimiters away from the name column. It changes every port with a default; else correct the sentence.

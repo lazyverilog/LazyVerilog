@@ -220,3 +220,13 @@ The other 27 broken shapes take what the base takes (nested unclosed brackets ar
 - The role is on the wrong `(` for a connection a macro call names: `` .`CAT(q, _r)(x) `` marks the macro's own. And `` sub u(`TB.f(y)) `` is a positional connection but gets the role. Output as on main in both. The oracle cannot see either (macro text).
 - `BreakContinuation` in the statement spec does nothing: a statement's row covers its own line only, so later lines are Foreign.
 - Only moved, not new: `loop_bodies()` (begin/end stack), the kind list of `can_hold_assignment()`, `assignment_row()` finding its operator by kind, `variable_row()` finding its `;` by depth.
+
+# fix/nonansi-default, c7bb564 on faf6551: READY
+Nothing blocking. Seen, not blocking:
+- After a dimension, two comments of which one spans lines push the `;` further right than on main:
+```systemverilog
+  output a   [2] /* m
+ mm */ /* c */          ;   // main: 8 blanks less
+```
+- `static enum {A, B} x;` (also `rand`, `protected`, `local`) takes DeclaratorName; the oracle says an enum's declaration has none. No output change.
+Checked: 0 of 4000 port groups differ from the same ports as an ANSI list (up to the `;`); the roles against slang on 2649 random files; linear on 18 broken and long shapes.
