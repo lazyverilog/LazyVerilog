@@ -18,6 +18,7 @@
 #include <fstream>
 #include <mutex>
 #include <random>
+#include <slang/syntax/SyntaxTree.h>
 
 namespace fs = std::filesystem;
 
@@ -1450,7 +1451,8 @@ TEST_CASE("diagram: an asynchronous load is not called a reset", "[diagram]") {
 TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     using Rows = std::vector<std::string>;
     const auto of = [](const std::string& edge, const std::string& body) {
-        const auto picture = draw("module m (input clk, r, s, d, e, output reg q);\n"
+        const auto picture = draw("module m #(parameter bit ONE = 1'b1) (input clk, r, s, d, e, output reg q);\n"
+                                  "  localparam ZERO = LOW, LOW = 1'b0;\n"
                                   "  always @(posedge clk or " + edge + ") " + body + "\nendmodule\n");
         auto rows = clock_rows(picture);
         REQUIRE_FALSE(rows.empty());
@@ -1471,6 +1473,15 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     CHECK(of("posedge r", "if (!r) q <= d; else q <= 0;") == high);
     CHECK(of("posedge r", "begin if (~r) begin q <= d; end else begin q <= 0; end end") == high);
     CHECK(of("posedge r", "if (r == 1'b0) q <= d; else q <= 0;") == high);
+    // Against a parameter: its value tells, and without one nothing does.
+    const Rows load{"async reset or load, active low -> regs"};
+    CHECK(of("negedge r", "if (r == ON) q <= 0; else q <= d;") == low);
+    CHECK(of("negedge r", "if (r != ON) q <= d; else q <= 0;") == load);
+    CHECK(of("negedge r", "if (r != ZERO) q <= d; else q <= 0;") == low);
+    CHECK(of("posedge r", "if (r != ONE) q <= d; else q <= 0;") == high);
+    CHECK(of("posedge r", "if (r == ONE) q <= d; else q <= 0;") ==
+          Rows{"async reset or load, active high -> regs"});
+    CHECK(of("negedge r", "if (r == ZERO) q <= d; else q <= 0;") == load);
     // Several statements, each with a reset of its own.
     CHECK(of("negedge r", "begin if (r) q <= d; else q <= 0; if (!r) q <= 1; else q <= e; end") == low);
     // The next reset is in the branch that runs.
@@ -1500,6 +1511,72 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     CHECK(has(top, "2 flops in a row"));
 }
 
+TEST_CASE("diagram: a reset is compared with the parameter its scope has", "[diagram]") {
+    const auto of = [](const std::string& body) {
+        const auto rows = clock_rows(
+            draw("module m (input clk, r, d, output reg q);\n  localparam ACT = 1'b1, i = 1'b1;\n" +
+                 body + "\nendmodule\n"));
+        REQUIRE(rows.size() == 2);
+        return rows[1];
+    };
+    const std::string on = "always @(posedge clk or negedge r) ";
+    const std::string test = "if (r == ACT) q <= 0; else q <= d;";
+    const std::string low = "async reset, active low -> regs";
+    CHECK(of(on + test) == "async reset, edge and test contradict -> regs");
+    CHECK(of("if (1) begin : g localparam ACT = 1'b0; " + on + test + " end") == low);
+    CHECK(of("if (1) begin : g logic ACT; " + on + test + " end") == low);
+    CHECK(of(on + "begin : b localparam ACT = 1'b0; " + test + " end") == low);
+    CHECK(of("for (genvar i = 0; i < 1; i++) begin : g " + on +
+             "if (r == i) q <= 0; else q <= d; end") == low);
+    // One given by another, and by itself.
+    std::string chain = "localparam A0 = 1'b0";
+    for (int i = 1; i <= 12; ++i)
+        chain += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+    CHECK(of(chain + ";\n" + on + "if (r != A12) q <= d; else q <= 0;") == low);
+    CHECK(of("localparam X = Y, Y = X;\n" + on + "if (r != X) q <= d; else q <= 0;") ==
+          "async reset or load, active low -> regs");
+}
+
+TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][scaling]") {
+    // Each flop used to look through all assignments of the module, and each
+    // reset compared with a parameter through all of its members.
+    const auto indexing = [](const std::string& text) {
+        const auto tree = slang::syntax::SyntaxTree::fromText(text);
+        return [text, tree] {
+            return scaling::cost(
+                [&] { CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1); });
+        };
+    };
+    const auto with = [](std::string text, const std::string& from, const std::string& to) {
+        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size())
+            text.replace(at, from.size(), to);
+        return text;
+    };
+    // `#` in @p items is the number of the copy.
+    const auto module = [&](int count, const std::vector<std::string>& items) {
+        std::string text = "module m (input clk, rst_n, d);\n  localparam A0 = 1'b0";
+        for (int i = 1; i < 8; ++i)
+            text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
+        text += ";\n";
+        for (const auto& item : items)
+            for (int i = 0; i < count; ++i)
+                text += with(item, "#", std::to_string(i));
+        return text + "endmodule\n";
+    };
+    const std::string flop = "  reg q#; always @(posedge clk or negedge rst_n) "
+                             "if (rst_n != 1'b0) q# <= d; else q# <= 1'b0;\n";
+    const std::string shift = "  reg [3:0] r#; wire o#; always @(posedge clk) "
+                              "r# <= {r#[2:0], d};\n  assign o# = r#[3];\n";
+    const auto linear = [&](const char* what, const std::vector<std::string>& items) {
+        scaling::check(what, 3, 16, indexing(module(500, items)), indexing(module(8000, items)));
+    };
+    linear("flops", {flop});
+    linear("flops of a clock each", {"  wire c#; reg q#; always @(posedge c#) q# <= d;\n"});
+    linear("shift registers", {shift});
+    scaling::check("resets against a parameter", 2, 1, indexing(module(8000, {flop})),
+                   indexing(module(8000, {with(flop, "1'b0)", "A7)")})));
+}
+
 TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {
     // The line below the module, without its first words; empty: no line.
     const auto line_of = [](const std::string& text, const std::string& start) {
@@ -1527,13 +1604,19 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
     CHECK(of(loop("i", "N", drive("i")) + loop("j", "N", drive("j")) + drive("0")) ==
           "arr[i], arr[j] and arr[0]");
     // One name in several loops is said once.
-    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 loops");
+    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 generate blocks");
     CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i")) + loop("i", "2", drive("i")) +
-             loop("k", "4", drive("k"))) == "arr[i] in 3 loops and arr[k]");
+             loop("k", "4", drive("k"))) == "arr[i] in 3 generate blocks and arr[k]");
     // A chain, from its first element to its last.
     CHECK(of(drive("0") + loop("i", "N-1", drive("i") + drive("i+1")) + drive("N-1")) ==
           "arr[0] and arr[i]; arr[i] and arr[i+1]; arr[i+1] and arr[N-1]");
     CHECK(of(drive("0") + drive("1-1")) == "arr[0] and arr[1-1]");
+
+    // Two blocks without a loop.
+    const auto block = [&](const std::string& body) {
+        return "  if (N > 1) begin : g" + std::to_string(++count) + " localparam P = 1; " + body + "end\n";
+    };
+    CHECK(of(block(drive("P")) + block(drive("P"))) == "arr[P] in 2 generate blocks");
 
     // Two that cannot be the same are never in one group.
     CHECK(of(drive("0") + drive("1") + loop("p", "2", drive("p"))) ==
@@ -1607,10 +1690,11 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
         sum += "+Z";
     CHECK(of(drive("0" + sum) + drive("1" + sum) + loop("i", "N" + sum, drive("i")) + "if (N" + sum +
              ") begin " + drive("2") + "end\n") == "arr[i] and arr[2]");
-    // Too long to help.
+    // However long it gets: it goes on in the next line.
     const std::string longer = "a_rather_long_name_of_an_offset_that_goes_on";
     CHECK(of("  localparam " + longer + " = 0;\n" + loop("i", "4", drive("i+" + longer)) +
-             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) == "");
+             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) ==
+          "arr[i+" + longer + "],");
 
     // Two signals of one element are two signals.
     const std::string pair = "module pair (output y, q);\n  assign y = 1; assign q = 0;\nendmodule\n"
