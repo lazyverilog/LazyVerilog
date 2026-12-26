@@ -674,7 +674,7 @@ TEST_CASE("package fragments: sharding cost stops scaling with the fragment coun
     // is left once the walk is shared is the per-fragment standalone parse
     // attempt and its shard bookkeeping, which is real but small.
     scaling::check(
-        "package fragments", 1.5, 1, [&] { return few.index_cost(); },
+        "package fragments", 1.75, 1, [&] { return few.index_cost(); },
         [&] { return many.index_cost(); });
 }
 

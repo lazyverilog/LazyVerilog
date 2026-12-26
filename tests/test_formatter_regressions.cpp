@@ -34,14 +34,18 @@ bool parses_cleanly(const std::string& text) {
     return true;
 }
 
-/// scaling::check() of format_source() over @p small and @p large.
-void check_format_scales(const std::string& name, double limit, int factor,
-                         const std::string& small, const std::string& large,
+/// scaling::check() of format_source() over two files of the same size:
+/// @p large holds one long statement (or list, or group) where @p small holds
+/// several short ones.  A short file formatted several times is no match for a
+/// long one: it stays in the cache, and the ratio was 1.3 on one CPU and 2.5
+/// on another with nothing slower in the code.
+void check_format_scales(const std::string& name, double limit, const std::string& small,
+                         const std::string& large,
                          const FormatOptions& opts = FormatOptions{}) {
     const auto formatting = [&opts](const std::string& src) {
         return [&] { return scaling::cost([&] { REQUIRE(!format_source(src, opts).empty()); }); };
     };
-    scaling::check(name, limit, factor, formatting(small), formatting(large));
+    scaling::check(name, limit, 1, formatting(small), formatting(large));
 }
 
 FormatOptions indent4() {
@@ -8502,16 +8506,20 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     // Then SyntaxPass, WrapPass and SpacingPass each still walked back over
     // the statement from every `(` (header keyword, `function`/`task`
     // before it): O(n^2).
-    auto statement = [](int n, const char* sep) {
-        std::string s = "module m;\n  assign x = ";
-        for (int i = 0; i < n; ++i)
-            s += (i ? std::string(sep) : std::string()) + "f" + std::to_string(i) + "(a, b)";
-        return s + ";\nendmodule\n";
+    auto statements = [](int copies, int n, const char* sep) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  assign x = ";
+            for (int i = 0; i < n; ++i)
+                s += (i ? std::string(sep) : std::string()) + "f" + std::to_string(i) + "(a, b)";
+            s += ";\n";
+        }
+        return s + "endmodule\n";
     };
     constexpr int kCalls = 2000;
     for (const auto& [name, sep] : {std::pair{"calls on one line", " + "},
                                     std::pair{"calls on lines of their own", " +\n    "}})
-        check_format_scales(name, 2.0, 4, statement(kCalls, sep), statement(kCalls * 4, sep));
+        check_format_scales(name, 2.0, statements(4, kCalls, sep), statements(1, kCalls * 4, sep));
 }
 
 TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
@@ -8532,7 +8540,7 @@ TEST_CASE("formatter: a run of comments in one statement formats in linear time"
     const std::pair<const char*, const char*> shapes[] = {
         {"x = a + ", "b;\n"}, {"foo(a, ", "b);\n"}, {"foo(", "b);\n"}, {"x = a ", "+ b;\n"}};
     for (const auto& [before, after] : shapes)
-        check_format_scales(std::string("comments after `") + before + "`", 2.0, 1,
+        check_format_scales(std::string("comments after `") + before + "`", 2.0,
                             statements(before, after, 160, 100),
                             statements(before, after, 1, 16000), opts);
 }
@@ -8555,22 +8563,26 @@ TEST_CASE("formatter: a row of macros in one statement formats in linear time",
     };
     for (const auto& [name, line] :
          {std::pair{"macros", "`A\n"}, std::pair{"macros and operands", "`OP\nb\n"}})
-        check_format_scales(name, 2.0, 1, statements(line, 80, 200), statements(line, 1, 16000));
+        check_format_scales(name, 2.0, statements(line, 80, 200), statements(line, 1, 16000));
 }
 
 TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
     // WrapPass collected each searched statement's lists by scanning every
     // list of the file (lists_within()): O(statements x lists), 10.5 s for
     // a 160k-line file of broken calls.  Each statement here is searched
-    // (the user's break after `+` is kept, no limit) and holds two lists.
-    auto file = [](int statements) {
+    // (the user's break after `+` is kept, no limit).  25000 statements of
+    // two lists against 2500 of twenty.
+    auto file = [](int statements, int lists) {
         std::string s = "module m;\n";
-        for (int i = 0; i < statements; ++i)
-            s += "  assign x = {a} +\n    {b};\n";
+        for (int i = 0; i < statements; ++i) {
+            s += "  assign x = {a}";
+            for (int k = 1; k < lists; ++k)
+                s += " +\n    {b}";
+            s += ";\n";
+        }
         return s + "endmodule\n";
     };
-    constexpr int kStatements = 2500;
-    check_format_scales("broken statements", 2.0, 10, file(kStatements), file(kStatements * 10));
+    check_format_scales("broken statements", 2.0, file(2500, 20), file(25000, 2));
 }
 
 TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
@@ -8592,7 +8604,7 @@ TEST_CASE("formatter: a file of many conditional chains formats in two runs' tim
     std::vector<svfmt::TokenStream> runs;
     svfmt::format_tokens(tokens, FormatOptions{}, &runs);
     CHECK(runs.size() == 2);
-    check_format_scales("conditional chains", 1.6, 1, file(false), file(true));
+    check_format_scales("conditional chains", 1.6, file(false), file(true));
 }
 
 TEST_CASE("formatter: a long parameter list formats in linear time with declaration alignment",
@@ -8602,16 +8614,20 @@ TEST_CASE("formatter: a long parameter list formats in linear time with declarat
     // parameter list's items are not).  That walked back over the list from
     // every line: O(n^2) in its length, 33 s for 32000 parameters.  It is a
     // SyntaxPass fact now.
-    auto header = [](int n) {
-        std::string s = "module m #(\n";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ",\n" : "") + std::string("  parameter int P") + std::to_string(i) + " = 1";
-        return s + "\n) ();\nendmodule\n";
+    auto headers = [](int copies, int n) {
+        std::string s;
+        for (int c = 0; c < copies; ++c) {
+            s += "module m #(\n";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ",\n" : "") + std::string("  parameter int P") + std::to_string(i) + " = 1";
+            s += "\n) ();\nendmodule\n";
+        }
+        return s;
     };
     FormatOptions opts;
     opts.var_declaration.align = true;
     constexpr int kParams = 2000;
-    check_format_scales("parameters", 2.0, 4, header(kParams), header(kParams * 4), opts);
+    check_format_scales("parameters", 2.0, headers(4, kParams), headers(1, kParams * 4), opts);
 }
 
 TEST_CASE("formatter: calls in a concatenation after many arguments format in linear time",
@@ -8620,17 +8636,21 @@ TEST_CASE("formatter: calls in a concatenation after many arguments format in li
     // whether a struct body lies between it and `f(`; that asked whether the
     // `{` opens one by walking back over every `aK`: O(n^2).  It is a
     // SyntaxPass fact now.
-    auto statement = [](int n) {
-        std::string s = "module m;\n  initial x = f(";
-        for (int i = 0; i < n; ++i)
-            s += "a" + std::to_string(i) + ", ";
-        s += "{";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", g(" : "g(") + std::to_string(i) + ")";
-        return s + "});\nendmodule\n";
+    auto statements = [](int copies, int n) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  initial x = f(";
+            for (int i = 0; i < n; ++i)
+                s += "a" + std::to_string(i) + ", ";
+            s += "{";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", g(" : "g(") + std::to_string(i) + ")";
+            s += "});\n";
+        }
+        return s + "endmodule\n";
     };
     constexpr int kArgs = 1500;
-    check_format_scales("calls in a concatenation", 2.0, 4, statement(kArgs), statement(kArgs * 4));
+    check_format_scales("calls in a concatenation", 2.0, statements(4, kArgs), statements(1, kArgs * 4));
 }
 
 TEST_CASE("formatter: a statement searched again without its joined breaks formats in linear time",
@@ -8638,14 +8658,18 @@ TEST_CASE("formatter: a statement searched again without its joined breaks forma
     // With no limit, a statement the search refuses with the user's breaks in
     // it is searched again with all of them joined (break_long_lines()): once,
     // not once per break.
-    auto statement = [](int n) {
-        std::string s = "module m;\n  and ";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", " : "") + std::string("g") + std::to_string(i) + " (y, a +\nb)";
-        return s + ";\nendmodule\n";
+    auto statements = [](int copies, int n) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  and ";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", " : "") + std::string("g") + std::to_string(i) + " (y, a +\nb)";
+            s += ";\n";
+        }
+        return s + "endmodule\n";
     };
     constexpr int kBlocks = 1500;
-    check_format_scales("joined breaks", 2.0, 4, statement(kBlocks), statement(kBlocks * 4));
+    check_format_scales("joined breaks", 2.0, statements(4, kBlocks), statements(1, kBlocks * 4));
 }
 
 TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
@@ -8653,18 +8677,25 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
     // of each run of them.  A run of lines all past the limit took one round
     // a line: O(n^2), 1.8 s for 1000 declarations.  They leave together now,
     // and past 16 rounds every overflowing line leaves at once.
-    auto group = [](int n, bool already_long) {
-        std::string s = "module m;\n";
-        for (int i = 0; i < n; ++i) {
-            // Already long: every line past 60 unaligned, each a column
-            // wider.  Else every line fits alone and only the widest type's
+    // Four modules of 150 lines against one of 600.
+    auto groups = [](int copies, int n, bool already_long) {
+        std::string s;
+        for (int line = 0; line < copies * n; ++line) {
+            const int i = line % n;
+            if (i == 0)
+                s += "module m;\n";
+            // Already long: every line past 60 unaligned, each a
+            // column wider: widths that repeat would leave several to a round,
+            // and hide the fault.  Else every line fits alone and only the widest type's
             // padding pushes the rest past the limit.  No `=`: a line that is
             // too long breaks after it.
             const int type = already_long ? i % 2 : i * 30 / n;
             s += "t" + std::string(type, 'x') + " s" +
                  std::string(already_long ? 60 + i : 45 - type, 'y') + ";\n";
+            if (i == n - 1)
+                s += "endmodule\n";
         }
-        return s + "endmodule\n";
+        return s;
     };
     FormatOptions o;
     o.column_limit = 60;
@@ -8676,8 +8707,8 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
     constexpr int kLines = 150;
     for (bool already_long : {true, false})
         check_format_scales(
-            already_long ? "alignment, lines already long" : "alignment, lines pushed out", 2.0, 4,
-            group(kLines, already_long), group(kLines * 4, already_long), o);
+            already_long ? "alignment, lines already long" : "alignment, lines pushed out", 2.0,
+            groups(4, kLines, already_long), groups(1, kLines * 4, already_long), o);
 }
 
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
@@ -8687,11 +8718,15 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
     // every `:` (`u1[1:0]`) looking for a config's `use`: O(n^2) in one
     // statement's instances.
     // `sub u0 (a, b), ...`, `sub u0[1:0] (a, b), ...`, `and g0 (a, b), ...`
-    auto statement = [](int n, const char* head, const char* name, const char* dims) {
-        std::string s = std::string("module m;\n  ") + head;
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", " : " ") + std::string(name) + std::to_string(i) + dims + " (a, b)";
-        return s + ";\nendmodule\n";
+    auto statements = [](int copies, int n, const char* head, const char* name, const char* dims) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += std::string("  ") + head;
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", " : " ") + std::string(name) + std::to_string(i) + dims + " (a, b)";
+            s += ";\n";
+        }
+        return s + "endmodule\n";
     };
     struct Shape {
         const char* head;
@@ -8703,9 +8738,9 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
     // runs smaller: a regression still fails in seconds, not minutes.
     const Shape shapes[] = {{"sub", "u", "", 4000}, {"and", "g", "", 4000}, {"sub", "u", "[1:0]", 1000}};
     for (const Shape& shape : shapes)
-        check_format_scales(std::string("instances of ") + shape.head + shape.dims, 2.5, 8,
-                            statement(shape.instances, shape.head, shape.name, shape.dims),
-                            statement(shape.instances * 8, shape.head, shape.name, shape.dims));
+        check_format_scales(std::string("instances of ") + shape.head + shape.dims, 2.5,
+                            statements(8, shape.instances, shape.head, shape.name, shape.dims),
+                            statements(1, shape.instances * 8, shape.head, shape.name, shape.dims));
 }
 
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
