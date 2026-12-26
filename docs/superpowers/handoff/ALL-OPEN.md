@@ -341,3 +341,6 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   first item of a `{` list stands from the line's column; clang-format indents it from the item. A test pins today's layout.
 - Go to definition on a plain name that nothing declares scans the values of every closed file: 20 lookups take 0.3 ms with 800
   values and 2.0 ms with 25,600 (found while converting the timing guards).
+- RtlTree answers "no hierarchy found" when the parse takes longer than the 800 ms #327 waits, and gives a partial tree without
+  saying so while the project still loads (3 and 200 files: every child listed, no file for any). Ruling: answer at once and say
+  that the file or project is still being read; do not wait, as requests are serialized.

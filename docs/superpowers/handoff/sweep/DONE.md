@@ -21,3 +21,4 @@
 | a case item's statement on its own line continues from the label's column | #330 | clang-format 23.1.8 at 40; corpus unchanged; review 13 |
 | a `dist` in a block broken for its width | #331 | 2 corpus files at 60; 0 of 4818 random cases differ from the two-statement block; review 13 |
 | a struct body in parentheses is not searched | #332 | 4 corpus files at the default, all read; reviews 12 and 13 |
+| `nvim-client-smoke` failed at random | #327 (owner) | the command ran before the parse was done; 8 of 40 loaded runs failed without the wait, 0 of 40 with it |
