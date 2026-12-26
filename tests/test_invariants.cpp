@@ -213,7 +213,23 @@ TEST_CASE("invariants: format, folding, rename/references, definition over a cor
                     params.textDocument.uri.raw_uri_ = uri;
                     params.position = lsPosition(line, col);
                     params.newName = name + "_rn";
-                    const auto edit = provide_rename(analyzer, params);
+                    lsWorkspaceEdit edit;
+                    try {
+                        edit = provide_rename(analyzer, params);
+                    } catch (const RenameRefused& refused) {
+                        // Then the editor is told before it asks for a name, and
+                        // it is a name whose declaration is not to be found.
+                        INFO("invariant rename-references, file " << rel << ", position " << line
+                                                                  << ":" << col << ": "
+                                                                  << refused.what());
+                        lsTextDocumentPositionParams at;
+                        at.textDocument.uri.raw_uri_ = uri;
+                        at.position = params.position;
+                        CHECK_THROWS_AS(prepare_rename(analyzer, at), RenameRefused);
+                        // `include leads to the file, which is no declaration.
+                        CHECK((name == "include" ||
+                               !analyzer.definition_of(uri, line, col).has_value()));
+                    }
                     std::set<Span> edit_spans;
                     if (edit.changes)
                         for (const auto& [edit_uri, edits] : *edit.changes)

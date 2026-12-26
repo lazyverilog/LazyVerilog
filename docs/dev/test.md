@@ -51,6 +51,7 @@ Run a single named test:
 | `test_definition.cpp` | `[definition]` | Go-to-definition — instance → module, named port → declaration, macro → define, cross-file via vcode filelist |
 | `test_references.cpp` | `[references]` | Find-references — token resolution against syntax-tree definition |
 | `test_rename.cpp` | `[rename]` | Rename — identifier range preparation and workspace-edit generation across all references |
+| `test_rename_complete.cpp` | `[rename-complete]` | Rename is complete or refused — every marked use changes, files open and closed, and slang elaborates the result |
 | `test_inlay_hints.cpp` | `[inlay]` | Inlay hints — port coverage counts, per-port metadata, visible-range filtering, cross-file module resolution, non-ANSI ports |
 | `test_document_sync.cpp` | `[sync]` | Document sync — open/change/close lifecycle, incremental update, concurrent read safety |
 | `test_syntax_index.cpp` | `[index]` | Syntax index — module and port discovery, instantiation lookup |

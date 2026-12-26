@@ -12,6 +12,10 @@
 #include <slang/text/SourceManager.h>
 
 // Forward declarations from slang
+namespace names {
+struct File;
+}
+
 namespace slang::syntax {
 class SyntaxTree;
 }
@@ -89,8 +93,9 @@ struct IncluderMacro {
     std::vector<std::string> uses;
     std::vector<std::string> prefix_uses;
 };
-/// Sorted by name.
-using IncluderMacros = std::vector<IncluderMacro>;
+/// Sorted by name.  Shared: every header a package `include`s has nearly the
+/// same few hundred.
+using IncluderMacros = std::vector<std::shared_ptr<const IncluderMacro>>;
 
 /// Immutable snapshot of a single open document.
 /// Handlers receive a shared_ptr<const DocumentState>; didChange atomically
@@ -185,6 +190,12 @@ struct DocumentState {
     // Analyzer::callee_formals() for the calls last asked about in this text.
     mutable std::mutex callee_formals_mutex_;
     mutable std::shared_ptr<const struct CalleeFormalsCache> callee_formals_cache_;
+
+    // The name graphs of this text and of the files it `include`s, for
+    // find-references; built on first use.  See document_names() in
+    // find_references.cpp.
+    mutable std::once_flag names_once_;
+    mutable std::shared_ptr<const std::vector<names::File>> names_cache_;
 
     mutable std::once_flag typedef_targets_once_;
     mutable std::unordered_map<std::string, std::pair<std::string, std::string>>

@@ -38,7 +38,7 @@ inline bool enabled() {
 
 enum class Phase {
     IndexBuild,       ///< SyntaxIndex::build(), whole
-    Occurrences,      ///< the reference/occurrence collector inside it
+    Names,            ///< names::build(), the graph find-references reads
     IncludeDependencyUris,
     Count,
 };
@@ -46,7 +46,7 @@ enum class Phase {
 inline std::string_view name_of(Phase phase) {
     switch (phase) {
     case Phase::IndexBuild:            return "index_build";
-    case Phase::Occurrences:           return "occurrences";
+    case Phase::Names:                 return "names";
     case Phase::IncludeDependencyUris: return "include_dependency_uris";
     case Phase::Count:                 break;
     }
@@ -93,8 +93,8 @@ private:
 };
 
 /// One line per phase with a non-zero total, or an empty string when tracing is
-/// off.  Phases nest, so the totals overlap: `occurrences` is part of
-/// `index_build`, and both are summed over every thread that ran one.
+/// off.  Phases nest, so the totals overlap: `include_dependency_uris` is part of
+/// `index_build`.  Each is summed over every thread that ran one.
 inline std::string summary() {
     if (!enabled())
         return {};

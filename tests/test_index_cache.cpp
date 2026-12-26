@@ -10,6 +10,7 @@
 // fields, and they build their input by parsing real source rather than by
 // hand: a hand-built index only ever exercises the fields whoever wrote the
 // test remembered.
+#include "name_graph.hpp"
 #include "index_cache.hpp"
 #include "syntax_index.hpp"
 #include "syntax_index_shared.hpp"
@@ -332,19 +333,21 @@ void require_same_index(const SyntaxIndex& a, const SyntaxIndex& b) {
         CHECK(a.imports[i].end_col == b.imports[i].end_col);
     }
 
-    REQUIRE(a.references.size() == b.references.size());
-    for (size_t i = 0; i < a.references.size(); ++i) {
-        const auto& x = a.references[i];
-        const auto& y = b.references[i];
+    REQUIRE(a.macro_references.size() == b.macro_references.size());
+    for (size_t i = 0; i < a.macro_references.size(); ++i) {
+        const auto& x = a.macro_references[i];
+        const auto& y = b.macro_references[i];
         INFO("reference " << x.name << " @" << x.line << ":" << x.col);
         CHECK(x.name == y.name);
         CHECK(x.file_id == y.file_id);
-        CHECK(x.symbol_id == y.symbol_id);
-        CHECK(x.symbol_debug == y.symbol_debug);
         CHECK(x.line == y.line);
         CHECK(x.col == y.col);
         CHECK(x.end_col == y.end_col);
     }
+
+    REQUIRE((a.names != nullptr) == (b.names != nullptr));
+    if (a.names)
+        CHECK((*a.names == *b.names));
 
     CHECK(a.module_by_name == b.module_by_name);
     CHECK(a.class_by_name == b.class_by_name);
@@ -390,7 +393,7 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     REQUIRE(!original.typedefs.empty());
     REQUIRE(!original.values.empty());
     REQUIRE(!original.instances.empty());
-    REQUIRE(!original.references.empty());
+    REQUIRE(!original.macro_references.empty());
     REQUIRE(!original.package_names.empty());
     REQUIRE(!original.interface_names.empty());
     REQUIRE(!original.package_symbols.empty());
@@ -401,6 +404,54 @@ TEST_CASE("index cache: a parsed shard survives a round trip unchanged", "[index
     const auto loaded = deserialize_index_shard(bytes);
     REQUIRE(loaded.has_value());
     require_same_index(original, loaded->index);
+}
+
+TEST_CASE("index cache: the name graph round-trips", "[index-cache][names]") {
+    TempDir dir("roundtrip-names");
+    dir.write("part.svh", "int from_part;\n");
+    const auto path = dir.write("design.sv", R"(
+package p;
+`include "part.svh"
+class base #(type T = int, int N = 1);
+    extern virtual function int f(int a, int b[string]);
+    static T held[$];
+endclass
+class child extends base #(logic, 2);
+endclass
+endpackage
+import p::*;
+export p::base;
+export *::*;
+`define NET(n) wire n;
+module leaf (input clk, input d);
+endmodule
+module top (input clk);
+    `NET(made)
+    `NOBODY_DEFINES(clk)
+    leaf u (.clk, .d(made));
+    child c;
+    initial void'(c.f(.a(1), .b(c.held[0])));
+endmodule
+)");
+    const auto tree = slang::syntax::SyntaxTree::fromFile(path.string());
+    REQUIRE(tree);
+    auto index = SyntaxIndex::build(**tree);
+    index.names = names::build(**tree).front().graph;
+    const auto& graph = *index.names;
+    REQUIRE_FALSE(graph.files.empty());
+    REQUIRE_FALSE(graph.exprs.empty());
+    REQUIRE_FALSE(graph.scopes.empty());
+    REQUIRE_FALSE(graph.decls.empty());
+    REQUIRE_FALSE(graph.uses.empty());
+    REQUIRE_FALSE(graph.imports.empty());
+    REQUIRE_FALSE(graph.specialized.empty());
+    REQUIRE_FALSE(graph.includes.empty());
+    REQUIRE(graph.unexpanded == std::vector<std::string>{"NOBODY_DEFINES"});
+
+    const auto loaded = deserialize_index_shard(serialize_index_shard(some_key(), index));
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->index.names);
+    require_same_index(index, loaded->index);
 }
 
 // What format 23 and format 24 store differently from 22, in one shard.
@@ -621,25 +672,12 @@ TEST_CASE("index cache: a truncated or corrupt shard is a miss, not a crash", "[
     }
 
     SECTION("a corrupt byte in the body never yields a bad index") {
-        // Flipping bytes hits string-table indices, counts, and file ids.  Any
-        // of those may legitimately still decode -- what must never happen is a
-        // load that returns an index pointing outside its own tables.
+        // Flipping bytes hits string-table indices, counts, and file ids, and
+        // what reads a loaded index does not check them again.
         for (size_t i = 12; i < bytes.size(); i += 101) {
             auto bad = bytes;
             bad[i] = static_cast<char>(~bad[i]);
-            const auto loaded = deserialize_index_shard(bad);
-            if (!loaded)
-                continue;
-            const auto& index = loaded->index;
-            for (const auto& reference : index.references)
-                CHECK((reference.file_id == kInvalidSourceFileID ||
-                       reference.file_id < index.source_files.size()));
-            for (const auto& [key, at] : index.package_class_by_scoped_name)
-                CHECK(at < index.classes.size());
-            for (const auto& [key, at] : index.package_type_by_scoped_name)
-                CHECK(at < index.typedefs.size());
-            for (const auto& [key, at] : index.package_value_by_scoped_name)
-                CHECK(at < index.values.size());
+            CHECK_FALSE(deserialize_index_shard(bad).has_value());
         }
     }
 }
@@ -713,12 +751,12 @@ TEST_CASE("index cache: an out-of-range file id is rejected, whichever entry hol
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macros) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.values) mark(e); }));
     CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.imports) mark(e); }));
-    CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.references) mark(e); }));
+    CHECK(rejects_every([&](SyntaxIndex& i) { for (auto& e : i.macro_references) mark(e); }));
 
     // kInvalidSourceFileID is not out of range -- it is how an entry says it has
     // no file, and rejecting it would make every such shard a permanent miss.
     CHECK_FALSE(rejects_with([&](SyntaxIndex& i) {
-        for (auto& reference : i.references)
+        for (auto& reference : i.macro_references)
             reference.file_id = kInvalidSourceFileID;
     }));
 }
@@ -2127,8 +2165,8 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
             add("import " + i.package_name + "::" + (i.wildcard ? "*" : i.symbol_name) + " in " +
                 i.parent_scope + " " + std::to_string(i.start_line) + "-" +
                 std::to_string(i.end_line));
-        for (const auto& r : x.references)
-            add("ref " + r.name + " " + r.symbol_debug + " " + file(r.file_id) + ":" +
+        for (const auto& r : x.macro_references)
+            add("macro use " + r.name + " " + file(r.file_id) + ":" +
                 std::to_string(r.line) + ":" + std::to_string(r.col));
         for (const auto& [key, at] : x.package_type_by_scoped_name)
             add("scoped-type " + key + " -> " +
@@ -2139,6 +2177,12 @@ std::vector<std::string> snapshot_facts(const std::shared_ptr<const ProjectIndex
         for (const auto& [key, at] : x.package_class_by_scoped_name)
             add("scoped-class " + key + " -> " +
                 (at < x.classes.size() ? x.classes[at].name : std::string("?")));
+        if (x.names) { // what nothing above lists, as it is stored
+            SyntaxIndex only;
+            only.source_files = {""};
+            only.names = x.names;
+            add("names " + IndexCache::digest_bytes(serialize_index_shard({}, only)).hex());
+        }
         std::sort(lines.begin(), lines.end());
         std::string text = "shard " + short_uri(shard.uri) + "\n";
         for (const auto& line : lines)
@@ -2331,6 +2375,29 @@ TEST_CASE("index cache: a warm launch publishes the cold launch's index on varie
         const auto cold = snapshot_facts(project.index(analyzer, kVariedFiles), root_uri);
         INFO(first_difference(cold, warm));
         CHECK(warm == cold);
+    }
+
+    SECTION("with a byte changed in every shard") {
+        std::vector<std::string> cold;
+        for (const double where : {0.3, 0.6, 0.9, 0.99}) {
+            std::error_code ec;
+            std::filesystem::remove_all(project.root() / ".cache", ec);
+            {
+                Analyzer analyzer;
+                cold = snapshot_facts(project.index(analyzer, kVariedFiles), root_uri);
+            }
+            for (const auto& entry :
+                 std::filesystem::directory_iterator(IndexCache::directory_for(project.root()))) {
+                std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+                const auto at = std::streamoff(double(entry.file_size()) * where);
+                file.seekg(at);
+                const char was = char(file.get());
+                file.seekp(at);
+                file.put(char(~was));
+            }
+            Analyzer analyzer;
+            CHECK(snapshot_facts(project.index(analyzer, kVariedFiles), root_uri) == cold);
+        }
     }
 
     SECTION("with a damaged shard") {

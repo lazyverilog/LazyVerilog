@@ -1,6 +1,7 @@
 #include "analyzer.hpp"
 #include "features/document_highlight.hpp"
 #include "features/references.hpp"
+#include "name_graph.hpp"
 #include "features/rename.hpp"
 #include "string_utils.hpp"
 #include <algorithm>
@@ -1761,15 +1762,10 @@ endmodule
     // occurrences are indexed once, under the header, so look across shards
     // rather than inside the includer's.
     REQUIRE(snapshots->size() == 2);
-    const bool indexed_add_number = std::any_of(
-        snapshots->begin(), snapshots->end(), [&](const ExtraIndexInfo& info) {
-            const auto& refs = info.index_ref().references;
-            return std::any_of(refs.begin(), refs.end(), [&](const ReferenceEntry& ref) {
-                return ref.name == "add_number" &&
-                       info.index_ref().source_uri(ref.file_id) == uri_from_path(header_path);
-            });
-        });
-    REQUIRE(indexed_add_number);
+    REQUIRE(std::ranges::any_of(*snapshots, [&](const ExtraIndexInfo& info) {
+        return info.uri == uri_from_path(header_path) && info.index_ref().names &&
+               info.index_ref().names->find("add_number") != names::kNone;
+    }));
 
     const std::string top_uri = uri_from_path(top_path);
     const std::string closed_uri = uri_from_path(closed_path);
@@ -1838,16 +1834,10 @@ endmodule
     const auto snapshots = analyzer.extra_index_snapshot_ptr();
     REQUIRE(snapshots != nullptr);
     REQUIRE(snapshots->size() == 2);
-    const bool indexed_state_t = std::any_of(
-        snapshots->begin(), snapshots->end(), [&](const ExtraIndexInfo& info) {
-            const auto& refs = info.index_ref().references;
-            return std::any_of(refs.begin(), refs.end(), [&](const ReferenceEntry& ref) {
-                return ref.name == "state_t" &&
-                       info.index_ref().source_uri(ref.file_id) == header_uri &&
-                       ref.symbol_debug == "typedef::state_t";
-            });
-        });
-    REQUIRE(indexed_state_t);
+    REQUIRE(std::ranges::any_of(*snapshots, [&](const ExtraIndexInfo& info) {
+        return info.uri == header_uri && info.index_ref().names &&
+               info.index_ref().names->find("state_t") != names::kNone;
+    }));
 
     const auto [line, col] = find_position(header, "} state_t;");
     const auto refs = analyzer.find_references(header_uri, line, col + 2, true);
@@ -3988,8 +3978,8 @@ endpackage
     const auto lines = [&](int line, int col) {
         return reference_lines(analyzer.find_references(uri, line, col, true), uri);
     };
-    // 0-based lines: field n 6, hook 15, set formal 18, this.n 19.
-    CHECK(lines(18, 29) == std::vector<int>{18, 19});
+    // 0-based lines: field n 6, set prototype 10, hook 15, set formal 18, this.n 19.
+    CHECK(lines(18, 29) == std::vector<int>{10, 18, 19});
     CHECK(lines(6, 8) == std::vector<int>{6, 15, 19});
     // local len 22 vs field len 8, constraint 9, coverpoint 16.
     CHECK(lines(22, 8) == std::vector<int>{22, 23, 24});

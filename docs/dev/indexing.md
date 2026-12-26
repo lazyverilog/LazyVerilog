@@ -32,7 +32,17 @@ alu.sv closed in .f   -> project SyntaxIndex shard
 
 Additional rules:
 
-- request handlers should not walk closed project-file ASTs;
+- request handlers should not walk closed project-file ASTs. Find-references and
+  rename read the name graphs the shards hold
+  ([name-resolution.md](name-resolution.md)). They parse a closed file only where
+  its first parse did not look: it writes the name in a branch an `` `ifdef ``
+  switched off or in the arguments of a macro nobody defined
+  (`kMaxFilesReadAgain`), or it calls a macro that another file of the project
+  defines (kept until the file or the definitions change);
+- a rename is complete or refused: a use whose owner stays unknown, or a name a
+  macro's text writes, is a refusal that names the place
+  (`Analyzer::rename_locations()`). A new way to write a use needs a case in
+  `tests/test_rename_complete.cpp`;
 - whole-design features may build a structural view from the current AST, but
   should use index data for project files.
 
@@ -67,7 +77,7 @@ access.
 ## Current-file structural index cache
 
 Some features need index-shaped facts even for the currently open file: RTL
-hierarchy, references by `SymbolID`, inlay hints, stale-autoinst lint, and some
+hierarchy, inlay hints, stale-autoinst lint, and some
 automatic code-generation commands.  Those features should call
 `get_structural_index(state)` instead of rebuilding the same AST-derived index
 manually.

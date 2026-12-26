@@ -187,6 +187,37 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: tell which tokens became a part of another one, and where that one stands.
+# In `define M(E) int get_``E; the argument of `M(a) is no use of a, and get_a is
+# written by the macro; so is one that a number takes for its digits, `define H(N)
+# 8'h N.  A `` gives what it joins the location of the first part, and nothing else
+# says that the others were not used as they are; digits have no such place.
+# ──────────────────────────────────────────────────────────────────────────────
+# splice_before(<file> <anchor> <text>): once, however often this is configured.
+function(lazyverilog_splice_before file anchor text)
+    file(READ "${slang_SOURCE_DIR}/${file}" _source)
+    string(FIND "${_source}" "${text}" _done)
+    if(NOT _done EQUAL -1)
+        return()
+    endif()
+    string(FIND "${_source}" "${anchor}" _at)
+    if(_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's ${file} to tell what a macro joined; re-derive the patch.")
+    endif()
+    string(REPLACE "${anchor}" "${text}${anchor}" _source "${_source}")
+    file(WRITE "${slang_SOURCE_DIR}/${file}" "${_source}")
+endfunction()
+lazyverilog_splice_before("include/slang/parsing/PreprocessorMetadata.h"
+    "    /// The macros that were defined at the end of preprocessing."
+    "    /// lazyverilog patch: a token that became a part of another, at an offset in it.\n    struct Pasted {\n        SourceLocation part, whole;\n        size_t offset;\n        auto operator<=>(const Pasted&) const = default;\n    };\n    std::vector<Pasted> pasted;\n\n")
+lazyverilog_splice_before("source/parsing/Preprocessor_macros.cpp"
+    "        targetBuf.pop_back();\n\n        for (auto& newToken : results) {"
+    "        // lazyverilog patch: tell what was joined.\n        if (!stringify && results[0].rawText() != targetBuf.back().rawText()) {\n            const auto whole = targetBuf.back().location();\n            pp.metadata.pasted.push_back({whole, whole, 0});\n            pp.metadata.pasted.push_back(\n                {right.location(), whole, targetBuf.back().rawText().size()});\n        }\n\n")
+lazyverilog_splice_before("include/slang/parsing/NumberParser.h"
+    "            int index = append(next, count == 1);\n"
+    "            // lazyverilog patch: tell what is no name but digits.\n            if constexpr (!RequireSameLine) {\n                auto& pp = stream.getPP();\n                if (next.kind == TokenKind::Identifier &&\n                    (!next.trivia().empty() || pp.sourceManager.isMacroLoc(next.location())))\n                    pp.metadata.pasted.push_back({next.location(), SourceLocation(), 0});\n            }\n")
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: implicit nets in a port connection.  slang v12.2 searched the whole
 # connection expression for undeclared names and made each an implicit net --
 # also an assignment pattern's member keys (`.ex_i(excp_t'{valid: 1'b0})`),
@@ -657,6 +688,10 @@ add_library(lazyverilog-core STATIC
     src/background_compiler.cpp
     src/syntax_index.cpp
     src/syntax_index_shared.cpp
+    src/name_graph.cpp
+    src/name_resolver.cpp
+    src/unread_names.cpp
+    src/find_references.cpp
     src/port_order.cpp
     src/formal_arguments.cpp
     src/module_facts.cpp
@@ -761,6 +796,8 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_document_highlight.cpp
     tests/test_selection_range.cpp
     tests/test_rename.cpp
+    tests/test_name_resolution.cpp
+    tests/test_rename_complete.cpp
     tests/test_definition.cpp
     tests/test_inlay_hints.cpp
     tests/test_lsp_features.cpp

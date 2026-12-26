@@ -70,13 +70,13 @@ class PortOrderReader;
 /// token belongs to and deciding whether this build wants that file are the same
 /// question asked twice.  An include-heavy design otherwise indexes the same
 /// header once per including file: 60 modules sharing two large headers built
-/// the same declarations and the same reference occurrences 60 times, which
+/// the same declarations 60 times, which
 /// measured 7.9 s and 1.8 GB where the unique work is ~2.0 s.  Restricting a
 /// build to one file lets the analyzer index each header once and reference that
 /// shard from every dependent.
 class SourceFileIdResolver {
 public:
-    /// File of a reference occurrence: the call site, matching token_pos().
+    /// File of a use: the call site.
     SourceFileID for_token(SyntaxIndex& index, const slang::SourceManager& sm,
                            const slang::parsing::Token& token);
     /// File of a declaration's name token: its true origin, matching
@@ -295,7 +295,6 @@ std::string base_class_lookup_name(std::string_view base_class);
 void index_class_params(const slang::syntax::ClassDeclarationSyntax& cls,
                         const slang::SourceManager& sm, ClassEntry& entry);
 
-std::string symbol_canonical(std::string_view kind, std::string_view scope, std::string_view name);
 bool is_module_value_kind(std::string_view kind);
 std::string canonical_type_name_from_text(std::string_view type);
 
@@ -332,13 +331,10 @@ void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
 /// Identifier-shaped words a build scoped to a single file could possibly
 /// resolve.
 ///
-/// A scoped build records occurrences only for tokens in its own file, and
-/// every lookup it makes keys on the text of such a token.  An `include`d
-/// header contributes its declarations to every file that includes it, so one
-/// widely shared header makes the occurrence lookup tables tens of thousands of
-/// entries, almost none of which any token in the scoped file mentions.  Having
-/// the scoped file's words up front lets those entries be skipped before they
-/// are built.
+/// An `include`d header contributes its declarations to every file that includes
+/// it, so one widely shared header is tens of thousands of entries, almost none
+/// of which any token in the scoped file mentions.  Having the scoped file's
+/// words up front lets those entries be skipped before they are built.
 ///
 /// The result is deliberately a superset.  It is scanned out of raw text, so
 /// keywords and words inside comments and string literals are included too;
@@ -352,19 +348,8 @@ void add_skipped_modules(const PortOrderReader& port_orders, SyntaxIndex& index,
 std::unordered_set<std::string_view> collect_mentioned_names(
     std::string_view source, const slang::syntax::SyntaxTree& tree);
 
-/// Collects reference and macro-reference occurrences in one SyntaxTree
-/// traversal, by composing the macro-expansion visitToken() and the
-/// reference-resolution visitToken() into a single CombinedVisitor.
-/// The SubroutineDeclarationCollector pre-pass still runs as a separate walk
-/// because its output (declared_subroutines) is consumed by the main visitor.
-/// @param restrict_to_uri  when non-empty, record only occurrences originating
-///        in that file, so an `include`d header's occurrences are collected once
-///        into the header's own shard instead of once per including file.
-/// @param mentioned_names  when non-null, the words the scoped file can mention
-///        (see collect_mentioned_names).  Declarations whose name is absent are
-///        left out of the lookup tables, which no in-scope token could have
-///        matched anyway.
-void collect_combined_occurrences(
-    const slang::syntax::SyntaxTree& tree, const slang::syntax::SyntaxNode& root,
-    SyntaxIndex& index, const slang::SourceManager& sm, std::string_view restrict_to_uri = {},
-    const std::unordered_set<std::string_view>* mentioned_names = nullptr);
+/// Where the macros of @p tree are defined, used and `undef'd, for the references
+/// of a macro.  With @p restrict_to_uri only in that file: what an `include`d
+/// header writes is its own shard's.
+void collect_macro_references(const slang::syntax::SyntaxTree& tree, SyntaxIndex& index,
+                              std::string_view restrict_to_uri = {});

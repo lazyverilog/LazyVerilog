@@ -1,0 +1,2385 @@
+// A rename edits every use of a symbol, or says why it does not.  Each case
+// marks in the source what has to change, applies the edits, and has slang
+// elaborate the result.
+#include "analyzer.hpp"
+#include "features/references.hpp"
+#include "features/rename.hpp"
+#include "string_utils.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <thread>
+
+#include <slang/ast/Compilation.h>
+#include <slang/diagnostics/DiagnosticEngine.h>
+#include <slang/parsing/Preprocessor.h>
+#include <slang/syntax/SyntaxTree.h>
+#include <slang/text/SourceManager.h>
+#include <slang/util/Bag.h>
+
+namespace {
+namespace fs = std::filesystem;
+
+/// A use that has to be renamed is written `<name>`.
+constexpr char kOpen = '\x01', kClose = '\x02';
+
+struct Source {
+    std::string name;
+    std::string text;            ///< without the marks
+    std::vector<size_t> marks;   ///< offsets of the marked names
+    bool listed;                 ///< in the filelist, or only `include`d
+};
+
+struct Project {
+    fs::path dir;
+    std::string symbol;
+    std::vector<Source> files;
+    /// Macros of a library, which slang is told of and the server is not.
+    std::vector<std::string> library;
+    /// Its design units, likewise.
+    std::string outside;
+    /// slang reads each file with the macros of those before it.
+    bool carries_macros{false};
+
+    /// @p files are (name, text) with `<symbol>` marked; an `.svh` is not listed.
+    Project(std::string name, const std::vector<std::pair<std::string, std::string>>& sources)
+        : symbol(std::move(name)) {
+        dir = fs::temp_directory_path() /
+              ("lv_rename_complete_" +
+               std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(dir);
+        dir = fs::canonical(dir);
+        const std::string mark = "<" + symbol + ">";
+        for (const auto& [file, marked] : sources) {
+            Source source{file, {}, {}, !file.ends_with(".svh")};
+            for (size_t at = 0; at < marked.size();) {
+                if (marked.compare(at, mark.size(), mark) == 0) {
+                    source.marks.push_back(source.text.size());
+                    source.text += symbol;
+                    at += mark.size();
+                } else {
+                    source.text += marked[at++];
+                }
+            }
+            fs::create_directories((dir / file).parent_path());
+            std::ofstream(dir / file, std::ios::binary) << source.text;
+            files.push_back(std::move(source));
+        }
+    }
+    ~Project() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+
+    std::string uri(const std::string& file) const { return uri_from_path(dir / file); }
+
+    static lsPosition position(const std::string& text, size_t offset) {
+        const auto line = std::count(text.begin(), text.begin() + offset, '\n');
+        const auto start = text.rfind('\n', offset ? offset - 1 : 0);
+        return lsPosition((int)line, (int)(offset - (start == std::string::npos ? 0 : start + 1)));
+    }
+
+    /// The files in the filelist, and @p open of them (or all) in buffers.
+    /// @p reopened: every file was opened and closed before.
+    void load(Analyzer& analyzer, const std::string& asking, bool all_open,
+              bool reopened = false) const {
+        analyzer.set_project_index_publish_debounce_ms(0);
+        std::vector<std::string> paths;
+        for (const auto& file : files)
+            if (file.listed)
+                paths.push_back((dir / file.name).string());
+        analyzer.set_extra_files(paths);
+        analyzer.wait_for_background_index_idle();
+        for (const auto& file : files)
+            if (reopened) {
+                analyzer.open(uri(file.name), file.text);
+                analyzer.get_parsed_state(uri(file.name), std::chrono::seconds(10));
+                analyzer.wait_for_background_index_idle();
+                analyzer.close(uri(file.name));
+                analyzer.wait_for_background_index_idle();
+            }
+        for (const auto& file : files)
+            if (all_open || file.name == asking)
+                analyzer.open(uri(file.name), file.text);
+        analyzer.wait_for_background_index_idle();
+        analyzer.reparse_open_headers_missing_includer();
+        for (const auto& file : files)
+            if (all_open || file.name == asking)
+                analyzer.get_parsed_state(uri(file.name), std::chrono::seconds(10));
+        analyzer.wait_for_background_index_idle();
+    }
+
+    /// @p edit applied to the files; what changed is what was marked.
+    std::map<std::string, std::string> apply(const lsWorkspaceEdit& edit) const {
+        std::map<std::string, std::string> result;
+        REQUIRE(edit.changes.has_value());
+        size_t used = 0;
+        for (const auto& file : files) {
+            auto text = file.text;
+            const auto it = edit.changes->find(uri(file.name));
+            if (it != edit.changes->end()) {
+                ++used;
+                std::map<size_t, const lsTextEdit*, std::greater<>> at;
+                for (const auto& e : it->second)
+                    at.emplace(lsp_position_to_byte_offset(text, e.range.start.line,
+                                                           e.range.start.character),
+                               &e);
+                CHECK(at.size() == it->second.size());
+                for (const auto& [offset, e] : at)
+                    text.replace(offset, e->range.end.character - e->range.start.character,
+                                 e->newText);
+            }
+            result[file.name] = std::move(text);
+        }
+        CHECK(used == edit.changes->size());
+        return result;
+    }
+
+    /// The files with every marked name replaced.
+    std::map<std::string, std::string> expected(const std::string& new_name) const {
+        std::map<std::string, std::string> result;
+        for (const auto& file : files) {
+            auto text = file.text;
+            for (auto it = file.marks.rbegin(); it != file.marks.rend(); ++it)
+                text.replace(*it, symbol.size(), new_name);
+            result[file.name] = std::move(text);
+        }
+        return result;
+    }
+
+    /// slang's errors for @p texts, compiled as one unit per listed file.
+    std::string errors(const std::map<std::string, std::string>& texts) const {
+        slang::SourceManager sm;
+        const auto out = dir / "applied";
+        for (const auto& [name, text] : texts) {
+            fs::create_directories((out / name).parent_path());
+            std::ofstream(out / name, std::ios::binary) << text;
+        }
+        slang::ast::Compilation compilation;
+        slang::parsing::PreprocessorOptions macros;
+        macros.predefines = library;
+        slang::syntax::SyntaxTree::MacroList carried;
+        if (!outside.empty())
+            compilation.addSyntaxTree(
+                slang::syntax::SyntaxTree::fromText(outside, sm, "outside", "outside.sv"));
+        for (const auto& file : files)
+            if (file.listed) {
+                auto buffer = sm.readSource((out / file.name).string(), nullptr);
+                REQUIRE(buffer.has_value());
+                auto tree = slang::syntax::SyntaxTree::fromBuffer(*buffer, sm, slang::Bag(macros),
+                                                                  carried);
+                compilation.addSyntaxTree(tree);
+                if (carries_macros)
+                    carried = tree->getDefinedMacros();
+            }
+        std::string text;
+        for (const auto& diag : compilation.getAllDiagnostics())
+            if (diag.isError())
+                text += std::string(slang::toString(diag.code)) + "\n";
+        fs::remove_all(out);
+        return text;
+    }
+};
+
+TextDocumentRename::Params rename_params(const std::string& uri, lsPosition at) {
+    TextDocumentRename::Params params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.position = at;
+    params.newName = "renamed_one";
+    return params;
+}
+
+lsTextDocumentPositionParams position_params(const std::string& uri, lsPosition at) {
+    lsTextDocumentPositionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.position = at;
+    return params;
+}
+
+/// From every marked name, with only its file open and with all of them:
+/// exactly the marked names change, and slang still takes the result.
+/// @p from names the one file to ask from, when a definition is not found from
+/// the others.
+void check_complete(const Project& project, const std::string& from = {}, bool reopened = false) {
+    REQUIRE(project.errors(project.expected(project.symbol)) == "");
+    const auto expected = project.expected("renamed_one");
+    REQUIRE(project.errors(expected) == "");
+    for (const bool all_open : {false, true})
+        for (const auto& file : project.files) {
+            if (file.marks.empty() || (!from.empty() && file.name != from))
+                continue;
+            Analyzer analyzer;
+            project.load(analyzer, file.name, all_open, reopened);
+            for (const auto offset : file.marks) {
+                const auto at = Project::position(file.text, offset);
+                CAPTURE(all_open, file.name, at.line, at.character);
+                CHECK(prepare_rename(analyzer, position_params(project.uri(file.name), at)));
+                const auto result =
+                    project.apply(provide_rename(analyzer, rename_params(project.uri(file.name), at)));
+                for (const auto& [name, text] : result)
+                    CHECK(text == expected.at(name));
+                TextDocumentReferences::Params refs;
+                refs.textDocument.uri.raw_uri_ = project.uri(file.name);
+                refs.position = at;
+                size_t marked = 0;
+                for (const auto& f : project.files)
+                    marked += f.marks.size();
+                CHECK(provide_references(analyzer, refs).size() == marked);
+            }
+        }
+}
+
+/// From every marked name: refused, by prepareRename too, with @p why.
+void check_refused(const Project& project, const std::string& why) {
+    REQUIRE(std::ranges::any_of(project.files, [](const auto& each) { return !each.marks.empty(); }));
+    REQUIRE(project.errors(project.expected(project.symbol)) == "");
+    for (const bool all_open : {false, true})
+        for (const auto& file : project.files) {
+            if (file.marks.empty())
+                continue;
+            Analyzer analyzer;
+            project.load(analyzer, file.name, all_open);
+            for (const auto offset : file.marks) {
+                const auto at = Project::position(file.text, offset);
+                CAPTURE(all_open, file.name, at.line, at.character);
+                CHECK_THROWS_WITH(
+                    prepare_rename(analyzer, position_params(project.uri(file.name), at)),
+                    Catch::Matchers::ContainsSubstring(why));
+                CHECK_THROWS_WITH(
+                    provide_rename(analyzer, rename_params(project.uri(file.name), at)),
+                    Catch::Matchers::ContainsSubstring(why));
+            }
+        }
+}
+
+/// From every marked name: changed everywhere or refused, never the one without
+/// the other.
+void check_complete_or_refused(const Project& project) {
+    REQUIRE(project.errors(project.expected("renamed_one")) == "");
+    for (const bool all_open : {false, true})
+        for (const auto& file : project.files)
+            for (const auto offset : file.marks) {
+                Analyzer analyzer;
+                project.load(analyzer, file.name, all_open);
+                const auto at = Project::position(file.text, offset);
+                CAPTURE(all_open, file.name, at.line);
+                try {
+                    const auto edit =
+                        provide_rename(analyzer, rename_params(project.uri(file.name), at));
+                    for (const auto& [name, text] : project.apply(edit))
+                        CHECK(text == project.expected("renamed_one").at(name));
+                } catch (const RenameRefused& refused) {
+                    CHECK(std::string(refused.what()).find(project.symbol) != std::string::npos);
+                }
+            }
+}
+
+} // namespace
+
+TEST_CASE("rename complete: a static method through every way to write its class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "make",
+        {{"lib_pkg.sv", "package lib_pkg;\n`include \"factory.svh\"\nendpackage\n"},
+         {"factory.svh", "class factory #(int W = 8);\n"
+                         "  static function int <make>(int a); return a + W; endfunction\n"
+                         "  static function int twice(int a); return <make>(a) + <make>(a); endfunction\n"
+                         "endclass\n"
+                         "class plain;\n"
+                         "  static function int make(int a); return a; endfunction\n"
+                         "endclass\n"},
+         {"use_pkg.sv", "package use_pkg;\nimport lib_pkg::*;\n`include \"use.svh\"\nendpackage\n"},
+         {"use.svh", "typedef factory #(4) f4_t;\n"
+                     "class wide extends factory #(16);\n"
+                     "  function int inherited(); return <make>(1) + super.<make>(2) + this.<make>(3); endfunction\n"
+                     "endclass\n"
+                     "class user;\n"
+                     "  function int all();\n"
+                     "    wide w = new;\n"
+                     "    all = factory#(3)::<make>(1) + factory#()::<make>(1) + f4_t::<make>(2) + wide::<make>(3);\n"
+                     "    all += lib_pkg::factory#(5)::<make>(4) + w.<make>(5);\n"
+                     "    all += plain::make(1) + lib_pkg::plain::make(2);\n"
+                     "  endfunction\n"
+                     "endclass\n"},
+         {"top.sv", "module top;\n  import use_pkg::*;\n  wide w;\n"
+                    "  initial begin\n    int make;\n    w = new;\n"
+                    "    make = wide::<make>(1) + lib_pkg::factory#(2)::<make>(2) + w.<make>(3);\n"
+                    "  end\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a virtual method, its overrides and calls through handles",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "drive",
+        {{"base_pkg.sv", "package base_pkg;\n`include \"drv.svh\"\nendpackage\n"},
+         {"drv.svh", "class drv;\n  extern virtual function int <drive>(int n);\nendclass\n"
+                     "function int drv::<drive>(int n);\n  return n;\nendfunction\n"
+                     "class agent;\n  drv d;\n  drv many[4];\n"
+                     "  function drv get(); return d; endfunction\nendclass\n"},
+         {"ext_pkg.sv", "package ext_pkg;\nimport base_pkg::*;\n`include \"ext.svh\"\nendpackage\n"},
+         {"ext.svh", "class fast extends drv;\n"
+                     "  virtual function int <drive>(int n); return super.<drive>(n) + 1; endfunction\n"
+                     "endclass\n"
+                     "class faster extends fast;\n"
+                     "  virtual function int <drive>(int n); return super.<drive>(n) + 1; endfunction\n"
+                     "endclass\n"
+                     "class car;\n  function int drive(int n); return n; endfunction\nendclass\n"
+                     "class env;\n  agent a;\n  car c;\n"
+                     "  function int run();\n"
+                     "    run = a.d.<drive>(1);\n    run += a.many[2].<drive>(2);\n"
+                     "   \n    run += c.drive(4);\n"
+                     "  endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a method that is not virtual, hidden by one of its name",
+          "[rename][rename-complete]") {
+    const auto classes = [](const std::string& above, const std::string& below) {
+        return Project("size", {{"a_pkg.sv", "package a_pkg;\n"
+                                             "class above;\n"
+                                             "  function int " + above + "(); return 1; endfunction\n"
+                                             "endclass\n"
+                                             "class below extends above;\n"
+                                             "  function int " + below + "(); return super." + above +
+                                                 "() + 1; endfunction\n"
+                                             "endclass\nendpackage\n"},
+                                {"b.sv", "module b;\n  import a_pkg::*;\n  above a;\n  below c;\n"
+                                         "  initial begin\n    c = new;\n    a = c;\n"
+                                         "    $display(a." + above + "(), c." + below + "());\n"
+                                         "  end\nendmodule\n"}});
+    };
+    check_complete(classes("<size>", "size"));
+    check_complete(classes("size", "<size>"));
+}
+
+TEST_CASE("rename complete: two packages with a class of the same name",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "go",
+        {{"a_pkg.sv", "package a_pkg;\nclass agent;\n"
+                      "  static function int <go>(int a); return a; endfunction\n"
+                      "  function int me(); return <go>(1); endfunction\nendclass\nendpackage\n"},
+         {"b_pkg.sv", "package b_pkg;\nclass agent;\n"
+                      "  static function int go(int b); return b; endfunction\n"
+                      "  function int me(); return go(1); endfunction\nendclass\nendpackage\n"},
+         {"use_pkg.sv", "package use_pkg;\nimport a_pkg::*;\n"
+                        "class user;\n  agent mine;\n  b_pkg::agent other;\n"
+                        "  function int all();\n"
+                        "    return agent::<go>(1) + a_pkg::agent::<go>(2) + b_pkg::agent::go(3) + mine.<go>(4) + other.go(5);\n"
+                        "  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: what a class or a package holds besides methods",
+          "[rename][rename-complete]") {
+    SECTION("an enum member of a class") {
+        check_complete(Project(
+            "OVERFLOW",
+            {{"i_pkg.sv", "package i_pkg;\n`include \"instr.svh\"\nendpackage\n"},
+             {"instr.svh", "class instr;\n  typedef enum {NORMAL, <OVERFLOW>} kind_e;\n  kind_e kind = <OVERFLOW>;\nendclass\n"},
+             {"u_pkg.sv", "package u_pkg;\nimport i_pkg::*;\nclass cov;\n"
+                          "  function bit f(instr i); return i.kind == instr::<OVERFLOW> || i.kind == i_pkg::instr::<OVERFLOW>; endfunction\n"
+                          "endclass\nendpackage\n"}}));
+    }
+    SECTION("a parameter of a package in an included file") {
+        check_complete(Project(
+            "support_pmp",
+            {{"i_pkg.sv", "package i_pkg;\n`include \"setting.svh\"\n"
+                          "class gen; function bit f(); return <support_pmp>; endfunction endclass\nendpackage\n"},
+             {"setting.svh", "parameter bit <support_pmp> = 0;\n"},
+             {"u_pkg.sv", "package u_pkg;\nclass cov;\n"
+                          "  function bit f(); return !i_pkg::<support_pmp>; endfunction\n"
+                          "endclass\nendpackage\n"}}));
+    }
+}
+
+TEST_CASE("rename complete: refused when a macro's body writes the name",
+          "[rename][rename-complete]") {
+    check_refused(Project("send",
+                          {{"p.sv", "`define SEND(h) h.send(1)\npackage p;\nclass d;\n"
+                                    "  function void <send>(int n); endfunction\nendclass\n"
+                                    "class u;\n  d h;\n  function void f(); `SEND(h); h.<send>(2); endfunction\n"
+                                    "endclass\nendpackage\n"}}),
+                  "SEND");
+}
+
+TEST_CASE("rename complete: a method an interface class declares",
+          "[rename][rename-complete]") {
+    check_complete(Project("put",
+                          {{"i_pkg.sv", "package i_pkg;\ninterface class putter;\n"
+                                        "  pure virtual function void <put>(int n);\nendclass\nendpackage\n"},
+                           {"c_pkg.sv", "package c_pkg;\nimport i_pkg::*;\n"
+                                        "class fifo implements putter;\n"
+                                        "  virtual function void <put>(int n); endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused when the owner of a use is unknown",
+          "[rename][rename-complete]") {
+    // `T` has no class to look the method up in.
+    check_refused(Project("poke",
+                          {{"p.sv", "package p;\nclass d;\n  function void <poke>(int n); endfunction\nendclass\n"
+                                    "class box #(type T = d);\n  T held;\n"
+                                    "  virtual function void f(); held.poke(1); endfunction\nendclass\n"
+                                    "class other; function void poke(int n); endfunction endclass\n"
+                                    "class u;\n  box #(d) a; box #(other) b;\n  d h;\n"
+                                    "  function void g(); h.<poke>(2); endfunction\n"
+                                    "endclass\nendpackage\n"}}),
+                  "cannot tell");
+}
+
+TEST_CASE("rename complete: a method declared in a file included inside the class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "state_of",
+        {{"p.sv", "package p;\n`include \"instr.svh\"\n`include \"more.svh\"\nendpackage\n"},
+         {"instr.svh", "class instr;\n`include \"cov.svh\"\n"
+                       "  function int here(); return <state_of>(1); endfunction\nendclass\n"},
+         {"cov.svh", "virtual function int <state_of>(int n);\n  return n;\nendfunction\n"},
+         {"more.svh", "class zba extends instr;\n"
+                      "  function int f(); return <state_of>(2); endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a package's names in a file its importer includes",
+          "[rename][rename-complete]") {
+    // `INCR` alone in tx.svh leads nowhere, or to the field of `own`.
+    check_complete(Project(
+        "INCR",
+        {{"g_pkg.sv", "package g_pkg;\n  typedef enum {FIXED, <INCR>} burst_e;\nendpackage\n"},
+         {"tx_pkg.sv", "package tx_pkg;\n  import g_pkg::*;\n`include \"tx.svh\"\nendpackage\n"},
+         {"tx.svh", "class base; rand burst_e burst; rand int len; endclass\n"
+                    "class tx extends base;\n"
+                    "  constraint c {(burst == <INCR>) -> len inside {1, 2};}\n"
+                    "  function bit f(); return burst == <INCR>; endfunction\nendclass\n"
+                    "class own;\n  int INCR;\n  function int f(); return INCR; endfunction\nendclass\n"}}),
+        "g_pkg.sv");
+}
+
+TEST_CASE("rename complete: a use in a file that a macro `include`s",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "finished",
+        {{"p.sv", "`define ADD(file) `include `\"file`\"\npackage p;\n"
+                  "`ADD(item.svh)\n`ADD(drv.svh)\nendpackage\n"},
+         {"item.svh", "class item;\n  function bit <finished>(); return 1; endfunction\nendclass\n"},
+         {"drv.svh", "class drv;\n  item it;\n"
+                     "  function bit f(); return it.<finished>(); endfunction\nendclass\n"}}),
+        "item.svh");
+}
+
+TEST_CASE("rename complete: a task of an interface called through a virtual handle",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "sample",
+        {{"bfm.sv", "interface bfm(input bit clk);\n  int v;\n"
+                    "  task <sample>(output int n);\n    n = v;\n  endtask\nendinterface\n"},
+         {"p.sv", "package p;\nclass mon;\n  virtual bfm h;\n"
+                  "  task run(); int n; h.<sample>(n); endtask\nendclass\nendpackage\n"},
+         {"top.sv", "module top; import p::*; bit clk; bfm b(clk); mon m; endmodule\n"}}));
+}
+
+TEST_CASE("rename complete: names that only look like the renamed one are no reason to refuse",
+          "[rename][rename-complete]") {
+    // `cb.data` is a clocking block's, `held.copy()` in the macro another class's.
+    check_complete(Project(
+        "data",
+        {{"bfm.sv", "interface bfm(input bit clk);\n  int data;\n"
+                    "  clocking cb @(posedge clk); output data; endclocking\n"
+                    "  task drive(int n); cb.data <= n; endtask\nendinterface\n"},
+         {"p.sv", "package p;\nclass tx;\n  int <data>;\nendclass\nclass u;\n  tx t;\n"
+                  "  function int f(); return t.<data>; endfunction\nendclass\nendpackage\n"},
+         {"top.sv", "module top; bit clk; bfm b(clk); endmodule\n"}}));
+    check_complete(Project(
+        "copy",
+        {{"p.sv", "`define COPY(n) begin other held__; held__ = new; n = held__.copy(); end\n"
+                  "package p;\nclass other;\n  function int copy(); return 1; endfunction\nendclass\n"
+                  "class mine;\n  function int <copy>(); return 2; endfunction\nendclass\n"
+                  "class u;\n  mine m;\n  function int f(); int n; `COPY(n) return n + m.<copy>(); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: an argument typed at a macro's use is renamed",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "send",
+        {{"p.sv", "`define TWICE(call) begin call; call; end\npackage p;\nclass d;\n"
+                  "  function void <send>(int n); endfunction\nendclass\n"
+                  "class u;\n  d h;\n  function void f(); `TWICE(h.<send>(1)) endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused when a macro's body writes a signal of the module",
+          "[rename][rename-complete]") {
+    check_refused(Project("busy", {{"m.sv", "`define STALL if (busy) q <= q\n"
+                                            "module m(input logic clk, output logic q);\n"
+                                            "  logic <busy>;\n  assign <busy> = q;\n"
+                                            "  always_ff @(posedge clk) `STALL;\nendmodule\n"
+                                            "module n;\n  logic busy;\nendmodule\n"}}),
+                  "STALL");
+}
+
+TEST_CASE("rename complete: refused when a macro pastes the name together",
+          "[rename][rename-complete]") {
+    check_refused(Project("write_in",
+                          {{"p.sv", "`define IMP(SFX) class imp``SFX #(type T = int); T m_imp; \\\n"
+                                    "  function void write(int n); m_imp.write``SFX(n); endfunction endclass\n"
+                                    "package p;\ntypedef class sb;\n`IMP(_in)\n"
+                                    "class sb;\n  imp_in #(sb) port;\n"
+                                    "  function void <write_in>(int n); endfunction\nendclass\nendpackage\n"}}),
+                  "IMP");
+}
+
+TEST_CASE("rename complete: a method's result is the receiver", "[rename][rename-complete]") {
+    check_complete(Project("drive",
+                           {{"a.sv", "package a;\nclass drv;\n  function void <drive>(int n); endfunction\nendclass\n"
+                                     "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\nendpackage\n"},
+                            {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
+                                     "  function void f(); g.get().<drive>(1); endfunction\nendclass\nendpackage\n"}}),
+                   "a.sv");
+    // Functions of one name that return different classes: the receiver tells.
+    check_complete(Project("drive",
+                          {{"a.sv", "package a;\nclass drv;\n  function void <drive>(int n); endfunction\nendclass\n"
+                                    "class other;\n  function void drive(int n); endfunction\nendclass\n"
+                                    "class agent;\n  drv d;\n  function drv get(); return d; endfunction\nendclass\n"
+                                    "class agent2;\n  other d;\n  function other get(); return d; endfunction\nendclass\nendpackage\n"},
+                           {"b.sv", "package b;\nimport a::*;\nclass env;\n  agent g;\n"
+                                    "  function void f(); g.get().<drive>(1); endfunction\nendclass\nendpackage\n"}}),
+                   "a.sv");
+}
+
+TEST_CASE("rename complete: a clocking block and its uses", "[rename][rename-complete]") {
+    check_complete(Project(
+        "mon_cb",
+        {{"bus.sv", "interface bus(input bit clk);\n  logic v;\n"
+                    "  clocking <mon_cb> @(posedge clk); input v; endclocking\n"
+                    "  always @(<mon_cb>) $display(\"tick\");\nendinterface\n"},
+         {"p.sv", "package p;\nclass mon;\n  virtual bus h;\n"
+                  "  task run(); @(h.<mon_cb>); if (h.<mon_cb>.v) return; endtask\nendclass\nendpackage\n"},
+         {"top.sv", "module top; bit clk; bus b(clk); endmodule\n"}}));
+}
+
+TEST_CASE("rename complete: an interface's signal that a clocking block lists",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+                       "valid",
+                       {{"bus.sv", "interface bus(input bit clk);\n  logic <valid>;\n"
+                                   "  clocking cb @(posedge clk); output <valid>; endclocking\n"
+                                   "  modport drv(clocking cb);\nendinterface\n"},
+                        {"p.sv", "package p;\nclass drv;\n  virtual bus h;\n"
+                                 "  task run(); h.cb.<valid> <= 1; endtask\nendclass\nendpackage\n"},
+                        {"top.sv", "module top; bit clk; bus b(clk); endmodule\n"}}),
+                   "bus.sv");
+    // Through a modport, next to another interface with that signal.
+    check_complete(
+        Project("valid",
+                {{"bus.sv", "interface bus2(input bit clk);\n  logic valid;\n"
+                            "  clocking cb @(posedge clk); output valid; endclocking\n"
+                            "  modport drv(clocking cb);\nendinterface\n"
+                            "interface bus(input bit clk);\n  logic <valid>;\n"
+                            "  clocking cb @(posedge clk); output <valid>; endclocking\n"
+                            "  modport drv(clocking cb);\nendinterface\n"},
+                 {"p.sv", "package p;\nclass drv;\n  virtual bus.drv h;\n  virtual bus2.drv h2;\n"
+                          "  task run(); this.h.cb.<valid> <= 1; h2.cb.valid <= 1; endtask\n"
+                          "endclass\nendpackage\n"},
+                 {"top.sv", "module top; bit clk; bus b(clk); bus2 b2(clk); endmodule\n"}}),
+        "bus.sv");
+    // The handle is another class's, and both interfaces have the name.
+    check_complete(
+        Project("valid",
+                {{"bus.sv", "interface bus2(input bit clk);\n  logic valid;\n"
+                            "  clocking cb @(posedge clk); output valid; endclocking\nendinterface\n"
+                            "interface bus(input bit clk);\n  logic <valid>;\n"
+                            "  clocking cb @(posedge clk); output <valid>; endclocking\nendinterface\n"},
+                 {"p.sv", "package p;\nclass cfg; virtual bus h; endclass\nclass drv;\n  cfg c;\n"
+                          "  task run(); c.h.cb.<valid> <= 1; endtask\nendclass\nendpackage\n"},
+                 {"top.sv", "module top; bit clk; bus b(clk); bus2 b2(clk); endmodule\n"}}),
+        "bus.sv");
+    // An interface in the interface.
+    check_complete(
+        Project("valid",
+                {{"bus.sv", "interface sub;\n  logic valid;\nendinterface\n"
+                            "interface bus;\n  logic <valid>;\n  sub s();\nendinterface\n"},
+                 {"p.sv", "package p;\nclass drv;\n  virtual bus h;\n"
+                          "  task run(); h.s.valid = 1; endtask\nendclass\nendpackage\n"},
+                 {"top.sv", "module top; bus b(); endmodule\n"}}),
+        "bus.sv");
+}
+
+TEST_CASE("rename complete: a field through a typedef of its class", "[rename][rename-complete]") {
+    check_complete(Project(
+        "len",
+        {{"a.sv", "package a;\nclass item #(int W = 1);\n  int <len>;\nendclass\n"
+                  "typedef item #(2) item2;\nclass other; int len; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass u;\n"
+                  "  function int f(); item2 g; other o; g = new; o = new; g.<len> = o.len; return g.<len>;"
+                  " endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a method where fields and built-in classes use its name",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "next",
+        {{"a.sv", "package a;\ntypedef enum {R, G} color_e;\nclass iter;\n"
+                  "  function int <next>(); return 1; endfunction\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass node; node next; endclass\n"
+                  "class map #(type T = color_e);\n  T e;\n  function void f(); e = e.next(); endfunction\nendclass\n"
+                  "class u;\n  typedef node node_t;\n  node_t n;\n  iter i;\n"
+                  "  function int f(); n = n.next; return i.<next>(); endfunction\nendclass\nendpackage\n"}}));
+    check_complete(Project(
+        "get",
+        {{"a.sv", "package a;\nclass store;\n  mailbox #(int) mb;\n"
+                  "  task <get>(output int n); mb.get(n); endtask\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass u;\n  store s;\n"
+                  "  task f(); int n; s.<get>(n); endtask\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field in a coverpoint outside a class",
+          "[rename][rename-complete]") {
+    check_complete(Project("kind",
+                          {{"a.sv", "package a;\nclass item;\n  bit [1:0] <kind>;\nendclass\nendpackage\n"},
+                           {"b.sv", "package b;\nimport a::*;\ncovergroup cg with function sample(item it);\n"
+                                    "  cp: coverpoint it.<kind>;\nendgroup\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a receiver the project does not declare",
+          "[rename][rename-complete]") {
+    // `sqr` comes from a macro of a library that is not in the filelist.
+    const auto run = [](const std::string& argument) {
+        Project project("cfg", {{"a.sv", "package a;\nclass env;\n  int <cfg>;\nendclass\nendpackage\n"},
+                                {"b.sv", "package b;\nimport a::*;\nclass seq;\n  `declare_sqr(" + argument +
+                                             ")\n  int v;\n  function void f(); v = sqr.cfg; endfunction\n"
+                                             "endclass\nendpackage\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        return provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+    };
+    CHECK(run("some_sqr").changes->size() == 1);
+    CHECK_THROWS_WITH(run("env"), Catch::Matchers::ContainsSubstring("b.sv:6"));
+}
+
+TEST_CASE("rename complete: refused while files are still to be read", "[rename][rename-complete]") {
+    Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "m.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
+    analyzer.set_read_wait_limit(std::chrono::milliseconds(200));
+    analyzer.set_project_index_build_hook_for_testing(
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); });
+    std::ofstream(project.dir / "n.sv") << "module n; endmodule\n";
+    analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("still being read"));
+    // The offer to rename holds up what is typed meanwhile: it does not wait.
+    analyzer.set_read_wait_limit(std::chrono::seconds(30));
+    std::ofstream(project.dir / "k.sv") << "module k; endmodule\n";
+    analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "k.sv").string()});
+    const auto before = std::chrono::steady_clock::now();
+    CHECK(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)));
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(1200));
+}
+
+TEST_CASE("rename complete: an escaped new name", "[rename][rename-complete]") {
+    Project project("a", {{"m.sv", "module m(input <a>);\n  wire b = <a>;\nendmodule\n"
+                                   "module n(input a);\n  m u(.<a>(a));\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "m.sv", false);
+    auto params = rename_params(
+        project.uri("m.sv"), Project::position(project.files[0].text, project.files[0].marks[0]));
+    for (const std::string name : {"\\a+b", "\\a+b ", "\\module"}) {
+        params.newName = name;
+        const auto result = project.apply(provide_rename(analyzer, params));
+        const auto put = name.ends_with(' ') ? name : name + ' ';
+        CHECK(result == project.expected(put));
+        CHECK(project.errors(result) == "");
+    }
+    for (const std::string name : {"\\", "\\ ", "\\a b", "\\b"}) { // `\b ` is `b`
+        params.newName = name;
+        CHECK_THROWS_AS(provide_rename(analyzer, params), RenameRefused);
+    }
+}
+
+TEST_CASE("rename complete: a class that adds to its parameter, applied twice",
+          "[rename][rename-complete]") {
+    const std::string base = "class base2;\n  int <f>;\nendclass\n"
+                             "class w #(type B = int) extends B;\nendclass\n";
+    // Through a type parameter, in one another, and with a class between.
+    check_complete(Project("f", {{"m.sv", base + "class v #(type T = int);\n  w #(T) h;\n"
+                                                 "  function void g(); h.<f> = 1; endfunction\nendclass\n"
+                                                 "module m;\n  v #(w #(base2)) x;\nendmodule\n"}}));
+    check_complete(Project("f", {{"m.sv", base + "module m;\n  w #(w #(base2)) x = new;\n"
+                                                 "  initial x.<f> = 1;\nendmodule\n"}}));
+    check_complete(Project("f", {{"m.sv", base + "class mid extends w #(base2);\nendclass\n"
+                                                 "class top extends w #(mid);\n"
+                                                 "  function void g(); <f> = 1; endfunction\nendclass\n"
+                                                 "module m;\n  top x = new;\n  initial x.<f> = 1;\nendmodule\n"}}));
+    // An override chain through both.
+    check_complete(Project(
+        "f", {{"m.sv", "class base2;\n  virtual function void <f>(); endfunction\nendclass\n"
+                       "class w #(type B = int) extends B;\nendclass\n"
+                       "class mid extends w #(base2);\nendclass\nclass top extends w #(mid);\n"
+                       "  virtual function void <f>(); super.<f>(); endfunction\nendclass\n"
+                       "module m;\n  top x = new;\n  initial x.<f>();\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: classes that inherit from each other", "[rename][rename-complete]") {
+    // While it is typed: any answer, but an answer.
+    for (const std::string text :
+         {"interface class a extends b; pure virtual function void h(); endclass\n"
+          "interface class b extends a; pure virtual function void h(); endclass\n",
+          "interface class a extends a, b; endclass\ninterface class b extends a; endclass\n"
+          "class c implements a, b; function void h(); h(); g(); endfunction endclass\n",
+          "class a #(type T = int) extends b #(a #(T)); function void h(); h(); g(); endfunction endclass\n"
+          "class b #(type T = int) extends a #(b #(T)); endclass\n"}) {
+        Project project("a", {{"m.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        for (size_t at = 0; at < text.size(); ++at)
+            try {
+                provide_rename(analyzer,
+                               rename_params(project.uri("m.sv"), Project::position(text, at)));
+            } catch (const RenameRefused&) {
+            }
+    }
+}
+
+TEST_CASE("rename complete: a signal read through an instance", "[rename][rename-complete]") {
+    check_complete(Project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"},
+                                     {"n.sv", "module n;\n  m u();\n  wire w = u.<a_sig>;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a module's signal through a hierarchy", "[rename][rename-complete]") {
+    // `v.sig` is of another module, `it.sig` of a class.
+    check_complete(Project(
+        "sig",
+        {{"m.sv", "module m;\n  logic <sig>;\n  if (1) begin : g\n    logic x;\n    assign x = m.<sig>;\n  end\nendmodule\n"
+                  "module k;\n  logic sig;\nendmodule\n"},
+         {"mid.sv", "module mid;\n  m u[2]();\n  k v();\nendmodule\n"},
+         {"top.sv", "class item;\n  int sig;\nendclass\nmodule top;\n  mid t();\n  item it;\n"
+                    "  initial begin\n    top.t.u[1].<sig> = 1;\n    force t.u[0].<sig> = 0;\n    t.v.sig = 1;\n"
+                    "    it = new;\n    it.sig = 1;\n  end\nendmodule\n"}}));
+    check_complete(Project("W", {{"m.sv", "module m #(parameter int <W> = 1);\n  logic [<W>-1:0] a;\nendmodule\n"},
+                                 {"n.sv", "module n;\n  m u();\n  defparam u.<W> = 4;\n"
+                                          "  localparam int X = 3;\n  initial $display(u.<W>);\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: two modules of a file with an instance of one name",
+          "[rename][rename-complete]") {
+    check_complete_or_refused(Project(
+        "sig", {{"m.sv", "module m;\n  logic <sig>;\nendmodule\nmodule k;\n  logic sig;\nendmodule\n"},
+                {"n.sv", "module a;\n  k u();\n  initial u.sig = 1;\nendmodule\n"
+                         "module b;\n  m u();\n  initial u.<sig> = 1;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: asked for while the project is read, it waits",
+          "[rename][rename-complete]") {
+    Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"},
+                              {"n.sv", "module n;\n  m u();\n  wire w = u.<a_sig>;\nendmodule\n"}});
+    Analyzer analyzer;
+    analyzer.open(project.uri("m.sv"), project.files[0].text);
+    analyzer.set_project_index_build_hook_for_testing( // a project that takes a while
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(700)); });
+    analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 2);
+}
+
+TEST_CASE("rename complete: it does not wait for more edits", "[rename][rename-complete]") {
+    Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"}});
+    Analyzer analyzer;
+    analyzer.open(project.uri("m.sv"), project.files[0].text);
+    analyzer.set_read_wait_limit(std::chrono::seconds(20));
+    analyzer.set_project_index_publish_debounce_ms(60000);
+    analyzer.set_extra_files({(project.dir / "m.sv").string()});
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
+}
+
+TEST_CASE("rename complete: a handle that a macro declares", "[rename][rename-complete]") {
+    // uvm's `p_sequencer.cfg`.
+    const auto project = [](const std::string& type) {
+        const bool target = type == "sqr_a";
+        const std::string use = target ? "<cfg>" : "cfg";
+        return Project(
+            "cfg", {{"m.svh", "`define declare_sqr(T) \\\n  T p_sqr; \\\n"
+                              "  function void set(T t); p_sqr = t; endfunction\n"},
+                    {"p.sv", "`include \"m.svh\"\npackage p;\nclass sqr_a;\n  int <cfg>;\nendclass\n"
+                             "class sqr_b;\n  int cfg;\nendclass\n`include \"seq.svh\"\nendpackage\n"},
+                    {"seq.svh", "class seq;\n  int cfg;\n  `declare_sqr(" + type + ")\n"
+                                "  function void f(); cfg = p_sqr." + use + "; endfunction\nendclass\n"}});
+    };
+    check_complete(project("sqr_a"));
+    check_complete(project("sqr_b"));
+}
+
+TEST_CASE("rename complete: an argument of one of two covergroups", "[rename][rename-complete]") {
+    check_complete(Project(
+        "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},
+                 {"cov.svh", "covergroup cg_a(string name, bit <wide>) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || <wide>); }\nendgroup\n"
+                             "covergroup cg_b(bit wide) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || wide); }\nendgroup\n"},
+                 {"model.svh", "class model;\n  cg_a a;\n  cg_b b;\n  bit wide[2];\n  function new();\n"
+                               "    a = new(\"a\", .<wide>(wide[1]));\n    b = new(.wide(wide[0]));\n"
+                               "  endfunction\nendclass\n"}}), "cov.svh");
+}
+
+TEST_CASE("rename complete: a static method through a type parameter", "[rename][rename-complete]") {
+    // uvm_registry_common's `Tregistry::get()`, given each registry's `this_type`.
+    check_complete(Project(
+        "get", {{"reg.sv", "package reg_pkg;\nclass common #(type R = int);\n"
+                           "  static function int make(); return R::get(); endfunction\nendclass\n"
+                           "class creator;\nendclass\n"
+                           "class registry #(type T = int);\n  typedef registry #(T) this_type;\n"
+                           "  typedef common #(this_type) common_type;\n"
+                           "  static function int get(); return 1; endfunction\nendclass\nendpackage\n"},
+                {"p.sv", "package p;\nclass proxy;\n  typedef proxy this_type;\n"
+                         "  static function int <get>(); return 2; endfunction\n"
+                         "  static function int f(); return this_type::<get>(); endfunction\n"
+                         "endclass\nendpackage\n"}}), "p.sv");
+}
+
+TEST_CASE("rename complete: a macro that calls a method of its argument's object",
+          "[rename][rename-complete]") {
+    // uvm_imps.svh: `imp.get(arg)`, never of the target's class.
+    const auto project = [](const std::string& given) {
+        return Project(
+            "get",
+            {{"m.svh", "`define GET(IMP, V) V = IMP.get();\n"},
+             {"imp.sv", "`include \"m.svh\"\npackage lib;\nclass imp #(type IMP = int);\n  IMP m_imp;\n"
+                        "  function void f(); int v; `GET(m_imp, v) endfunction\nendclass\nendpackage\n"},
+             {"p.sv", "package p;\nimport lib::*;\nclass a;\n  function int <get>(); return 1; endfunction\nendclass\n"
+                      "class b;\n  function int get(); return 2; endfunction\nendclass\n"
+                      "class env;\n  imp #(" + given + ") i;\n  a x;\n"
+                      "  function int f(); return x.<get>(); endfunction\nendclass\nendpackage\n"}});
+    };
+    check_complete(project("b"));
+    const auto bound = project("a");
+    Analyzer analyzer;
+    bound.load(analyzer, "p.sv", false);
+    const auto at = Project::position(bound.files[2].text, bound.files[2].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(bound.uri("p.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("macro"));
+}
+
+TEST_CASE("rename complete: a method's result, of one of two classes of a name",
+          "[rename][rename-complete]") {
+    // uvma_axi and uvma_axi5 both have a uvma_axi_cfg_c.
+    check_complete(Project(
+        "width", {{"a.sv", "package a;\nclass txn;\n  function int <width>(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  txn t;\n  function txn get(); return t; endfunction\nendclass\nendpackage\n"},
+                  {"b.sv", "package b;\nclass txn2;\n  function int width(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  int n;\nendclass\n"
+                           "class cfg2;\n  txn2 t;\n  function txn2 get(); return t; endfunction\nendclass\nendpackage\n"},
+                  {"c.sv", "package c;\nimport a::*;\nclass mon;\n  cfg g;\n"
+                           "  function int f(); return g.get().<width>(); endfunction\nendclass\nendpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a member at the end of a path", "[rename][rename-complete]") {
+    // Fields `t` of two classes, of two types, each with a `width`.
+    check_complete(Project(
+        "width", {{"a.sv", "package a;\nclass txn;\n  function int <width>(); return 8; endfunction\nendclass\n"
+                           "class txn2;\n  function int width(); return 8; endfunction\nendclass\n"
+                           "class cfg;\n  txn t;\n  function txn get(); return t; endfunction\nendclass\n"
+                           "class cfg2;\n  txn2 t;\n  function txn2 get(); return t; endfunction\nendclass\n"
+                           "class agent;\n  cfg c[2];\nendclass\nclass agent2;\n  cfg2 c[2];\nendclass\nendpackage\n"},
+                  {"c.sv", "package c;\nimport a::*;\nclass mon;\n  agent g;\n  agent2 h;\n"
+                           "  function void s();\n    // the class of the function is a parameter\n"
+                           "    void'($cast(h, g));\n    // no class or function\n    $display(\"class\", g);\n  endfunction\n"
+                           "  function int f(); return g.c[0].t.<width>() + h.c[1].t.width(); endfunction\n"
+                           "  function int i(); return this.g.c[0].get().<width>() + h.c[1].get().width(); endfunction\n"
+                           "endclass\nendpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a parameter of a class, of a specialization",
+          "[rename][rename-complete]") {
+    // Also through a class that inherits it; `other` has one of its own.
+    check_complete(Project(
+        "W1", {{"a.sv", "package a;\nclass entry #(int MODE = 3);\n  parameter int <W1> = MODE == 1 ? 12 : 9;\n"
+                        "  bit [<W1>-1:0] x;\nendclass\nclass more extends entry #(1);\nendclass\n"
+                        "class other #(int MODE = 3);\n  parameter int W1 = 2;\nendclass\nendpackage\n"},
+               {"b.sv", "package b;\nimport a::*;\nclass list #(int MODE = 3);\n"
+                        "  function int f(); return 5 >> (entry#(MODE)::<W1>); endfunction\n"
+                        "  function int g(); return other#(MODE)::W1 + entry#(1)::<W1> + more::<W1>; endfunction\n"
+                        "endclass\nendpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a signal through fields of fields", "[rename][rename-complete]") {
+    check_complete(Project(
+        "clk", {{"a.sv", "interface clk_if; logic <clk>; endinterface\n"
+                         "interface st_if; logic clk; endinterface\n"},
+                {"p.sv", "package p;\nclass ck_cntxt;\n  virtual clk_if vif;\nendclass\n"
+                         "class cs_cntxt;\n  virtual st_if vif;\nendclass\n"
+                         "class env_cntxt;\n  ck_cntxt ck;\n  cs_cntxt cs;\nendclass\n"
+                         "class base;\n  env_cntxt cntxt;\nendclass\nendpackage\n"},
+                {"q.sv", "package q;\nimport p::*;\nclass vseq extends base;\n  extern task body();\nendclass\n"
+                         "task vseq::body();\n  cntxt.ck.vif.<clk> = 0;\n  cntxt.cs.vif.clk = 0;\nendtask\n"
+                         "endpackage\n"}}),
+        "a.sv");
+}
+
+TEST_CASE("rename complete: a signal of an instance the project does not declare",
+          "[rename][rename-complete]") {
+    const Project project(
+        "clk", {{"a.sv", "interface csr_if(input logic <clk>);\n  logic q;\n  assign q = <clk>;\nendinterface\n"},
+                {"m.sv", "module wrap(csr_if c);\n  missing_if e();\n  assign e.clk = 1;\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto edits = provide_rename(
+        analyzer, rename_params(project.uri("a.sv"),
+                                Project::position(project.files[0].text, project.files[0].marks[0])));
+    REQUIRE(edits.changes);
+    CHECK(edits.changes->size() == 1);
+    CHECK(edits.changes->begin()->second.size() == 2);
+}
+
+TEST_CASE("rename complete: a field of a struct in a list, in an open header",
+          "[rename][rename-complete]") {
+    // uvm_hdl_concat2string(): on its own the header does not know the types.
+    check_complete(Project(
+        "offset", {{"p.sv", "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n"},
+                   {"a.svh", "class item;\n  int <offset>;\n  function int f(); return <offset>; endfunction\nendclass\n"
+                             "typedef struct { string path; int offset; } slice_t;\n"
+                             "class concat;\n  slice_t slices[];\nendclass\n"},
+                   {"b.svh", "class other;\n  int n;\nendclass\n"
+                             "function automatic int g(concat c, item i);\n"
+                             "  return c.slices[0].offset + i.<offset>;\nendfunction\n"}}));
+}
+
+TEST_CASE("rename complete: the size of an argument that is an array of bits, in an open header",
+          "[rename][rename-complete]") {
+    // uvm_compat_packer.svh, `include`d in the class.
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\n`include \"a.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                 {"a.svh", "class queue;\n  function int <size>(); return 1; endfunction\nendclass\n"},
+                 {"c.svh", "class packer;\n  queue q;\n  function int h(); return q.<size>(); endfunction\n"
+                           "`include \"b.svh\"\nendclass\n"},
+                 {"b.svh", "function int f(ref bit stream []);\n  int n;\n  n = stream.size();\n"
+                           "  return n;\nendfunction\n"}}));
+}
+
+TEST_CASE("rename complete: the size of a list in an object of a list",
+          "[rename][rename-complete]") {
+    // uvm_cmdline_report.svh; `fifo` has a method called like the list.
+    check_complete(Project(
+        "size", {{"a.sv", "package a;\nclass queue;\n  function int <size>(); return 1; endfunction\nendclass\n"
+                          "class fifo;\n  function int used(); return 1; endfunction\nendclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass setting;\n  queue q;\n  int used[$];\n"
+                          "  static setting settings[$];\n  static function int f();\n"
+                          "    foreach (settings[i]) begin\n      $display(\"%d %p\", 1,\n        settings[i].used);\n    end\n"
+                          "    return settings[0].used.size() + settings[0].q.<size>();\n  endfunction\nendclass\n"
+                          "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: the size of a list whose type is a typedef",
+          "[rename][rename-complete]") {
+    // uvm_utils #(TYPE), uvm_misc.svh; and uvm_queue #(T) with its `T queue[$]`.
+    check_complete(Project(
+        "size", {{"a.sv", "package a;\nclass queue #(type T = int);\n  T list[$];\n"
+                          "  function int <size>(); return list.size(); endfunction\nendclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass utils #(type TYPE = int);\n"
+                          "  typedef TYPE types_t[$];\n  static function int f(queue q);\n    types_t types;\n"
+                          "    return types.size() + q.<size>();\n  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a member of what an interface holds", "[rename][rename-complete]") {
+    // `vif.proxy.write()`, the usual way into a BFM, and a struct signal's member.
+    const std::string ifc = "interface ifc(input clk);\n  import p::*;\n  proxy px;\n  req_t req;\n"
+                            "  logic id, put;\n  clocking cb @(posedge clk);\n    input id, put;\n"
+                            "  endclocking\nendinterface\n";
+    const auto use = [](const std::string& method, const std::string& field, const std::string& member) {
+        return "package u;\nclass c;\n  virtual ifc vif;\n  task g();\n    vif.px." + method +
+               "();\n    $display(vif.px." + field + ", vif.req." + member +
+               ", vif.cb.id, vif.cb.put, vif.id, vif.put);\n  endtask\nendclass\nendpackage\n";
+    };
+    const auto pkg = [](const std::string& method, const std::string& field, const std::string& member) {
+        return "package p;\nclass proxy;\n  int " + field + ";\n  function void " + method +
+               "(); endfunction\nendclass\ntypedef struct { int " + member + "; } req_t;\nendpackage\n";
+    };
+    check_complete(Project("put", {{"a.sv", pkg("<put>", "id", "id")}, {"b.sv", ifc},
+                                   {"c.sv", use("<put>", "id", "id")}}));
+    check_complete(Project("id", {{"a.sv", pkg("put", "<id>", "id")}, {"b.sv", ifc},
+                                  {"c.sv", use("put", "<id>", "id")}}));
+    check_complete(Project("id", {{"a.sv", pkg("put", "id", "<id>")}, {"b.sv", ifc},
+                                  {"c.sv", use("put", "id", "<id>")}}));
+    // The interface's own signal, and not what its proxy or struct has.
+    check_complete(Project(
+        "id", {{"a.sv", pkg("put", "id", "id")},
+               {"b.sv", "interface ifc(input clk);\n  import p::*;\n  proxy px;\n  req_t req;\n"
+                        "  logic <id>;\nendinterface\n"},
+               {"c.sv", "package u;\nclass c;\n  virtual ifc vif;\n  task g();\n"
+                        "    $display(vif.px.id, vif.req.id, vif.<id>);\n  endtask\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a step of a path is no argument or local of that name",
+          "[rename][rename-complete]") {
+    // `this.parent.get_default_door()` next to `input uvm_sequence_base parent`, uvm_vreg.svh.
+    const auto text = [](const std::string& block, const std::string& seq) {
+        return "package p;\nclass seq;\n  virtual function int " + seq +
+               "(); return 1; endfunction\nendclass\nclass blk;\n  virtual function int " + block +
+               "(); return 2; endfunction\nendclass\nclass holder;\n  blk parent;\nendclass\nendpackage\n";
+    };
+    const auto use = [](const std::string& block, const std::string& seq) {
+        return "package u;\nimport p::*;\nclass vreg;\n  blk parent;\n  holder h;\n"
+               "  function int f(seq parent);\n    return this.parent." + block + "() + h.parent." +
+               block + "() + parent." + seq + "() + this.h.parent." + block +
+               "();\n  endfunction\nendclass\nendpackage\n";
+    };
+    check_complete(Project("m", {{"a.sv", text("<m>", "m")}, {"b.sv", use("<m>", "m")}}));
+    check_complete(Project("m", {{"a.sv", text("m", "<m>")}, {"b.sv", use("m", "<m>")}}));
+}
+
+TEST_CASE("rename complete: a signal next to a file that does not parse",
+          "[rename][rename-complete]") {
+    // `ref` names an instance: Verilog, but no SystemVerilog.
+    const Project project("clk", {
+        {"a.sv", "interface st_if(input logic <clk>);\n  logic q;\n  assign q = <clk>;\nendinterface\n"},
+        {"m.sv", "module miter(input logic clk, output logic o);\nlogic v;\n  alu ref (\n"
+                 "    .mutsel (1'b0),\n    .Clk_CI (clk),\n    .Out (o)\n  );\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto edits = provide_rename(
+        analyzer, rename_params(project.uri("a.sv"),
+                                Project::position(project.files[0].text, project.files[0].marks[0])));
+    REQUIRE(edits.changes);
+    CHECK(edits.changes->size() == 1);
+    CHECK(edits.changes->begin()->second.size() == 2);
+}
+
+TEST_CASE("rename complete: a handle passed on after a comma", "[rename][rename-complete]") {
+    check_complete(Project(
+        "width", {{"p.sv", "package p;\nclass cfg;\n  function int <width>(); return 1; endfunction\nendclass\n"
+                           "class other;\n  function int width(); return 2; endfunction\nendclass\nendpackage\n"},
+                  {"q.sv", "package q;\nimport p::*;\nclass c;\n  other o;\n  cfg g;\n"
+                           "  function void f(); $display(\"%d %d\", 1,\n    o.width(), g.<width>()); endfunction\n"
+                           "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a macro called by a name put together writes the name",
+          "[rename][rename-complete]") {
+    // `` `uvm_pack_``TYPE``(ARG) ``
+    check_refused(Project("total", {{"m.svh", "`define add_int(V) total += V;\n"
+                                              "`define add(T, V) `add_``T(V)\n"},
+                                    {"p.sv", "`include \"m.svh\"\npackage p;\nclass c;\n  int <total>;\n"
+                                             "  function void f(int n); `add(int, n) endfunction\n"
+                                             "endclass\nendpackage\n"}}),
+                  "macro");
+}
+
+TEST_CASE("rename complete: an argument that a macro joins into another name is no use",
+          "[rename][rename-complete]") {
+    // tvip_axi_item.svh: `` `declare_event_api(address) `` beside a member `address`
+    const std::string before = "`define left(E) function bit ``E``_began(); return 1; endfunction\n"
+                               "`define right(E) function bit has_``E(); return 1; endfunction\n"
+                               "`define nested(E) `right(E)\n"
+                               "`define first(A, B) function bit first_``A(); return 1; endfunction\n"
+                               "`define both(A) function int get_``A(); return A; endfunction\n"
+                               "class c;\n  int <address>;\n";
+    const std::string after = "  function void f(); <address> = 1; endfunction\nendclass\n";
+    const auto with = [&](const std::string& call) {
+        return Project("address", {{"m.sv", before + "  " + call + "\n" + after}});
+    };
+    check_complete(with("`left(address)"));
+    check_complete(with("`right(address)"));
+    check_complete(with("`nested(address)"));
+    check_complete(with("`first(address, )"));
+    // What is not used at all may be, where the macro is defined another way.
+    check_complete(with("`first(address, <address>)"));
+    check_complete(with("`both(<address>)"));
+    // In a file whose macros another one defines.
+    Project apart(
+        "address", {{"a.sv", "`define right(E) function bit has_``E(); return 1; endfunction\n"},
+                    {"m.sv", "class c;\n  int <address>;\n  `right(address)\n" + after}});
+    apart.carries_macros = true;
+    check_complete(apart);
+    // The name that is made is the macro's.
+    for (const std::string call : {"`left(address)", "`right(address)", "`nested(address)"}) {
+        const std::string made = call == "`left(address)" ? "address_began" : "has_address";
+        std::string text = before + "  " + call + "\n  function bit g(); return <" + made +
+                           ">(); endfunction\n" + after;
+        for (auto at = text.find("<address>"); at != std::string::npos;
+             at = text.find("<address>"))
+            text.replace(at, 9, "address");
+        check_refused(Project(made, {{"m.sv", text}}), "the macro");
+    }
+}
+
+TEST_CASE("rename complete: a joined argument where the parse did not look",
+          "[rename][rename-complete]") {
+    const std::string define = "`define R(E) function bit has_``E(); return 1; endfunction\n";
+    const std::string after = "  function void f(); <address> = 1; endfunction\nendclass\n";
+    const std::string off = "class c;\n  int <address>;\n`ifdef NOPE\n  `R(address)\n`endif\n" + after;
+    check_complete(Project("address", {{"m.sv", define + off}}));
+    // As it is where it is used too.
+    check_complete(Project("address", {{"m.sv", "`define R(E) function int get(); return E; "
+                                                "endfunction\nclass c;\n  int <address>;\n"
+                                                "`ifdef NOPE\n  `R(<address>)\n`endif\n" +
+                                                    after}}));
+    // Or where another file has the macro.
+    Project apart("address", {{"a.sv", define}, {"m.sv", off}});
+    apart.carries_macros = true;
+    check_complete(apart);
+}
+
+TEST_CASE("rename complete: an argument that is the digits of a number",
+          "[rename][rename-complete]") {
+    for (const std::string number : {"8'h``N", "8'h N", "8'h1``N", "'h``N"}) {
+        INFO(number);
+        check_complete(Project("ff", {{"m.sv", "`define H(N) assign x = " + number +
+                                                   ";\nmodule m;\n  logic [7:0] <ff>, x;\n"
+                                                   "  `H(ff)\n  assign <ff> = 8'h ff;\nendmodule\n"}}));
+    }
+    check_complete(Project("x", {{"m.sv", "`define B(N) assign y = 8'b``N;\nmodule m;\n"
+                                          "  logic [7:0] <x>, y;\n  `B(x)\n  assign <x> = 1;\n"
+                                          "endmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a macro that uses its argument and makes a name of it",
+          "[rename][rename-complete]") {
+    const auto with = [](const std::string& use) {
+        return Project("address",
+                       {{"m.sv", "`define M(E) int E``_q; function int g(); return E; endfunction\n"
+                                 "`define D(E) int E; function int get_``E(); return E; endfunction\n"
+                                 "class c;\n  int <address>;\n  `M(<address>)\n"
+                                 "  function void f(); " +
+                                     use + " endfunction\nendclass\n"}});
+    };
+    check_complete(with("<address> = 1;"));
+    check_refused(with("address = 1; address_q = 2;"), "a macro makes `address_q` of the `address`");
+    const auto declared = [](const std::string& use) {
+        return Project("address",
+                       {{"m.sv", "`define D(E) int E; function int get_``E(); return E; endfunction\n"
+                                 "class c;\n  `D(<address>)\n  function void f(); " +
+                                     use + " endfunction\nendclass\n"}});
+    };
+    check_complete(declared("<address> = 1;"));
+    check_refused(declared("address = get_address();"), "a macro makes `get_address`");
+    // An open file is parsed twice when it has more than one design unit.
+    check_complete(Project(
+        "address", {{"m.sv", "class c;\n  int <address>;\n"
+                             "`define G(E) function int get_``E(); return E; endfunction\n"
+                             "  `G(<address>)\nendclass\nclass d;\nendclass\n"}}));
+    // A name that is made is used by the same call, and declared elsewhere:
+    const auto module = [](const std::string& text) {
+        return Project("address", {{"m.sv", "`define DCL(E) logic E, E``_q;\n"
+                                            "`define SET(E) assign E``_q = E;\n"
+                                            "`define CLR(E) assign E``_q = 0;\n"
+                                            "`define CON(E) .E``_i(E)\n"
+                                            "module s(input address_i);\nendmodule\n"
+                                            "module m;\n  logic x;\n" +
+                                                text + "  assign x = <address>;\nendmodule\n"}});
+    };
+    check_refused(module("  logic address, address_q;\n  `SET(address)\n"),
+                  "a macro makes `address_q`");
+    check_refused(module("  logic address;\n  s u(`CON(address));\n"),
+                  "a macro makes `address_i`");
+    // by another that changes with it,
+    check_complete(module("  `DCL(<address>)\n  `SET(<address>)\n"));
+    // or one that does not.
+    check_refused(module("  `DCL(address)\n  `CLR(address)\n"), "a macro makes `address_q`");
+    check_refused(module("  `DCL(address)\n`ifdef NOPE\n  assign address_q = 1;\n`endif\n"),
+                  "a macro makes `address_q`");
+}
+
+TEST_CASE("rename complete: what a class implements gives it no names",
+          "[rename][rename-complete]") {
+    const std::string text = "typedef bit [3:0] t;\n"
+                             "interface class i;\n  typedef int T1;\n"
+                             "  pure virtual function void F1();\nendclass\n"
+                             "class b;\n  typedef bit T2;\n"
+                             "  virtual function void F2(); endfunction\nendclass\n"
+                             "class d extends b implements i;\n  T3 v;\nendclass\n"
+                             "interface class j extends i;\n  pure virtual function T4 g();\n"
+                             "endclass\n"
+                             "module m;\n  d h = new;\n  initial h.F3();\nendmodule\n";
+    const auto with = [&](const std::string& symbol, const std::set<std::string>& marked) {
+        auto out = text;
+        for (const std::string slot : {"T1", "T2", "T3", "T4", "F1", "F2", "F3"}) {
+            const std::string name = slot[0] == 'T' ? "t" : "f";
+            const auto at = out.find(slot);
+            out.replace(at, 2, marked.contains(slot) ? "<" + name + ">" : name);
+        }
+        return Project(symbol, {{"m.sv", out}});
+    };
+    check_complete(with("t", {"T2", "T3"}));
+    check_complete(with("t", {"T1", "T4"}));
+    // `b::f` is what `i::f` calls, though neither knows of the other.
+    check_complete(with("f", {"F1", "F2", "F3"}));
+}
+
+TEST_CASE("rename complete: a macro that selects from its argument", "[rename][rename-complete]") {
+    // `` VAR``[i] `` writes no name of its own.
+    check_complete(Project("total", {{"m.svh", "`define sum(V) V``[0] + V``[1]\n"},
+                                     {"p.sv", "`include \"m.svh\"\npackage p;\nclass c;\n  int <total>[2];\n"
+                                              "  function int f(); return `sum(<total>); endfunction\n"
+                                              "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a member of what a function returns", "[rename][rename-complete]") {
+    // axi_superset_monitor_c.svh: `m_agent_config.get_txn_config().get_data_width()`
+    check_complete(Project(
+        "get_width",
+        {{"a.sv", "package a;\nclass txn;\n  function int <get_width>(); return 8; endfunction\nendclass\n"
+                  "class txn_config;\n  function int get_width(); return 4; endfunction\nendclass\n"
+                  "class agent_config;\n  txn_config c;\n"
+                  "  function txn_config get_txn_config(); return c; endfunction\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass mon;\n  agent_config m;\n  txn t;\n"
+                  "  function int f(); return m.get_txn_config().get_width() + t.<get_width>(); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a type parameter that is never given the target's class",
+          "[rename][rename-complete]") {
+    // uvm_analysis_imp's `m_imp.write(t)`, uvm_pair's `first.copy()`.
+    const auto project = [](const std::string& given, const std::string& through) {
+        return Project(
+            "write",
+            {{"imp.sv", "package lib;\nclass imp #(type T = int, type IMP = int);\n  IMP m_imp;\n"
+                        "  function void put(T t); m_imp." + through + "(t); endfunction\nendclass\n"
+                        "`define IMP_DECL(SFX) class imp``SFX; endclass\nendpackage\n"},
+             {"mem.sv", "package mem_pkg;\nclass mem;\n  virtual function void <write>(int t); endfunction\n"
+                        "endclass\nclass sb;\n  virtual function void write(int t); endfunction\nendclass\n"
+                        "endpackage\n"},
+             {"env.sv", "package env_pkg;\nimport lib::*;\nimport mem_pkg::*;\nclass env;\n  imp #(int, " +
+                            given + ") i;\n  mem m;\n  function void f(); m.<write>(1); endfunction\n"
+                            "endclass\nendpackage\n"}});
+    };
+    check_complete(project("sb", "write"), "mem.sv");
+    check_complete(project("sb", "write"), "env.sv");
+    // It is the target's there.
+    check_complete(project("mem", "<write>"));
+    // And another's: `m_imp.write()` cannot be both.
+    check_refused(project("mem) i2; imp #(int, sb", "write"), "imp.sv:4");
+}
+
+TEST_CASE("rename complete: a class that extends a type parameter", "[rename][rename-complete]") {
+    // tue_component_base.svh: every class given to BASE extends one of them.
+    check_complete(Project(
+        "build",
+        {{"p.sv", "package p;\n`include \"base.svh\"\n`include \"mixin.svh\"\n`include \"leaf.svh\"\n"
+                  "endpackage\n"},
+         {"base.svh", "class comp;\n  virtual function int <build>(); return 1; endfunction\nendclass\n"
+                      "class drv extends comp;\nendclass\n"
+                      "class mon extends comp;\n"
+                      "  virtual function int <build>(); return super.<build>(); endfunction\nendclass\n"},
+         {"mixin.svh", "virtual class mixin #(type BASE = comp, type CFG = int) extends BASE;\n  CFG cfg;\n"
+                       "  virtual function int <build>(); return super.<build>() + 1; endfunction\n"
+                       "endclass\n"},
+         {"leaf.svh", "class my_drv #(type C = int) extends mixin #(drv, C);\n"
+                      "  virtual function int <build>(); return super.<build>() + 2; endfunction\n"
+                      "endclass\n"
+                      "class my_mon extends mixin #(.BASE(mon));\n"
+                      "  virtual function int <build>(); return super.<build>() + 3; endfunction\n"
+                      "endclass\n"
+                      "class other;\n  function int build(); return 4; endfunction\nendclass\n"}}));
+    // Given a class that has the method and one that does not know it.
+    check_complete_or_refused(Project(
+        "build",
+        {{"p.sv", "package p;\nclass a; virtual function int <build>(); return 1; endfunction endclass\n"
+                  "class b; endclass\n"
+                  "virtual class mixin #(type BASE = b) extends BASE; endclass\n"
+                  "class x extends mixin #(a);\n"
+                  "  virtual function int <build>(); return super.<build>(); endfunction\nendclass\n"
+                  "class y extends mixin #(b);\n"
+                  "  virtual function int build(); return 2; endfunction\nendclass\n"
+                  "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a class that extends a typedef of the method's class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "active",
+        {{"a.sv", "package a;\nclass base #(type T = int);\n"
+                  "  virtual function bit <active>(); return 1; endfunction\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\ntypedef base #(byte) my_base;\n"
+                  "class leaf extends my_base;\n"
+                  "  function bit f(); return <active>(); endfunction\nendclass\n"
+                  "class over extends my_base;\n"
+                  "  virtual function bit <active>(); return super.<active>(); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field used in a class that inherits it",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "delay",
+        {{"a.sv", "package a;\nclass item; int <delay>; endclass\n"
+                  "class master_item extends item; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass seq;\n  int delay;\n"
+                  "  function void f(master_item it); it.<delay> = delay; endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a name in randomize() with { } is the object's",
+          "[rename][rename-complete]") {
+    // `seq` has an `addr` of its own, and so has `other`.
+    const std::string items = "package a;\nclass item; rand int <addr>; endclass\n"
+                              "class other; rand int addr; endclass\nendpackage\n";
+    check_complete(Project(
+        "addr",
+        {{"a.sv", items},
+         {"b.sv", "package b;\nimport a::*;\nclass seq;\n  int addr;\n"
+                  "  function void f(item it, other ot);\n"
+                  "    void'(it.randomize() with { <addr> == local::addr; });\n"
+                  "    void'(ot.randomize() with { addr == local::addr; });\n"
+                  "  endfunction\nendclass\nendpackage\n"}}));
+    // The other way round: the class around it is the one renamed.
+    check_complete(Project(
+        "addr",
+        {{"a.sv", "package a;\nclass item; rand int addr; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass seq;\n  int <addr>;\n"
+                  "  function void f(item it);\n"
+                  "    void'(it.randomize() with { addr == local::<addr>; });\n"
+                  "  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field of the elements of a queue", "[rename][rename-complete]") {
+    check_complete(Project(
+        "id",
+        {{"a.sv", "package a;\nclass item; int <id>; endclass\nclass other; int id; endclass\n"
+                  "endpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass seq;\n  item q[$];\n  other o[$];\n"
+                  "  function void f(int v);\n    int found[$];\n"
+                  "    found = q.find_first_index() with (item.<id> == v);\n"
+                  "    found = o.find_first_index(x) with (x.id == v);\n"
+                  "    found = q.find_first_index(x) with (x.<id> == v);\n"
+                  "  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a local of the receiver's name in another method",
+          "[rename][rename-complete]") {
+    // `it` is of a type parameter in g() only.
+    check_complete(Project(
+        "len",
+        {{"a.sv", "package a;\nclass item; int <len>; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass seq #(type T = int);\n"
+                  "  function void f(item it); it.<len> = 1; endfunction\n"
+                  "  function void g();\n    T it;\n    it = T'(0);\n  endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a method named like a covergroup's", "[rename][rename-complete]") {
+    check_complete(Project(
+        "sample",
+        {{"a.sv", "package a;\nclass c; function void <sample>(); endfunction endclass\n"
+                  "endpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass cov;\n  int v; c h;\n"
+                  "  covergroup cg; coverpoint v; endgroup\n  function new(); cg = new; endfunction\n"
+                  "  function void f(); cg.sample(); h.<sample>(); endfunction\n"
+                  "endclass\nendpackage\n"},
+         {"i.sv", "interface bus_if(input logic clk);\n  logic v;\n"
+                  "  covergroup bus_cg @(posedge clk); coverpoint v; endgroup\n"
+                  "  bus_cg inst = new;\n  function void f(); inst.sample(); endfunction\n"
+                  "endinterface\n"}}));
+}
+
+TEST_CASE("rename complete: constraints in the arguments of a macro nothing expands",
+          "[rename][rename-complete]") {
+    // As in a sequence whose package `include`s the macros; `a.svh` does not.
+    check_complete(
+        Project("len",
+                {{"item.svh", "class item;\n  rand int <len>;\n  rand int kind;\nendclass\n"
+                              "class other;\n  rand int len;\nendclass\n"},
+                 {"macros.svh", "`define do_with(OBJ, C) begin OBJ = new; "
+                                "void'(OBJ.randomize() with C); end\n"},
+                 {"p.sv", "`include \"macros.svh\"\npackage p;\n`include \"item.svh\"\n"
+                          "`include \"seq.svh\"\nendpackage\n"},
+                 {"seq.svh", "class seq;\n  item it;\n  other ot;\n  task body();\n"
+                             "    `do_with(it, {<len> == 3; kind inside {1, 2}; <len> != kind;})\n"
+                             "    `do_with(ot, {\n      len == 4; // len, of the other\n    })\n"
+                             "  endtask\nendclass\n"}}),
+        "item.svh");
+}
+
+TEST_CASE("rename complete: a field in a message of a macro nothing expands",
+          "[rename][rename-complete]") {
+    check_complete(
+        Project("size",
+                {{"base.svh", "typedef enum {A, B} kind_e;\nclass base;\n  kind_e <size>;\n"
+                              "endclass\n"},
+                 {"p.sv", "`define info(ID, MSG, LEVEL) begin $display(ID, MSG); end\n"
+                          "`define utils(T) typedef T this_type;\npackage p;\n"
+                          "`include \"base.svh\"\n`include \"seq.svh\"\nendpackage\n"},
+                 {"seq.svh", "class seq extends base;\n  `utils(seq)\n  task body();\n"
+                             "    <size> = A;\n"
+                             "    `info(\"id\", $sformatf(\"size=%s\",\n"
+                             "          <size>.name()), UVM_LOW)\n"
+                             "    fork\n    join_none\n  endtask\nendclass\n"}}),
+        "base.svh");
+}
+
+TEST_CASE("rename complete: bins and coverpoints named like a field", "[rename][rename-complete]") {
+    check_complete(Project(
+        "err",
+        {{"a.sv", "package a;\nclass item; bit <err>; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass cov;\n  item it;\n"
+                  "  covergroup cg;\n    err: coverpoint it.<err> { bins err = {1}; }\n"
+                  "  endgroup\n  function new(); cg = new; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field of a covergroup's argument", "[rename][rename-complete]") {
+    check_complete(Project(
+        "err",
+        {{"a.sv", "package a;\nclass item; bit <err>; endclass\nclass other; bit err; endclass\n"
+                  "endpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\n"
+                  "covergroup cg with function sample(item it, other ot);\n"
+                  "  err: coverpoint (it.<err>);\n  e2: coverpoint ot.err;\nendgroup\n"
+                  "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field named like a signal of an interface",
+          "[rename][rename-complete]") {
+    const Project project("addr", {{"a.sv", "package a;\nclass cfg; int <addr>; endclass\n"
+                                            "endpackage\n"},
+                                   {"b.sv", "interface bus_if; int addr; endinterface\n"
+                                            "package b;\nimport a::*;\n"
+                                            "class cntxt; virtual bus_if vif; endclass\n"
+                                            "class drv;\n  cntxt ctx;\n  cfg c;\n"
+                                            "  task run(); ctx.vif.addr = c.<addr>; endtask\n"
+                                            "endclass\nendpackage\n"}});
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a signal through an inherited handle of a typedef",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "ready",
+        {{"bus_if.sv", "interface bus_if(input logic clk);\n  logic <ready>;\nendinterface\n"
+                       "interface apb_if(input logic clk);\n  logic ready;\nendinterface\n"},
+         {"p.sv", "package p;\ntypedef virtual bus_if bus_vif;\ntypedef virtual apb_if apb_vif;\n"
+                  "class base #(type T = int); bus_vif vif; endclass\n"
+                  "class abase; apb_vif vif; endclass\nendpackage\n"},
+         {"mon.sv", "package mon_pkg;\nimport p::*;\nclass mon extends base #(int);\n"
+                    "  function void f(); $display(vif.<ready>); endfunction\nendclass\n"
+                    "class amon extends abase;\n"
+                    "  function void f(); $display(vif.ready); endfunction\nendclass\n"
+                    "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: an inherited field in a body outside its class",
+          "[rename][rename-complete]") {
+    // The macro call hides the name from the index.
+    check_complete(
+        Project("size",
+                {{"p.sv", "`define info(MSG) begin $display(MSG); end\npackage p;\n"
+                          "class base; int <size>; endclass\nclass other; int size; endclass\n"
+                          "`include \"seq.svh\"\nendpackage\n"},
+                 {"seq.svh", "class seq extends base;\n  extern task body();\n"
+                             "  extern task late(int size);\nendclass\n"
+                             "class oseq extends other;\n  extern task body();\nendclass\n"
+                             "task seq::body();\n  `info(<size>)\nendtask\n"
+                             "task seq::late(int size);\n  `info(size)\nendtask\n"
+                             "task oseq::body();\n  `info(size)\nendtask\n"}}),
+        "p.sv");
+}
+
+TEST_CASE("rename complete: a loop variable and a built-in method named like a field",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "size",
+        {{"a.sv", "package a;\nclass item; int <size>; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass base; int list[$]; int own; endclass\n"
+                  "class drv extends base;\n  item it;\n  task run();\n"
+                  "    foreach (list[size]) own = list[size];\n"
+                  "    own = list.size() + it.<size>;\n  endtask\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a signal named like a built-in method", "[rename][rename-complete]") {
+    check_complete(Project(
+        "name",
+        {{"m.sv", "module m;\n  string <name> = \"m\";\n  initial $display(<name>);\nendmodule\n"},
+         {"p.sv", "package p;\ntypedef enum {A, B} state_e;\nclass phase;\n  state_e state;\n"
+                  "  string name;\n"
+                  "  function void f(); $display(state.name(), name); endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a signal of an interface named like a formal of a class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name",
+        {{"bfm.sv", "interface bfm(input logic clk);\n  string <name> = \"bfm\";\n"
+                    "  initial $display(<name>);\nendinterface\n"},
+         {"p.sv", "package p;\nclass object; function new(string name); endfunction endclass\n"
+                  "class visitor #(type NODE = int) extends object;\n"
+                  "  function new(string name = \"\");\n    super.new(name);\n  endfunction\n"
+                  "endclass\nendpackage\n"}}));
+}
+
+// The class files are listed and `include`d in their package: read twice, and
+// on their own they do not know the package.
+static Project listed_fragments(const std::string& name, const std::string& first,
+                                const std::string& second) {
+    return Project(name,
+                   {{"a.svh", first},
+                    {"b.svh", second},
+                    {"p.sv", "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n"}});
+}
+
+TEST_CASE("rename complete: a class, not the argument or member of its name",
+          "[rename][rename-complete]") {
+    check_complete(listed_fragments(
+        "cfg", "class <cfg>; int v; endclass\n",
+        "class other;\n  int cfg;\n  function void set(int cfg); this.cfg = cfg; endfunction\n"
+        "endclass\n"
+        "class env;\n  <cfg> c;\n  other o;\n  function void f();\n    c = <cfg>::new;\n"
+        "    o.set(.cfg(c.v));\n    o.cfg = 1;\n  endfunction\nendclass\n"));
+}
+
+TEST_CASE("rename complete: a package function, not the method of its name",
+          "[rename][rename-complete]") {
+    check_complete(listed_fragments(
+        "size", "function int <size>(); return 1; endfunction\n",
+        "class base; function int size(); return 2; endfunction endclass\n"
+        "class kid extends base;\n  function int f(); return size(); endfunction\nendclass\n"
+        "class user;\n  base b;\n  function base get(); return b; endfunction\n"
+        "  function int f(); return <size>() + get().size(); endfunction\nendclass\n"),
+                   "a.svh");
+}
+
+TEST_CASE("rename complete: an inherited member hides the package's class or function",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\nclass <cfg>; int v; endclass\n"
+                         "class base; int cfg; endclass\n"
+                         "class kid extends base;\n  function int f(); return cfg; endfunction\n"
+                         "  function void set(int cfg); this.cfg = cfg; endfunction\n"
+                         "  function void g(); set(.cfg(cfg)); endfunction\nendclass\n"
+                         "class user; <cfg> c; endclass\nendpackage\n"}}));
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\nfunction int <size>(); return 1; endfunction\n"
+                          "class base; function int size(); return 2; endfunction endclass\n"
+                          "class kid extends base;\n"
+                          "  function int f(); return size(); endfunction\nendclass\n"
+                          "class user;\n  function int f(); return <size>(); endfunction\n"
+                          "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a field, not the argument of its name", "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\nclass other;\n  int v;\n"
+                         "  function void set(int cfg); v = cfg; endfunction\nendclass\n"
+                         "class env;\n  int <cfg>;\n  other o;\n"
+                         "  function void f(); o.set(.cfg(<cfg>)); endfunction\nendclass\n"
+                         "class kid extends env;\n"
+                         "  function void g(); o.set(.cfg(<cfg>)); endfunction\nendclass\n"
+                         "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a member of a type parameter's default",
+          "[rename][rename-complete]") {
+    // Nothing gives `T` another class.
+    check_complete(Project("kind", {{"a.sv", "package a;\nclass item; int <kind>; endclass\nendpackage\n"},
+                                   {"b.sv", "package b;\nimport a::*;\n"
+                                            "class box #(type T = item);\n  T held;\n"
+                                            "  function int f(); return held.<kind>; endfunction\n"
+                                            "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a method, not the field of its name in another class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "next", {{"a.sv", "package a;\nclass iter; function int <next>(); return 1; endfunction endclass\n"
+                          "class node; node next; int v; endclass\nendpackage\n"},
+                 {"b.sv", "package b;\nimport a::*;\nclass user;\n  node n;\n  iter i;\n"
+                          "  function int f(); return n.next.v + i.<next>(); endfunction\n"
+                          "endclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused at a member of an object nothing declares",
+          "[rename][rename-complete]") {
+    // `configuration` comes from a base class whose library is not in the filelist.
+    Project project("vif", {{"a.sv", "package a;\nclass drv extends lib_drv;\n  int vif;\n"
+                                     "  function void f(); vif = configuration.<vif>; endfunction\n"
+                                     "endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("a.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("cannot tell whose `vif`"));
+}
+
+TEST_CASE("rename complete: a package's parameter where another class has a field of its name",
+          "[rename][rename-complete]") {
+    // `kid` extends a class whose library is not in the filelist.
+    Project project("INCR", {{"a.sv", "package a;\nparameter int <INCR> = 1;\nendpackage\n"},
+                             {"b.sv", "package b;\nimport a::*;\nclass other; int INCR; endclass\n"
+                                      "class kid extends lib_base;\n"
+                                      "  function int f(); return INCR; endfunction\nendclass\n"
+                                      "endpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+    REQUIRE(edit.changes->contains(project.uri("b.sv")));
+    CHECK(edit.changes->at(project.uri("b.sv")).size() == 1);
+}
+
+TEST_CASE("rename complete: an argument of a method whose body is outside its class",
+          "[rename][rename-complete]") {
+    const std::string cls = "class fld;\n  extern function int get(int <map> = 0, int n = 1);\n"
+                            "  function int other(int map); return map; endfunction\nendclass\n"
+                            "class sub;\n  extern function int get(int map);\nendclass\n"
+                            "function int sub::get(int map);\n  return map;\nendfunction\n";
+    const std::string body = "function int fld::get(int <map> = 0, int n = 1);\n"
+                             "  return <map> + n;\nendfunction\n";
+    const std::string user = "class user;\n  fld f;\n  sub s;\n  function int run(int map);\n"
+                             "    return f.get(.<map>(map)) + s.get(.map(map));\n"
+                             "  endfunction\nendclass\n";
+    SECTION("in one file") {
+        check_complete(Project(
+            "map", {{"p.sv", "package p;\n`include \"fld.svh\"\n`include \"user.svh\"\nendpackage\n"},
+                    {"fld.svh", cls + body},
+                    {"user.svh", user}}));
+    }
+    SECTION("in two files") {
+        check_complete(Project("map", {{"p.sv", "package p;\n`include \"fld.svh\"\n"
+                                                "`include \"user.svh\"\n`include \"body.svh\"\n"
+                                                "endpackage\n"},
+                                       {"fld.svh", cls},
+                                       {"body.svh", body},
+                                       {"user.svh", user}}));
+    }
+}
+
+TEST_CASE("rename complete: an argument named like a built-in method",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "size", {{"p.sv", "package p;\n`include \"packer.svh\"\nendpackage\n"},
+                 {"packer.svh", "class packer;\n  extern function int pack(int v[], int <size> = -1);\n"
+                                "  extern function int load(ref bit stream[]);\nendclass\n"
+                                "function int packer::load(ref bit stream[]);\n"
+                                "  return stream.size();\nendfunction\n"
+                                "function int packer::pack(int v[], int <size> = -1);\n"
+                                "  if (<size> < 0) <size> = v.size();\n  return <size>;\n"
+                                "endfunction\n"}}));
+}
+
+TEST_CASE("rename refused: an argument of a method whose body is nowhere",
+          "[rename][rename-complete]") {
+    Project project("map", {{"p.sv", "package p;\nclass fld;\n  extern function int get(int <map>);\n"
+                                     "endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("p.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("the body of `fld::get`"));
+}
+
+TEST_CASE("rename refused: a macro of an included file writes the package's name",
+          "[rename][rename-complete]") {
+    check_refused(Project("isa_list",
+                          {{"a.sv", "package a;\n`include \"set.sv\"\nendpackage\n"},
+                           {"set.sv", "int <isa_list>[$] = {1, 2};\n"},
+                           {"b.sv", "package b;\nimport a::*;\n`include \"cov.svh\"\nendpackage\n"},
+                           {"cov.svh", "`define IF_ISA(I) if (I inside {isa_list}) begin\n"
+                                       "class cov;\n  int n;\n  function void f();\n"
+                                       "    `IF_ISA(1)\n      n = 1;\n    end\n"
+                                       "    if (2 inside {isa_list}) n = 2;\n"
+                                       "  endfunction\nendclass\n"}}),
+                  "the macro `IF_ISA`");
+}
+
+TEST_CASE("rename complete: a method a macro calls through an object of its own",
+          "[rename][rename-complete]") {
+    // `DO_CB(cbs, post(1))` calls `cb.post(1)`, not the `post` of the class around.
+    const auto project = [](const std::string& cbs, const std::string& call, const std::string& own) {
+        return Project("post",
+                       {{"p.sv", "package p;\n`include \"macros.svh\"\n`include \"cbs.svh\"\n"
+                                 "`include \"door.svh\"\nendpackage\n"},
+                        {"macros.svh", "`define DO_OBJ(CB, OBJ, METHOD) \\\n  begin CB cb = new; "
+                                       "if (OBJ != null) cb.METHOD; end\n"
+                                       "`define DO_CB(CB, METHOD) `DO_OBJ(CB, this, METHOD)\n"},
+                        {"cbs.svh", "class cbs;\n  virtual task " + cbs + "(int n); endtask\nendclass\n"},
+                        {"door.svh", "class door;\n  task run();\n    `DO_CB(cbs, " + call + "(1))\n"
+                                     "    " + own + "(2);\n  endtask\n"
+                                     "  virtual task " + own + "(int n); endtask\nendclass\n"}});
+    };
+    SECTION("of the callback class") { check_complete(project("<post>", "<post>", "post")); }
+    SECTION("of the class around") { check_complete(project("post", "post", "<post>")); }
+}
+
+TEST_CASE("rename complete: a use after a comment that ends in a period",
+          "[rename][rename-complete]") {
+    SECTION("of a local") {
+        check_complete(Project(
+            "val", {{"p.sv", "package p;\nclass c;\n  int cfg;\n  function int f();\n    int <val>;\n"
+                             "    if (cfg > 1) begin\n      // As in cfg.\n      <val> = 1;\n    end\n"
+                             "    /* or cfg. */ <val> += 2;\n    return <val>;\n  endfunction\n"
+                             "endclass\nendpackage\n"}}));
+    }
+    SECTION("of a local a macro nothing expands is given") {
+        check_complete(Project(
+            "val", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                    {"m.svh", "`define CHECK(V, C) if (!(V inside {[0:9]}) || !(C)) $error(\"no\");\n"},
+                    {"c.svh", "class c;\n  int cfg;\n  function void f();\n    int <val>;\n"
+                              "    `CHECK(<val>, <val> == 1)\n    if (cfg > 1) begin\n"
+                              "      // As in cfg.\n      <val> = 1;\n    end\n  endfunction\n"
+                              "  function void g();\n    int val;\n    `CHECK(val, val == 2)\n"
+                              "    // Another cfg.\n    val = 1;\n  endfunction\nendclass\n"}}));
+    }
+    SECTION("of a field and a method") {
+        for (const std::string name : {"cnt", "run"}) {
+            const auto mark = [&](const std::string& n) { return n == name ? "<" + n + ">" : n; };
+            check_complete(Project(
+                name, {{"p.sv", "package p;\n`include \"o.svh\"\n`include \"b.svh\"\n`include \"c.svh\"\n"
+                                "endpackage\n"},
+                       {"o.svh", "class other;\n  int cnt;\n  function void run(); endfunction\nendclass\n"},
+                       {"b.svh", "class base;\n  int " + mark("cnt") + ";\n  function void " +
+                                     mark("run") + "(); endfunction\nendclass\n"},
+                       {"c.svh", "class c extends base;\n  other o;\n  function void f();\n"
+                                 "    // Not that of o.\n    " + mark("cnt") + " = 1;\n"
+                                 "    // Nor o.\n    " + mark("run") + "();\n  endfunction\nendclass\n"}}));
+        }
+    }
+}
+
+TEST_CASE("rename complete: an argument named in a call within its class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "status", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\n`include \"d.svh\"\n"
+                            "endpackage\n"},
+                   {"m.svh", "`define FIELD(F) function int get_``F(); return F; endfunction\n"},
+                   {"c.svh", "class c;\n  int status;\n  virtual function void set(int n, int <status> = 0);\n"
+                             "    this.status = <status> + n;\n  endfunction\n"
+                             "  function void f(); set(.n(1), .<status>(status)); endfunction\n"
+                             "  `FIELD(status)\nendclass\n"},
+                   {"d.svh", "class d extends c;\n  function void g(); set(.<status>(2), .n(1)); endfunction\n"
+                             "endclass\n"}}));
+}
+
+TEST_CASE("rename complete: a struct field named like a method of an enum",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name", {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"t.svh\"\n`include \"c.svh\"\n"
+                          "endpackage\n"},
+                 {"m.svh", "`define INFO(M) $display(M);\n"},
+                 {"t.svh", "typedef enum {FRONT, BACK} door_e;\ntypedef struct {string <name>; int n;} set_t;\n"},
+                 {"c.svh", "class c;\n  set_t s;\n  extern task f(door_e path = FRONT);\nendclass\n"
+                           "task c::f(door_e path = FRONT);\n  s.<name> = \"a\";\n"
+                           "  `INFO($sformatf(\"%s\", path.name))\nendtask\n"}}));
+}
+
+TEST_CASE("rename complete: an argument named like a field a macro is given",
+          "[rename][rename-complete]") {
+    // tvip's tue_object_base.svh: the macros between the two are no calls.
+    check_complete(Project(
+        "status",
+        {{"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+         {"m.svh", "typedef int unsigned flag_t;\n`define UTILS_BEGIN(T) function void show();\n"
+                   "`define FIELD(F, FLAG) $display(F, FLAG);\n`define UTILS_END endfunction\n"
+                   "`define MAKE(T) function new(); endfunction\nclass base_o;\nendclass\n"},
+         {"c.svh", "virtual class c #(type BASE = base_o, type STATUS = int) extends BASE;\n  static int n_of;\n  protected STATUS status;\n"
+                   "  virtual function void set_status(int status);\n    this.status = status;\n"
+                   "  endfunction\n  virtual function void set_all(int n, int <status>);\n"
+                   "    set_status(<status>);\n  endfunction\n"
+                   "  `MAKE(c)\n  `UTILS_BEGIN(c #(BASE, STATUS))\n    `FIELD(n_of, 1 | 2)\n    `FIELD(status, 1 | 2)\n"
+                   "  `UTILS_END\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a method named like a field of another class",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "next", {{"p.sv", "package p;\n`include \"node.svh\"\n`include \"iter.svh\"\n`include \"use.svh\"\n"
+                          "endpackage\n"},
+                 {"node.svh", "class node;\n  node next;\n  int v;\nendclass\n"},
+                 {"iter.svh", "class iter;\n  node at;\n  function node <next>();\n    at = at.next;\n"
+                              "    return at;\n  endfunction\nendclass\n"},
+                 {"use.svh", "class use_it;\n  iter it;\n  node n;\n  function int f();\n"
+                             "    n = it.<next>();\n    n = n.next;\n"
+                             "    return n.next.v;\n  endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename: an argument of a covergroup named like a field",
+          "[rename][rename-complete]") {
+    for (const std::string which : {"argument", "field"}) {
+        CAPTURE(which);
+        const std::string argument = which == "argument" ? "<cfg>" : "cfg";
+        const std::string field = which == "field" ? "<cfg>" : "cfg";
+        check_complete_or_refused(Project(
+            "cfg", {{"p.sv", "package p;\n`include \"m.svh\"\nendpackage\n"},
+                    {"m.svh", "class model;\n  int n;\n  int " + field + ";\n  covergroup cg(int " + argument +
+                                  ");\n    coverpoint n { bins b = {" + argument +
+                                  "}; }\n  endgroup\n  function new();\n    cg = new(." +
+                                  argument + "(" + field + "));\n  endfunction\nendclass\n"}}));
+    }
+}
+
+TEST_CASE("rename complete: a signal named like a method of an enum",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "name", {{"bus.sv", "interface bus;\n  string <name>;\nendinterface\n"},
+                 {"p.sv", "package p;\n`include \"m.svh\"\n`include \"c.svh\"\nendpackage\n"},
+                 {"m.svh", "`define INFO(M) $display(M);\ntypedef enum {FRONT, BACK} door_e;\n"},
+                 {"c.svh", "class c;\n  virtual bus vif;\n  function void f(door_e path);\n"
+                           "    vif.<name> = \"a\";\n    `INFO($sformatf(\"%s\", path.name))\n"
+                           "  endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename: an argument of a covergroup", "[rename][rename-complete]") {
+    const Project project(
+        "wide", {{"p.sv", "package p;\n`include \"cov.svh\"\n`include \"model.svh\"\nendpackage\n"},
+                 {"cov.svh", "covergroup cg_a(string name, bit <wide>) with function sample(int v);\n"
+                             "  coverpoint v { bins b[] = {[0:3]} with (item < 3 || <wide>); }\nendgroup\n"},
+                 {"model.svh", "class model;\n  cg_a a;\n  bit wide[2];\n  function new();\n"
+                               "    a = new(\"a\", .<wide>(wide[1]));\n  endfunction\nendclass\n"}});
+    check_complete_or_refused(project);
+}
+
+TEST_CASE("rename complete: a port of an interface through its clocking block",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "rst_n", {{"bus.sv", "interface bus(input var clk, input var <rst_n>);\n  logic data;\n"
+                             "  clocking cb @(posedge clk, negedge <rst_n>);\n    input data;\n  endclocking\n"
+                             "  clocking mon @(posedge clk);\n    input <rst_n>;\n    input data;\n"
+                             "  endclocking\nendinterface\n"},
+                  {"p.sv", "package p;\n`include \"mon.svh\"\nendpackage\n"},
+                  {"mon.svh", "class monitor;\n  virtual bus vif;\n  task run();\n"
+                              "    @(negedge vif.<rst_n>);\n    @(posedge vif.mon.<rst_n>);\n"
+                              "  endtask\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: names in the arguments of a macro nothing expands",
+          "[rename][rename-complete]") {
+    // A loop's variable is no other file's, and `cfg` there is no field of `mon`.
+    const std::string other = "package b;\nclass gen;\n  int cfg;\n  function void f();\n"
+                              "    foreach (list[i])\n      `log_it($sformatf(\"%0d %0d\", i, cfg))\n"
+                              "  endfunction\nendclass\nendpackage\n";
+    for (const auto& [name, text] : std::vector<std::pair<std::string, std::string>>{
+             {"i", "package a;\nfunction void g();\n  for (int <i> = 0; <i> < 4; <i>++) $display(<i>);\n"
+                   "endfunction\nendpackage\n"},
+             {"cfg", "package a;\nclass mon;\n  int <cfg>;\n  function int f(); return <cfg>; endfunction\n"
+                     "endclass\nendpackage\n"}}) {
+        CAPTURE(name);
+        Project project(name, {{"a.sv", text}, {"b.sv", other}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+        CHECK(edit.changes->size() == 1);
+        CHECK(edit.changes->at(project.uri("a.sv")).size() == project.files[0].marks.size());
+    }
+}
+
+TEST_CASE("rename complete: a net named like a field elsewhere", "[rename][rename-complete]") {
+    // A net has no identity in the index, so its uses are found by name.
+    check_complete(Project(
+        "rdata",
+        {{"bus_if.sv", "interface bus_if(input logic clk);\n  wire <rdata>;\n"
+                       "  clocking cb @(posedge clk); input <rdata>; endclocking\nendinterface\n"},
+         {"drv.sv", "package drv_pkg;\nclass drv;\n  virtual bus_if vif;\n"
+                    "  function void f(); $display(vif.cb.<rdata>); endfunction\nendclass\n"
+                    "class mon extends drv;\n"
+                    "  function void g(); $display(vif.<rdata>); endfunction\nendclass\n"
+                    "endpackage\n"},
+         {"item.sv", "package item_pkg;\nclass item;\n  int rdata;\n"
+                     "  function int get(); return rdata; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a net through the second of two clocking blocks",
+          "[rename][rename-complete]") {
+    // Only the clocking items are listed as values, not the wire.
+    check_complete(Project(
+        "gnt",
+        {{"bus_if.sv", "interface bus_if(input logic clk);\n  wire <gnt>;\n"
+                       "  clocking mon_cb @(posedge clk); input <gnt>; endclocking\n"
+                       "  clocking drv_cb @(posedge clk); inout <gnt>; endclocking\n"
+                       "  modport drv_mp(clocking drv_cb);\nendinterface\n"},
+         {"drv_pkg.sv", "package drv_pkg;\nclass drv;\n  virtual bus_if.drv_mp mp;\n"
+                        "  virtual bus_if vif;\n"
+                        "  task run();\n    mp.drv_cb.<gnt> <= 1'b1;\n"
+                        "    $display(vif.mon_cb.<gnt>, vif.<gnt>);\n  endtask\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: another target's setting of the same name",
+          "[rename][rename-complete]") {
+    // Nothing `include`s `a/setting.sv`; it is another target's.  A fragment
+    // that was open is indexed on its own from then on, without its package.
+    for (const bool reopened : {false, true}) {
+        CAPTURE(reopened);
+        check_complete(
+            Project("XLEN",
+                    {{"a/setting.sv", "parameter int XLEN = 64;\n"},
+                     {"z/setting.svh", "parameter int <XLEN> = 32;\n"},
+                     {"src/core_pkg.sv", "package core_pkg;\n`include \"../z/setting.svh\"\n"
+                                         "`include \"instr.svh\"\nendpackage\n"},
+                     {"src/instr.svh", "class instr;\n  bit [<XLEN>-1:0] value;\n"
+                                       "  function int width(); return <XLEN>; endfunction\n"
+                                       "endclass\n"},
+                     {"src/user_pkg.sv", "package user_pkg;\nimport core_pkg::*;\n"
+                                         "`include \"user.svh\"\nendpackage\n"},
+                     {"src/user.svh", "class user;\n  bit [<XLEN>-1:0] value;\nendclass\n"}}),
+            {}, reopened);
+    }
+}
+
+TEST_CASE("rename complete: a selected static field", "[rename][rename-complete]") {
+    check_complete(Project(
+        "list",
+        {{"a.sv", "package a;\nclass c; static int <list>[4]; endclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass u; int list;\n"
+                  "  function int f(int i); f = c::<list>[i]; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a signal read through a clocking block of its interface",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "arid",
+        {{"i.sv", "interface bus(input logic clk, input logic [3:0] <arid>);\n"
+                  "  clocking cb @(posedge clk); input <arid>; endclocking\n"
+                  "  task t(output logic [3:0] v); v = cb.<arid>; endtask\nendinterface\n"}}));
+}
+
+TEST_CASE("rename complete: a formal of the method's name in another file",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "init",
+        {{"a.sv", "package a;\nimport \"DPI-C\" function int start_c(int init);\nclass c;\n"
+                  "  function int <init>(); return 1; endfunction\nendclass\nendpackage\n"},
+         {"b.sv", "package b;\nimport a::*;\nclass u;\n  c h;\n"
+                  "  function int f(int init); return h.<init>() + init; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a use in the arguments of a macro the server cannot expand",
+          "[rename][rename-complete]") {
+    // The macro comes from a library that is not in the filelist.
+    const auto run = [](const std::string& body) {
+        Project project("limit", {{"m.sv", "module m;\n  logic <limit>;\n" + body + "endmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        return provide_rename(analyzer, rename_params(project.uri("m.sv"), at));
+    };
+    // Read as an expression of the scope it is written in.
+    CHECK(run("  initial begin\n    `lib_info(\"T\", $sformatf(\"%0d\", limit))\n  end\n")
+              .changes->begin()->second.size() == 2);
+    CHECK(run("  task t(int limit); `lib_info(\"T\", limit) endtask\n").changes->size() == 1);
+    // Not a use: a comment, a string, a macro's body, code that is switched off.
+    CHECK(run("  // limit\n  initial $display(\"limit\"); /* limit */\n").changes->size() == 1);
+    CHECK(run("`ifdef NEVER\n  assign limit = 1;\n`endif\n").changes->size() == 1);
+}
+
+TEST_CASE("rename complete: a field macro that is not expanded, after an `include`",
+          "[rename][rename-complete]") {
+    // The two readings of cfg.sv number its files in another order.
+    Project project(
+        "depth", {{"defs.svh", "`ifndef DEFS\n`define DEFS\npackage defs;\n  typedef int unsigned count_t;\nendpackage\n`endif\n"},
+                  {"cfg.sv", "`include \"defs.svh\"\npackage p;\nclass cfg;\n  defs::count_t <depth>;\n"
+                             "  `lib_begin(cfg);\n    `lib_field(<depth>, ALL);\n  `lib_end;\nendclass\nendpackage\n"},
+                  {"use.sv", "package u;\nimport p::*;\nclass user;\n  cfg c;\n"
+                             "  function int f(); return c.<depth>; endfunction\nendclass\nendpackage\n"}});
+    project.library = {"lib_begin(T)=function void show()",
+                       "lib_field(F, W)=$display(\"%0d\", F)", "lib_end=endfunction"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a macro of a covergroup that is not expanded",
+          "[rename][rename-complete]") {
+    Project project(
+        "imm", {{"i.sv", "package p;\nclass instr;\n  function int <imm>(); return 1; endfunction\n"
+                         "endclass\nendpackage\n"},
+                {"j.sv", "package q;\nimport p::*;\ncovergroup cg with function sample(instr i);\n  a: coverpoint i.<imm>();\n"
+                         "  `LIB_BITS(cp_imm, i.<imm>(), 1)\nendgroup\nendpackage\n"}});
+    project.library = {"LIB_BITS(N, V, C)=N: coverpoint (V) iff (C);"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a loop variable is nobody else's",
+          "[rename][rename-complete]") {
+    // What b.sv writes cannot be read, and cannot mean the `i` of a.sv.
+    Project project(
+        "i", {{"a.sv", "module a;\n  int q[4];\n  initial foreach (q[<i>]) q[<i>] = <i>;\nendmodule\n"},
+              {"b.sv", "module b;\n  int q[];\n  initial begin\n"
+                       "    `LIB_RANDOMIZE(q, foreach (q[i]) { q[i] inside {[1:4]}; })\n  end\nendmodule\n"}});
+    project.library = {"LIB_RANDOMIZE(V, C)=void'(std::randomize(V) with { C });"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: the C name of an imported function is another name",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "rs1", {{"i.sv", "package d;\n  import \"DPI-C\" rs1 = function int dasm_rs1(int code);\nendpackage\n"},
+                {"c.sv", "package p;\nclass instr;\n  int <rs1>;\n"
+                         "  function int f(); return <rs1>; endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a macro gives a name of its own to another",
+          "[rename][rename-complete]") {
+    check_refused(Project(
+                      "count", {{"m.svh", "`define SHOW(V) $display(\"%0d\", V);\n"
+                                          "`define SHOW_ALL `SHOW(count)\n"},
+                                {"m.sv", "`include \"m.svh\"\nmodule m;\n  int <count>;\n"
+                                         "  initial begin\n    `SHOW_ALL\n  end\nendmodule\n"}}),
+                  "the macro `SHOW_ALL`, used at");
+}
+
+TEST_CASE("rename complete: a constraint given to a macro that is not expanded",
+          "[rename][rename-complete]") {
+    // Read as a statement, `imm` is nothing: it is a member of what is randomized.
+    const auto project = [](const std::string& imm, const std::string& local) {
+        Project made(
+            "imm",
+            {{"i.sv", "package p;\nclass instr;\n  rand int <imm>;\n  rand int rd;\nendclass\nendpackage\n"},
+             {"j.sv", "package q;\nimport p::*;\nclass gen;\n  instr i;\n" + local +
+                          "  function void f(int n);\n"
+                          "    `LIB_RANDOMIZE_WITH(i, rd == n; " + imm + " == n + 1;)\n"
+                          "  endfunction\nendclass\nendpackage\n"}});
+        made.library = {"LIB_RANDOMIZE_WITH(V, C)=if (!V.randomize() with { C }) $fatal;"};
+        return made;
+    };
+    {
+        const auto one = project("<imm>", "");
+        check_complete(one);
+    }
+    // Here the macro decides whose it is.
+    const auto two = project("imm", "  int imm;\n");
+    check_refused(two, "cannot tell whose `imm` is used at");
+}
+
+TEST_CASE("rename complete: what a macro is given is not another class's",
+          "[rename][rename-complete]") {
+    Project project(
+        "cfg", {{"a.sv", "package p;\nclass conf; int n; endclass\nclass agent;\n  conf <cfg>;\n"
+                         "  function int f(); return <cfg>.n; endfunction\nendclass\nendpackage\n"},
+                {"b.sv", "package q;\nclass env;\n  int cfg;\n"
+                         "  function void f(); `LIB_INFO(\"T\", $sformatf(\"%0d\", cfg)) endfunction\n"
+                         "endclass\nendpackage\n"}});
+    project.library = {"LIB_INFO(T, M)=$display(\"%s %s\", T, M);"};
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: an argument next to text nobody can read",
+          "[rename][rename-complete]") {
+    // `name` of b.sv cannot be the argument of a function in a.sv.
+    Project project(
+        "name", {{"a.sv", "package p;\n  function int f(int <name>); return <name>; endfunction\nendpackage\n"},
+                 {"b.sv", "`ifdef TEMPLATE\nclass test_${name}_c; endclass\n`endif\nmodule b; endmodule\n"}});
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a pattern given to a call", "[rename][rename-complete]") {
+    check_complete(Project(
+        "cfg", {{"p.sv", "package p;\n  typedef struct { int <cfg>; int prio; } entry_t;\n"
+                         "  typedef struct { int cfg; } other_t;\nendpackage\n"},
+                {"c.sv", "package q;\nimport p::*;\nclass c;\n  entry_t stack[$];\n  int cfg;\n"
+                         "  function void put(other_t o, entry_t e); endfunction\n"
+                         "  function void f();\n    stack.push_back('{<cfg>: 1, prio: 2});\n"
+                         "    stack.insert(0, '{<cfg>: cfg, prio: 2});\n"
+                         "    put('{cfg: 1}, '{<cfg>: 1, prio: 2});\n"
+                         "    put(.e('{<cfg>: 1, prio: 2}), .o('{cfg: 1}));\n"
+                         "  endfunction\nendclass\nendpackage\n"}}));
+}
+
+TEST_CASE("rename complete: a type written once in each branch of a conditional",
+          "[rename][rename-complete]") {
+    check_complete(Project(
+        "mode", {{"p.sv", "package p;\n`ifdef OLD_TOOL\n  typedef struct packed { bit <mode>;\n`else\n"
+                          "  typedef struct { rand bit <mode>;\n`endif\n    bit other;\n  } reg_t;\n"
+                          "`include \"c.svh\"\nendpackage\n"},
+                 {"c.svh", "class c;\n  reg_t r;\n  function bit f(); return r.<mode>; endfunction\nendclass\n"}}));
+}
+
+TEST_CASE("rename complete: a macro an earlier file defines writes the name",
+          "[rename][rename-complete]") {
+    // m.sv does not `include` it: the tool reads a.sv first.
+    Project project(
+                      "OP_ADD", {{"a.sv", "package p;\n  typedef enum { <OP_ADD>, OP_SUB } op_t;\n"
+                                          "`define IS_ADD(X) ((X) == p::OP_ADD)\nendpackage\n"},
+                                 {"m.sv", "module m(input p::op_t op, output logic y);\n"
+                                          "  assign y = `IS_ADD(op);\nendmodule\n"}});
+    project.carries_macros = true;
+    check_refused(project, "the macro `IS_ADD`, used at");
+}
+
+TEST_CASE("rename complete: a macro an earlier file defines declares the handle",
+          "[rename][rename-complete]") {
+    Project project(
+        "read_h", {{"a.sv", "`define DECLARE_SEQUENCER(T) \\\n  T p_sequencer;\npackage p;\nclass seqr;\n"
+                            "  int <read_h>;\nendclass\nendpackage\n"},
+                   {"b.sv", "package q;\nimport p::*;\nclass base;\n  `DECLARE_SEQUENCER(seqr)\n"
+                            "endclass\nendpackage\n"},
+                   {"c.sv", "package r;\nimport q::*;\nclass one extends base;\n"
+                            "  function int f(); return p_sequencer.<read_h>; endfunction\n"
+                            "endclass\nendpackage\n"}});
+    project.carries_macros = true;
+    check_complete(project);
+}
+
+TEST_CASE("rename complete: a genvar and the parameter its loop makes",
+          "[rename][rename-complete]") {
+    check_complete(Project("i", {{"top.sv", "module top;\n  int seen[2];\n"
+                                            "  property p(i); i; endproperty\n"
+                                            "  for (genvar <i> = 0; <i> < 2; <i>++) begin : g\n"
+                                            "    initial seen[<i>] = <i>;\n"
+                                            "    a: assert property (@(seen[0]) p(<i>));\n"
+                                            "  end\nendmodule\n"},
+                                 {"other.sv", "module other;\n  int x;\n"
+                                              "  initial x = top.g[0].<i>;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a genvar declared before the loops that use it",
+          "[rename][rename-complete]") {
+    check_complete(Project("i", {{"top.sv", "module top;\n  genvar <i>;\n"
+                                            "  for (<i> = 0; <i> < 2; <i>++) begin : g\n"
+                                            "    wire [<i>:0] w;\n  end\n"
+                                            "  for (<i> = 0; <i> < 2; <i>++) begin : h\n"
+                                            "    int i;\n  end\n"
+                                            "  int x = g[1].<i> + h[0].i;\nendmodule\n"}}));
+}
+
+TEST_CASE("rename complete: a package changed on disk since it was indexed",
+          "[rename][rename-complete]") {
+    const std::string pkg = "package p;\n  function int <width>(); return 1; endfunction\n";
+    const std::string use = "module m;\n  int a = p::<width>();\nendmodule\n";
+    const Project project("width", {{"m.sv", use},
+                                    {"p.sv", pkg + "  function int twice(); return 2 * <width>(); "
+                                                   "endfunction\nendpackage\n"}});
+    Analyzer analyzer;
+    std::ofstream(project.dir / "p.sv", std::ios::binary)
+        << "package p;\n  function int width(); return 1; endfunction\nendpackage\n";
+    project.load(analyzer, "m.sv", false);
+    std::ofstream(project.dir / "p.sv", std::ios::binary) << project.files[1].text;
+    analyzer.refresh_changed_extra_files({project.uri("p.sv")});
+    analyzer.wait_for_background_index_idle();
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK(project.apply(provide_rename(analyzer, rename_params(project.uri("m.sv"), at))) ==
+          project.expected("renamed_one"));
+}
+
+TEST_CASE("rename complete: declared in each branch of an ifdef", "[rename][rename-complete]") {
+    check_complete(Project("clk_g", {{"m.sv", "module m(input logic clk, en, output logic q);\n"
+                                              "`ifdef SYNTHESIS\n  wire <clk_g> = clk;\n"
+                                              "`else\n  wire <clk_g> = clk & en;\n`endif\n"
+                                              "  always @(posedge <clk_g>) q <= en;\nendmodule\n"}}));
+    // Nothing uses it: the two are one name all the same.
+    check_complete(Project("cnt", {{"m.sv", "module m;\n`ifdef FAST\n  logic [7:0] <cnt>;\n"
+                                            "`else\n  logic [15:0] <cnt>;\n`endif\nendmodule\n"}}));
+    check_complete(Project("clk_i", {{"m.sv", "`ifdef SIM\nmodule leaf(input wire <clk_i>); endmodule\n"
+                                              "`else\nmodule leaf(input logic <clk_i>); endmodule\n`endif\n"},
+                                     {"t.sv", "module top; logic clk;\n  leaf u(.<clk_i>(clk));\nendmodule\n"}}));
+    check_complete(Project("a", {{"p.sv", "package p;\n`ifdef WIDE\n"
+                                          "  typedef struct packed { logic <a>; logic b; } s_t;\n"
+                                          "`else\n  typedef struct packed { logic <a>; } s_t;\n`endif\n"
+                                          "  function automatic logic f(s_t s); return s.<a>; endfunction\n"
+                                          "endpackage\n"}}));
+}
+
+TEST_CASE("rename complete: refused for a name that stands for others", "[rename][rename-complete]") {
+    check_refused(Project("A", {{"m.sv", "module m;\n  typedef enum {<A>[3], B} e_t;\n  e_t x;\n"
+                                         "  initial x = A1;\nendmodule\n"}}),
+                  "gives `A` its name");
+}
+
+TEST_CASE("rename complete: the reason of a refusal is told", "[rename][rename-complete]") {
+    check_refused(Project("addr", {{"p.sv", "`define LIB_DRIVER lib_driver\npackage p;\n"
+                                            "class item; int <addr>; endclass\n"
+                                            "class lib #(type T = int); T req; endclass\n"
+                                            "class drv #(type B = lib #(item)) extends B;\n"
+                                            "endclass\nclass other; int addr; endclass\n"
+                                            "class box #(type T = item);\n  T t;\n"
+                                            "  function int f(); return t.addr; endfunction\nendclass\n"
+                                            "class user; box #(other) o; box b; endclass\nendpackage\n"}}),
+                  "(it can also mean another `addr`)");
+}
+
+TEST_CASE("rename complete: the port of a module two files declare", "[rename][rename-complete]") {
+    Project project("c", {{"t.sv", "module top; logic w; leaf u(.<c>(w)); endmodule\n"},
+                          {"x.sv", "module leaf(input logic <c>); endmodule\n"},
+                          {"y.sv", "module leaf(input logic <c>); logic d; assign d = <c>; endmodule\n"}});
+    for (const auto& file : project.files) {
+        Analyzer analyzer;
+        project.load(analyzer, file.name, false);
+        const auto at = Project::position(file.text, file.marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri(file.name), at));
+        for (const auto& [name, text] : project.apply(edit))
+            CHECK(text == project.expected("renamed_one").at(name));
+        CHECK(edit.changes->size() == 3);
+    }
+}
+
+TEST_CASE("rename complete: a new name that is taken", "[rename][rename-complete]") {
+    const auto rename = [](const std::string& source, const std::string& new_name) -> std::string {
+        Project project("sig", {{"m.sv", source}});
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", false);
+        auto params = rename_params(project.uri("m.sv"), Project::position(project.files[0].text,
+                                                                           project.files[0].marks[0]));
+        params.newName = new_name;
+        try {
+            provide_rename(analyzer, params);
+            return "done";
+        } catch (const RenameRefused& refused) {
+            return refused.what();
+        }
+    };
+    using Catch::Matchers::ContainsSubstring;
+    const std::string plain = "module m; logic <sig>; assign <sig> = 1; endmodule\n";
+    CHECK(rename(plain, "zz") == "done");
+    CHECK(rename(plain, "sig") == "done");
+    for (const std::string bad : {"module", "9 bad-name", "", "a.b"})
+        CHECK_THAT(rename(plain, bad), ContainsSubstring("is not an identifier"));
+    // In the same scope.
+    CHECK_THAT(rename("module m; logic <sig>;\n  logic zz;\nendmodule\n", "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    CHECK_THAT(rename("module zz; endmodule\nmodule <sig>; endmodule\n", "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    // Between the declaration and a use.
+    CHECK_THAT(rename("module m; logic <sig>;\n  function logic f(logic zz);\n"
+                      "    return <sig> & zz;\n  endfunction\nendmodule\n",
+                      "zz"),
+               ContainsSubstring("`zz` means something else at"));
+    // One further out is hidden from its use.
+    CHECK_THAT(rename("package p; parameter zz = 1; endpackage\nmodule m; import p::*;\n"
+                      "  logic <sig>;\n  int w = zz;\nendmodule\n",
+                      "zz"),
+               ContainsSubstring("`zz` would mean it at"));
+    // What a class inherits, and what one that extends it declares.
+    CHECK_THAT(rename("package p; class b; int zz; endclass\nclass d extends b;\n  int <sig>;\n"
+                      "endclass endpackage\n",
+                      "zz"),
+               ContainsSubstring("`zz` is declared at"));
+    CHECK_THAT(rename("package p; class b; int <sig>; endclass\nclass d extends b; int zz;\n"
+                      "  function int f(); return <sig>; endfunction\nendclass endpackage\n",
+                      "zz"),
+               ContainsSubstring("`zz` means something else at"));
+    // The same name of something else.
+    CHECK(rename("module n; logic zz; assign zz = 1; endmodule\nmodule m; logic <sig>;\n"
+                 "  typedef struct packed { logic zz; } s_t; s_t s; assign s.zz = <sig>;\n"
+                 "  function logic f(logic zz); return zz; endfunction\nendmodule\n",
+                 "zz") == "done");
+}
+
+TEST_CASE("rename complete: a switched-off branch, and a macro of another file on its lines",
+          "[rename-complete]") {
+    // `V`'s variable is declared in line 5 of defs.svh, not of m.sv.
+    check_complete(Project("cnt", {{"m.sv", "`include \"defs.svh\"\n"
+                                            "module m;\n  int <cnt>;\n"
+                                            "`ifdef OFF\n"
+                                            "  initial <cnt> = 1;\n"
+                                            "`else\n  `V\n`endif\nendmodule\n"},
+                                   {"defs.svh", "\n\n\n`define V \\\n  int made;\n"}}));
+    // Nor is this `cnt` the one of m.sv at the same place.
+    const Project same("cnt", {{"m.sv", "`include \"defs.svh\"\n"
+                                        "module m;\n  int <cnt>;\n"
+                                        "`ifdef OFF\n"
+                                        "  int x = <cnt>;\n"
+                                        "`else\n  function void f(); `V endfunction\n`endif\n"
+                                        "endmodule\n"},
+                               {"defs.svh", "\n\n\n`define V \\\n  int     cnt;\n"}});
+    check_complete(same);
+}
+
+TEST_CASE("references: what a macro of another file declares, after the text of one that was lacking",
+          "[references][names]") {
+    // m.sv lacks `NOTE`, whose text is read before that of m.sv.
+    const Project project("made", {{"notes.sv", "`define NOTE(x) \\\n  int note_``x;\n"},
+                                   {"m.sv", "`include \"defs.svh\"\n"
+                                            "module m;\n  `NOTE(a)\n  `V\n"
+                                            "  initial <made> = 1;\nendmodule\n"},
+                                   {"defs.svh", "\n\n\n\n\n\n\n`define V \\\n  int made;\n"}});
+    for (const bool all_open : {false, true}) {
+        INFO("all_open := " << all_open);
+        Analyzer analyzer;
+        project.load(analyzer, "m.sv", all_open);
+        std::set<std::pair<std::string, int>> found;
+        for (const auto& each : analyzer.find_references(project.uri("m.sv"), 4, 11, true))
+            found.emplace(fs::path(each.uri).filename().string(), each.line);
+        CHECK(found == std::set<std::pair<std::string, int>>{{"defs.svh", 8}, {"m.sv", 4}});
+    }
+}
+
+TEST_CASE("rename complete: a name a macro makes is a name that changes", "[rename-complete][names]") {
+    const auto module = [](const std::string& before, const std::string& text) {
+        return Project("address", {{"m.sv", "`define DCL(E) logic E, E``_q;\n"
+                                            "`define DQ(E) logic E``_q;\n"
+                                            "`define SET(E) assign E``_q = E;\n" +
+                                                before + "module m;\n" + text + "endmodule\n"}});
+    };
+    // Each call declares its own.
+    check_complete(module("module n;\n  `DCL(address)\n  `SET(address)\nendmodule\n",
+                          "  `DCL(<address>)\n  `SET(<address>)\n"));
+    // After a call that is read by putting text around it.
+    Project same_line = module("", "  logic <address>;\n  `UNKNOWN(<address>) `SET2(<address>)\n");
+    same_line.library = {"UNKNOWN(x)=initial $display(x);",
+                         "SET2(E)=logic E``_q; assign E``_q = E;"};
+    check_complete(same_line);
+    same_line = module("`define SET2(E) logic E``_q; assign E``_q = E;\n",
+                       "  logic <address>;\n  `UNKNOWN(<address>) `SET2(<address>)\n");
+    same_line.library = {"UNKNOWN(x)=initial $display(x);"};
+    check_complete(same_line);
+    // A nearer one that stays.
+    check_refused(module("", "  `DCL(<address>)\n  if (1) begin : g\n    `DQ(address)\n"
+                             "    `SET(address)\n  end\n"),
+                  "a macro makes `address_q`");
+    check_refused(Project("count", {{"m.sv",
+                                     "`define FIELD(E) int E; function int get_``E(); return E; "
+                                     "endfunction\n"
+                                     "`define GQ(E) function int get_``E(); return 7; endfunction\n"
+                                     "`define USE(E) (get_``E() + E)\n"
+                                     "class base;\n  `FIELD(<count>)\nendclass\n"
+                                     "class der extends base;\n  `GQ(count)\n"
+                                     "  function int f(); return `USE(count); endfunction\n"
+                                     "endclass\n"}}),
+                  "a macro makes `get_count`");
+    // The macro writes it as well, whatever it is given.
+    check_refused(module("`define MIX(E) assign E``_q = E; assign other = address_q;\n",
+                         "  logic other;\n  `DCL(<address>)\n  `MIX(address)\n"),
+                  "a macro makes `address_q`");
+    // Of what the project does not declare.
+    auto cell = module("`define INST(E) E``_buf u_``E (.o(E));\n",
+                       "  logic <address>;\n  `INST(address)\n");
+    cell.outside = "module address_buf(output logic o);\nendmodule\n";
+    check_refused(cell, "a macro makes `address_buf`");
+    auto member = module("`define GET(E) cfg.get_``E(E)\n",
+                         "  logic <address>, x;\n  lib::outside_cfg cfg;\n"
+                         "  initial x = `GET(address);\n");
+    member.outside = "package lib;\nclass outside_cfg;\n  function logic get_address(logic i); return i; "
+                     "endfunction\nendclass\nendpackage\n";
+    check_refused(member, "a macro makes `get_address`");
+    check_refused(module("module sub(input i);\nendmodule\n",
+                         "  logic <address>;\n  `SET(address)\n  sub u(.i(address_q));\n"),
+                  "a macro makes `address_q`");
+    // `.*` connects it.
+    check_refused(module("module sub(input logic address_q);\nendmodule\n",
+                         "  `DCL(<address>)\n  sub u(.*);\n"),
+                  "`.*` at");
+    // What it makes of the new name is taken.
+    const auto taken = module("", "  logic renamed_one_q;\n  `DCL(<address>)\n");
+    Analyzer analyzer;
+    taken.load(analyzer, "m.sv", false);
+    const auto at = Project::position(taken.files[0].text, taken.files[0].marks[0]);
+    CHECK_NOTHROW(prepare_rename(analyzer, position_params(taken.uri("m.sv"), at)));
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(taken.uri("m.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("`renamed_one_q` is declared"));
+}
+
+TEST_CASE("rename complete: an open package without the name is still being parsed",
+          "[rename][rename-complete]") {
+    // Only pkg.sv tells that a.svh and b.svh are of one package, as of now.
+    const Project project("cfg", {{"pkg.sv", "package p;\n`include \"a.svh\"\nendpackage\n"},
+                                  {"a.svh", "class <cfg>;\nendclass\n"},
+                                  {"b.svh", "class env;\n  <cfg> c;\nendclass\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "b.svh", true);
+    const auto at = Project::position(project.files[2].text, project.files[2].marks[0]);
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(project.uri("pkg.sv"), 
+                           "package p;\n`include \"a.svh\"\n`include \"b.svh\"\nendpackage\n");
+    analyzer.set_read_wait_limit(std::chrono::milliseconds(100));
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)),
+                      Catch::Matchers::ContainsSubstring("still being read"));
+    analyzer.set_read_wait_limit(std::chrono::seconds(30));
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        analyzer.set_parse_paused(false);
+    });
+    CHECK(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)).changes->size() == 2);
+    later.join();
+}

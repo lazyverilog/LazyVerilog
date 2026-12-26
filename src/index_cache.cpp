@@ -1,4 +1,5 @@
 #include "index_cache.hpp"
+#include "name_graph.hpp"
 
 #include "string_utils.hpp"
 
@@ -46,7 +47,12 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 28: a file's shard as an `include`d header is a file apart from its own shard,
 //     keyed on the includer's config.  A 27 cache can hold one role's shard
 //     under the other's name.
-constexpr uint32_t kFormatVersion = 29;
+// 29: was on main with nothing of its own.
+// 30: classes carry the interface classes they implement.
+// 31: names a file writes that no occurrence lists.
+// 32: the name graph of a file instead of its occurrences; where macros are written.
+// 33: a checksum; `export *::*`.
+constexpr uint32_t kFormatVersion = 37;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -154,11 +160,9 @@ uint64_t xxhash64(std::string_view data, uint64_t seed) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Writer
 //
-// Strings go through a table.  A shard's reference entries carry a `name` and a
-// `symbol_debug` each, and both repeat heavily — an OpenTitan-sized project has
-// millions of reference entries drawn from tens of thousands of distinct names,
-// so writing them inline would make the cache larger than the sources it
-// indexes and slower to read than the parse it replaces.
+// Strings go through a table: the names, types and scopes of a shard's entries
+// repeat heavily, and writing them inline would make the cache larger and slower
+// to read.
 class Writer {
 public:
     void u8(uint8_t v) { raw(&v, sizeof(v)); }
@@ -198,15 +202,27 @@ public:
             }
             table = tw.buffer_;
         }
-        std::string out;
-        out.reserve(header.size() + table.size() + buffer_.size() + sizeof(uint64_t));
-        out += header;
+        std::string body;
+        body.reserve(header.size() + table.size() + buffer_.size() + 2 * sizeof(uint64_t));
+        body += header;
         Writer len;
+        len.u64(0); // the checksum of what follows
         len.u64(static_cast<uint64_t>(table.size()));
-        out += len.buffer_;
-        out += table;
-        out += buffer_;
-        return out;
+        body += len.buffer_;
+        body += table;
+        body += buffer_;
+        const auto from = header.size() + sizeof(uint64_t);
+        Writer sum;
+        sum.u64(xxhash64(std::string_view(body).substr(from), 0));
+        body.replace(header.size(), sizeof(uint64_t), sum.buffer_);
+        return body;
+    }
+
+    /// A number that is mostly small, or ~0 for none.
+    void small(uint32_t v) {
+        for (++v; v >= 0x80; v >>= 7)
+            u8(uint8_t(v | 0x80));
+        u8(uint8_t(v));
     }
 
     void raw(const void* data, size_t size) {
@@ -250,6 +266,29 @@ public:
         d.lo = u64();
         d.hi = u64();
         return d;
+    }
+
+    /// As Writer::small() wrote it.
+    uint32_t small() {
+        uint32_t v = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            const auto byte = u8();
+            v |= uint32_t(byte & 0x7f) << shift;
+            if (!(byte & 0x80))
+                return v - 1;
+        }
+        failed_ = true;
+        return 0;
+    }
+    void fail() { failed_ = true; }
+    std::string_view rest() const { return bytes_.substr(offset_); }
+    /// The number the next u32() reads.
+    uint32_t peek_u32() {
+        const auto at = offset_;
+        const auto v = u32();
+        if (!failed_)
+            offset_ = at;
+        return v;
     }
 
     /// A length-prefixed string written outside the string table.
@@ -738,29 +777,21 @@ ImportEntry read_import(Reader& r) {
     return i;
 }
 
-void write_reference(Writer& w, const ReferenceEntry& e) {
+void write_macro_reference(Writer& w, const MacroReference& e) {
     w.str(e.name);
     w.u32(e.file_id);
-    w.u64(e.symbol_id.lo);
-    w.u64(e.symbol_id.hi);
-    w.str(e.symbol_debug);
     w.i32(e.line);
     w.i32(e.col);
     w.i32(e.end_col);
-    w.u8(static_cast<uint8_t>(e.form));
 }
 
-ReferenceEntry read_reference(Reader& r) {
-    ReferenceEntry e;
+MacroReference read_macro_reference(Reader& r) {
+    MacroReference e;
     e.name = r.str();
     e.file_id = r.file_id();
-    e.symbol_id.lo = r.u64();
-    e.symbol_id.hi = r.u64();
-    e.symbol_debug = r.str();
     e.line = r.i32();
     e.col = r.i32();
     e.end_col = r.i32();
-    e.form = static_cast<RefForm>(r.u8());
     return e;
 }
 
@@ -832,12 +863,18 @@ static_assert(sizeof(TypedefEntry) == 160, "TypedefEntry changed: update codec +
 static_assert(sizeof(MacroEntry) == 104, "MacroEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ValueEntry) == 248, "ValueEntry changed: update codec + kFormatVersion");
 static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + kFormatVersion");
-// ReferenceEntry::form fits in the padding that already followed end_col, so
-// this guard does NOT fire for it -- a field added into existing padding leaves
-// sizeof() unchanged.  The codec and kFormatVersion still had to be updated by
-// hand; the assert catches a layout change, not every field change.
-static_assert(sizeof(ReferenceEntry) == 104, "ReferenceEntry changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 824, "SyntaxIndex changed: update codec + kFormatVersion");
+// A field added into existing padding leaves sizeof() unchanged: the asserts
+// catch a layout change, not every field change.
+static_assert(sizeof(MacroReference) == 48, "MacroReference changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Decl) == 56, "names::Decl changed: update codec + kFormatVersion");
+static_assert(uint8_t(names::Role::Unhandled) < 32, "names::Role no longer fits its bits");
+static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
+static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 872, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1341,6 +1378,208 @@ void IndexCache::store(std::string_view uri, const Key& key, const SyntaxIndex& 
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The name graph.  Its tables refer to each other and to its strings by index;
+/// read_names() lets through no index that is out of range.
+static void write_names(Writer& w, const names::Graph& g) {
+    w.seq(g.strings, [&](const std::string& s) { w.str(s); });
+    w.seq(g.files, [&](const std::string& s) { w.str(s); });
+    w.seq(g.exprs, [&](const names::Expr& e) {
+        w.u8(uint8_t(e.kind));
+        w.small(e.name);
+        w.small(e.base);
+        w.small(e.args);
+    });
+    w.seq(g.scopes, [&](const names::Scope& s) {
+        w.u8(uint8_t(s.kind));
+        w.small(s.name);
+        w.small(s.parent);
+        w.small(s.base);
+        w.small(s.implements);
+        w.boolean(s.is_interface);
+    });
+    w.seq(g.decls, [&](const names::Decl& d) {
+        w.u8(uint8_t(d.kind));
+        w.small(d.name);
+        w.small(d.scope);
+        w.small(d.type);
+        w.small(d.inner);
+        w.u8(d.dims);
+        w.small(d.keys);
+        w.u8(uint8_t((d.is_virtual ? 1 : 0) | (d.is_static ? 2 : 0) |
+                     (d.is_extern ? 4 : 0)));
+        w.u8(d.place);
+        w.small(d.macro);
+        w.small(d.file);
+        w.small(uint32_t(d.line));
+        w.small(uint32_t(d.col));
+        w.small(uint32_t(d.call_line));
+        w.small(uint32_t(d.call_col));
+    });
+    w.seq(g.uses, [&](const names::Use& u) {
+        w.u8(uint8_t((u.made ? 128 : 0) | uint8_t(u.role) << 2 | uint8_t(u.form)));
+        w.small(u.name);
+        w.small(u.scope);
+        w.small(u.qualifier);
+        w.small(u.macro);
+        w.small(uint32_t(u.line));
+        w.small(uint32_t(u.col));
+    });
+    w.seq(g.imports, [&](const names::Import& i) {
+        w.small(i.scope);
+        w.small(i.package);
+        w.small(i.item);
+        w.boolean(i.exported);
+        w.small(uint32_t(i.line));
+        w.small(uint32_t(i.col));
+    });
+    w.seq(g.specialized, [&](const names::Specialized& s) {
+        w.small(s.expr);
+        w.small(s.scope);
+    });
+    w.seq(g.includes, [&](const names::Included& i) {
+        w.small(i.file);
+        w.small(i.scope);
+    });
+    w.seq(g.unexpanded, [&](const std::string& s) { w.str(s); });
+    w.seq(g.pasted, [&](const names::Pasted& p) {
+        w.small(uint32_t(p.line));
+        w.small(uint32_t(p.col));
+        w.small(p.name);
+        w.small(uint32_t(p.call_line));
+        w.small(uint32_t(p.call_col));
+        w.small(p.offset);
+    });
+}
+
+static std::shared_ptr<const names::Graph> read_names(Reader& r) {
+    auto graph = std::make_shared<names::Graph>();
+    auto& g = *graph;
+    const auto below = [&](size_t size, bool optional) {
+        const auto id = r.small();
+        if (id >= size && !(optional && id == names::kNone))
+            r.fail();
+        return id;
+    };
+    const auto kind = [&](auto last) {
+        const auto value = r.u8();
+        if (value > uint8_t(last))
+            r.fail();
+        return static_cast<decltype(last)>(value);
+    };
+    g.strings = r.seq<std::string>([&] { return std::string(r.str()); });
+    g.files = r.seq<std::string>([&] { return std::string(r.str()); });
+    const auto file = [&] { return below(g.files.size(), false); };
+    const auto text = [&](bool optional) { return below(g.strings.size(), optional); };
+    const auto count = [&](size_t& size) { // of the table that is read next
+        size = r.peek_u32();
+    };
+    size_t exprs = 0, scopes = 0;
+    count(exprs);
+    // What an entry refers to in its own table stands before it: no cycle.
+    size_t at = 0;
+    g.exprs = r.seq<names::Expr>([&] {
+        names::Expr e;
+        e.kind = kind(names::ExprKind::Other);
+        e.name = text(true);
+        // Of a Scope expression a scope, whose table is not read yet.
+        e.base = e.kind == names::ExprKind::Scope ? r.small() : below(at, true);
+        e.args = below(at, true);
+        ++at;
+        return e;
+    });
+    count(scopes);
+    if (scopes == 0)
+        r.fail();
+    at = 0;
+    g.scopes = r.seq<names::Scope>([&] {
+        names::Scope s;
+        s.kind = kind(names::ScopeKind::Elsewhere);
+        s.name = text(true);
+        s.parent = below(at++, true);
+        s.base = below(exprs, true);
+        s.implements = below(exprs, true);
+        s.is_interface = r.boolean();
+        return s;
+    });
+    for (const auto& e : g.exprs)
+        if (e.kind == names::ExprKind::Scope && e.base >= scopes)
+            r.fail();
+    g.decls = r.seq<names::Decl>([&] {
+        names::Decl d;
+        d.kind = kind(names::DeclKind::Iterator);
+        d.name = text(false);
+        d.scope = below(scopes, false);
+        d.type = below(exprs, true);
+        d.inner = below(scopes, true);
+        d.dims = r.u8();
+        d.keys = below(exprs, true);
+        const auto flags = r.u8();
+        d.is_virtual = flags & 1;
+        d.is_static = flags & 2;
+        d.is_extern = flags & 4;
+        d.place = r.u8();
+        d.macro = text(true);
+        d.file = file();
+        d.line = int(r.small());
+        d.col = int(r.small());
+        d.call_line = int(r.small());
+        d.call_col = int(r.small());
+        return d;
+    });
+    g.uses = r.seq<names::Use>([&] {
+        names::Use u;
+        const auto made_and_how = r.u8();
+        const auto how = made_and_how & 127;
+        u.made = made_and_how & 128;
+        if ((how >> 2) > uint8_t(names::Role::Unhandled) ||
+            (how & 3) > uint8_t(names::Form::ImplicitPortValue))
+            r.fail();
+        u.role = names::Role(how >> 2);
+        u.form = names::Form(how & 3);
+        u.name = text(false);
+        u.scope = below(scopes, false);
+        u.qualifier = below(exprs, u.role != names::Role::Wildcard);
+        u.macro = text(true);
+        u.line = int(r.small());
+        u.col = int(r.small());
+        return u;
+    });
+    g.imports = r.seq<names::Import>([&] {
+        names::Import i;
+        i.scope = below(scopes, false);
+        i.package = text(true);
+        i.item = text(true);
+        i.exported = r.boolean();
+        i.line = int(r.small());
+        i.col = int(r.small());
+        return i;
+    });
+    g.specialized = r.seq<names::Specialized>([&] {
+        names::Specialized s;
+        s.expr = below(exprs, false);
+        s.scope = below(scopes, false);
+        return s;
+    });
+    g.includes = r.seq<names::Included>([&] {
+        names::Included i;
+        i.file = file();
+        i.scope = below(scopes, false);
+        return i;
+    });
+    g.unexpanded = r.seq<std::string>([&] { return std::string(r.str()); });
+    g.pasted = r.seq<names::Pasted>([&] {
+        names::Pasted p;
+        p.line = int(r.small());
+        p.col = int(r.small());
+        p.name = text(true);
+        p.call_line = int(r.small());
+        p.call_col = int(r.small());
+        p.offset = r.small();
+        return p;
+    });
+    return graph;
+}
+
 std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex& index,
                                   bool stands_alone) {
     std::string header;
@@ -1400,7 +1639,14 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.macros, [&](const MacroEntry& m) { write_macro(w, m); });
     w.seq(index.values, [&](const ValueEntry& v) { write_value(w, v); });
     w.seq(index.imports, [&](const ImportEntry& i) { write_import(w, i); });
-    w.seq(index.references, [&](const ReferenceEntry& e) { write_reference(w, e); });
+    w.seq(index.macro_references,
+          [&](const MacroReference& e) { write_macro_reference(w, e); });
+    w.boolean(index.lists_unlisted_names);
+    w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
+
+    w.boolean(index.names != nullptr);
+    if (index.names)
+        write_names(w, *index.names);
 
     // The scoped-lookup maps are stored, not re-derived.  Deriving them needs
     // the whole-tree knowledge the build had -- which scopes are packages, and
@@ -1427,6 +1673,9 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     if (r.failed())
         return std::nullopt;
     key.uri = std::string(uri);
+    // Nothing below, nor what reads the index, has to expect what no build wrote.
+    if (const auto sum = r.u64(); r.failed() || sum != xxhash64(r.rest(), 0))
+        return std::nullopt;
 
     if (!r.read_string_table())
         return std::nullopt;
@@ -1491,7 +1740,13 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.macros = r.seq<MacroEntry>([&] { return read_macro(r); });
     index.values = r.seq<ValueEntry>([&] { return read_value(r); });
     index.imports = r.seq<ImportEntry>([&] { return read_import(r); });
-    index.references = r.seq<ReferenceEntry>([&] { return read_reference(r); });
+    index.macro_references =
+        r.seq<MacroReference>([&] { return read_macro_reference(r); });
+    index.lists_unlisted_names = r.boolean();
+    index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
+
+    if (r.boolean())
+        index.names = read_names(r);
 
     if (!read_scoped_map(r, index.values.size(), index.package_value_by_scoped_name) ||
         !read_scoped_map(r, index.typedefs.size(), index.package_type_by_scoped_name) ||

@@ -68,9 +68,15 @@ void ProjectParseInputs::set_for_root(const fs::path& root, ParseInputs inputs) 
     by_root_[root.string()] = std::make_unique<ParseInputs>(std::move(inputs));
 }
 
-void ProjectParseInputs::set_explicit_files(
-    std::shared_ptr<const std::unordered_set<std::string>> files) {
+void ProjectParseInputs::set_explicit_files(std::shared_ptr<const ListedFiles> files) {
     explicit_files_ = std::move(files);
+}
+
+std::span<const std::string> ProjectParseInputs::projects_listing(const std::string& uri) const {
+    if (explicit_files_)
+        if (const auto it = explicit_files_->find(uri); it != explicit_files_->end())
+            return it->second;
+    return {};
 }
 
 const ParseInputs& ProjectParseInputs::for_path(const fs::path& path) const {
@@ -80,8 +86,7 @@ const ParseInputs& ProjectParseInputs::for_path(const fs::path& path) const {
             // it did before implicit projects existed -- with the merged
             // defaults, which carry that project's defines -- even when it sits
             // inside an implicit root.
-            if (info->implicit && explicit_files_ &&
-                explicit_files_->contains(normalize_filesystem_path(path).string()))
+            if (info->implicit && explicit_files_ && explicit_files_->contains(uri_from_path(path)))
                 return defaults_;
             auto it = by_root_.find(info->source_root.string());
             if (it != by_root_.end())

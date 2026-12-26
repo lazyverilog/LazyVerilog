@@ -2154,7 +2154,11 @@ void LazyVerilogServer::register_handlers() {
         td_prepareRename::response rsp;
         rsp.id = req.id;
         try {
-            if (auto prepared = prepare_rename(analyzer_, req.params))
+            const auto info = root_resolver_->project_info(
+                path_from_file_uri(req.params.textDocument.uri.raw_uri_),
+                ProjectRootResolver::PathKind::File);
+            if (auto prepared =
+                    prepare_rename(analyzer_, req.params, info && info->implicit))
                 rsp.result = std::make_pair(optional<lsRange>{},
                                             optional<PrepareRenameResult>(std::move(*prepared)));
         } catch (const RenameRefused& e) {

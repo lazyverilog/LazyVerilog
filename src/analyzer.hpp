@@ -11,6 +11,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -336,6 +337,14 @@ struct IdentifierAtPosition {
     int end_col{0};
 };
 
+/// The identifier at a position of this snapshot; see Analyzer::identifier_at().
+std::optional<IdentifierAtPosition> identifier_in_state(const DocumentState& state,
+                                                        const std::string& uri, int line, int col);
+/// The same, or a name the parse did not look at: switched off by an `ifdef, or an
+/// argument of a macro that was not expanded.
+std::optional<IdentifierAtPosition> name_in_state(const DocumentState& state,
+                                                  const std::string& uri, int line, int col);
+
 struct ExtraFileInfo {
     std::string path;
     std::string uri;
@@ -458,7 +467,6 @@ struct RtlTreeNode {
 
 struct DefinitionTreeQueries;
 struct FormalArgument;
-struct OverrideClassTable;
 
 /// The class declarations one request asks about, in the asking file, the other
 /// open buffers and the published snapshot.  A class is followed to the
@@ -489,7 +497,7 @@ class ClassFinder {
 
 class Analyzer {
   public:
-    Analyzer() = default;
+    Analyzer();
     ~Analyzer();
 
     /// Join every thread this analyzer started.  Idempotent.
@@ -614,9 +622,12 @@ class Analyzer {
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
                                                       int col) const;
 
+    /// What a rename is about, to ask whether a new name is free.
+    struct RenameTarget;
+
     /// Find references to the symbol under a position by walking SyntaxTrees and
     /// verifying candidate tokens resolve to the same definition.
-    /// @p this_file_only skips every other file's occurrences (documentHighlight).
+    /// @p this_file_only skips every other file (documentHighlight).
     ///
     /// A class method answers for its whole override chain: the topmost
     /// ancestor declaring it, every same-named method in that class's subclasses,
@@ -626,7 +637,24 @@ class Analyzer {
     std::vector<Location> find_references(const std::string& uri, int line, int col,
                                           bool include_declaration = true,
                                           bool this_file_only = false,
-                                          std::string* rename_refusal = nullptr) const;
+                                          std::string* rename_refusal = nullptr,
+                                          std::shared_ptr<RenameTarget>* renamed = nullptr) const;
+
+    /// The uses of macro @p name, and its definitions when @p include_declaration.
+    std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
+                                                bool include_declaration, bool this_file_only) const;
+
+    /// What a rename at a position changes, or why it is refused.  An editor
+    /// asks twice, to offer the rename and to do it: the answer is kept until a
+    /// buffer or the index changes.
+    std::vector<Location> rename_locations(const std::string& uri, int line, int col,
+                                           const std::string& new_name,
+                                           std::string& refusal) const;
+    /// One attempt of rename_locations(); @p changed when a file was read again
+    /// meanwhile, and the answer is not to be used.
+    std::vector<Location> rename_locations_now(const std::string& uri, int line, int col,
+                                               const std::string& new_name,
+                                               std::string& refusal, bool& changed) const;
 
     /// Call f(uri, state) for every open document snapshot.
     ///
@@ -733,6 +761,14 @@ class Analyzer {
     /// the background worker to become idle.  Returns once stop() began, too.
     void wait_for_background_index_idle() const;
 
+    /// Wait for the tree of @p uri and for the queued index work; false if
+    /// either is still to come after the limit below.  For a rename, which must
+    /// see every use: one asked for while a project loads is answered when it has.
+    bool wait_until_read(const std::string& uri, std::chrono::milliseconds at_most =
+                                                     std::chrono::milliseconds::max()) const;
+    /// Half a minute unless a test sets it.
+    void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
+
     /// Whether files are still to be indexed or published.  Never waits.
     bool background_index_busy() const;
 
@@ -791,13 +827,6 @@ class Analyzer {
     /// they only need indexed structural data.  This supports the indexing
     /// philosophy: current file uses AST, project files use index.
     std::shared_ptr<const std::vector<ExtraIndexInfo>> extra_index_snapshot_ptr() const;
-
-    /// Classes of @p extra by name and by base, for the override-chain walk.
-    /// Built once per published snapshot, not per request; kept across a
-    /// snapshot that differs only in shards of @p open_uris.
-    std::shared_ptr<const OverrideClassTable>
-    override_class_table(const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
-                         const std::unordered_set<std::string>& open_uris) const;
 
     /// The published shard snapshot, ordered nearest-first against @p state's
     /// own path -- the order every by-name scan over the project has to run in,
@@ -922,10 +951,9 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
-    /// What a definition is for: see callee_definition() for a callee.  A member
-    /// is what its receiver's type declares, never a same-named declaration the
-    /// receiver does not lead to; find_references() asks so of `handle.name`.
-    enum class DefinitionUse { Navigation, Callee, Member };
+    /// What a definition is for: see callee_definition() for a callee.  A click
+    /// also takes a guess when nothing better is found.
+    enum class DefinitionUse { Click, Callee };
 
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
@@ -938,7 +966,7 @@ class Analyzer {
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr,
                         DefinitionTreeQueries* tree_queries = nullptr,
-                        DefinitionUse use = DefinitionUse::Navigation) const;
+                        DefinitionUse use = DefinitionUse::Click) const;
 
     struct ExtraFileCacheEntry {
         std::string path;
@@ -1154,12 +1182,37 @@ class Analyzer {
     // Open entries whose `state` the cached snapshot no longer matches.
     mutable std::unordered_set<std::string> extra_file_snapshot_stale_;
     mutable std::shared_ptr<const std::vector<ExtraIndexInfo>> extra_index_snapshot_cache_;
-    mutable std::mutex override_class_table_mutex_;
-    mutable std::shared_ptr<const OverrideClassTable> override_class_table_;
-    // The last snapshot checked against the table, and the shards in which
-    // they differ (each open when checked, so hidden from the view).
-    mutable std::weak_ptr<const std::vector<ExtraIndexInfo>> override_class_table_checked_;
-    mutable std::vector<std::string> override_class_table_stale_;
+    struct LastRename {
+        std::string uri;
+        int line{-1};
+        int col{-1};
+        std::map<std::string, std::weak_ptr<const DocumentState>> open;
+        std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
+        std::chrono::steady_clock::time_point at{};
+        std::vector<Location> locations;
+        std::string refusal;
+        std::shared_ptr<RenameTarget> target;
+    };
+    /// Why @p target cannot be called @p new_name, or nothing.
+    static std::string clash(const RenameTarget* target, const std::string& name,
+                             const std::string& new_name);
+    /// What find_references() reads, kept until a buffer or the index changes.
+    struct ProjectNames;
+    mutable std::mutex project_names_mutex_;
+    mutable std::shared_ptr<ProjectNames> project_names_;
+    /// A file's graph read again with definitions it did not see, by its uri.
+    struct ExpandedNames {
+        std::weak_ptr<const names::Graph> of;
+        std::string definitions;
+        std::shared_ptr<const names::Graph> graph;
+    };
+    mutable std::unordered_map<std::string, ExpandedNames> expanded_names_;
+    /// Has each of @p files that calls macros another file defines read with them.
+    void expand_macros(std::vector<names::File>& files,
+                       const std::vector<std::shared_ptr<const DocumentState>>& states,
+                       const std::vector<ExtraIndexInfo>& extra) const;
+    mutable std::mutex last_rename_mutex_;
+    mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
     mutable std::function<void()> project_index_publish_callback_;
     /// reparse_open_headers_missing_includer(), for the background loop: it
@@ -1203,6 +1256,9 @@ class Analyzer {
     // finds the one it replaced alive.
     mutable int background_publish_building_{0};
     mutable int background_publish_debounce_ms_{0};
+    /// Requests in wait_until_read(): while there are any, nothing is debounced.
+    mutable int read_waiters_{0};
+    std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
     mutable std::chrono::steady_clock::time_point background_publish_due_time_{};
     mutable uint64_t background_generation_{0};
     // Cold-burst warmup gate.
@@ -1378,11 +1434,14 @@ private:
     // Also guarded by its own mutex, and for the same reason: make_state()
     // parses outside map_mutex_.
     mutable OpenParseHeaderCache open_parse_header_texts_;
+    // Its own mutex too.  Which macros the files that `include` a header define
+    // before it, for every header parsed on its own.
+    std::shared_ptr<class IncluderWalkCache> includer_walks_;
 
     /// Shards for `include`d headers, one per header rather than one per
     /// including file.
     ///
-    /// A header's declarations and reference occurrences are identical no matter
+    /// A header's declarations are identical no matter
     /// which file pulled it in, so rebuilding them inside every dependent is pure
     /// duplication: 60 modules sharing two large headers measured 7.9 s and
     /// 1.8 GB where the unique work is ~2.0 s.  The first worker to parse a file

@@ -1,0 +1,58 @@
+#pragma once
+
+#include "name_graph.hpp"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// Names a file writes where the parse did not look: switched off by an `ifdef,
+/// or an argument of a macro that was not expanded or does not use it.
+namespace names {
+
+struct UnreadName {
+    std::string_view name;
+    size_t offset{0};
+    int line{0}; ///< 1-based, as in Graph
+    int col{0};
+    /// Of the macro call it is an argument of, the innermost; and the backtick
+    /// of the outermost.  Empty and npos outside a call.
+    std::string_view macro;
+    size_t argument{0};
+    size_t call{std::string_view::npos};
+    bool dotted{false}; ///< after a `.` or a `::`
+};
+
+/// The identifiers of @p text @p graph has no declaration or use of at their
+/// place, @p only that name if not empty.  Not those of comments, strings and
+/// directives, nor the text of a `define.
+std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
+                                     std::string_view only = {});
+
+/// The `define on line @p line of @p text, 1-based, with all lines it goes on for
+/// and what stands before it blanked; empty if there is none.
+std::string define_on(std::string_view text, int line);
+/// The macros the text of a `define calls.
+std::vector<std::string> macros_called(std::string_view text);
+
+/// @p text written so that a parse reads more of it, line for line.
+struct Rewritten {
+    std::string text;
+    /// Text put in before what follows on its line, to take off its columns.
+    struct Inserted {
+        int line{0}, col{0}, size{0};
+    };
+    std::vector<Inserted> inserted;
+    /// Calls written as those of a system task, in `text`, for build().  None: the
+    /// macros are expanded, and what they make of an argument is known.
+    std::vector<CallText> calls;
+};
+
+/// Ways to write @p text that together read @p unread: with every branch of its
+/// conditionals; with the calls as calls of a system task, for what is still not
+/// read then; and with a call between the members of a class in a method.  Ask
+/// until all are read.  @p graph: what the parse of @p text did read.
+std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
+                                const std::vector<UnreadName>& unread);
+
+} // namespace names
