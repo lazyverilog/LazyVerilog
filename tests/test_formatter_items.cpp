@@ -1015,6 +1015,15 @@ TEST_CASE("items: an instance's named connections", "[formatter][items]") {
         CHECK(before(inside) == TokenRole::ConnectionOpen);
     for (const char* inside : {"x", "4", "5", "6"})
         CHECK(before(inside) != TokenRole::ConnectionOpen);
+    // No comma before the `.` that the parser sees: two chains that exclude
+    // each other, and a format-off region that holds it.
+    for (const char* list : {"`ifdef A\n.clk\n`endif\n`ifdef B\n.clkb (z)\n`endif\n",
+                             ".b\n// verilog_format: off\n,\n// verilog_format: on\n.a (z)",
+                             "`PORTS\n`ifdef A\n.b (z)\n`endif\n"}) {
+        INFO(list);
+        const auto w = items("module m;\nsub u (" + std::string(list) + ");\nendmodule\n");
+        CHECK((&tok(w, "z") - 1)->role == TokenRole::ConnectionOpen);
+    }
 }
 
 TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {

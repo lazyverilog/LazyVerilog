@@ -13437,6 +13437,26 @@ TEST_CASE("align by item: a connection after a macro that ends with its own comm
     CHECK(format_stable(input, opts) == input);
 }
 
+TEST_CASE("align by item: a connection with no comma before it is aligned", "[formatter][regression][align]") {
+    // The two chains exclude each other, which the list's text cannot say.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 10;
+    opts.instance.instance_port_between_paren_width = 4;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "`ifdef FPGA\n"
+                              "    .clk\n"
+                              "`endif\n"
+                              "`ifdef ASIC\n"
+                              "    .clkb     (c   )\n"
+                              "`endif\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
 TEST_CASE("align: declarations after an unclosed call keep their columns", "[formatter][regression][align]") {
     // While `f(x, y);` is being typed: the initializer without its `)` runs
     // on, and must not take the columns of the lines below it.

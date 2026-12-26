@@ -1383,25 +1383,44 @@ private:
     // ---- connections ---------------------------------------------------------
 
     // The `(` of `.name(...)` in an instance's connections or parameter
-    // overrides: ConnectionOpen.  A macro can bring the comma before the `.`
-    // (`` `PORTS .a(x) ``), and one can be missing while the user types
-    // (`.a(x) .b(y)`); `x.f(y)` is a positional connection.
+    // overrides: ConnectionOpen.  A list is named or positional, never both,
+    // so one element that starts with a `.` makes every `.name(` directly in
+    // the list a connection, whatever stands before it: a directive can hide
+    // its comma, and a macro bring it (`` `PORTS .a(x) ``).  `x.f(y)` is one
+    // element of a positional list, or stands inside a connection's own `(`.
     void connections() {
+        std::vector<bool> named(size(), false);
+        size_t before = npos;
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]))
+                continue;
+            const size_t open = before == npos                           ? npos
+                                : role(before) == TokenRole::ListComma ? t_[before].immutable.syntax.enclosing_open
+                                                                       : before;
+            before = x;
+            if (!holds_connections(open))
+                continue;
+            size_t first = x;
+            while (first != npos && t_[first].lex.in_attribute_instance)
+                first = next_code(first + 1);
+            while (first != npos && kind(first) == TK::MacroUsage)
+                first = next_code(invocation_end(first) + 1);
+            if (first != npos && kind(first) == TK::Dot)
+                named[open] = true;
+        }
         for (size_t x = 0; x < size(); ++x) {
             const size_t open = t_[x].immutable.syntax.enclosing_open;
-            if (!code(t_[x]) || kind(x) != TK::OpenParenthesis || open == npos ||
-                (t_[open].immutable.syntax.bracket != BracketKind::InstancePorts &&
-                 t_[open].immutable.syntax.bracket != BracketKind::InstanceParams))
+            if (!code(t_[x]) || kind(x) != TK::OpenParenthesis || open == npos || !named[open])
                 continue;
             const size_t name = prev_code(x);
             const size_t dot = name == npos ? npos : prev_code(name);
-            const size_t before = dot == npos ? npos : prev_code(dot);
-            if (before != npos && kind(dot) == TK::Dot &&
-                (before == open || kind(before) == TK::Comma || t_[before].lex.in_attribute_instance ||
-                 macro_invocation_start(t_, before) != npos ||
-                 (match(before) != npos && role(match(before)) == TokenRole::ConnectionOpen)))
+            if (dot != npos && kind(dot) == TK::Dot)
                 set_role(x, TokenRole::ConnectionOpen);
         }
+    }
+    bool holds_connections(size_t open) const {
+        return open != npos && match(open) != npos && match(open) > open &&
+               (bracket(open) == BracketKind::InstancePorts || bracket(open) == BracketKind::InstanceParams);
     }
 
     // ---- macro rows ----------------------------------------------------------
