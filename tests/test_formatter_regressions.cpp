@@ -8649,7 +8649,7 @@ TEST_CASE("formatter: calls in a concatenation after many arguments format in li
         }
         return s + "endmodule\n";
     };
-    constexpr int kArgs = 1500;
+    constexpr int kArgs = 3000;
     check_format_scales("calls in a concatenation", 2.0, statements(4, kArgs), statements(1, kArgs * 4));
 }
 
