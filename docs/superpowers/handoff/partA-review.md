@@ -194,3 +194,29 @@ Windows, macOS, full ctest, scaling, the other 12 settings.
 Against main and 94bb799, 5 kinds of lists (variables, ANSI and non-ANSI ports, instance, enum), escaped names followed by comments, directives, format-off regions.
 #362 (35d1d49) and #363 (7643bcb) change the same formatter code as the reviewed commits.
 Not checked: full ctest, corpus, Windows, macOS.
+
+# Part A tasks 6 and 7, 1281f67 (tip 3e49877 on 7643bcb): NOT READY, two small fixes
+
+## Blocking
+**1. Valid connections lose their columns** (`connections()`, 1281f67). `prev_code()` steps over directives and format-off regions, so a comma hidden in a region, or none because two `ifdef`s exclude each other, makes the `.` look like a missing comma's.
+```systemverilog
+sub u (
+`ifdef FPGA
+  .clk
+`endif
+`ifdef ASIC
+  .clk_asic (c)   // now `.clk_asic(c)`
+`endif
+);
+```
+Also `.b` / region holding only `,` / `ifdef X` / `.a (3)`.
+Fix (tried): anything but comments between the token before and the `.` starts a connection. Both shapes equal the base again; 5000 valid-shaped lists 0 differences, and fewer on broken ones (54 -> 33 of 5000).
+
+**2. `variable_row()` is quadratic where the base is linear** (3e49877): `struct { logic a } s;` on every line (no `;` in the braces): 16000 lines 0.20 s -> 3.24 s. The scan looks for a `;` at a depth that is closed already.
+Fix (tried): stop when `brace_depth` falls below the declaration's (`semi = tokens.size()`): 0.21 s, no other difference.
+The other 27 broken shapes take what the base takes (nested unclosed brackets are quadratic in both).
+
+## Not blocking
+- The role is on the wrong `(` for a connection a macro call names: `` .`CAT(q, _r)(x) `` marks the macro's own. And `` sub u(`TB.f(y)) `` is a positional connection but gets the role. Output as on main in both. The oracle cannot see either (macro text).
+- `BreakContinuation` in the statement spec does nothing: a statement's row covers its own line only, so later lines are Foreign.
+- Only moved, not new: `loop_bodies()` (begin/end stack), the kind list of `can_hold_assignment()`, `assignment_row()` finding its operator by kind, `variable_row()` finding its `;` by depth.
