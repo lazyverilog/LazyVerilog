@@ -8787,6 +8787,21 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
             groups(4, kLines, already_long), groups(1, kLines * 4, already_long), o);
 }
 
+TEST_CASE("formatter: members without a `;` align in linear time", "[formatter][scaling]") {
+    // `struct { logic a } s;` -- while it is typed.  The search for the
+    // member's `;` ends with the braces it is in, not with the file.
+    const auto lines = [](const std::string& line) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < 4000; ++i)
+            s += line;
+        return s + "endmodule\n";
+    };
+    FormatOptions o;
+    o.var_declaration.align = true;
+    check_format_scales("alignment, members without a `;`", 2.0, lines("struct { logic a; } s;\n"),
+                        lines("struct { logic a } s;\n"), o);
+}
+
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
     // `sub u1 (...), u2 (...), ...;` -- the instance and gate predicates
     // (now the item parser's) asked each instance about the one before it,

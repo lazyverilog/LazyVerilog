@@ -5392,7 +5392,7 @@ private:
                        .gap = op_gap,
                        .adaptive = options.align_adaptive,
                        .snap = GridSnap::Own}};
-        spec.ends_at = BreakComment | BreakDirective | BreakContinuation | BreakForeign | BreakIndent;
+        spec.ends_at = BreakComment | BreakDirective | BreakForeign | BreakIndent;
         spec.lead = RowLead::Counts;
         spec.grid = grid();
         spec.min_rows = options.lhs_min_width > 0 ? 1 : 2;
@@ -5547,6 +5547,11 @@ private:
         size_t dimension = npos, name = npos, eq = npos, semi = first;
         for (; semi < tokens.size(); ++semi) {
             const SyntaxFacts& s = tokens[semi].immutable.syntax;
+            // `struct { logic a } s;` -- the member's braces close first.
+            if (s.brace_depth < at.brace_depth) {
+                semi = tokens.size();
+                break;
+            }
             // By depth, which recovers after a `(` that is never closed.
             if (kind_is(tokens[semi], TK::Semicolon) && s.paren_depth == at.paren_depth &&
                 s.bracket_depth == at.bracket_depth && s.brace_depth == at.brace_depth)
