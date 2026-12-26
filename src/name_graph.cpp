@@ -333,6 +333,13 @@ struct Builder : SyntaxVisitor<Builder> {
         add(each, separator);
         graph.uses.back().col += int(separator.rawText().size());
     }
+    /// The same when @p name, the token the parser found next, is not typed right
+    /// behind it: it stands on another line, past a directive, or a macro writes it.
+    void behind(const Token& separator, const Token& name, ExprKind kind, Id left) {
+        if (!name || !is_name(name) || !name.trivia().empty() ||
+            macro_writing(name) != macro_writing(separator))
+            unwritten(separator, kind, left);
+    }
     static bool role_in_call(const Use& use) {
         return (use.role == Role::Plain || use.role == Role::Path) && use.macro == kNone;
     }
@@ -676,10 +683,9 @@ struct Builder : SyntaxVisitor<Builder> {
         else
             head(*node.left);
         const auto role = scope_operator ? Role::Scoped : Role::Member;
+        behind(node.separator, node.right->getFirstToken(),
+               scope_operator ? ExprKind::Scoped : ExprKind::Member, left);
         if (const auto* right = node.right->as_if<IdentifierNameSyntax>()) {
-            if (right->identifier.isMissing())
-                unwritten(node.separator, scope_operator ? ExprKind::Scoped : ExprKind::Member,
-                          left);
             use(right->identifier, role, left);
         } else if (const auto* select = node.right->as_if<IdentifierSelectNameSyntax>()) {
             use(select->identifier, role, left);
@@ -690,9 +696,6 @@ struct Builder : SyntaxVisitor<Builder> {
             named_parameters(cls->parameters,
                              expr(scope_operator ? ExprKind::Scoped : ExprKind::Member,
                                   string(cls->identifier.valueText()), left));
-        } else if (node.right->kind == SyntaxKind::SuperHandle) {
-            // `this.` being written, with `super.x` on the next line.
-            unwritten(node.separator, ExprKind::Member, left);
         }
     }
     /// What stands before a dot.
@@ -709,8 +712,7 @@ struct Builder : SyntaxVisitor<Builder> {
     void handle(const MemberAccessExpressionSyntax& node) {
         head(*node.left);
         const auto left = value(node.left);
-        if (node.name.isMissing())
-            unwritten(node.dot, ExprKind::Member, left);
+        behind(node.dot, node.name, ExprKind::Member, left);
         use(node.name, Role::Member, left);
     }
     /// The type of an interface @p of seen through @p modport.
@@ -1081,6 +1083,7 @@ struct Builder : SyntaxVisitor<Builder> {
                 continue;
             const auto package = expr(ExprKind::TypeName, string(each->package.valueText()));
             use(each->package, Role::Type);
+            behind(each->doubleColon, each->item, ExprKind::Scoped, package);
             Import import;
             import.scope = scope;
             import.package = string(each->package.valueText());
@@ -1816,13 +1819,23 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
     if (!calls && !const_cast<SyntaxTree&>(tree).diagnostics().empty()) {
         SkippedTokens skipped;
         tree.root().visit(skipped);
+        const auto separates = [](TokenKind kind) {
+            return kind == TokenKind::Dot || kind == TokenKind::DoubleColon;
+        };
         auto before = TokenKind::Unknown;
-        for (const auto& token : skipped.tokens) {
+        for (size_t i = 0; i < skipped.tokens.size(); ++i) {
+            const auto& token = skipped.tokens[i];
             if (Builder::is_name(token)) {
                 builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
-                builder.use(token, before == TokenKind::Dot || before == TokenKind::DoubleColon
-                                       ? Role::Unhandled
-                                       : Role::Skipped);
+                builder.use(token, separates(before) ? Role::Unhandled : Role::Skipped);
+                // `pkg:: x;` in a class, where the parser sees no declaration.
+                if (i + 1 < skipped.tokens.size() && !separates(before) &&
+                    separates(skipped.tokens[i + 1].kind))
+                    builder.behind(skipped.tokens[i + 1],
+                                   i + 2 < skipped.tokens.size() ? skipped.tokens[i + 2] : Token(),
+                                   skipped.tokens[i + 1].kind == TokenKind::Dot ? ExprKind::Member
+                                                                                : ExprKind::Scoped,
+                                   builder.expr(ExprKind::Name, builder.string(token.valueText())));
             }
             before = token.kind;
         }

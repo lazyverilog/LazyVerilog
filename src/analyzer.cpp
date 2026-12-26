@@ -2312,9 +2312,11 @@ void Analyzer::parse_worker_loop() {
             const bool deferred_work = !deferred_shards.empty() || !deferred_dependents.empty();
             // The queue stayed empty for kLiveShardIdleDelay, so the user has
             // stopped typing and the deferred shards are worth building.
+            bool unlisted = false;
             for (const auto& [shard_uri, deferred] : std::exchange(deferred_shards, {})) {
                 const auto& [shard_state, listed] = deferred;
                 if (!listed) {
+                    unlisted = true;
                     get_dynamic_index(*shard_state);
                     continue;
                 }
@@ -2364,6 +2366,10 @@ void Analyzer::parse_worker_loop() {
                     start_background_indexer_locked();
                 }
             }
+            // A publish reads the names of the project again; without one, for a
+            // buffer the project does not list, it is done here.
+            if (unlisted)
+                refresh_project_names();
             if (deferred_work)
                 last_work = Clock::now();
             if (notify_idle && parse_idle_cb_)

@@ -4453,6 +4453,56 @@ function void c::f(); | endfunction)",
          R"(class c extends o#(act)::n; function void f(); | endfunction endclass)",
          {"a_f", "n_f"},
          {}},
+        {"a directive behind the dot",
+         {{"m.svh", "`define SAY(X) begin int s_l; $display(X); end\n"}},
+         R"(`include "m.svh"
+class it; int el_f; endclass
+class c; it h; function void f();
+ h.|
+ `SAY("x")
+ endfunction endclass)",
+         {"el_f"},
+         {"s_l"}},
+        {"a branch behind the dot",
+         {},
+         R"(class it; int el_f; endclass
+class c; it h; int z; function void f();
+ h.|
+`ifndef OFF
+ z = 1;
+`endif
+ endfunction endclass)",
+         {"el_f"},
+         {"z"}},
+        {"a name on the next line, before which a member is typed",
+         {},
+         R"(class it; int el_f; endclass
+class c; it h; int z; function void f();
+ h.e|
+ z = 1;
+ endfunction endclass)",
+         {"el_f"},
+         {"z"}},
+        {"the package of a property's type",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(class k; p::| x; endclass)",
+         {"t_t", "pc"},
+         {"x"}},
+        {"the package of a random property's type",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(class k; rand p::| x; endclass)",
+         {"t_t", "pc"},
+         {"x"}},
+        {"an import being written",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(module m; import p::|; endmodule)",
+         {"t_t", "pc"},
+         {}},
+        {"a virtual interface through a modport",
+         {{"i.sv", "interface bus; logic req, gnt; modport mp(input req, output gnt); endinterface\n"}},
+         R"(class k; virtual bus.mp v; function void f(); v.|; endfunction endclass)",
+         {"req", "gnt"},
+         {}},
         {"a comment before the next statement",
          {},
          R"(class it; int el_f; endclass class c; it h; int z; function void f(); h.| // z

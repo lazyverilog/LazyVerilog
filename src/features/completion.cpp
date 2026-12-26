@@ -3006,25 +3006,13 @@ static bool completion_context_needs_project_index(CompletionContextKind kind) {
 static std::optional<Analyzer::Members> members_before(const std::shared_ptr<const DocumentState>& state,
                                                        const Analyzer& analyzer, size_t offset) {
     const std::string& text = state->text;
-    size_t name = offset;
-    const bool written = !backward_read_word(text, name).empty();
-    size_t behind = name;
+    size_t behind = offset;
+    backward_read_word(text, behind);
     backward_skip_ws(text, behind);
     if (behind == 0 || (text[behind - 1] != '.' &&
                         (behind < 2 || text.compare(behind - 2, 2, "::") != 0)))
         return std::nullopt;
-    size_t next = name;
-    while (!written && next < text.size()) { // the parser reads on
-        if (std::isspace(static_cast<unsigned char>(text[next])))
-            ++next;
-        else if (text.compare(next, 2, "//") == 0)
-            next = std::min(text.find('\n', next), text.size());
-        else if (text.compare(next, 2, "/*") == 0)
-            next = std::min(text.find("*/", next), text.size() - 2) + 2;
-        else
-            break;
-    }
-    return analyzer.members_after(state, place_in(text, behind), place_in(text, next));
+    return analyzer.members_after(state, place_in(text, behind));
 }
 
 static lsCompletionItem member_item(const Analyzer::Members::Member& member, bool scope) {

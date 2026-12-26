@@ -616,14 +616,13 @@ class Analyzer {
         bool super{false};           ///< after `super.`, where a `new` can stand
     };
     /// Of the `.` or `::` that ends at @p behind, a 0-based line and column, in @p state's
-    /// tree; @p next is where the text goes on, which is the member's name when one is written.
-    /// Nothing when no value and no scope stands before it, as in `u(.p(x))`.
+    /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
-                                         std::pair<int, int> behind,
-                                         std::pair<int, int> next) const;
+                                         std::pair<int, int> behind) const;
     /// Of the class whose name, where it is declared or as the `C` of a body
-    /// `C::f`, is at @p place in @p state's tree.  Asked while typing, so of the
-    /// other files it can be what the last publish but one had.
+    /// `C::f`, is at @p place in @p state's tree.  Asked at every
+    /// keystroke, so what it inherits is read from the names last put together,
+    /// unless the class or its base is not in those yet.
     Members members_of_class(const std::shared_ptr<const DocumentState>& state,
                              std::pair<int, int> place) const;
 

@@ -1449,6 +1449,8 @@ void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& 
         return;
     case Type::Space:
         add_scope(result, of.scope, seen);
+        if (project_.scope(of.scope).kind == ScopeKind::Modport) // see member()
+            add_scope(result, parent(of.scope), seen);
         return;
     case Type::Class: {
         const auto all = lineage(of);
@@ -1969,7 +1971,7 @@ Resolver::References Resolver::references(const std::vector<DeclRef>& target,
         const auto& graph = project_.graph(i);
         const auto [first, last] = graph.used(graph.find(""));
         for (const auto* use = first; use != last; ++use) {
-            if (use->role != Role::Wildcard && use->role != Role::Unwritten)
+            if (use->role != Role::Wildcard)
                 continue;
             const auto& call = graph.exprs[use->qualifier];
             bool named = false;

@@ -289,9 +289,12 @@ No provider: the engine asks the resolver that also answers references and renam
   with nothing written behind it yet (`Role::Unwritten`), so the text before it is resolved
   like that of any other use. The nearest class comes first, then what it extends; of an
   array or a queue only its methods are offered. Nothing is offered when the type is not known.
+  A name that stands apart from the dot, on the next line or past a directive, counts as
+  not written behind it: the parser reads on, but it is the next statement.
 - `Analyzer::members_of_class()` lists the members of the class around the cursor, for a name
   with nothing before it. It is asked at every keystroke and so takes the project's names as
-  they were last put together; a publish has the background do that again.
+  they were last put together; a publish has the background do that again. Only a class that is
+  not in them yet, or not with this base, has the request put them together.
 
 ### NamedPortProvider
 
