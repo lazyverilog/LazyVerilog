@@ -1206,6 +1206,7 @@ private:
         commas();
         enum_values();
         modport_directions();
+        connections();
         macro_rows();
         declarations();
         header_ports();
@@ -1376,6 +1377,30 @@ private:
             if (first != npos && (is_port_direction(kind(first)) || kind(first) == TK::ImportKeyword ||
                                   kind(first) == TK::ExportKeyword || kind(first) == TK::ClockingKeyword))
                 set_role(first, TokenRole::ModportDirection);
+        }
+    }
+
+    // ---- connections ---------------------------------------------------------
+
+    // The `(` of `.name(...)` in an instance's connections or parameter
+    // overrides: ConnectionOpen.  A macro can bring the comma before the `.`
+    // (`` `PORTS .a(x) ``), and one can be missing while the user types
+    // (`.a(x) .b(y)`); `x.f(y)` is a positional connection.
+    void connections() {
+        for (size_t x = 0; x < size(); ++x) {
+            const size_t open = t_[x].immutable.syntax.enclosing_open;
+            if (!code(t_[x]) || kind(x) != TK::OpenParenthesis || open == npos ||
+                (t_[open].immutable.syntax.bracket != BracketKind::InstancePorts &&
+                 t_[open].immutable.syntax.bracket != BracketKind::InstanceParams))
+                continue;
+            const size_t name = prev_code(x);
+            const size_t dot = name == npos ? npos : prev_code(name);
+            const size_t before = dot == npos ? npos : prev_code(dot);
+            if (before != npos && kind(dot) == TK::Dot &&
+                (before == open || kind(before) == TK::Comma || t_[before].lex.in_attribute_instance ||
+                 macro_invocation_start(t_, before) != npos ||
+                 (match(before) != npos && role(match(before)) == TokenRole::ConnectionOpen)))
+                set_role(x, TokenRole::ConnectionOpen);
         }
     }
 

@@ -46,6 +46,9 @@ struct Owner {
     // `=` -- declares a variable, a net, a member or a port in a body
     // (declares_variables()).
     bool of_variable = false;
+    // The parameter override the token belongs to is an instance's, not a
+    // class specialization's.
+    bool of_instance = false;
 };
 
 // Does `node` declare variables var_declaration lines up -- a variable, net,
@@ -101,8 +104,10 @@ void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::Buff
         const bool of_variable = declaration && declares_variables(*declaration) &&
                                  (owner->kind == SyntaxKind::Declarator || owner->kind == SyntaxKind::IdentifierName ||
                                   gp->kind == SyntaxKind::Declarator);
+        const bool of_instance = gp && gp->kind == SyntaxKind::ParameterValueAssignment && gp->parent &&
+                                 gp->parent->kind == SyntaxKind::HierarchyInstantiation;
         out[loc.offset()] = {tok.kind,   owner->kind, gp ? gp->kind : SyntaxKind::Unknown,
-                             replicated, enum_member, of_variable};
+                             replicated, enum_member, of_variable, of_instance};
     }
 }
 
@@ -242,6 +247,13 @@ const std::vector<Fact>& facts() {
         {"initializer assign",
          [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::InitializerAssign; },
          [](const Owner& o) { return o.kind == TokenKind::Equals && o.of_variable; }},
+        {"connection open",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::ConnectionOpen; },
+         [](const Owner& o) {
+             return o.kind == TokenKind::OpenParenthesis &&
+                    (o.owner == SyntaxKind::NamedPortConnection ||
+                     (o.owner == SyntaxKind::NamedParamAssignment && o.of_instance));
+         }},
     };
     return table;
 }

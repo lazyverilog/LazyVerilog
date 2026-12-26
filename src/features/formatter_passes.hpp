@@ -2758,8 +2758,8 @@ public:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
         // DeclarationStart, PackedDimensionOpen, EnumValueAssign, ModportDirection,
-        // DeclaratorName, InitializerAssign, TrailingDimensionOpen, a delay's
-        // DelayHash and Grouping, InstancePorts, InstanceParams and
+        // DeclaratorName, InitializerAssign, ConnectionOpen,
+        // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
         // and a brace-body member's member_kind.
         if (items == Items::Parse)
@@ -5990,8 +5990,7 @@ private:
             for_each_list(tokens, kind, [&](size_t open, const std::vector<ListItem>& items) {
                 std::vector<AlignRow> rows;
                 for (const ListItem& item : items)
-                    if (kind_is(tokens[item.first], TK::Dot))
-                        add_connection(tokens, open, item, rows);
+                    add_connection(tokens, open, item, rows);
                 place_columns(tokens, spec, rows);
             });
         };
@@ -6004,11 +6003,14 @@ private:
     // The row of `.name (signal)`, if the element is one: `.name` alone and
     // `.*` have no columns.
     void add_connection(const TokenStream& tokens, size_t open, const ListItem& item, std::vector<AlignRow>& rows) const {
-        const size_t dot = item.first;
-        const size_t name = layout_next(tokens, dot + 1, item.last + 1);
-        const size_t paren = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
+        const size_t paren = find_role(tokens, item, TokenRole::ConnectionOpen);
         const size_t close = paren == npos ? npos : tokens[paren].immutable.syntax.matching_token;
-        if (close == npos || close > item.last || !kind_is(tokens[paren], TK::OpenParenthesis))
+        if (close == npos || close > item.last)
+            return;
+        const size_t name = layout_prev(tokens, paren);
+        const size_t dot = layout_prev(tokens, name);
+        // `(* k *) .a(b)` and `` `PORTS .a(b) `` have no columns.
+        if (dot != item.first)
             return;
         AlignRow row = element_row(tokens, open, item, name, 2);
         row.cells[0] = {.width = 1 + token_width(tokens[name]), .anchor = paren};

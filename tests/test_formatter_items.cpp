@@ -1005,6 +1005,18 @@ TEST_CASE("items: a modport's directions", "[formatter][items]") {
     CHECK(tok(v, "input", 1).role == TokenRole::None);
 }
 
+TEST_CASE("items: an instance's named connections", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items("module m;\nsub #(.W(1), .X) u (.a(f(x)), `PORTS .b(2), (* k *) .c(3) .e(7), .d, .*);\n"
+                         "sub v (x.f(4), (5));\ncls #(.T(6)) c = new;\nendmodule\n");
+    // The token before the first one spelled `text`.
+    const auto before = [&](const std::string& text) { return (&tok(v, text) - 1)->role; };
+    for (const char* inside : {"1", "f", "2", "3", "7"})
+        CHECK(before(inside) == TokenRole::ConnectionOpen);
+    for (const char* inside : {"x", "4", "5", "6"})
+        CHECK(before(inside) != TokenRole::ConnectionOpen);
+}
+
 TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {
     // At both values of the option, nested or not, and after a comment or a
     // format-off region; a comment above it is the header's.
