@@ -217,3 +217,19 @@ output reg abc    ,
 - Docs (`options.md`, `[format.port_declaration]`) and code disagree, for ANSI and non-ANSI ports alike. The skill says nothing.
 - **Rule**: the docs' one. It is what `var_declaration` does with an initializer, and a long default then no longer moves the
   other names' delimiters away from the name column. It changes every port with a default; else correct the sentence.
+
+## 15. A comment over several lines between a header port's type and its name
+
+```systemverilog
+my_t /* a                                         // today, no direction: the last line widens the group
+                               long last line */ a,
+my_t                                           cccc,
+
+input my_t /* a                                   // today, a direction: it does not
+                               long last line */ a,
+input my_t cccc,
+```
+
+- A comment over lines right before a port (`/* a` / `b */ input x`) moves its own row only.
+- **Rule**: the last line moves its own row only and widens no group, in both kinds of port. One comment must not push out every
+  port of the list. A comment on one line stays part of the type's width in both. Changes only such a port with no direction.

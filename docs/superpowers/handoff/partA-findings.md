@@ -7,6 +7,9 @@ depend on the minimums, so the shape is what counts in the outputs below.
    `input int a = P[3],` -> `input int a = P [3],`; `output .o(y[1])` -> `output .o(y [1])`. Expected: no blank.
    Seen with `align_adaptive = true`; without it only when the padded direction and type leave the leftover column right
    of the text (`input int a = P[3], input int bbbb`, not beside an `output`). Large minimums hide it too.
+   The patch for it is ready (120b291, branch fix/ansi-second-writer), but the loop must not just go. It also places ports the
+   list aligner gives no row (a single port after a macro line, for example): without it `output a [2]` becomes `a[2]` and
+   `my_t [7:0]` becomes `my_t[7:0]`. The PR that removes it first needs a row in the engine (`align_header_ports()`) for those.
 2. **A non-ANSI port's default value is read as its name**, `port_declaration.align`, all min 0:
    `output reg q = DEF; input logic v = K, w;` -> `output reg q =   DEF ;` / `input  logic v = K   , w   ;`.
    Expected: the name column at `q`, the default after it.
@@ -85,3 +88,106 @@ indent changes, so `a` and `bb` share their columns. Valid text cannot have this
 
 `my_t x, assign #3 yyy = a;` -- main takes the `=` for the declaration's and aligns it. The parser gives it no
 InitializerAssign: what follows the `,` is no declarator. So the `;` stands where it does for `my_t x;`.
+
+## 21. A macro call as a header port's name is measured by the macro's name only
+
+```systemverilog
+input logic `CAT(q, _r)[2],     // align_adaptive = false, all minimums 0
+input logic [1:0] s [2][3],
+```
+
+Main prints `` `CAT(q, _r)[2] `` with no blank before `[2]`, and `[2]` not in the column of the others: the name's width is that of
+`` `CAT ``. Expected: the whole call is the name, as in a port declared in a body (since #364). Task 9 keeps main's output; it takes one
+expression (`name_last` in `add_header_port()`) to change it.
+
+## 22. A port's second unpacked dimension counts in no column
+
+`input logic a [2][3], z` and `output reg b [2][3];` -- section 5 is as wide as `[2]`, so with `align_adaptive = false` the `,` or `;`
+of the widest row stands right of the others'. Header ports and body ports alike. Expected: all dimensions count.
+
+## 23. A comment on a line of its own before a format-off region in a header joins the line above on the second pass
+
+```systemverilog
+module mm (input a,
+/* own */
+// verilog_format: off
+// verilog_format: on
+
+output b);
+```
+
+First pass: `/* own */` on its own line. Second pass: `input a, /* own */`. Not idempotent, at default settings. About 1 in 200
+random headers with regions in them.
+
+## 24. A port in an `` `else `` far too deep (valid text, default settings, no alignment)
+
+```systemverilog
+module m (
+`ifdef X
+  output f = '{0, 1},
+`endif
+  output t#(1) a,
+`ifdef X
+`else
+  output z
+`endif
+);
+endmodule
+```
+
+Printed, at `indent_size = 2` and nothing else set:
+
+```systemverilog
+module m(
+`ifdef X
+  output f = '{0, 1},
+`endif
+  output t #(1) a,
+`ifdef X
+`else
+              output z       // 14 blanks; expected 2
+`endif
+);
+endmodule
+```
+
+Three things have to come together; take one away and `output z` stands at 2:
+- a default with braces (`'{0, 1}`, `'{0}`, `{c, d}`; not `1`) in a conditional branch before it;
+- a port with type parameters (`t#(1)`) after that branch;
+- `output z` in an `` `else `` (in an `` `ifndef `` it is right). A port in the `` `ifdef `` branch changes nothing.
+
+`z` stands under the `1` of `t #(1)`. The first two alone show a second symptom, with no conditional at all: `t #(1) a` stays on one
+line, while without the braced default it is broken into three (`t #(`, `1`, `) a`). So one run lays the parameter list out hanging and
+another broken, and the merged stream takes the indent of the first. Not analysed further. Beside finding 16 the only way found to get
+two indents in one header.
+
+## 25. A comment over several lines inside a port's name field puts the `,` at a column without meaning
+
+```systemverilog
+input a = 1 /* x
+   y */ + escd,          // section5_min_width = 1
+```
+
+Main counts the field as if the comment had no line break in it, so the `,` stands at a column no other row has. Expected: the text
+before the `,` starts at the comment's last line. With an escaped name right before the `,` (`` + \esc , ``) the engine counts the blank
+that ends the name here, too, so its `,` stands one blank further right than main's: the one difference task 9 has on valid text.
+
+## 26. Four mutants of `tools/mutate_formatter.py` no longer match the source (tool, not the formatter)
+
+`block-level-inside-item`, `unit-nested-in-block`, `list-struct-body-depth` and `struct-close-empty-body` name snippets that main changed
+before this branch; the tool refuses them. The two the refactor itself moved are re-derived on it.
+
+## Token readers the refactor only moved (task 11; for later)
+
+The guard "consumers do not classify tokens" has nothing against them, and each reads as main does. In a row reader they are still
+decisions the item parser could write as facts:
+
+- `loop_bodies()`: which `begin` is a loop's, with a stack of its own.
+- `can_hold_assignment()`: a list of kinds and roles that keep a line out of the statement aligner.
+- `assignment_row()`: the statement's operator, the first top-level assignment operator on the line. The parser has roles for a
+  `<=` and for an initializer's `=`, none for a statement's `=` or `+=`.
+- `declaration_semicolon()`: the declaration's `;`, by depth. The parser finds the same `;` for declarations and body ports.
+- `unpacked_dimension()`: the first `[` after a port's name. `TrailingDimensionOpen` marks it, but not after a macro call as the name.
+- `add_header_port()`: a port with no direction starts with `interface` or an identifier.
+- `after_macro_line()`: `top_level_list_items()` does not split at a macro line, so the port aligner does; it goes with finding 16.
+- `align_header_port_types()`: the older writer (finding 1).
