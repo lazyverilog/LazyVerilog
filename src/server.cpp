@@ -2307,7 +2307,7 @@ void LazyVerilogServer::register_handlers() {
             }
             CancellationToken tok;
             rsp.result = impl_->completion_engine.complete(
-                req.params, *state, analyzer_, tok,
+                req.params, state, analyzer_, tok,
                 config_for(req.params.textDocument.uri.raw_uri_)->design);
         } catch (const CompletionCancelled&) {
             rsp.result = CompletionList{};

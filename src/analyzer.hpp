@@ -494,6 +494,11 @@ class ClassFinder {
     std::unique_ptr<Impl> impl_;
 };
 
+namespace names {
+enum class DeclKind : uint8_t;
+struct DeclRef;
+}
+
 class Analyzer {
   public:
     Analyzer();
@@ -596,6 +601,31 @@ class Analyzer {
 
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
+
+    /// What can be written after a `.` or a `::`.
+    struct Members {
+        struct Member {
+            std::string name;
+            names::DeclKind kind{};
+            std::string detail; ///< its type, as written
+            int level{0};       ///< how many classes up it is declared
+        };
+        std::vector<Member> members; ///< the nearest first, one of each name
+        bool array{false};           ///< an array or a queue: its methods
+        bool scope{false};           ///< after `::`
+        bool super{false};           ///< after `super.`, where a `new` can stand
+    };
+    /// Of the `.` or `::` that ends at @p behind, a 0-based line and column, in @p state's
+    /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
+    std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
+                                         std::pair<int, int> behind) const;
+    /// Of the class at @p path in @p state's text: the names of the packages,
+    /// modules, generate blocks and classes around it and its own, or `C::f` for the body of `f`
+    /// outside of `C`.  Asked at every keystroke, so it is read from the names
+    /// last put together, unless this text had no such class then or it extended
+    /// another one.
+    Members members_of_class(const std::shared_ptr<const DocumentState>& state,
+                             const std::vector<std::string>& path) const;
 
     /// What a call calls.
     struct Callee {
@@ -1229,6 +1259,14 @@ class Analyzer {
     project_names(std::vector<std::shared_ptr<const DocumentState>>& states,
                   const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
                   const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
+    /// Makes the last of them current again, off the request path.
+    void refresh_project_names() const;
+    /// Held for all of it: the one that starts last, with the newest files, is
+    /// the one whose names stay.
+    mutable std::mutex refreshing_names_mutex_;
+    /// Names in @p names as members, the nearest first.
+    void add_members(ProjectNames& names, const std::vector<std::vector<names::DeclRef>>& levels,
+                     Members& result) const;
     /// The buffers that have a tree.
     std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;
     /// A file's graph read again with definitions it did not see, by its uri.

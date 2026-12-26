@@ -1161,7 +1161,6 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
         CHECK(patched->shards[i].index->modules.size() == full->shards[i].index->modules.size());
     }
     CHECK(patched->class_slots == full->class_slots);
-    CHECK(patched->specialization_slots == full->specialization_slots);
     CHECK(patched->macro_shard_slots == full->macro_shard_slots);
     REQUIRE(patched->module_by_name.size() == full->module_by_name.size());
     for (const auto& [name, ref] : full->module_by_name) {
@@ -1176,18 +1175,6 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
     CHECK(!patched->module_duplicates.contains("fifo"));
 
     REQUIRE(patched->find_class("extra_c", base) != nullptr);
-    REQUIRE(patched->find_specialization("bit_base_t", base) != nullptr);
-    const auto names = [](const auto& members) {
-        std::vector<std::string> out;
-        for (const auto& member : *members)
-            out.push_back(member.name + "@" + std::to_string(member.depth));
-        return out;
-    };
-    const auto inherited = names(patched->inherited_members("child_c", paths[1]));
-    CHECK(inherited == names(full->inherited_members("child_c", paths[1])));
-    CHECK(std::find(inherited.begin(), inherited.end(), "base_g@2") != inherited.end());
-    CHECK(std::find(inherited.begin(), inherited.end(), "hdr_f@3") != inherited.end());
-
     fs::remove_all(dir);
 }
 

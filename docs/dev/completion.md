@@ -34,8 +34,6 @@ textDocument/completion request
         │
         ├─► KeywordProvider
         ├─► IdentifierProvider
-        ├─► MemberProvider
-        ├─► PackageScopeProvider
         ├─► NamedPortProvider
         ├─► ParameterProvider
         ├─► MacroProvider
@@ -282,28 +280,23 @@ For `ClassExtends`: filters to class and interface names only.
 
 For `EventControl`: prioritizes signals of type `event` or ports of direction `input`.
 
-### MemberProvider
+### After `.` and `::`, and inherited names
 
-Accepts: `MemberAccess`
+No provider: the engine asks the resolver that also answers references and rename
+([name resolution](name-resolution.md)).
 
-Resolves `scope_name` to a type:
-
-1. Check `SyntaxIndex::module_by_name` — if hit, return port names.
-2. Check `SyntaxIndex::interface_by_name` — return signals + modport names.
-3. Check `SyntaxIndex::class_by_name` — return fields + methods.
-4. Check if `scope_name` is a local variable: scan port declarations of the enclosing module for `scope_name`, extract its declared type, then repeat from step 1–3 with that type.
-5. If the type is a typedef, resolve one step via `SyntaxIndex::typedef_by_name`.
-6. If still unresolved: return empty (do not pollute results with unrelated items).
-
-**Limitation:** Multi-step typedef chains and parameterized types may not resolve. This is an accepted tradeoff of the SyntaxTree + heuristics approach. See [Slang Integration](#slang-integration-ideas) for the upgrade path.
-
-### PackageScopeProvider
-
-Accepts: `PackageScope`
-
-Looks up `scope_name` in `SyntaxIndex::package_by_name`, returns `exported_names` as completion items.
-
-Includes wildcard-imported packages: scan the current file's `import pkg::*` statements and merge all matching packages.
+- `Analyzer::members_after()` lists what can follow a `.` or `::`. The name graph marks one
+  with nothing written behind it yet (`Role::Unwritten`), so the text before it is resolved
+  like that of any other use. The nearest class comes first, then what it extends; of an
+  array or a queue only its methods are offered. Nothing is offered when the type is not known.
+  A name that stands apart from the dot, on the next line or past a directive, counts as
+  not written behind it: the parser reads on, but it is the next statement.
+- `Analyzer::members_of_class()` lists the members of the class around the cursor, for a name
+  with nothing before it. It is asked at every keystroke and so takes the project's names as
+  they were last put together; a publish has the background do that again. The class is
+  found by where it is (the packages, modules, generate blocks and classes around it and its name, or the `C::f`
+  of a body outside of it). Only when the text had no such class at that time, or one that
+  extended something else, does the request put them together.
 
 ### NamedPortProvider
 
@@ -621,9 +614,8 @@ The current design uses `SyntaxTree + SyntaxIndex` (no `Compilation`). This is i
 If a lazy compilation approach is added to `Analyzer` in the future:
 
 1. Add `analyzer_.get_compilation(uri)` returning `std::optional<slang::Compilation*>`.
-2. `MemberProvider` checks for compilation first; falls back to SyntaxIndex.
-3. `EnumProvider` uses `compilation->lookupName()` for full typedef chain resolution.
-4. Compilation runs on a low-priority background thread; results land in a cache keyed by (uri, version).
+2. `EnumProvider` uses `compilation->lookupName()` for full typedef chain resolution.
+3. Compilation runs on a low-priority background thread; results land in a cache keyed by (uri, version).
 
 No changes to the provider interface are required.
 
@@ -640,10 +632,9 @@ Build in this order to get value at each step:
 | 3 | `IdentifierProvider` (modules, interfaces, classes from SyntaxIndex) | Most-used general completion |
 | 4 | `SyntaxIndex` extension (classes, typedefs, macros, packages) | Enables phases 5–8 |
 | 5 | `NamedPortProvider` | Highest editor-UX value for SV |
-| 6 | `MemberProvider` (best-effort type resolution) | `obj.` completion |
+| 6 | `Analyzer::members_after()` (the resolver) | `obj.` and `pkg::` completion |
 | 7 | `MacroProvider` | `` `macro `` completion |
 | 8 | `SnippetProvider` | Structural snippets |
-| 9 | `PackageScopeProvider` | `pkg::` completion filtered to symbols indexed under that package |
 | 10 | `ParameterProvider` | `#(.param` completion |
 | 11 | `EnumProvider` + type-aware ranking | `state <= IDLE` |
 | 12 | `include_file_items()` | `` `include "`` |
@@ -681,10 +672,10 @@ Do not skip Phase 1–3. They are the scaffolding everything else plugs into.
 | Cursor inside block comment | Return empty list (detect by token kind `BlockComment`) |
 | Cursor inside string literal | Return empty list, or `include_file_items()` only (for `include "`) |
 | Module not found in index | `NamedPortProvider` returns empty; `IdentifierProvider` covers it |
-| Unknown `scope_name` in `obj.` | `MemberProvider` returns empty; no fallback to all-symbols |
+| `obj.` whose type is not known | Nothing is offered; no fallback to all symbols |
 | Cancellation during provider loop | Throw `CompletionCancelled`, return empty response with `$/cancelRequest` acknowledgement |
 | `extra_files` contain UVM source | MacroProvider + IdentifierProvider naturally cover UVM symbols |
-| Parameterized class `my_class #(T)` member access | `MemberProvider` cannot resolve; returns empty for that member — acceptable limitation |
+| Parameterized class `my_class #(T)` member access | `T` is what the handle was declared with, else its default |
 | Forward declaration only (no body) | Providers return the name but no members; degradation is correct |
 | Wildcard import `import pkg::*` | `IdentifierProvider` merges all symbols from all wildcard-imported packages |
 | Nested generate block | Context detection still works (token-based); scope filtering is best-effort |
@@ -692,22 +683,6 @@ Do not skip Phase 1–3. They are the scaffolding everything else plugs into.
 ---
 
 ## Edge Cases
-
-### Hierarchical References
-
-`top.dut.signal` chains require multi-step instance resolution. This is out of scope for the SyntaxIndex approach. `MemberProvider` resolves exactly one `.` hop. For deeper chains, return empty after the first unresolved step.
-
-### Virtual Interfaces
-
-`virtual interface` variables hold an interface type name that is not recoverable from the SyntaxTree without full type propagation. Best-effort: scan variable declarations for `virtual interface IfaceName vif` patterns using `TokenKind` and treat `IfaceName` as the resolved type.
-
-### Anonymous Structs
-
-```systemverilog
-struct packed { logic [3:0] a; logic b; } my_struct;
-```
-
-Fields are not stored by name in the SyntaxIndex. `MemberProvider` will return empty for anonymous struct members. Named typedefs (`typedef struct { ... } my_t;`) are covered via `TypedefEntry`.
 
 ### Macro-Generated Code
 

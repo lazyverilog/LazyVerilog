@@ -71,7 +71,7 @@ static CompletionList complete_at(CompletionEngine& engine, Analyzer& analyzer,
     CancellationToken tok;
     auto state = analyzer.get_state(uri);
     REQUIRE(state != nullptr);
-    return engine.complete(params, *state, analyzer, tok, design);
+    return engine.complete(params, state, analyzer, tok, design);
 }
 
 struct SyntheticUvmFixture {
@@ -2323,7 +2323,7 @@ TEST_CASE("completion: a member access typed just now waits for its parse",
     CHECK(state->text == after);
 
     CancellationToken tok;
-    auto result = engine.complete(params, *state, analyzer, tok, DesignConfig{});
+    auto result = engine.complete(params, state, analyzer, tok, DesignConfig{});
     CHECK(has_label(result, "max_len"));
     CHECK_FALSE(has_label(result, "module"));
 }
@@ -3601,7 +3601,7 @@ TEST_CASE("completion: a package-qualified base picks that package's typedef",
 
 // A chain cut before the declaring class gives no answer rather than the
 // default: an argument in it may have set the parameter.
-TEST_CASE("completion: a cut forwarding chain does not fall back to the default",
+TEST_CASE("completion: a parameter is handed down a long chain of bases",
           "[completion][inherited]") {
     ScratchTree tree("lazyverilog-completion-param-cut");
     tree.write("lazyverilog.toml", "[design]\n");
@@ -3628,13 +3628,13 @@ TEST_CASE("completion: a cut forwarding chain does not fall back to the default"
         auto [line, col] = pos_after(text, "    req.");
         return complete_at(engine, analyzer, uri, line, col);
     };
-    // Within 8 steps the actual arrives; past them, nothing rather than dflt_c.
     CHECK(has_label(complete_in("fwd5 #(item_c)"), "addr"));
     auto deep = complete_in("fwd9 #(item_c)");
-    CHECK_FALSE(has_label(deep, "addr"));
+    CHECK(has_label(deep, "addr"));
     CHECK_FALSE(has_label(deep, "dflt_f"));
-    // A class-scoped typedef is no specialization the lookup follows.
-    CHECK_FALSE(has_label(complete_in("holder::inner_t"), "dflt_f"));
+    const auto scoped = complete_in("holder::inner_t");
+    CHECK(has_label(scoped, "addr"));
+    CHECK_FALSE(has_label(scoped, "dflt_f"));
     // No argument anywhere: the default is the answer.
     CHECK(has_label(complete_in("drv_base"), "dflt_f"));
 }
@@ -4312,4 +4312,317 @@ TEST_CASE("completion: warm `include cost does not grow with the +incdir+ count"
         "`include completion", 3, 1, [&] { return one.cost(); }, [&] { return many.cost(); });
     // And no directory is listed again, which a ratio near the limit could hide.
     CHECK(include_dir_listing_count() == listed);
+}
+
+// ── What stands behind a dot is what the resolver says ──────────────────────
+
+TEST_CASE("completion: after a dot or `::`", "[completion][members]") {
+    struct Case {
+        const char* what;
+        std::vector<std::pair<std::string, std::string>> files;
+        std::string text; ///< `|` is the cursor
+        std::vector<std::string> offered, not_offered;
+    };
+    const std::vector<Case> cases{
+        {"interface class base",
+         {},
+         R"(interface class ia; pure virtual function void fa(); endclass
+interface class ib extends ia; pure virtual function void fb(); endclass
+module m; ib h; initial h.|; endmodule)",
+         {"fa", "fb"},
+         {}},
+        {"typedef base named like a class",
+         {{"p.sv", R"(package p; class base; int right_f; endclass endpackage
+)"}, {"q.sv", R"(package q; class base_t; int wrong_f; endclass endpackage
+)"}},
+         R"(package r; typedef p::base base_t; class c extends base_t; endclass
+class d; c h; function void f(); h.| endfunction endclass endpackage)",
+         {"right_f"},
+         {"wrong_f"}},
+        {"wildcard + same-name file class",
+         {{"p.sv", R"(package p; class item; int far_f; endclass endpackage
+)"}},
+         R"(package r; import p::*; class item; int near_f; endclass
+class d; item h; function void f(); h.| endfunction endclass endpackage)",
+         {"near_f"},
+         {"far_f"}},
+        {"nested class base",
+         {},
+         R"(class outer; class inner; int in_f; endclass class deep extends inner; int dp_f; endclass deep h; function void f(); h.| endfunction endclass)",
+         {"in_f", "dp_f"},
+         {}},
+        {"queue handle",
+         {},
+         R"(class it; int el_f; endclass class c; it q[$]; function void f(); q.| endfunction endclass)",
+         {"push_back", "size"},
+         {"el_f"}},
+        {"array handle",
+         {},
+         R"(class it; int el_f; endclass class c; it a[4]; function void f(); a.| endfunction endclass)",
+         {"size"},
+         {"el_f"}},
+        {"array indexed",
+         {},
+         R"(class it; int el_f; endclass class c; it a[4]; function void f(); a[1].| endfunction endclass)",
+         {"el_f"},
+         {}},
+        {"super same-named base",
+         {{"p.sv", R"(package p; class drv; int base_f; endclass endpackage
+)"}},
+         R"(package r; class drv extends p::drv; int own_f; function void f(); super.| endfunction endclass endpackage)",
+         {"base_f"},
+         {"own_f"}},
+        {"call result",
+         {},
+         R"(class it; int el_f; endclass class c; function it get(); return null; endfunction function void f(); get().| endfunction endclass)",
+         {"el_f"},
+         {}},
+        {"generic nested base",
+         {},
+         R"(class act; int a_f; endclass class o #(type T=act); class n extends T; int n_f; endclass endclass class c extends o#(act)::n; function void f(); this.| endfunction endclass)",
+         {"a_f", "n_f"},
+         {}},
+        {"type param given",
+         {},
+         R"(class act; int a_f; endclass class box #(type T=int); T v; endclass module m; box #(act) b; initial b.v.|; endmodule)",
+         {"a_f"},
+         {}},
+        {"static scope",
+         {},
+         R"(class c; static int s_f; static function c get(); return null; endfunction int i_f; endclass module m; initial c::get().|; endmodule)",
+         {"i_f"},
+         {}},
+        {"this. before a line of super.",
+         {},
+         R"(class b; int b_f; endclass class c extends b; int c_f; function void f();
+ this.|
+ super.f();
+ endfunction endclass)",
+         {"b_f", "c_f"},
+         {}},
+        {"a member of a package, exported",
+         {{"p.sv", R"(package p; class deep_c; endclass int deep_v; endpackage
+)"}, {"q.sv", R"(package q; import p::*; export p::*; class near_c; endclass endpackage
+)"}},
+         R"(module m; q::| endmodule)",
+         {"near_c", "deep_c", "deep_v"},
+         {}},
+        {"a static member of a class",
+         {},
+         R"(class c; static int s_f; typedef int t_t; endclass module m; initial c::|; endmodule)",
+         {"s_f", "t_t"},
+         {}},
+        {"a handle through a virtual interface",
+         {},
+         R"(interface bus_if; logic sig; modport drv(input sig); endinterface class c; virtual bus_if vif; function void f(); vif.| endfunction endclass)",
+         {"sig", "drv"},
+         {}},
+        {"a word that is being written",
+         {},
+         R"(class it; int el_f; endclass class c; it h; function void f(); h.e| endfunction endclass)",
+         {"el_f"},
+         {}},
+        {"by itself, a base of the class's own name",
+         {{"p.sv", R"(package p; class drv; int base_f; endclass endpackage
+)"}},
+         R"(package r; class drv extends p::drv; int own_f; function void f(); | endfunction endclass endpackage)",
+         {"own_f", "base_f"},
+         {}},
+        {"by itself, a base that is a nested class",
+         {},
+         R"(class outer; class inner; int in_f; endclass class deep extends inner; int dp_f; function void f(); | endfunction endclass endclass)",
+         {"in_f", "dp_f"},
+         {}},
+        {"by itself, a typedef base named like another class",
+         {{"p.sv", R"(package p; class base; int right_f; endclass endpackage
+)"}, {"q.sv", R"(package q; class base_t; int wrong_f; endclass endpackage
+)"}},
+         R"(package r; typedef p::base base_t; class c extends base_t; function void f(); | endfunction endclass endpackage)",
+         {"right_f"},
+         {"wrong_f"}},
+        {"by itself, in a body outside of the class",
+         {{"p.sv", R"(class base; int base_f; endclass
+)"}},
+         R"(class c extends base; int own_f; extern function void f(); endclass
+function void c::f(); | endfunction)",
+         {"own_f", "base_f"},
+         {}},
+        {"by itself, what is inherited through a base's parameter",
+         {{"p.sv", R"(class act; int a_f; endclass class o #(type T=act); class n extends T; int n_f; endclass endclass
+)"}},
+         R"(class c extends o#(act)::n; function void f(); | endfunction endclass)",
+         {"a_f", "n_f"},
+         {}},
+        {"a directive behind the dot",
+         {{"m.svh", "`define SAY(X) begin int s_l; $display(X); end\n"}},
+         R"(`include "m.svh"
+class it; int el_f; endclass
+class c; it h; function void f();
+ h.|
+ `SAY("x")
+ endfunction endclass)",
+         {"el_f"},
+         {"s_l"}},
+        {"a branch behind the dot",
+         {},
+         R"(class it; int el_f; endclass
+class c; it h; int z; function void f();
+ h.|
+`ifndef OFF
+ z = 1;
+`endif
+ endfunction endclass)",
+         {"el_f"},
+         {"z"}},
+        {"a name on the next line, before which a member is typed",
+         {},
+         R"(class it; int el_f; endclass
+class c; it h; int z; function void f();
+ h.e|
+ z = 1;
+ endfunction endclass)",
+         {"el_f"},
+         {"z"}},
+        {"the package of a property's type",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(class k; p::| x; endclass)",
+         {"t_t", "pc"},
+         {"x"}},
+        {"the package of a random property's type",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(class k; rand p::| x; endclass)",
+         {"t_t", "pc"},
+         {"x"}},
+        {"an import being written",
+         {{"p.sv", "package p; typedef int t_t; class pc; endclass endpackage\n"}},
+         R"(module m; import p::|; endmodule)",
+         {"t_t", "pc"},
+         {}},
+        {"a virtual interface through a modport",
+         {{"i.sv", "interface bus; logic req, gnt; modport mp(input req, output gnt); endinterface\n"}},
+         R"(class k; virtual bus.mp v; function void f(); v.|; endfunction endclass)",
+         {"req", "gnt"},
+         {}},
+        {"a file that begins with a macro",
+         {{"b.sv", "class base; int el_f; endclass\n"}},
+         R"(`define D typedef int tt;
+`D
+class c extends base; int own_f; function void f(); | endfunction endclass)",
+         {"el_f", "own_f"},
+         {}},
+        {"a body outside its class, in a file that begins with a macro",
+         {{"b.sv", "class base; int el_f; endclass\n"}},
+         R"(`define D typedef int tt;
+`D
+class c extends base; int own_f; extern function void f(); endclass
+function void c::f(); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a base whose argument is a macro of another file",
+         {{"defs.sv", "`define XW 8\n"}, {"b.sv", "class base; int el_f; endclass class pb #(int W=1) extends base; endclass\n"}},
+         R"(class c extends pb #(`XW); function void f(); | endfunction endclass)",
+         {"el_f"},
+         {}},
+        {"a file that `include`s a class where the cursor is",
+         {{"far.svh", "class far;\n  int far_f;\n  int far_g;\n  int far_h;\n  int far_i;\n  int far_j;\n  int far_k;\n  int far_l;\nendclass\n"}, {"b.sv", "class base; int el_f; endclass\n"}},
+         R"(class c extends base; int o; function void f(); int a; int b; | endfunction endclass
+`include "far.svh"
+)",
+         {"el_f"},
+         {"far_f"}},
+        {"two classes of one name in a file",
+         {},
+         R"(package p1; class base; int a_f; endclass class c extends base; int a_g; endclass endpackage
+package p2; class base; int el_f; endclass class c extends base; int own_f; function void f(); | endfunction endclass endpackage)",
+         {"el_f", "own_f"},
+         {"a_f", "a_g"}},
+        {"a class in a class of its name",
+         {},
+         R"(class base; int el_f; endclass class c extends base; int xo_1; class c extends base; int xo_2; endclass function void f(); | endfunction endclass)",
+         {"el_f", "xo_1"},
+         {"xo_2"}},
+        {"a class of a package, for a property's type",
+         {{"p.sv", "package p; class pc; typedef int in_t; endclass endpackage\n"}},
+         R"(class c;
+ p::pc::|
+ int y; endclass)",
+         {"in_t"},
+         {"pc"}},
+        {"a class with arguments, for a property's type",
+         {{"p.sv", "class db #(type T = int); typedef T elem_t; endclass class x; endclass\n"}},
+         R"(class c;
+ db#(x)::|
+ int y; endclass)",
+         {"elem_t"},
+         {}},
+        {"a constructor outside its class",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class c extends base; int own_f; extern function new(string n); endclass
+function c::new(string n); super.new(n); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a constructor outside its class, with nothing in it",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class c extends base; int own_f; extern function new(); endclass
+function c::new(); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a constructor of a class in a class",
+         {{"b.sv", "class base; int el_f; function new(string n); endfunction endclass\n"}},
+         R"(class o; class c extends base; int own_f; extern function new(string n); endclass endclass
+function o::c::new(string n); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a class in one of two generate blocks",
+         {{"b.sv", "class base; int el_f; endclass class base2; int b2_f; endclass\n"}},
+         R"(module m;
+if (1) begin : g class c extends base; function void f(); | endfunction endclass end
+else begin : h class c extends base2; endclass end
+endmodule)",
+         {"el_f"},
+         {"b2_f"}},
+        {"an element, where the parser reads no declaration",
+         {{"b.sv", "class B; int b_f; endclass class A; B c; endclass class Y; int y_f; endclass class X; Y c; endclass\n"}},
+         R"(class k;
+ X arr[2]; A i;
+ arr[i].c.|
+ int y;
+endclass)",
+         {},
+         {"b_f"}},
+        {"a comment before the next statement",
+         {},
+         R"(class it; int el_f; endclass class c; it h; int z; function void f(); h.| // z
+ /* a */ z = 1; endfunction endclass)",
+         {"el_f"},
+         {"z"}},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.what);
+        ScratchTree tree("lazyverilog-completion-members");
+        tree.write("lazyverilog.toml", "[design]\n");
+        std::vector<std::string> files;
+        for (const auto& [name, text] : each.files)
+            files.push_back(tree.write(name, text));
+        auto text = each.text;
+        const auto cursor = text.find('|');
+        text.erase(cursor, 1);
+        const auto line = std::count(text.begin(), text.begin() + long(cursor), '\n');
+        const auto start = line == 0 ? 0 : text.rfind('\n', cursor - 1) + 1;
+        files.push_back(tree.write("asks.sv", text));
+        CompletionEngine engine;
+        Analyzer analyzer;
+        index_project(analyzer, files);
+        const auto uri = uri_from_path(files.back());
+        analyzer.open(uri, text);
+        const auto result = complete_at(engine, analyzer, uri, int(line), int(cursor - start));
+        for (const auto& name : each.offered) {
+            CAPTURE(name);
+            CHECK(count_label(result, name) == 1);
+        }
+        for (const auto& name : each.not_offered) {
+            CAPTURE(name);
+            CHECK_FALSE(has_label(result, name));
+        }
+    }
 }
