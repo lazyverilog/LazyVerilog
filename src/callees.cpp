@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace {
@@ -46,6 +47,36 @@ class FormalsOf {
         by_scope_;
 };
 
+/// What a file reads of those it `include`s.  The project has one reading of a
+/// header, which another file's macros may have made a different one.
+class OwnReading {
+  public:
+    explicit OwnReading(const DocumentState& state) {
+        for (const auto& file : *document_names(state))
+            if (file.graph->unexpanded.empty()) // else it is no whole one
+                files_.emplace(file.uri, Reading{file.graph, {}});
+    }
+    /// Whether the file `include`s that of @p decl and does not read @p decl in it.
+    bool lacks(const names::Project& project, names::DeclRef decl) {
+        const auto it = files_.find(project.file(decl.shard).uri);
+        if (it == files_.end() || it->second.graph.get() == &project.graph(decl.shard))
+            return false;
+        auto& [graph, places] = it->second;
+        if (places.empty())
+            for (const auto& each : graph->decls)
+                places.emplace(each.line, each.col);
+        const auto& wanted = project.decl(decl);
+        return !places.contains({wanted.line, wanted.col});
+    }
+
+  private:
+    struct Reading {
+        std::shared_ptr<const names::Graph> graph;
+        std::set<std::pair<int, int>> places;
+    };
+    std::unordered_map<std::string, Reading> files_;
+};
+
 /// What @p a and @p b, declarations of one subroutine, say together: only one of
 /// a prototype and its body has to give the defaults.  Null when the names differ.
 Formals together(const Formals& a, const Formals& b) {
@@ -83,6 +114,7 @@ Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
 
     const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
     FormalsOf formals_of(project);
+    OwnReading own_reading(*state);
     std::vector<bool> contradicted(positions.size());
     for (const auto shard : project.shards_of(own)) {
         for (const auto& use : project.graph(shard).uses) {
@@ -91,7 +123,10 @@ Analyzer::callees(const std::shared_ptr<const DocumentState>& state,
                 continue;
             const auto meaning = names->display.resolve(shard, use);
             Callee callee;
-            if (meaning.kind == names::Meaning::Found)
+            if (meaning.kind == names::Meaning::Found &&
+                std::ranges::none_of(meaning.decls, [&](const auto& decl) {
+                    return own_reading.lacks(project, decl);
+                }))
                 for (const auto& decl : meaning.decls) {
                     const auto formals = formals_of(decl);
                     callee.formals = &decl == &meaning.decls.front()

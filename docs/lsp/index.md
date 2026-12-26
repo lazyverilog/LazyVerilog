@@ -58,7 +58,8 @@ phase.raise_objection(this);                      // nothing: one argument
 ```
 
 The call is resolved through the declared type of the handle, typedefs, packages, type parameters and
-inheritance, the same way for hints, signature help, find-references and rename. These show nothing:
+inheritance, for hints and signature help the same way as for find-references and rename. Where those
+have to be sure, hints may use the likely answer (see the limits below). These show nothing:
 
 - a call that cannot be resolved, for example on a handle whose class is not indexed;
 - the calls every UVM user knows by heart: `uvm_config_db` and `uvm_resource_db` (also as
@@ -81,8 +82,13 @@ Known limits:
   because the class is written once for every use. If a user of the class passes an unrelated type,
   its methods may name their arguments differently. Outside the class, and in a class that extends
   it, the type given in `#(...)` counts.
-- **A file no other file includes yet.** A class it does not see is taken from the package that has
-  it, when only one package has a class of that name.
+- **A class the file does not see**, because no other file includes the file yet or something it
+  imports is not indexed, is taken from the package that has it, when only one package has a class of
+  that name.
+- **A base class that is not indexed** may have a method that hides one of the package: a call without
+  a handle shows the names of the package's.
+- **A header read differently** by the open file and by the first file that includes it (`` `ifdef ``)
+  has no names for what the open file does not read there.
 - **No names** for a call whose meaning differs between the places that `include` its file.
 
 Inlay hints are on by default:

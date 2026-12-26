@@ -1200,18 +1200,33 @@ class Analyzer {
     struct ExpandedNames {
         std::weak_ptr<const names::Graph> of;
         std::string definitions;
-        std::shared_ptr<const names::Graph> graph; ///< null when nothing defines them
+        std::shared_ptr<const names::Graph> graph; ///< null when that adds nothing
     };
     using ExpandedByUri = std::unordered_map<std::string, std::shared_ptr<const ExpandedNames>>;
     mutable ExpandedByUri expanded_names_; ///< under project_names_mutex_
+    /// What decides which definition a file gets: while it is the same, what was
+    /// read with them holds.
+    struct MacroSources {
+        /// Open files that define macros, with a hash of the definitions.
+        std::vector<std::pair<std::string, size_t>> open;
+        std::vector<std::weak_ptr<const SyntaxIndex>> closed;
+        std::shared_ptr<const ProjectParseInputs> inputs;
+        bool operator==(const MacroSources& other) const;
+    };
+    static MacroSources
+    macro_sources(const std::vector<std::shared_ptr<const DocumentState>>& states,
+                  const std::vector<ExtraIndexInfo>& extra,
+                  const std::shared_ptr<const ProjectParseInputs>& inputs);
+    mutable MacroSources expanded_from_; ///< of expanded_names_, under the same mutex
     /// Held while Expand::All reads files, so that two do not read the same ones.
     mutable std::mutex expanding_mutex_;
     /// Gives @p files their graphs as @p expand says, and @p known what it read.
-    /// Whether a file was left as it was.
+    /// @p current: `known` was read with the definitions there are now.
+    /// Whether a file was left as it was, or as it may no longer be.
     bool expand_macros(std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
                        const std::vector<ExtraIndexInfo>& extra, Expand expand,
-                       ExpandedByUri& known) const;
+                       bool current, ExpandedByUri& known) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;

@@ -9,6 +9,9 @@
 #include <unordered_map>
 #include <vector>
 
+/// Of the text of @p state and of what it `include`s, as it reads them.
+std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state);
+
 /// The name graphs of everything as it is open, and of the index for the rest,
 /// with what was found out about them.
 struct Analyzer::ProjectNames {

@@ -462,16 +462,7 @@ every answer worked out so far, until a buffer or the project snapshot changes. 
 therefore costs a new project of the same graphs and the types that the calls of the file go
 through. While the parse of an edit runs, the old tree and its graph answer.
 
-The table is of the inference this replaced (#285), which walked the shards for each kind of call:
-
-Server round trip on Windows, whole file, uvm-core indexed, a generated register model:
-
-| file | `argument_names = false`, new tree | new tree | with the edit (old tree) |
-|---|---|---|---|
-| 200 registers, 2809 lines, 5003 names | 12 ms | 60 ms | 12 ms |
-| 800 registers, 11209 lines, 20003 names | 47 ms | 219 ms | 62 ms |
-
-Over the 411 files of OpenTitan's UVM code the slowest first answer was 33 to 56 ms, on a busy machine.
-A class at the end of a chain of 300 base classes takes 0.3 s, of 30 about 40 ms.  Guards:
+Hints of a whole file right after an edit take 4 to 7 ms (median) in riscv-dv and core-v-verif, on
+four cores. Guards:
 "argument hints: a register model costs what its length does" (`[scaling]`) and "argument
 hints: circles across files end".

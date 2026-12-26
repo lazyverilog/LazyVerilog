@@ -1843,6 +1843,71 @@ TEST_CASE("argument hints: a file that two packages include, or none", "[inlay][
     check_with({{"a.sv", item("a", cls)}, {"b.sv", item("b", wrong)}}, without_hints(use));
 }
 
+TEST_CASE("argument hints: a header that two packages read differently", "[inlay][arguments]") {
+    // The index has the first package's reading.
+    const ClosedFiles files(
+        {{"item.svh", "class item;\n`ifdef WITH_GO\n"
+                      "  function void go(int len, int gap); endfunction\n`else\n"
+                      "  function void go(int alt_len, int alt_gap); endfunction\n`endif\n"
+                      "  function void both(int one, int other); endfunction\nendclass\n"},
+         {"p.sv", "`define WITH_GO\npackage p;\n`include \"item.svh\"\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[1]});
+    analyzer.wait_for_background_index_idle();
+    check_open(analyzer,
+               "`undef WITH_GO\npackage q;\n`include \"item.svh\"\nclass c;\n  item h;\n"
+               "  function void f(); h.go(1, 2); h.both(«one:»1, «other:»2); endfunction\n"
+               "endclass\nendpackage\n",
+               files.uri("q.sv"));
+}
+
+TEST_CASE("argument hints: a macro of another file changes", "[inlay][arguments][rename]") {
+    // What was read with the old definition must not answer for the new one: not
+    // the hints once the background is done, and a rename at no time.
+    const std::string use = "package q;\nclass c;\n  p::item h;\n"
+                            "  function void f(); h.go(«len:»1, «gap:»2); endfunction\n"
+                            "endclass\nendpackage\n";
+    const auto definition = [](const std::string& what) { return "`define DECL(n) " + what + "\n"; };
+    const auto first = definition("function void n(int len, int gap); endfunction");
+    const ClosedFiles files({{"defs.svh", first},
+                             {"item.sv", "package p;\nclass item;\n  `DECL(go)\nendclass\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    analyzer.wait_for_background_index_idle();
+    const auto uri = files.uri("use.sv"), defs = files.uri("defs.svh"), text = without_hints(use);
+    analyzer.open(uri, text);
+    analyzer.open(defs, first);
+    const auto settled = [&] {
+        shown(analyzer, uri, text);
+        analyzer.wait_for_background_index_idle();
+        return shown(analyzer, uri, text);
+    };
+    CHECK(settled() == use);
+    const auto edits = [&] {
+        std::string refusal;
+        return analyzer.rename_locations(uri, 3, 23, "went", refusal).size();
+    };
+    CHECK(edits() == 2);
+
+    analyzer.open(defs, definition("function void do_``n(int len, int gap); endfunction"));
+    shown(analyzer, uri, text);
+    CHECK(edits() == 0);
+    CHECK(settled() == text);
+
+    analyzer.open(defs, definition("function void n(int wide, int high); endfunction"));
+    auto expected = use;
+    expected.replace(expected.find("len"), 3, "wide");
+    expected.replace(expected.find("gap"), 3, "high");
+    CHECK(settled() == expected);
+
+    analyzer.open(defs, first); // as it was
+    CHECK(settled() == use);
+    CHECK(edits() == 2);
+    // The same text, a line further down.
+    analyzer.open(defs, "\n" + first);
+    CHECK(settled() == use);
+}
+
 // ── Calls that do not fit what was found ─────────────────────────────────────
 
 TEST_CASE("argument hints: a call that does not fit the declaration shows nothing",

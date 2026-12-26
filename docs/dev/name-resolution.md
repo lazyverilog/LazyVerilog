@@ -95,7 +95,12 @@ parse of it.
 
 What is asked at every edit (`callees()`) does not wait for that (`Expand::Known`): it takes
 the closed files as far as they have been read, and has the background loop read the rest,
-which then has the hints asked for again.
+which then has the hints asked for again. A definition may have changed since
+(`Analyzer::macro_sources()`): what was read before is shown until the background has compared it,
+and a rename or find-references compares it at once.
+
+The project has one reading of a header. `callees()` shows nothing for a declaration in a header
+that the open file `include`s and reads without that declaration (another `` `ifdef `` branch).
 
 A file that is listed and `include`d has two shards when it does not read the same on its
 own. Its graph is the one of the place that `include`s it.
