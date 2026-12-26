@@ -116,17 +116,15 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
         // reach[l]: the most branches a present chain at level l has.
         std::vector<size_t> reach(count.size(), 0);
         std::vector<bool> mask(tokens.size(), false);
-        // live[l]: the chain open at level l is present and in its selected
-        // branch, so the tokens at depth l + 1 are present.
         std::vector<size_t> branch;     // current branch of each open chain
         std::vector<size_t> selected;   // the branch the run takes in it
         std::vector<bool> chain_present; // each open chain is present
-        auto inside_live = [&] {
-            for (size_t l = 0; l < branch.size(); ++l)
-                if (!chain_present[l] || branch[l] != selected[l])
-                    return false;
-            return true;
-        };
+        // The open chains that are not present or not in their selected
+        // branch, kept as a count since every token asks: it is present if
+        // there is none.
+        size_t dead = 0;
+        auto innermost_dead = [&] { return !chain_present.back() || branch.back() != selected.back(); };
+        auto inside_live = [&] { return dead == 0; };
         // One directive event: its token's mask if it is the token's first.
         size_t event = 0;
         auto apply = [&](SK dk) {
@@ -137,6 +135,7 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
                 branch.push_back(0);
                 selected.push_back(std::min(idx[level], branches_of[id] - 1));
                 chain_present.push_back(present);
+                dead += innermost_dead();
                 if (present) {
                     used = std::max(used, level + 1);
                     reach[level] = std::max(reach[level], branches_of[id]);
@@ -146,8 +145,10 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
             if (branch.empty()) // stray: a plain line, present wherever its code is
                 return inside_live();
             const bool present = chain_present.back();
+            dead -= innermost_dead();
             if (next_branch(dk)) {
                 ++branch.back();
+                dead += innermost_dead();
             } else {
                 branch.pop_back();
                 selected.pop_back();

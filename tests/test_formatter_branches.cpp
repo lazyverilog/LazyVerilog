@@ -11,6 +11,7 @@
 #include "features/formatter.hpp"
 #include "features/formatter_branches.hpp"
 #include "features/formatter_lexer.hpp"
+#include "scaling.hpp"
 
 #include <string>
 #include <vector>
@@ -546,4 +547,34 @@ TEST_CASE("branch runs: merged facts are the owning run's facts", "[formatter][b
             CHECK(ms.item_parent == svfmt::npos);
         }
     }
+}
+
+namespace {
+
+// `depth` chains, each inside the one before.
+std::string nested_chains(int depth) {
+    std::string text;
+    for (int i = 0; i < depth; ++i)
+        text += "`ifdef A" + std::to_string(i) + "\n";
+    for (int i = 0; i < depth; ++i)
+        text += "`endif\n";
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("branch runs: a token costs the same however deep its chain is", "[formatter][branch-runs][scaling]") {
+    // As many tokens and as many runs, in one chain with many branches.
+    constexpr int kChains = 1000;
+    std::string wide = "`ifdef A\n";
+    for (int i = 1; i < kChains; ++i)
+        wide += ";\n`elsif A" + std::to_string(i) + "\n";
+    wide += "`endif\n";
+    const svfmt::TokenStream one = collect(wide), deep = collect(nested_chains(kChains));
+    REQUIRE(one.size() == deep.size());
+    REQUIRE(svfmt::branch_runs(one).size() == svfmt::branch_runs(deep).size());
+    const auto runs_of = [](const svfmt::TokenStream& tokens) {
+        return [&] { return scaling::cost([&] { svfmt::branch_runs(tokens); }); };
+    };
+    scaling::check("branch runs of nested chains", 2.5, 1, runs_of(one), runs_of(deep));
 }
