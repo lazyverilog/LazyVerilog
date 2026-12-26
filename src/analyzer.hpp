@@ -1012,6 +1012,11 @@ class Analyzer {
         std::string path;
         std::string uri;
         std::shared_ptr<const SyntaxIndex> index;
+        /// Read from disk on its own with its own project's inputs, and a whole
+        /// file read that way.  A listed file that is `include`d too has a shard
+        /// in both maps; when both say this they are the same reading, and only
+        /// the one in extra_cache_ is kept.
+        bool own_reading{false};
     };
 
     /// Queue every open buffer and project shard that `include`s @p uri for a
