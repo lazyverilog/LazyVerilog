@@ -198,8 +198,8 @@ std::vector<FoldToken> lex_fold_tokens(std::string_view src) {
     // Folding is not configurable, so these are always the default patterns;
     // the regexes behind them are cached per pattern across requests.
     const FormatOptions opts;
-    const auto off_re = svfmt::cached_format_marker_regex(opts.format_off_comment_pattern);
-    const auto on_re  = svfmt::cached_format_marker_regex(opts.format_on_comment_pattern);
+    const auto off_re = svfmt::format_marker_regex(opts.format_off_comment_pattern);
+    const auto on_re  = svfmt::format_marker_regex(opts.format_on_comment_pattern);
 
     SourceTextLexer lexer(src);
 
