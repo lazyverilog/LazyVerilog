@@ -111,47 +111,48 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
     std::set<std::vector<bool>> seen;
     // Mixed radix over the levels, level 0 most significant.
     std::vector<size_t> idx(count.size(), 0);
+    // A chain open at the token a run is at.
+    struct RunChain {
+        size_t branch;   // the branch the token is in
+        size_t selected; // the branch the run takes
+        bool present;    // the chain is in the run
+        bool dead() const { return !present || branch != selected; }
+    };
+    std::vector<RunChain> open;
     for (bool more = true; more;) {
         size_t used = 0; // levels below this held a present chain
         // reach[l]: the most branches a present chain at level l has.
         std::vector<size_t> reach(count.size(), 0);
         std::vector<bool> mask(tokens.size(), false);
-        // live[l]: the chain open at level l is present and in its selected
-        // branch, so the tokens at depth l + 1 are present.
-        std::vector<size_t> branch;     // current branch of each open chain
-        std::vector<size_t> selected;   // the branch the run takes in it
-        std::vector<bool> chain_present; // each open chain is present
-        auto inside_live = [&] {
-            for (size_t l = 0; l < branch.size(); ++l)
-                if (!chain_present[l] || branch[l] != selected[l])
-                    return false;
-            return true;
-        };
+        open.clear();
+        // The open chains that are dead, kept as a count since every token
+        // asks: it is present if there is none.
+        size_t dead = 0;
+        auto inside_live = [&] { return dead == 0; };
         // One directive event: its token's mask if it is the token's first.
         size_t event = 0;
         auto apply = [&](SK dk) {
             const size_t id = event++;
             if (opens_chain(dk)) {
                 const bool present = inside_live();
-                const size_t level = branch.size();
-                branch.push_back(0);
-                selected.push_back(std::min(idx[level], branches_of[id] - 1));
-                chain_present.push_back(present);
+                const size_t level = open.size();
+                open.push_back({0, std::min(idx[level], branches_of[id] - 1), present});
+                dead += open.back().dead();
                 if (present) {
                     used = std::max(used, level + 1);
                     reach[level] = std::max(reach[level], branches_of[id]);
                 }
                 return present;
             }
-            if (branch.empty()) // stray: a plain line, present wherever its code is
+            if (open.empty()) // stray: a plain line, present wherever its code is
                 return inside_live();
-            const bool present = chain_present.back();
+            const bool present = open.back().present;
+            dead -= open.back().dead();
             if (next_branch(dk)) {
-                ++branch.back();
+                ++open.back().branch;
+                dead += open.back().dead();
             } else {
-                branch.pop_back();
-                selected.pop_back();
-                chain_present.pop_back();
+                open.pop_back();
             }
             return present;
         };
@@ -219,7 +220,10 @@ inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const st
 // index (roles, bracket kinds, depths, items).  Alignment and blank lines then run
 // once over the merged lines, after SyntaxPass has recomputed the facts that
 // hold indices for the whole stream (the renderer and AlignPass read them).
-// `runs_out`, if given, receives each run's laid-out stream (for --log).
+// A run that owns no token is not laid out: nothing would read it (N nested
+// chains without `else have N such runs).
+// `runs_out`, if given, receives each run's laid-out stream (for --log), an
+// empty one for a run that is not laid out.
 inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
                           std::vector<TokenStream>* runs_out = nullptr) {
     const std::vector<std::vector<bool>> runs = branch_runs(tokens);
@@ -228,6 +232,10 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         return;
     }
     const std::vector<size_t> owner = branch_run_owners(tokens, runs);
+    std::vector<bool> owns_token(runs.size(), false);
+    for (const size_t r : owner)
+        if (r != npos)
+            owns_token[r] = true;
     // For a continuation or list line: the line above it in its owning run,
     // and that line's column there.
     std::vector<size_t> above(tokens.size(), npos);
@@ -251,6 +259,11 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
     for (const Tok& t : tokens)
         input.push_back(t.mutable_);
     for (size_t r = 0; r < runs.size(); ++r) {
+        if (!owns_token[r]) {
+            if (runs_out)
+                runs_out->emplace_back();
+            continue;
+        }
         const std::vector<bool>& present = runs[r];
         TokenStream run;
         std::vector<size_t> full; // run index -> index in `tokens`
