@@ -15,13 +15,15 @@ using namespace svfmt;
 // Anchors of row `r` are named 10 * r + cell.
 size_t at(size_t row, size_t cell) { return 10 * row + cell; }
 
-// A row whose fields are `widths`, each followed by its anchor.
-AlignRow row(size_t r, const std::vector<int>& widths) {
+// A row whose fields are `widths`, each followed by its anchor; `gap` is the
+// blank before the first.
+AlignRow row(size_t r, const std::vector<int>& widths, int gap = 0) {
     AlignRow out;
     for (size_t k = 0; k < widths.size(); ++k) {
         RowCell cell;
         cell.width = widths[k];
         cell.anchor = at(r, k);
+        cell.gap = k == 0 ? gap : 0;
         out.cells.push_back(cell);
     }
     return out;
@@ -112,6 +114,14 @@ TEST_CASE("align engine: a delimiter and the value before it", "[formatter][alig
     broken.cells[1].anchor = npos;
     broken.cells[1].counted = false;
     CHECK(columns(enum_like(false), {bare, broken}) == Columns{{at(0, 1), 4}, {at(1, 0), 5}});
+    // Its minimum is the name's then, without the blank; with a value column
+    // the blank stays, though no row has an `=`.
+    AlignerSpec least = enum_like(false);
+    least.cells[0].min_width = 6;
+    CHECK(columns(least, {bare, other}) == Columns{{at(0, 1), 5}, {at(1, 1), 5}});
+    least = enum_like(false);
+    least.cells[1].min_width = 3;
+    CHECK(columns(least, {bare, other}) == Columns{{at(0, 1), 8}, {at(1, 1), 8}});
 }
 
 TEST_CASE("align engine: which rows leave room for a blank", "[formatter][align-engine]") {
@@ -148,7 +158,7 @@ TEST_CASE("align engine: an adaptive row's columns", "[formatter][align-engine]"
     AlignerSpec spec;
     spec.cells = {cell(6, 1, true), cell(6, 0, true)};
     spec.fixed_sections = true;
-    CHECK(columns(spec, {row(0, {8, 2})}) == Columns{{at(0, 0), 9}, {at(0, 1), 12}});
+    CHECK(columns(spec, {row(0, {8, 2}, 1)}) == Columns{{at(0, 0), 9}, {at(0, 1), 12}});
     // Else each field takes its width from where the one before it ended.
     spec.fixed_sections = false;
     CHECK(columns(spec, {row(0, {8, 2})}) == Columns{{at(0, 0), 9}, {at(0, 1), 15}});
@@ -174,12 +184,29 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
     spec.cells[0].end_room = 2;
     CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 7}});
     CHECK(columns(spec, {row(0, {7})}) == Columns{{at(0, 0), 11}});
+    spec.cells[0].adaptive = true;
+    CHECK(columns(spec, {row(0, {5}), row(1, {7})}) == Columns{{at(0, 0), 7}, {at(1, 0), 11}});
+    // An adaptive row's minimum is on the grid whatever its own column is, and
+    // so is a column a fixed section's text pushes.
+    spec.cells = {cell(5, 1, true)};
+    CHECK(columns(spec, {row(0, {3}), row(1, {8})}) == Columns{{at(0, 0), 8}, {at(1, 0), 9}});
+    spec.cells = {cell(4, 1, true)};
+    spec.cells[0].snap = GridSnap::Own;
+    spec.fixed_sections = true;
+    CHECK(columns(spec, {row(0, {6})}) == Columns{{at(0, 0), 8}});
+    // A delimiter right after its row's text is not.
+    spec = enum_like(true);
+    spec.grid = 4;
+    spec.cells[0].snap = GridSnap::Own;
+    AlignRow bare = row(0, {5, 0});
+    bare.cells[0].anchor = npos;
+    CHECK(columns(spec, {bare}) == Columns{{at(0, 1), 5}});
 }
 
 TEST_CASE("align engine: the text before the first field", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(3, 1)};
-    std::vector<AlignRow> rows = {row(0, {4}), row(1, {1})};
+    std::vector<AlignRow> rows = {row(0, {4}, 1), row(1, {1}, 1)};
     rows[1].lead = 7;
     // Counts: `assign y` widens the column; the minimum is the field's.
     spec.lead = RowLead::Counts;
@@ -193,15 +220,28 @@ TEST_CASE("align engine: the text before the first field", "[formatter][align-en
     // Pushes: it moves only what it runs into.
     spec.lead = RowLead::Pushes;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 9}});
+    // Past the columns the row's own blank stands, not the columns' gap.
+    rows[1].cells[0].gap = 0;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 8}});
     rows[1].lead = 2;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 5}});
+    // It is no part of a later field.
+    spec.cells = {cell(0, 1), cell(0, 0)};
+    spec.lead = RowLead::Counts;
+    rows = {row(0, {4, 2}), row(1, {1, 2})};
+    rows[1].lead = 3;
+    rows[1].indent = 2;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 7}, {at(0, 1), 9}, {at(1, 0), 7}, {at(1, 1), 9}});
+    // The columns are the first row's: what a row is indented more leads it.
+    spec.lead = RowLead::Shifts;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 10}, {at(1, 1), 12}});
 }
 
 TEST_CASE("align engine: a row pushed off the columns widens the first field only", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(0, 1), cell(0, 0)};
     spec.pushed_off = 0;
-    std::vector<AlignRow> rows = {row(0, {4, 2}), row(1, {4, 9})};
+    std::vector<AlignRow> rows = {row(0, {4, 2}), row(1, {4, 9}, 1)};
     rows[1].lead = 6;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 11}, {at(1, 1), 20}});
     spec.pushed_off = no_cell;
@@ -210,12 +250,26 @@ TEST_CASE("align engine: a row pushed off the columns widens the first field onl
     spec.pushed_off = 0;
     spec.cells = {cell(0, 1), cell(0, 0), cell(0, 0)};
     spec.cells[1].room = GapRoom::Group;
-    rows = {row(0, {4, 2, 0}), row(1, {4, 9, 3})};
+    rows = {row(0, {4, 2, 0}), row(1, {4, 9, 3}, 1)};
     rows[0].cells[1].anchor = npos;
     rows[1].cells[1].gap = 1;
     rows[1].lead = 6;
     CHECK(columns(spec, rows) ==
           Columns{{at(0, 0), 5}, {at(0, 2), 7}, {at(1, 0), 11}, {at(1, 1), 21}, {at(1, 2), 24}});
+    // Its first field counts.
+    spec.cells = {cell(0, 1), cell(0, 0)};
+    spec.pushed_off = 0;
+    rows = {row(0, {4, 2}), row(1, {9, 9}, 1)};
+    rows[1].lead = 6;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(0, 1), 12}, {at(1, 0), 16}, {at(1, 1), 25}});
+    // A row pushed past another anchor only is on the columns.
+    spec.cells = {cell(0, 1), cell(8, 1), cell(0, 0)};
+    spec.fixed_sections = true;
+    spec.pushed_off = 1;
+    rows = {row(0, {4, 2, 2}), row(1, {4, 2, 9}, 1)};
+    rows[1].lead = 3;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 13}, {at(0, 2), 22},
+                                         {at(1, 0), 8}, {at(1, 1), 13}, {at(1, 2), 22}});
 }
 
 TEST_CASE("align engine: text that widens no column still moves the next one", "[formatter][align-engine]") {
@@ -237,6 +291,17 @@ TEST_CASE("align engine: a field over several sections", "[formatter][align-engi
     CHECK(columns(spec, {row(0, {5, 5}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 14}, {at(1, 1), 14}});
     port.cells[0].width = 4;
     CHECK(columns(spec, {row(0, {5, 5}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 12}, {at(1, 1), 12}});
+    // On the grid, what it needs more is too.
+    port.cells[0].width = 18;
+    spec.grid = 4;
+    CHECK(columns(spec, {row(0, {5, 5}), port}) == Columns{{at(0, 0), 8}, {at(0, 1), 20}, {at(1, 1), 20}});
+    // An adaptive section takes nothing: the field moves its own row.
+    spec.grid = 0;
+    spec.fixed_sections = true;
+    spec.cells = {cell(6, 1, true), cell(6, 1, true)};
+    port.cells[0].width = 13;
+    port.cells[1].gap = 1;
+    CHECK(columns(spec, {row(0, {3, 3}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 12}, {at(1, 1), 14}});
 }
 
 TEST_CASE("align engine: later declarators and a last element's comment", "[formatter][align-engine]") {
@@ -253,6 +318,16 @@ TEST_CASE("align engine: later declarators and a last element's comment", "[form
     last.cells[0].anchor = npos;
     last.trailing = 200;
     CHECK(columns(spec, {row(0, {4}), last}) == Columns{{at(0, 0), 4}, {200, 6}});
+    // A declarator with no name leaves its place empty.
+    names.tail = {{npos, 101, 0}, {102, 103, 6}};
+    CHECK(columns(spec, {row(0, {4}), names}) == Columns{{at(0, 0), 4}, {at(1, 0), 4}, {102, 12}, {103, 18}});
+    // The minimums after the name are on the grid.
+    spec.cells = {cell(0, 0), cell(3, 0)};
+    spec.grid = 4;
+    names = row(0, {2, 0});
+    names.cells[0].anchor = npos;
+    names.tail = {{100, 101, 1}};
+    CHECK(columns(spec, {names}) == Columns{{at(0, 1), 8}, {100, 10}, {101, 18}});
 }
 
 TEST_CASE("align engine: groups", "[formatter][align-engine]") {

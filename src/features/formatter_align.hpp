@@ -3,6 +3,7 @@
 #include "formatter_token.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -29,8 +30,8 @@ inline int snap_to_grid(int value, int indent_size) {
 
 // One column of an aligned group.  Members are measured with
 // rendered_width(); the column is at least `min_width` and, unless adaptive,
-// as wide as the widest member, so every row shares it.  Grid snapping stays
-// with the caller: aligners snap different parts of a row.
+// as wide as the widest member, so every row shares it.  It knows no grid:
+// what of a column goes on it is GridSnap's.
 struct AlignField {
     int min_width;
     bool adaptive;
@@ -60,7 +61,7 @@ struct CellSpec {
     // The field's least width, the blank before the anchor counted.  0 is no
     // minimum, as for every option.
     int min_width{0};
-    // The least blank before the anchor; a delimiter has none.
+    // The least blank the field leaves before the anchor; a delimiter has none.
     int gap{0};
     // Each row takes max(min_width, its own field) instead of the widest.
     bool adaptive{false};
@@ -101,8 +102,8 @@ struct AlignerSpec {
     bool fixed_sections{false};
     // The columns of the grid, 0 for none (`tab_align`).
     int grid{0};
-    // The cell whose anchor a row may not be pushed past by its lead: one
-    // that is lands on no shared column, and widens the first field only.
+    // The cell whose anchor a row may not be pushed past: one that is lands
+    // on no shared column, and widens the first field only.
     size_t pushed_off{no_cell};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
@@ -120,7 +121,8 @@ struct RowCell {
     int rest{0};
     // The token the column places, npos when the row has none.
     size_t anchor{npos};
-    // The blank SpacingPass put before the anchor.
+    // The blank SpacingPass put before the anchor: the one it keeps where the
+    // row's text reaches past the column.
     int gap{0};
     // The cells the field covers when it is no section of its own: an
     // interface port's type stands for direction, type and dimension.
@@ -146,6 +148,7 @@ struct AlignRow {
     size_t scope{npos};
     uint8_t before{0}; // RowBreak
     bool yields{false};
+    // One for each of the spec's cells, an empty one too.
     std::vector<RowCell> cells;
     std::vector<RowTail> tail;
     // The trailing comment of a list's last element, which has no delimiter:
@@ -164,6 +167,8 @@ public:
 
     // The columns of `rows`, in line order.
     std::vector<AlignedColumn> run(const std::vector<AlignRow>& rows) {
+        assert(std::all_of(rows.begin(), rows.end(),
+                           [&](const AlignRow& row) { return row.cells.size() == spec_.cells.size(); }));
         out_.clear();
         for (size_t i = 0; i < rows.size();) {
             if (rows[i].yields) {
@@ -299,7 +304,8 @@ private:
         return cell.snap == GridSnap::Own && !closed ? snapped(own) : std::max(snapped(field.min_width), own);
     }
     // Does the anchor after field `k` follow it with nothing between: the row
-    // has none of the cell's own, and the cell after it is empty?
+    // has none of the cell's own, and the cell after it is empty?  In
+    // `A,` / `BBBB = 1,` that is `A` when each row takes its own widths.
     bool closes_up(const AlignRow& row, size_t k) const {
         return spec_.cells[k].room == GapRoom::Filled && row.cells[k].anchor == npos &&
                k + 1 < spec_.cells.size() && width(row, k + 1, false) == 0;
@@ -321,7 +327,7 @@ private:
             const bool last = k + 1 == spec_.cells.size();
             if (cell.anchor == npos && !(last && row.trailing != npos))
                 continue;
-            int reach = text + blank(row, k);
+            int reach = text + cell.gap;
             if (spec_.fixed_sections && spec_.cells[k].snap == GridSnap::Own)
                 reach = snapped(reach);
             text = std::max(column, reach);
@@ -337,11 +343,10 @@ private:
         if (spec_.pushed_off != no_cell) {
             bool any = false;
             for (size_t i = 0; i < n; ++i)
-                if (lead(rows[i]) > 0)
-                    place(rows[i], [&](size_t k, int column, int preferred) {
-                        if (k == spec_.pushed_off && column > preferred)
-                            pushed_[i] = any = true;
-                    });
+                place(rows[i], [&](size_t k, int column, int preferred) {
+                    if (k == spec_.pushed_off && column > preferred)
+                        pushed_[i] = any = true;
+                });
             if (any)
                 measure(rows, n);
         }
@@ -378,8 +383,8 @@ private:
     std::vector<AlignedColumn> out_;
     // Of the group being aligned: the first row's indent, which its columns
     // are measured from, the blank its fields leave room for (GapRoom), the
-    // rows pushed off the columns, and each field's width, with the cell
-    // after it filled and empty.
+    // rows pushed off the columns, and each field's width: `open_` where an
+    // anchor or a filled cell follows, `closed_` where closes_up() says so.
     int indent_{0};
     std::vector<int> room_;
     std::vector<char> pushed_;
