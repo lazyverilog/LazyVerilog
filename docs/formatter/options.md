@@ -1358,7 +1358,8 @@ decided by `break_policy` and [`column_limit`](#column-limit).
 - `"block"` — one argument per line, one level in from the call, the `)` on its own line
 - `"hanging"` — arguments aligned after the opening parenthesis. When that costs more (the call starts
   far to the right), the arguments start on the next line at a continuation indent instead, and the `)`
-  stays after the last one
+  stays after the last one. So they do when an argument before the last holds a block of several lines
+  (`foo(r.randomize() with {...}, b)`)
 
 Default: `"block"`.
 
