@@ -1938,6 +1938,76 @@ TEST_CASE("argument hints: a macro header that only an open file includes change
     CHECK(analyzer.find_references(uri, 3, 23, true).size() < 2);
 }
 
+TEST_CASE("argument hints: a closed file whose expansion the parser gives up on is tried once",
+          "[inlay][arguments]") {
+    // Without the macro the file is a small one; with it, nested too deeply.
+    const ClosedFiles files({{"defs.svh", "`define DEEP(n) int n = " + std::string(20000, '(') +
+                                              "1" + std::string(20000, ')') + ";\n"},
+                             {"deep.sv", "package p;\n  `DEEP(a)\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    const auto uri = files.uri("use.sv");
+    const std::string use =
+        "package q;\nclass c;\n  function void go(int len, int gap); endfunction\n"
+        "  function void f(); go(«len:»1, «gap:»2); endfunction\nendclass\nendpackage\n";
+    auto text = without_hints(use);
+    analyzer.open(uri, text);
+    analyzer.wait_for_background_index_idle();
+    std::atomic<int> published{0};
+    analyzer.set_project_index_publish_callback([&] { ++published; });
+    // A client: it asks again whenever it is told that the hints may differ.
+    const auto rounds = [&] {
+        int asked = 0;
+        for (int seen = -1; asked < 10 && seen != published; ++asked) {
+            seen = published;
+            shown(analyzer, uri, text);
+            analyzer.wait_for_background_index_idle();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)); // reported after idle
+        }
+        return asked;
+    };
+    CHECK(rounds() == 2);
+    for (int edit = 0; edit < 3; ++edit) {
+        analyzer.open(uri, text += "\n");
+        CHECK(rounds() == 1);
+    }
+    CHECK(shown(analyzer, uri, text) == use + "\n\n\n");
+
+    // A definition it can be read with is another try.
+    std::ofstream(files.paths[0], std::ios::binary) << "`define DEEP(n) int n;\n";
+    analyzer.refresh_changed_extra_files({files.uri("defs.svh")});
+    analyzer.wait_for_background_index_idle();
+    CHECK(rounds() == 2);
+}
+
+TEST_CASE("argument hints: an open file whose expansion the parser gives up on is tried once",
+          "[inlay][arguments]") {
+    const ClosedFiles files({{"defs.svh", "`define DEEP(n) int n = " + std::string(20000, '(') +
+                                              "1" + std::string(20000, ')') + ";\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    const auto uri = files.uri("use.sv");
+    const std::string use = "package q;\n`DEEP(a)\nclass c;\n"
+                            "  function void go(int len, int gap); endfunction\n"
+                            "  function void f(); go(«len:»1, «gap:»2); endfunction\n"
+                            "endclass\nendpackage\n";
+    const auto text = without_hints(use);
+    analyzer.open(uri, text);
+    analyzer.wait_for_background_index_idle();
+    std::ostringstream log;
+    auto* const cerr = std::cerr.rdbuf(log.rdbuf());
+    const auto first = shown(analyzer, uri, text);
+    analyzer.open(files.uri("other.sv"), "module other; endmodule\n");
+    const auto second = shown(analyzer, uri, text);
+    std::cerr.rdbuf(cerr);
+    CHECK(first == use);
+    CHECK(second == use);
+    size_t tries = 0;
+    for (size_t at = 0; (at = log.str().find("cannot be read with its macros", at)) != std::string::npos; ++at)
+        ++tries;
+    CHECK(tries == 1);
+}
+
 TEST_CASE("argument hints: an edit that changes no macro expands nothing again",
           "[inlay][arguments]") {
     const std::string first = "`ifndef DEFS\n`define DEFS\n"

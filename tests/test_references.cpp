@@ -6,7 +6,9 @@
 #include "string_utils.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <set>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 
@@ -4094,4 +4096,23 @@ TEST_CASE("references: a `line directive on the first line keeps the document UR
     REQUIRE(def.has_value());
     CHECK(def->uri == uri);
     CHECK(def->line == 2);
+}
+
+TEST_CASE("references: asked right behind an edit, they are of the edited text", "[references]") {
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/references_behind_edit.sv";
+    analyzer.open(uri, "module top;\n  logic a;\n  assign a = 1'b0;\nendmodule\n");
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "module top;\n  logic b, a;\n  assign a = b;\n"
+                                "  assign b = 1'b0;\nendmodule\n");
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        analyzer.set_parse_paused(false);
+    });
+    TextDocumentReferences::Params params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.position = lsPosition(1, 8);
+    const auto found = provide_references(analyzer, params);
+    later.join();
+    CHECK(found.size() == 3);
 }
