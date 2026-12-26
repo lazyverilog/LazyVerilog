@@ -1117,6 +1117,43 @@ TEST_CASE("an edit first parsed by the background indexer is announced", "[sync]
     std::filesystem::remove_all(dir);
 }
 
+// Only an edit or a close ends the announcement of an edit, not one more parse
+// of its text.
+TEST_CASE("an edit the background indexer parses twice is announced", "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_second_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "defs.svh").string(), user = (dir / "user.sv").string();
+    std::ofstream(header) << "`define NAME old_name\n";
+    const std::string user_text = "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n";
+    std::ofstream(user) << user_text;
+    const auto uri = uri_from_path(header), user_uri = uri_from_path(user);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.open(user_uri, user_text);
+    analyzer.open(uri, "`define NAME old_name\n");
+
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "`define NAME new_name\n");
+    analyzer.set_extra_files({header});
+    const auto first = analyzer.get_parsed_state(uri, std::chrono::seconds(60));
+    REQUIRE((first && first->tree));
+    analyzer.refresh_changed_extra_files({header});
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (analyzer.get_state(uri) == first && std::chrono::steady_clock::now() < limit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(analyzer.get_state(uri) != first);
+
+    analyzer.set_parse_paused(false);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(announced == 1);
+    const auto state = analyzer.get_state(user_uri);
+    REQUIRE(state->tree);
+    CHECK(state->tree->root().toString().find("new_name") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("closing a buffer the background indexer parsed first leaves nothing to wait for",
           "[sync]") {
     const std::string uri = "file:///tmp/first_parse_closed/a.sv";

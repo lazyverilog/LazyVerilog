@@ -1004,6 +1004,8 @@ class Analyzer {
     void schedule_background_reindex_locked() const;
     void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
+    /// The buffer has another text or is closed: what followed from the edit
+    /// before is not to be done any more.  One more parse of its text ends nothing.
     void drop_announcement_locked(const std::string& uri) const;
     /// A buffer has a parsed snapshot: everybody who waits for one is told.
     void set_parsed_locked(const std::string& uri,

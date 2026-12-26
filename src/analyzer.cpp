@@ -2015,7 +2015,6 @@ void Analyzer::set_parsed_locked(const std::string& uri,
                                  std::shared_ptr<const DocumentState> state) const {
     docs_[uri] = std::move(state);
     invalidate_open_file_snapshot_locked(uri);
-    drop_announcement_locked(uri);
     // Wake any handler parked in get_parsed_state() for this file, and
     // wait_until_read().  Broadcast: several requests can be waiting on the
     // same parse.
@@ -2073,6 +2072,7 @@ void Analyzer::open(const std::string& uri, const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         set_parsed_locked(uri, state);
+        drop_announcement_locked(uri);
         listed_extra_file = extra_file_set_.contains(path_string);
     }
 
@@ -2096,6 +2096,7 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         set_parsed_locked(uri, state);
+        drop_announcement_locked(uri);
         listed_extra_file = extra_file_set_.contains(path_string);
 
         if (queue_include_dependents_locked(uri)) {
