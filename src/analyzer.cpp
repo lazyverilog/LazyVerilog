@@ -7222,8 +7222,11 @@ identifier_in_state(const DocumentState& state, const std::string& uri, int line
 
 std::optional<IdentifierAtPosition> Analyzer::identifier_at(const std::string& uri, int line,
                                                             int col) const {
-    auto state = get_parsed_state(uri); // one that is parsed again has no names
-    if (!state)
+    // One that is parsed again has no names, but the last one parsed does.  Not
+    // of another text: there the position is another place.
+    const auto state = get_parsed_state(uri);
+    const auto now = get_state(uri);
+    if (!state || !now || state->text != now->text)
         return std::nullopt;
     return name_in_state(*state, uri, line, col);
 }

@@ -2438,3 +2438,20 @@ TEST_CASE("rename complete: the file asked from is parsed again meanwhile",
     parses.join();
     CHECK(wrong == "");
 }
+
+TEST_CASE("rename: a name is not looked for in the text before an edit", "[rename]") {
+    const Project project("cfg", {{"m.sv", "module m;\n  logic aaa;\n  logic <cfg>;\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "m.sv", true);
+    const auto uri = project.uri("m.sv");
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "\n" + project.files.front().text);
+    CHECK_FALSE(analyzer.identifier_at(uri, 2, 9)); // `aaa` now, `cfg` before
+    CHECK_THROWS_AS(prepare_rename(analyzer, position_params(uri, lsPosition(2, 9))),
+                    RenameRefused);
+    analyzer.set_parse_paused(false);
+    analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+    const auto found = analyzer.identifier_at(uri, 2, 9);
+    REQUIRE(found);
+    CHECK(found->name == "aaa");
+}
