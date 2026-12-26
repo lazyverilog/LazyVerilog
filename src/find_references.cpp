@@ -626,17 +626,32 @@ Analyzer::macro_sources(const std::vector<std::shared_ptr<const DocumentState>>&
         const auto add = [&](std::string_view text) {
             hash = hash * 1099511628211u + std::hash<std::string_view>{}(text);
         };
-        bool own = false;
+        // Of this buffer the lines that define, as they are what is expanded.
+        const std::string_view text = state->text;
+        size_t start = 0;
+        int line = 1;
         for (const auto& macro : index.macros) {
             const auto uri = index.source_uri(macro.file_id);
-            own |= uri.empty() || uri == state->uri;
             add(macro.name);
             add(uri);
             add(macro.body);
-            hash += size_t(macro.line);
+            for (const auto& param : macro.params)
+                add(param);
+            hash += size_t(macro.line) * 2 + macro.is_function_like;
+            if (!uri.empty() && uri != state->uri)
+                continue;
+            if (macro.line < line) {
+                start = 0;
+                line = 1;
+            }
+            for (; line < macro.line; ++line) {
+                const auto end = text.find('\n', start);
+                if (end == std::string_view::npos)
+                    break;
+                start = end + 1;
+            }
+            add(names::define_on(text.substr(start), macro.line - line + 1));
         }
-        if (own)
-            add(state->text);
         sources.open.emplace_back(state->uri, hash);
     }
     for (const auto& each : extra)

@@ -10094,6 +10094,15 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
         if (path.empty() || !seen_changed_paths.insert(path).second)
             continue;
 
+        // The open buffers that `include` it have read the old text.  A header
+        // that is open itself is read from its buffer, which did not change.
+        if (const auto changed = uri_from_path(path); !docs_.contains(changed))
+            for (const auto& [open_uri, open] : docs_)
+                if (open && open->include_dependency_set.contains(changed)) {
+                    queue_background_file_locked(open->normalized_path, /*front=*/true);
+                    queued_changed_file = true;
+                }
+
         if (extra_file_set_.contains(path)) {
             // Queue only the explicitly reported file.  This is the important HPC
             // property: a rename/workspace-edit notification does not trigger a

@@ -1908,6 +1908,74 @@ TEST_CASE("argument hints: a macro of another file changes", "[inlay][arguments]
     CHECK(settled() == use);
 }
 
+TEST_CASE("argument hints: a macro header that only an open file includes changes on disk",
+          "[inlay][arguments][rename]") {
+    const std::string first = "`define DECL(n) function void n(int len, int gap); endfunction\n";
+    const ClosedFiles files({{"defs.svh", first},
+                             {"item.sv", "package p;\nclass item;\n  `DECL(go)\nendclass\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[1]});
+    const auto uri = files.uri("use.sv");
+    const std::string use = "package q;\nclass c;\n  p::item h;\n"
+                            "  function void f(); h.go(«len:»1, «gap:»2); endfunction\n"
+                            "endclass\nendpackage\n";
+    const auto text = without_hints(use);
+    analyzer.open(uri, text);
+    analyzer.open(files.uri("scratch.sv"), "`include \"defs.svh\"\nmodule scratch; endmodule\n");
+    const auto settled = [&] {
+        analyzer.wait_for_background_index_idle();
+        shown(analyzer, uri, text);
+        analyzer.wait_for_background_index_idle();
+        return shown(analyzer, uri, text);
+    };
+    CHECK(settled() == use);
+    CHECK(analyzer.find_references(uri, 3, 23, true).size() == 2);
+
+    std::ofstream(files.paths[0], std::ios::binary)
+        << "`define DECL(n) function void do_``n(int len, int gap); endfunction\n";
+    analyzer.refresh_changed_extra_files({files.uri("defs.svh")});
+    CHECK(settled() == text);
+    CHECK(analyzer.find_references(uri, 3, 23, true).size() < 2);
+}
+
+TEST_CASE("argument hints: an edit that changes no macro expands nothing again",
+          "[inlay][arguments]") {
+    const std::string first = "`ifndef DEFS\n`define DEFS\n"
+                              "`define DECL(n) function void n(int len, int gap); endfunction\n";
+    const ClosedFiles files({{"defs.svh", first + "`endif\n"},
+                             {"item.sv", "package p;\nclass item;\n  `DECL(go)\nendclass\nendpackage\n"}});
+    Analyzer analyzer;
+    analyzer.set_extra_files(files.paths);
+    const auto uri = files.uri("use.sv"), defs = files.uri("defs.svh");
+    const std::string text = "package q;\nclass c;\n  p::item h;\n"
+                             "  function void f(); h.go(1, 2); endfunction\nendclass\nendpackage\n";
+    analyzer.open(uri, text);
+    analyzer.open(defs, first + "`endif\n");
+    analyzer.wait_for_background_index_idle();
+    std::atomic<int> published{0};
+    analyzer.set_project_index_publish_callback([&] { ++published; });
+    shown(analyzer, uri, text);
+    analyzer.wait_for_background_index_idle();
+    // Whether the hints after an edit had the background expand.  A publish is
+    // reported after the index is idle, so one of the edit can come late.
+    const auto expands = [&](const std::string& defines) {
+        using namespace std::chrono_literals;
+        for (int round = 0; round < 8; ++round) {
+            analyzer.open(defs, defines + std::string(size_t(round), '\n'));
+            analyzer.wait_for_background_index_idle();
+            std::this_thread::sleep_for(20ms);
+            published = 0;
+            shown(analyzer, uri, text);
+            analyzer.wait_for_background_index_idle();
+            std::this_thread::sleep_for(20ms);
+            if (published == 0)
+                return false;
+        }
+        return true;
+    };
+    CHECK_FALSE(expands(first + "// more\n`endif\n"));
+}
+
 // ── Calls that do not fit what was found ─────────────────────────────────────
 
 TEST_CASE("argument hints: a call that does not fit the declaration shows nothing",
