@@ -2006,6 +2006,64 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
     return state;
 }
 
+void Analyzer::drop_announcement_locked(const std::string& uri) const {
+    if (unannounced_parses_.erase(uri) > 0)
+        background_cv_.notify_all(); // wait_until_read() may wait for just that
+}
+
+void Analyzer::set_parsed_locked(const std::string& uri,
+                                 std::shared_ptr<const DocumentState> state) const {
+    docs_[uri] = std::move(state);
+    invalidate_open_file_snapshot_locked(uri);
+    drop_announcement_locked(uri);
+    // Wake any handler parked in get_parsed_state() for this file, and
+    // wait_until_read().  Broadcast: several requests can be waiting on the
+    // same parse.
+    parse_committed_cv_.notify_all();
+}
+
+bool Analyzer::commit_parse_locked(const std::shared_ptr<const DocumentState>& from,
+                                   std::shared_ptr<DocumentState> state) const {
+    const auto& uri = from->uri;
+    if (const auto it = docs_.find(uri); it == docs_.end() || it->second != from)
+        return false; // closed, edited or parsed meanwhile
+    state->doc_version = from->doc_version;
+    const bool was_pending = !from->tree;
+    // What a request waiting on this edit would have waited: queueing and
+    // the worker's other jobs included, not just make_state().
+    if (was_pending)
+        state->parse_time = Clock::now() - from->enqueued_at;
+
+    // One keystroke produces two snapshots of the same text: the text-only
+    // placeholder enqueue_parse() installed, and this one.  Folds are
+    // derived from the text and from nothing else, so the answer cannot
+    // differ between them -- but the slot that holds it lives on the
+    // snapshot, so without this the identical whole-file computation is
+    // paid twice per edit.  Measured on a 57 890-line buffer before the
+    // fold passes were made linear: 254 ms in the reparse window and 248 ms
+    // again once the parse landed, against 5 ms for a warm slot.
+    //
+    // Share the slot rather than copy the result out of it.  The editor
+    // asks from the notification itself, so the request thread is usually
+    // still computing on the placeholder when this runs -- a copy taken
+    // here finds it empty and both computations happen anyway.  Sharing
+    // lets whichever finishes first answer for both.
+    //
+    // The text check is not defensive about `make_state()`, which is handed
+    // exactly `from->text`; it states the invariant the share relies
+    // on.  Nothing has published this state yet, so the assignment needs no
+    // synchronization of its own.
+    if (state->text == from->text)
+        state->share_folding_cache_with(*from);
+
+    set_parsed_locked(uri, std::move(state));
+    // An edit has its first parse: the parse worker tells everybody.  A parse of
+    // a text that had one changes nothing for the others.
+    if (was_pending)
+        unannounced_parses_.insert(uri);
+    return true;
+}
+
 void Analyzer::open(const std::string& uri, const std::string& text) {
     auto state = make_state(uri, text);
 
@@ -2014,10 +2072,8 @@ void Analyzer::open(const std::string& uri, const std::string& text) {
     bool listed_extra_file = false;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        docs_[uri] = state;
-        invalidate_open_file_snapshot_locked(uri);
+        set_parsed_locked(uri, state);
         listed_extra_file = extra_file_set_.contains(path_string);
-        parse_committed_cv_.notify_all();
     }
 
     // Building a dynamic/open-buffer SyntaxIndex may walk the full AST. Do that
@@ -2039,10 +2095,8 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
     bool listed_extra_file = false;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
-        docs_[uri] = state;
-        invalidate_open_file_snapshot_locked(uri);
+        set_parsed_locked(uri, state);
         listed_extra_file = extra_file_set_.contains(path_string);
-        parse_committed_cv_.notify_all();
 
         if (queue_include_dependents_locked(uri)) {
             ++background_generation_;
@@ -2212,6 +2266,7 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
                 state->enqueued_at = it->second->enqueued_at;
         }
         docs_[uri] = std::move(state);
+        drop_announcement_locked(uri); // the parse of this text will be
         latest_version_[uri] = version;
         semantic_diagnostics_.erase(uri);
         invalidate_open_file_snapshot_locked(uri);
@@ -2383,72 +2438,41 @@ void Analyzer::parse_worker_loop() {
         std::shared_ptr<const DocumentState> pending;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            const auto it = docs_.find(uri);
-            if (it == docs_.end() || !parse_pending_locked(uri, it->second.get()))
-                continue; // closed, or parsed since it was queued
-            pending = it->second;
+            if (const auto it = docs_.find(uri);
+                it != docs_.end() && parse_pending_locked(uri, it->second.get()))
+                pending = it->second;
+        }
+        std::exception_ptr parse_error;
+        if (pending) {
+            try {
+                auto state = make_state(uri, pending->text); // outside all locks
+                std::lock_guard<std::mutex> lock(map_mutex_);
+                commit_parse_locked(pending, std::move(state)); // else stale: discard
+            } catch (...) {
+                parse_error = std::current_exception();
+                std::lock_guard<std::mutex> lock(map_mutex_);
+                if (const auto it = docs_.find(uri); it != docs_.end() && it->second == pending)
+                    failed_version_[uri] = pending->doc_version;
+                parse_committed_cv_.notify_all();
+            }
         }
 
-        std::shared_ptr<DocumentState> state;
-        try {
-            state = make_state(uri, pending->text); // outside all locks
-        } catch (...) {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            if (latest_version_.contains(uri))
-                failed_version_[uri] = pending->doc_version;
-            parse_committed_cv_.notify_all();
-            throw;
-        }
-        state->doc_version = pending->doc_version;
-        // What a request waiting on this edit would have waited: queueing and
-        // the worker's other jobs included, not just make_state().
-        state->parse_time = Clock::now() - pending->enqueued_at;
-
-        // One keystroke produces two snapshots of the same text: the text-only
-        // placeholder enqueue_parse() installed, and this one.  Folds are
-        // derived from the text and from nothing else, so the answer cannot
-        // differ between them -- but the slot that holds it lives on the
-        // snapshot, so without this the identical whole-file computation is
-        // paid twice per edit.  Measured on a 57 890-line buffer before the
-        // fold passes were made linear: 254 ms in the reparse window and 248 ms
-        // again once the parse landed, against 5 ms for a warm slot.
-        //
-        // Share the slot rather than copy the result out of it.  The editor
-        // asks from the notification itself, so the request thread is usually
-        // still computing on the placeholder when this runs -- a copy taken
-        // here finds it empty and both computations happen anyway.  Sharing
-        // lets whichever finishes first answer for both.
-        //
-        // The text check is not defensive about `make_state()`, which is handed
-        // exactly `pending->text`; it states the invariant the share relies
-        // on.  Nothing has published this state yet, so the assignment needs no
-        // synchronization of its own.
-        if (state->text == pending->text)
-            state->share_folding_cache_with(*pending);
-
-        bool committed = false;
+        // The buffer's edit has its parse, from here or from the background
+        // indexer, which got there first: what follows from it is the same.
+        std::shared_ptr<const DocumentState> state;
         bool listed_extra = false;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            const auto it = docs_.find(uri);
-            if (it != docs_.end() && it->second == pending) {
-                it->second = state;
-                invalidate_open_file_snapshot_locked(uri);
+            if (unannounced_parses_.erase(uri) > 0) {
+                state = docs_.at(uri);
                 listed_extra = extra_file_set_.contains(state->normalized_path);
-
-                committed = true;
-                // Before anybody sees the tree: its shard, the files that
-                // include it and an open header it includes follow below.
+                // Its shard, the files that include it and an open header it
+                // includes follow below.
                 open_changes_unshared_ = true;
-                // Wake any handler parked in get_parsed_state() for this file.
-                // Broadcast: several requests can be waiting on the same
-                // notification's reparse.
-                parse_committed_cv_.notify_all();
             }
-            // else: stale, discard
         }
 
-        if (committed) {
+        if (state) {
             // Defer the shard rebuild until the typing stops.
             //
             // Only project-wide features read this shard, so it is allowed to
@@ -2467,6 +2491,8 @@ void Analyzer::parse_worker_loop() {
             // This parse may be the includer of a header opened before it.
             reparse_open_headers_missing_includer();
         }
+        if (parse_error)
+            std::rethrow_exception(parse_error);
         last_work = Clock::now();
         } catch (const std::exception& e) {
             std::cerr << "[lazyverilog] parse worker error: " << e.what() << "\n";
@@ -2489,6 +2515,7 @@ void Analyzer::close(const std::string& uri) {
         failed_version_.erase(uri);
         semantic_diagnostics_.erase(uri);
         invalidate_open_file_snapshot_locked(uri);
+        drop_announcement_locked(uri);
         // A closed document never gets its parse, so release anyone waiting on
         // one instead of making them sit out the timeout.
         parse_committed_cv_.notify_all();
@@ -10258,9 +10285,10 @@ bool Analyzer::parse_pending_locked(const std::string& uri, const DocumentState*
 }
 
 bool Analyzer::background_index_busy_locked() const {
-    return open_changes_unshared_ || !background_pending_files_.empty() ||
-           !background_active_files_.empty() || background_publish_requested_ ||
-           background_expansion_requested_ || background_publish_building_ != 0;
+    return !unannounced_parses_.empty() || open_changes_unshared_ ||
+           !background_pending_files_.empty() || !background_active_files_.empty() ||
+           background_publish_requested_ || background_expansion_requested_ ||
+           background_publish_building_ != 0;
 }
 
 template <typename Missing> bool Analyzer::any_file_to_read_locked(const Missing& missing) const {
@@ -11615,25 +11643,14 @@ void Analyzer::background_index_loop() const {
             auto reparsed_live_doc = make_state(uri, live_doc->text);
             auto live_index = get_dynamic_index(*reparsed_live_doc);
             std::vector<std::string> headers_to_build;
+            bool to_announce = false;
             {
                 std::lock_guard<std::mutex> lock(map_mutex_);
                 if (generation == background_generation_) {
-                    if (const auto doc = docs_.find(uri);
-                        doc != docs_.end() && doc->second == live_doc) {
-                        docs_[uri] = reparsed_live_doc;
-                        invalidate_open_file_snapshot_locked(uri);
-                        if (extra_file_set_.contains(path_string)) {
-                            put_extra_cache_locked(
-                                uri, ExtraFileCacheEntry{
-                                         .path = path_string,
-                                         .uri = uri,
-                                         .index = std::make_shared<SyntaxIndex>(
-                                             std::move(live_index)),
-                                     });
-                            invalidate_extra_snapshots_locked();
-                            schedule_background_project_publish_locked();
-                        }
-                    }
+                    if (commit_parse_locked(live_doc, reparsed_live_doc))
+                        update_extra_cache_for_live_state_locked(reparsed_live_doc,
+                                                                 std::move(live_index));
+                    to_announce = unannounced_parses_.contains(uri);
 
                     // Claim this buffer's headers too.  What makes an open buffer
                     // different is its unsaved text, and a header's shard is built
@@ -11649,6 +11666,14 @@ void Analyzer::background_index_loop() const {
                 } else {
                     requeue_discarded_locked({});
                 }
+            }
+            // Not queued any more when its own parse failed.
+            if (to_announce) {
+                {
+                    std::lock_guard<std::mutex> lock(parse_mutex_);
+                    parse_queue_.insert(uri);
+                }
+                parse_cv_.notify_all();
             }
 
             const auto& inputs = parse_inputs->for_path(path_string);
@@ -12219,8 +12244,8 @@ void Analyzer::clear_extra_cache_locked() const {
     extra_cache_includers_.clear();
 }
 
-void Analyzer::update_extra_cache_for_live_state_locked(
-    std::shared_ptr<const DocumentState> state, SyntaxIndex index) {
+void Analyzer::update_extra_cache_for_live_state_locked(std::shared_ptr<const DocumentState> state,
+                                                        SyntaxIndex index) const {
     if (!state)
         return;
 
@@ -12256,5 +12281,4 @@ void Analyzer::update_extra_cache_for_live_state_locked(
     // HPC-friendly rule that request/edit handlers do not rebuild whole-project
     // state inline.
     schedule_background_project_publish_locked();
-
 }

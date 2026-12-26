@@ -1064,3 +1064,97 @@ TEST_CASE("the macros an open header is handed are each of the file that defines
     CHECK(at["ONE"] == std::pair{tree.uri("inc/one.svh"), 1});
     CHECK(at["TWO"] == std::pair{tree.uri("inc/two.svh"), 3});
 }
+
+// The background indexer parses an open buffer too, and may be first with the
+// text of an edit.  That edit has its parse then, as from the parse worker.
+TEST_CASE("an edit first parsed by the background indexer is announced", "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_first_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "defs.svh").string(), user = (dir / "user.sv").string();
+    std::ofstream(header) << "`define NAME old_name\n";
+    std::ofstream(user) << "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n";
+    const auto uri = uri_from_path(header), user_uri = uri_from_path(user);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.open(user_uri, "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n");
+    analyzer.open(uri, "`define NAME old_name\n");
+    const auto user_has = [&](const char* name) {
+        const auto state = analyzer.get_state(user_uri);
+        return state->tree && state->tree->root().toString().find(name) != std::string::npos;
+    };
+
+    analyzer.set_parse_paused(true);
+    const std::string edited = "`define NAME new_name\n";
+    analyzer.enqueue_parse(uri, edited);
+    // Somebody waits for the parse before it comes from the other side.
+    std::atomic<bool> waiting{false};
+    std::thread waiter([&] {
+        waiting = true;
+        const auto state = analyzer.get_parsed_state(uri, std::chrono::seconds(60));
+        CHECK((state && state->tree && state->text == edited));
+    });
+    while (!waiting)
+        std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto start = std::chrono::steady_clock::now();
+    analyzer.set_extra_files({header});
+    waiter.join();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
+    CHECK_FALSE(analyzer.parse_pending(uri));
+
+    // The parse worker still holds what follows from it, so nobody is told that
+    // everything is read.
+    CHECK(announced == 0);
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(20)));
+    analyzer.set_parse_paused(false);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(announced == 1);
+    CHECK(analyzer.get_state(uri)->text == edited);
+    // The file that includes it was parsed again.
+    CHECK(user_has("new_name"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("closing a buffer the background indexer parsed first leaves nothing to wait for",
+          "[sync]") {
+    const std::string uri = "file:///tmp/first_parse_closed/a.sv";
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "module m;\nendmodule\n");
+    analyzer.set_extra_files({"/tmp/first_parse_closed/a.sv"});
+    REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(60))->tree);
+    analyzer.close(uri);
+    CHECK(analyzer.wait_until_read(std::chrono::seconds(60)));
+}
+
+TEST_CASE("an edit whose parse failed is announced when the background indexer parses it",
+          "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_failed_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "deep.svh").string(), file = (dir / "a.sv").string();
+    std::ofstream(header) << "assign a = " + std::string(20000, '(') + "b;\n";
+    const std::string text = "module m;\n`include \"deep.svh\"\nendmodule\n";
+    std::ofstream(file) << text;
+    const auto uri = uri_from_path(file);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.enqueue_parse(uri, text);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    REQUIRE(analyzer.parse_failed(uri));
+    // One more parse, so that the parse worker is done with the failed one.
+    const auto next = uri_from_path((dir / "next.sv").string());
+    analyzer.enqueue_parse(next, "module next;\nendmodule\n");
+    REQUIRE(analyzer.get_parsed_state(next, std::chrono::seconds(60))->tree);
+    REQUIRE(announced == 0);
+
+    std::ofstream(header) << "assign a = b;\n";
+    analyzer.set_extra_files({file});
+    CHECK(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(analyzer.get_state(uri)->tree);
+    CHECK(announced == 1);
+    std::filesystem::remove_all(dir);
+}

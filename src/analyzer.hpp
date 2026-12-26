@@ -1004,6 +1004,15 @@ class Analyzer {
     void schedule_background_reindex_locked() const;
     void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
+    void drop_announcement_locked(const std::string& uri) const;
+    /// A buffer has a parsed snapshot: everybody who waits for one is told.
+    void set_parsed_locked(const std::string& uri,
+                           std::shared_ptr<const DocumentState> state) const;
+    /// The one way a parse made on another thread gets into docs_: @p state was
+    /// made from the text of @p from.  False, and nothing done, when the buffer
+    /// does not have that snapshot any more.
+    bool commit_parse_locked(const std::shared_ptr<const DocumentState>& from,
+                             std::shared_ptr<DocumentState> state) const;
     bool parse_pending_locked(const std::string& uri, const DocumentState* state) const;
     /// Whether anything follows from what was read: the change of a parsed open
     /// file is still to reach its shard and the files that include it, or files
@@ -1102,7 +1111,7 @@ class Analyzer {
     void clear_extra_cache_locked() const;
 
     void update_extra_cache_for_live_state_locked(std::shared_ptr<const DocumentState> state,
-                                                  SyntaxIndex index);
+                                                  SyntaxIndex index) const;
 
     mutable std::mutex map_mutex_;
     mutable std::unordered_map<std::string, std::shared_ptr<const DocumentState>> docs_;
@@ -1319,6 +1328,11 @@ class Analyzer {
     // or queued: its shard, the files that include it, the open headers it
     // includes.  Set with the new tree, cleared once all of it is queued.
     bool open_changes_unshared_{false};
+    /// The buffers of which an edit has its first parse in docs_ and the parse
+    /// worker has still to do what follows from it.  commit_parse_locked() puts
+    /// them in, whoever parsed; the worker takes them out, so whoever else parsed
+    /// queues the buffer for it.
+    mutable std::unordered_set<std::string> unannounced_parses_;
     mutable int background_publish_debounce_ms_{0};
     /// Requests in wait_until_read(): while there are any, nothing is debounced.
     mutable std::atomic<int> read_waiters_{0};
@@ -1559,15 +1573,16 @@ private:
     std::unordered_map<std::string, uint64_t> failed_version_; ///< its parse threw
     std::atomic<uint64_t> version_counter_{0};
 
-    /// The buffers to parse.  Only which ones: the text, and whether it is still
-    /// to be parsed, is what docs_ says when the worker takes one.  The queue has
-    /// another lock, so a text kept here could be older than the buffer's.
-    std::unordered_set<std::string> parse_queue_;
+    /// The buffers to parse, or to announce (unannounced_parses_).  Only which ones: the text, and
+    /// whether it is still to be parsed, is what docs_ says when the worker takes one.  The queue
+    /// has another lock, so a text kept here could be older than the buffer's.
+    mutable std::unordered_set<std::string> parse_queue_;
     mutable std::mutex parse_mutex_;
     mutable std::condition_variable parse_cv_;
-    /// Notified under map_mutex_ whenever a parse commits a snapshot into
-    /// docs_ or fails, so get_parsed_state() can wait for the reparse it raced rather
-    /// than poll for it.  Paired with map_mutex_, not parse_mutex_.
+    /// Notified under map_mutex_ whenever a buffer gets a parsed snapshot
+    /// (set_parsed_locked()), its parse fails or it is closed, so
+    /// get_parsed_state() can wait for the reparse it raced rather than poll for
+    /// it.  Paired with map_mutex_, not parse_mutex_.
     mutable std::condition_variable parse_committed_cv_;
     std::atomic<bool> parse_stop_{false};
     /// Whether stop() has already run, so the destructor's call is a no-op.
