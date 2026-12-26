@@ -183,6 +183,20 @@ owner whether to go on with the bugs; do not start `case (s) inside` or sections
   triaged; report: https://claude.ai/artifact/Me8BMbKDnVCRxvML2LUYEF (owner can open it; if you cannot,
   run the formatter-bug-hunt skill on var_declaration alignment instead).
 
+**Parked 2026-12-26 (alignment goes first): comments beside a line break.** Patch: `wip/comment-lines.patch` (git am on 1050611).
+Not ready. The model in it: a line end after a comment is a fact of the comment, not of the places around it.
+- Done in it: the search may end a line after any block comment that leads code (clang: last return of `canBreakBefore`, cost 1000);
+  code after a comment of several lines starts a line (`ContinuationIndenter::mustBreak`, `IsMultiline`); a closer on its own
+  line belongs to the statement that opened it. 0 unsettled in 9000 dense inputs.
+- Half done: `test_formatter_line_breaker.cpp:1072` fails (`$error(` with a leading `/* b */` breaks as a block list, hanging expected;
+  cause: the last change to `comment_after_open()`); no full gate run after that; 13-18 of 3000 dense files have more columns past
+  the limit than main (219-244 fewer), not all looked at.
+- Not started, all in this area: a break after a leading comment (K) and then the search with comments of several lines (16c6047);
+  a comma between declarators; macro arguments that hold statements; `@( )` per kind; removing the search's fallback; each token's
+  code neighbour as a fact (`line_continues()` is quadratic on own-line comments); kept macro arguments (row N).
+- Main too: a long event list never breaks at `or` or `,`, only at operators.
+- Main too, statement alignment: a line that starts with `]` before `=` is padded (`e[2 // c` / `] = 0;`). For part A's list.
+
 ## 4. Formatter: owner decisions (answered 2026-12-25)
 
 - #304 constraint blocks: **keep** (a block of 2+ constraints in parentheses breaks even when it fits,
