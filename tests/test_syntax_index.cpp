@@ -1487,3 +1487,18 @@ TEST_CASE("project index: the extra-file snapshots are ordered too", "[index]") 
 
     fs::remove_all(dir);
 }
+
+TEST_CASE("project index: published when the last listed file is not there", "[project-index]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_missing_last";
+    std::filesystem::create_directories(dir);
+    const auto there = (dir / "there.sv").string();
+    const auto gone = (dir / "gone.sv").string();
+    std::filesystem::remove(gone);
+    std::ofstream(there) << "module there;\nendmodule\n";
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_extra_files({there, gone});
+    analyzer.wait_for_background_index_idle();
+    CHECK(analyzer.project_index_snapshot()->module_by_name.contains("there"));
+    std::filesystem::remove_all(dir);
+}

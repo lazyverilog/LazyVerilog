@@ -11508,6 +11508,17 @@ void Analyzer::background_index_loop() const {
             counted_active = false;
             background_active_files_.erase(std::find(background_active_files_.begin(),
                                                      background_active_files_.end(), path_string));
+            // ProjectIndex is an immutable view derived from per-file shards.
+            // Do not publish after every single file while the initial .f cache
+            // is warming: that would repeatedly notify downstream features for
+            // partially warmed snapshots.  Request one debounced publish only
+            // after the queue drains so [design].project_index_publish_debounce_ms
+            // applies consistently to disk-backed reindex and live edit paths.
+            // With several workers draining the queue, "drained" also requires
+            // that no sibling worker is still parsing a file.  Decided here,
+            // however this file ended: the last one may be one that is not there.
+            if (background_pending_files_.empty() && background_active_files_.empty())
+                schedule_background_project_publish_locked();
         };
 
         const auto release_warmup_locked = [&] {
@@ -11625,8 +11636,6 @@ void Analyzer::background_index_loop() const {
                     requeue_discarded_locked(headers_to_build);
                 release_warmup_locked();
                 release_active_locked();
-                if (background_pending_files_.empty() && background_active_files_.empty())
-                    schedule_background_project_publish_locked();
                 background_cv_.notify_all();
             }
             continue;
@@ -11863,17 +11872,7 @@ void Analyzer::background_index_loop() const {
                 reserve_shard_writes(reserved);
             }
 
-            // ProjectIndex is an immutable view derived from per-file shards.
-            // Do not publish after every single file while the initial .f cache
-            // is warming: that would repeatedly notify downstream features for
-            // partially warmed snapshots.  Request one debounced publish only
-            // after the queue drains so [design].project_index_publish_debounce_ms
-            // applies consistently to disk-backed reindex and live edit paths.
-            // With several workers draining the queue, "drained" also requires
-            // that no sibling worker is still parsing a file.
             release_active_locked();
-            if (background_pending_files_.empty() && background_active_files_.empty())
-                schedule_background_project_publish_locked();
             background_cv_.notify_all();
         }
 
@@ -11948,8 +11947,6 @@ void Analyzer::background_index_loop() const {
             requeue_adopted_locked();
             release_warmup_locked();
             release_active_locked();
-            if (background_pending_files_.empty() && background_active_files_.empty())
-                schedule_background_project_publish_locked();
             background_cv_.notify_all();
         }
     }
