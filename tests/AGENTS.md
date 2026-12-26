@@ -11,6 +11,7 @@ Unit and integration tests for all lazyverilog LSP features. Uses Catch2 framewo
 | File | Description |
 |------|-------------|
 | `test_main.cpp` | Catch2 placeholder entry point (no test cases here) |
+| `scaling.hpp`, `test_scaling.cpp` | The helper every `[scaling]` guard measures with |
 | `test_formatter.cpp` | Formatter pass tests — idempotency and correctness |
 | `test_lint.cpp` | Linter/diagnostics tests |
 | `test_config.cpp` | Config loading and defaults tests |
@@ -58,6 +59,7 @@ ctest --test-dir ../build
 ### Working In This Directory
 - New feature → add `test_<feature>.cpp`, register in `../CMakeLists.txt`
 - Mirror `src/features/<feature>.cpp` with `tests/test_<feature>.cpp`
+- Performance guards (`[scaling]`) use `scaling::check()` from `scaling.hpp`: a ratio of CPU time between two inputs of one shape, never wall time or absolute ms. Show that a new guard fails with its fault put back
 - Tags: use `[<feature>]` Catch2 tag on each test case
 - Do NOT add cases to `test_main.cpp`
 

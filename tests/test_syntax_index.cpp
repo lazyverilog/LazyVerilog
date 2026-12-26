@@ -1,18 +1,19 @@
 #include "analyzer.hpp"
 #include "name_resolver.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
-#include <iostream>
 #include <algorithm>
 #include <atomic>
+#include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <set>
+#include <slang/syntax/SyntaxTree.h>
 #include <thread>
 #include <vector>
-#include <catch2/catch_test_macros.hpp>
-#include <slang/syntax/SyntaxTree.h>
 
 static const std::string kMemory = R"(
 module memory #(parameter WIDTH=8, DEPTH=256) (
@@ -1326,49 +1327,21 @@ struct SizedProject {
     }
 };
 
-/// Time @p body over both projects alternately, returning each one's fastest
-/// round.
-///
-/// Alternating matters more than the number of rounds.  Timing one project to
-/// completion and then the other lets a runner that goes busy part way through
-/// land entirely on one half, which turns a ratio into a measurement of the
-/// machine -- observed as a one-in-several-runs failure when the two were timed
-/// in sequence.  Interleaved, whatever the runner does slows both.
-template <typename Body>
-std::pair<double, double> interleaved_best(SizedProject& small, SizedProject& large, Body&& body) {
-    const auto one = [&](SizedProject& project) {
-        const auto start = std::chrono::steady_clock::now();
-        body(*project.analyzer);
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
-    };
-    double small_best = std::numeric_limits<double>::max();
-    double large_best = std::numeric_limits<double>::max();
-    for (int round = 0; round < 15; ++round) {
-        small_best = std::min(small_best, one(small));
-        large_best = std::min(large_best, one(large));
-    }
-    return {small_best, large_best};
-}
-
-/// A buffer that is not a filelist entry and that nothing `include`s, edited
-/// 500 times.  Every keystroke on it is the "nothing depends on me" case.
-///
-/// Both halves of these guards do the same work, so the samples are already of
-/// equal length and linear-in-nothing is ~1.  What they lacked was length: at
-/// 100 edits a sample was ~1.2 ms, so one stall on the large half alone
-/// (macOS x64 under Rosetta measured 1.57 against 2.60 ms, 1.66) failed a 1.4
-/// limit with no per-shard work in the path.  500 edits make it ~6 ms.
-void edit_unrelated_buffer(Analyzer& analyzer, bool read_snapshots) {
+/// What 500 edits cost of a buffer that is not a filelist entry and that
+/// nothing `include`s.  Every keystroke on it is the "nothing depends on me"
+/// case.
+double unrelated_edits_cost(Analyzer& analyzer, bool read_snapshots) {
     const std::string uri = "file:///tmp/lazyverilog_scaling_edit.sv";
-    for (int i = 0; i < 500; ++i) {
-        analyzer.change(uri, "module edit;\n// e" + std::to_string(i) + "\nendmodule\n");
-        if (read_snapshots) {
-            // What a request handler does next.
-            (void)analyzer.extra_index_snapshot_ptr();
-            (void)analyzer.extra_file_snapshot_ptr();
+    return scaling::cost([&] {
+        for (int i = 0; i < 500; ++i) {
+            analyzer.change(uri, "module edit;\n// e" + std::to_string(i) + "\nendmodule\n");
+            if (read_snapshots) {
+                // What a request handler does next.
+                (void)analyzer.extra_index_snapshot_ptr();
+                (void)analyzer.extra_file_snapshot_ptr();
+            }
         }
-    }
+    });
 }
 
 } // namespace
@@ -1383,24 +1356,18 @@ TEST_CASE("project index: an edit's include fanout does not scale with the proje
     // keystroke, which is ~30 us at 5000 files and ~130 us at 20000, for a
     // question whose answer is always "no".
     //
-    // A ratio against a structurally identical project eight times the size,
-    // fastest of several interleaved rounds -- an absolute budget would not
-    // survive a shared runner.  Before the reverse map: 0.86 ms at 200 shards
-    // against 1.25 ms at 800, a ratio of 1.45 over a 4x size change.  After:
-    // 0.76 and 0.78, 1.03.
+    // Both halves do the same work on projects of 200 and 1600 files: ~1, and
+    // ~FANOUT with the walk.
     SizedProject small("lazyverilog_fanout_scaling", 200);
     SizedProject large("lazyverilog_fanout_scaling", 1600);
     const std::string uri = "file:///tmp/lazyverilog_scaling_edit.sv";
     small.analyzer->open(uri, "module edit;\nendmodule\n");
     large.analyzer->open(uri, "module edit;\nendmodule\n");
 
-    const auto [small_ms, large_ms] = interleaved_best(
-        small, large, [](Analyzer& a) { edit_unrelated_buffer(a, /*read_snapshots=*/false); });
-
-    const double ratio = large_ms / small_ms;
-    std::cerr << "[scaling] edit fanout: 200 -> " << small_ms << " ms, 1600 -> " << large_ms
-              << " ms, ratio " << ratio << "\n";
-    CHECK(ratio < 1.4);
+    scaling::check(
+        "edit fanout", 1.4, 1,
+        [&] { return unrelated_edits_cost(*small.analyzer, /*read_snapshots=*/false); },
+        [&] { return unrelated_edits_cost(*large.analyzer, /*read_snapshots=*/false); });
 }
 
 TEST_CASE("project index: an unrelated edit does not rebuild the project snapshots",
@@ -1417,12 +1384,9 @@ TEST_CASE("project index: an unrelated edit does not rebuild the project snapsho
     // the lock every request handler and index worker contends for -- for a
     // buffer the snapshots do not mention.
     //
-    // A ratio against a structurally identical project eight times the size,
-    // fastest of several interleaved rounds.  A sample is 500 edits, each with
-    // the two snapshot reads a request handler makes after it:
-    //
-    //     before   ratio 7.23
-    //     after    ratio 1.01
+    // A sample is 500 edits, each with the two snapshot reads a request handler
+    // makes after it, on projects of 200 and 1600 files: ~1, and ~7 with the
+    // rebuilds.
     //
     // At 1600 shards the rebuild cost 171 us per keystroke against 8 without it.
     SizedProject small("lazyverilog_snapshot_scaling", 200);
@@ -1431,13 +1395,10 @@ TEST_CASE("project index: an unrelated edit does not rebuild the project snapsho
     small.analyzer->open(uri, "module edit;\nendmodule\n");
     large.analyzer->open(uri, "module edit;\nendmodule\n");
 
-    const auto [small_ms, large_ms] = interleaved_best(
-        small, large, [](Analyzer& a) { edit_unrelated_buffer(a, /*read_snapshots=*/true); });
-
-    const double ratio = large_ms / small_ms;
-    std::cerr << "[scaling] unrelated edit + snapshot: 200 -> " << small_ms << " ms, 1600 -> "
-              << large_ms << " ms, ratio " << ratio << "\n";
-    CHECK(ratio < 1.6);
+    scaling::check(
+        "unrelated edit and snapshots", 1.6, 1,
+        [&] { return unrelated_edits_cost(*small.analyzer, /*read_snapshots=*/true); },
+        [&] { return unrelated_edits_cost(*large.analyzer, /*read_snapshots=*/true); });
 }
 
 TEST_CASE("project index: the extra-file snapshots are ordered too", "[index]") {

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <set>
 #include <thread>
@@ -667,8 +668,11 @@ TEST_CASE("rename complete: refused while files are still to be read", "[rename]
     const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
     CHECK(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)).changes->size() == 1);
     analyzer.set_read_wait_limit(std::chrono::milliseconds(200));
+    // The files stay unread until both requests have returned.  A request that
+    // waits for them gets them in the end, so that it fails rather than hangs.
+    std::promise<void> returned;
     analyzer.set_project_index_build_hook_for_testing(
-        [] { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); });
+        [go = returned.get_future().share()] { go.wait_for(std::chrono::seconds(10)); });
     std::ofstream(project.dir / "n.sv") << "module n; endmodule\n";
     analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "n.sv").string()});
     CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("m.sv"), at)),
@@ -677,9 +681,9 @@ TEST_CASE("rename complete: refused while files are still to be read", "[rename]
     analyzer.set_read_wait_limit(std::chrono::seconds(30));
     std::ofstream(project.dir / "k.sv") << "module k; endmodule\n";
     analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "k.sv").string()});
-    const auto before = std::chrono::steady_clock::now();
     CHECK(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)));
-    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(1200));
+    CHECK(analyzer.background_index_busy());
+    returned.set_value();
 }
 
 TEST_CASE("rename complete: an escaped new name", "[rename][rename-complete]") {

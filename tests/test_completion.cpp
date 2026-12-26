@@ -1,6 +1,7 @@
 #include "analyzer.hpp"
 #include "features/completion.hpp"
 #include "project_root.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -3767,205 +3768,176 @@ TEST_CASE("completion: project macros count each name once against the cap",
 
 namespace {
 
-//// Fastest of @p runs completing a bare identifier in a method of a class five
-/// levels deep, in a project of @p classes unrelated closed class files: the
-/// cached answer (`hit`, per completion, twenty at a time for the clock) and
-/// the first answer after a re-publish (`miss`), which rebuilds it.
-struct InheritedTimes {
-    double hit;
-    double miss;
-};
-
-InheritedTimes fastest_inherited_completion_ms(int classes, int runs) {
-    ScratchTree tree("lazyverilog-completion-inherited-scaling-" + std::to_string(classes));
-    tree.write("lazyverilog.toml", "[design]\n");
-    std::vector<std::string> files;
-    files.push_back(tree.write("lvl0.sv", "class lvl0;\n  int f0;\nendclass\n"));
-    for (int i = 1; i < 5; ++i)
-        files.push_back(tree.write("lvl" + std::to_string(i) + ".sv",
-                                   "class lvl" + std::to_string(i) + " extends lvl" +
-                                       std::to_string(i - 1) + ";\n  int f" +
-                                       std::to_string(i) + ";\nendclass\n"));
-    for (int i = 0; i < classes; ++i)
-        files.push_back(tree.write("other/c" + std::to_string(i) + ".sv",
-                                   "class other_" + std::to_string(i) + ";\n  int g" +
-                                       std::to_string(i) + ";\nendclass\n"));
+/// Completing a bare identifier in a method of a class five levels deep, in a
+/// project of @p classes unrelated closed class files.
+struct InheritedProject {
+    ScratchTree tree;
     CompletionEngine engine;
     Analyzer analyzer;
-    index_project(analyzer, files);
-    const std::string text = "class user_c extends lvl4;\n  function void f();\n    f\n"
-                             "  endfunction\nendclass\n";
-    const auto uri = uri_from_path(tree.write("user.sv", text));
-    analyzer.open(uri, text);
-    auto [line, col] = pos_after(text, "    f");
-    const auto ms_since = [](std::chrono::steady_clock::time_point start) {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
-    };
+    std::string uri;
+    int line = 0, col = 0, publishes = 0;
 
-    std::vector<double> hits, misses;
-    for (int i = 0; i < runs; ++i) {
-        // A changed listed file republishes the snapshot, dropping its cache.
+    explicit InheritedProject(int classes)
+        : tree("lazyverilog-completion-inherited-scaling-" + std::to_string(classes)) {
+        tree.write("lazyverilog.toml", "[design]\n");
+        std::vector<std::string> files;
+        files.push_back(tree.write("lvl0.sv", "class lvl0;\n  int f0;\nendclass\n"));
+        for (int i = 1; i < 5; ++i)
+            files.push_back(tree.write("lvl" + std::to_string(i) + ".sv",
+                                       "class lvl" + std::to_string(i) + " extends lvl" +
+                                           std::to_string(i - 1) + ";\n  int f" +
+                                           std::to_string(i) + ";\nendclass\n"));
+        for (int i = 0; i < classes; ++i)
+            files.push_back(tree.write("other/c" + std::to_string(i) + ".sv",
+                                       "class other_" + std::to_string(i) + ";\n  int g" +
+                                           std::to_string(i) + ";\nendclass\n"));
+        index_project(analyzer, files);
+        const std::string text = "class user_c extends lvl4;\n  function void f();\n    f\n"
+                                 "  endfunction\nendclass\n";
+        uri = uri_from_path(tree.write("user.sv", text));
+        analyzer.open(uri, text);
+        std::tie(line, col) = pos_after(text, "    f");
+        (void)cost(1); // fills the snapshot's cache
+    }
+
+    double cost(int times) {
+        return scaling::cost([&] {
+            for (int k = 0; k < times; ++k)
+                REQUIRE(has_label(complete_at(engine, analyzer, uri, line, col), "f0"));
+        });
+    }
+    /// A changed listed file republishes the snapshot, dropping its cache.
+    double cost_after_publish() {
         const auto before = analyzer.project_index_snapshot();
-        const auto changed = tree.write("other/c0.sv", "class other_0;\n  int g" +
-                                                           std::to_string(1000 + i) +
-                                                           ";\nendclass\n");
+        const auto changed =
+            tree.write("other/c0.sv", "class other_0;\n  int g" +
+                                          std::to_string(1000 + publishes++) + ";\nendclass\n");
         analyzer.refresh_changed_extra_files({uri_from_path(changed)});
         analyzer.wait_for_background_index_idle();
         REQUIRE(analyzer.project_index_snapshot() != before);
-
-        auto start = std::chrono::steady_clock::now();
-        auto result = complete_at(engine, analyzer, uri, line, col);
-        misses.push_back(ms_since(start));
-        REQUIRE(has_label(result, "f0"));
-
-        start = std::chrono::steady_clock::now();
-        for (int k = 0; k < 20; ++k)
-            result = complete_at(engine, analyzer, uri, line, col);
-        hits.push_back(ms_since(start) / 20);
-        REQUIRE(has_label(result, "f0"));
+        return cost(1);
     }
-    return {*std::min_element(hits.begin(), hits.end()),
-            *std::min_element(misses.begin(), misses.end())};
-}
+};
 
 } // namespace
 
 TEST_CASE("completion: inherited identifier cost does not grow with project size",
           "[completion][inherited][scaling]") {
-    constexpr int kSmall = 40;
-    constexpr int kLarge = 1280; // 32x the closed class files
-    constexpr int kRuns = 7;
-    const auto small = fastest_inherited_completion_ms(kSmall, kRuns);
-    const auto large = fastest_inherited_completion_ms(kLarge, kRuns);
-    const double hit_ratio = large.hit / small.hit;
-    const double miss_ratio = large.miss / small.miss;
-    std::cout << "\n[inherited completion scaling] classes " << kSmall << " -> " << kLarge
-              << ": hit " << small.hit << " -> " << large.hit << " ms (ratio " << hit_ratio
-              << "), after re-publish " << small.miss << " -> " << large.miss
-              << " ms (ratio " << miss_ratio << ")\n";
+    InheritedProject small(40);
+    InheritedProject large(2560); // 64x the closed class files
     // The chain is answered from the class map filled at publish, cached for the
     // snapshot: ~1 either way.  Scanning every shard, or building the map on
-    // the request after each publish, is ~32.
-    CHECK(hit_ratio < 4.0);
-    CHECK(miss_ratio < 4.0);
+    // the request after each publish, is up to 64.
+    scaling::check(
+        "inherited completion", 2.0, 1, [&] { return small.cost(20); },
+        [&] { return large.cost(20); });
+    scaling::check(
+        "inherited completion after a publish", 2.0, 1, [&] { return small.cost_after_publish(); },
+        [&] { return large.cost_after_publish(); });
 }
 
 namespace {
 
-/// Fastest of @p runs completing `` `FIXED_ `` and a bare `` ` `` in a project
-/// of @p macros macros (300 `FIXED_*` in one header, the rest `M_*` over eight): the
-/// cached answer (`hit`, twenty pairs at a time for the clock), the first after
-/// a re-publish by a file that defines no macro (`miss`), and the first after
-/// an edit to a listed, open file that includes a header, whose shard records
-/// the header's macros (`edit`).  It includes the fixed-size header, and the
-/// asking file none: what an open file's includes reach is offered from its
-/// live tree, linear in them by design.
-struct MacroTimes {
-    double hit;
-    double miss;
-    double edit;
-};
-
-MacroTimes fastest_macro_completion_ms(int macros, int runs) {
-    ScratchTree tree("lazyverilog-completion-macro-scaling-" + std::to_string(macros));
-    tree.write("lazyverilog.toml", "[design]\n");
-    std::vector<std::string> files;
-    std::string fixed, defs[8];
-    for (int i = 0; i < macros; ++i)
-        (i < 300 ? fixed : defs[i % 8]) += std::string("`define ") +
-                                           (i < 300 ? "FIXED_" : "M_") + std::to_string(i) +
-                                           " 1\n";
-    files.push_back(tree.write("inc/fixed.svh", fixed));
-    for (int f = 0; f < 8; ++f)
-        files.push_back(tree.write("inc/defs" + std::to_string(f) + ".svh", defs[f]));
-    files.push_back(tree.write("rtl/other.sv", "module other;\nendmodule\n"));
-    const std::string includer = "`include \"../inc/fixed.svh\"\nmodule inc_user;\nendmodule\n";
-    const auto includer_path = tree.write("rtl/inc_user.sv", includer);
-    files.push_back(includer_path);
+/// Completing `` `FIXED_ `` and a bare `` ` `` in a project of @p macros
+/// macros (300 `FIXED_*` in one header, the rest `M_*` over eight).  The open
+/// includer includes the fixed-size header, and the asking file none: what an
+/// open file's includes reach is offered from its live tree, linear in them by
+/// design.
+struct MacroProject {
+    ScratchTree tree;
     CompletionEngine engine;
     Analyzer analyzer;
-    index_project(analyzer, files);
-    const auto includer_uri = uri_from_path(includer_path);
-    analyzer.open(includer_uri, includer);
-    const std::string text = "module m;\n  initial x = `FIXED_;\n  initial y = `\nendmodule\n";
-    const auto uri = uri_from_path(tree.write("m.sv", text));
-    analyzer.open(uri, text);
-    auto [fl, fc] = pos_after(text, "x = `FIXED_");
-    auto [bl, bc] = pos_after(text, "y = `");
-    const auto both = [&] {
-        auto fixed = complete_at(engine, analyzer, uri, fl, fc);
-        auto bare = complete_at(engine, analyzer, uri, bl, bc);
-        REQUIRE(fixed.isIncomplete);
-        REQUIRE(has_label(fixed, "FIXED_8"));
-        REQUIRE(bare.isIncomplete);
-    };
-    const auto ms_since = [](std::chrono::steady_clock::time_point start) {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
-    };
-    const auto republished = [&](const auto& before) {
+    const std::string includer = "`include \"../inc/fixed.svh\"\nmodule inc_user;\nendmodule\n";
+    std::string includer_uri, uri;
+    std::pair<int, int> fixed_at, bare_at;
+    int edits = 0;
+
+    explicit MacroProject(int macros)
+        : tree("lazyverilog-completion-macro-scaling-" + std::to_string(macros)) {
+        tree.write("lazyverilog.toml", "[design]\n");
+        std::vector<std::string> files;
+        std::string fixed, defs[8];
+        for (int i = 0; i < macros; ++i)
+            (i < 300 ? fixed : defs[i % 8]) +=
+                std::string("`define ") + (i < 300 ? "FIXED_" : "M_") + std::to_string(i) + " 1\n";
+        files.push_back(tree.write("inc/fixed.svh", fixed));
+        for (int f = 0; f < 8; ++f)
+            files.push_back(tree.write("inc/defs" + std::to_string(f) + ".svh", defs[f]));
+        files.push_back(tree.write("rtl/other.sv", "module other;\nendmodule\n"));
+        files.push_back(tree.write("rtl/inc_user.sv", includer));
+        includer_uri = uri_from_path(files.back());
+        index_project(analyzer, files);
+        analyzer.open(includer_uri, includer);
+        const std::string text = "module m;\n  initial x = `FIXED_;\n  initial y = `\nendmodule\n";
+        uri = uri_from_path(tree.write("m.sv", text));
+        analyzer.open(uri, text);
+        fixed_at = pos_after(text, "x = `FIXED_");
+        bare_at = pos_after(text, "y = `");
+        (void)cost(1); // fills the snapshot's cache
+    }
+
+    double cost(int times) {
+        return scaling::cost([&] {
+            for (int k = 0; k < times; ++k) {
+                const auto fixed =
+                    complete_at(engine, analyzer, uri, fixed_at.first, fixed_at.second);
+                const auto bare = complete_at(engine, analyzer, uri, bare_at.first, bare_at.second);
+                REQUIRE(fixed.isIncomplete);
+                REQUIRE(has_label(fixed, "FIXED_8"));
+                REQUIRE(bare.isIncomplete);
+            }
+        });
+    }
+    /// The first answer after @p change republished the project's snapshot.
+    double cost_after(const std::function<void()>& change) {
+        // What a new snapshot reuses is kept for one analyzer, and the other
+        // project's answer took it.
+        (void)cost(1);
+        const auto before = analyzer.project_index_snapshot();
+        change();
+        analyzer.wait_for_background_index_idle();
         for (int wait = 0; wait < 5000 && analyzer.project_index_snapshot() == before; ++wait)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        return analyzer.project_index_snapshot() != before;
-    };
-
-    std::vector<double> hits, misses, edits;
-    for (int i = 0; i < runs; ++i) {
-        auto before = analyzer.project_index_snapshot();
-        const auto changed = tree.write("rtl/other.sv", "module other;\n  wire w" +
-                                                            std::to_string(i) + ";\nendmodule\n");
-        analyzer.refresh_changed_extra_files({uri_from_path(changed)});
-        analyzer.wait_for_background_index_idle();
-        REQUIRE(republished(before));
-
-        auto start = std::chrono::steady_clock::now();
-        both();
-        misses.push_back(ms_since(start));
-
-        start = std::chrono::steady_clock::now();
-        for (int k = 0; k < 20; ++k)
-            both();
-        hits.push_back(ms_since(start) / 20);
-
-        before = analyzer.project_index_snapshot();
-        analyzer.change(includer_uri, includer + "// edit " + std::to_string(i) + "\n");
-        REQUIRE(republished(before));
-        start = std::chrono::steady_clock::now();
-        both();
-        edits.push_back(ms_since(start));
+        REQUIRE(analyzer.project_index_snapshot() != before);
+        return cost(1);
     }
-    return {*std::min_element(hits.begin(), hits.end()),
-            *std::min_element(misses.begin(), misses.end()),
-            *std::min_element(edits.begin(), edits.end())};
-}
+    /// A file that defines no macro changed.
+    double cost_after_publish() {
+        return cost_after([&] {
+            const auto changed =
+                tree.write("rtl/other.sv",
+                           "module other;\n  wire w" + std::to_string(edits++) + ";\nendmodule\n");
+            analyzer.refresh_changed_extra_files({uri_from_path(changed)});
+        });
+    }
+    /// A listed, open file changed that includes a header, whose shard records
+    /// the header's macros.
+    double cost_after_edit() {
+        return cost_after([&] {
+            analyzer.change(includer_uri, includer + "// edit " + std::to_string(edits++) + "\n");
+        });
+    }
+};
 
 } // namespace
 
 TEST_CASE("completion: backtick cost does not grow with the project's macro count",
           "[completion][macro][scaling]") {
-    constexpr int kSmall = 2000;
-    constexpr int kLarge = 32000; // 16x the macros
-    constexpr int kRuns = 5;
-    const auto small = fastest_macro_completion_ms(kSmall, kRuns);
-    const auto large = fastest_macro_completion_ms(kLarge, kRuns);
-    const double hit_ratio = large.hit / small.hit;
-    const double miss_ratio = large.miss / small.miss;
-    const double edit_ratio = large.edit / small.edit;
-    std::cout << "\n[macro completion scaling] macros " << kSmall << " -> " << kLarge << ": hit "
-              << small.hit << " -> " << large.hit << " ms (ratio " << hit_ratio
-              << "), after re-publish " << small.miss << " -> " << large.miss << " ms (ratio "
-              << miss_ratio << "), after editing the open includer " << small.edit << " -> "
-              << large.edit << " ms (ratio " << edit_ratio << ")\n";
+    MacroProject small(2000);
+    MacroProject large(32000); // 16x the macros
     // A binary search in the sorted names, kept across a re-publish whose
     // macro shards hold the same macros: ~1 either way.  Scoring every macro
     // is ~4-5 (the request's fixed cost hides the rest of 16), re-collecting
     // them per snapshot ~9, re-sorting them after the includer's edit ~10.
-    CHECK(hit_ratio < 3.0);
-    CHECK(miss_ratio < 4.0);
-    CHECK(edit_ratio < 4.0);
+    scaling::check(
+        "macro completion", 3.0, 1, [&] { return small.cost(20); }, [&] { return large.cost(20); });
+    scaling::check(
+        "macro completion after a publish", 4.0, 1, [&] { return small.cost_after_publish(); },
+        [&] { return large.cost_after_publish(); });
+    scaling::check(
+        "macro completion after an edit", 4.0, 1, [&] { return small.cost_after_edit(); },
+        [&] { return large.cost_after_edit(); });
 }
-
 
 // ── `include "…" files (#214) ─────────────────────────────────────────────────
 
@@ -4294,55 +4266,50 @@ TEST_CASE("completion: a '.' in an `include path does not wait for the parse",
 
 namespace {
 
-/// Fastest warm `include completion over @p dirs +incdir+ directories holding
-/// @p headers headers between them, and how many directories it listed.
-std::pair<double, size_t> fastest_include_completion_ms(const std::string& name, int dirs,
-                                                        int headers, int runs) {
-    ScratchTree tree(name);
-    const auto top = tree.write("rtl/top.sv", "");
-    std::vector<std::string> incdirs;
-    for (int d = 0; d < dirs; ++d)
-        incdirs.push_back((tree.root / ("inc" + std::to_string(d))).string());
-    for (int h = 0; h < headers; ++h)
-        tree.write("inc" + std::to_string(h % dirs) + "/h" + std::to_string(h) + ".svh", "");
-
+/// @p headers headers spread over @p dirs +incdir+ directories.
+struct IncludeProject {
+    ScratchTree tree;
     CompletionEngine engine;
     Analyzer analyzer;
-    analyzer.set_include_dirs(incdirs);
-    // The headers and top.sv itself, from its own directory.
-    const size_t items = static_cast<size_t>(headers) + 1;
-    REQUIRE(complete_include(engine, analyzer, top).items.size() == items);
-    const size_t listed = include_dir_listing_count();
-    double best = 1e9;
-    for (int i = 0; i < runs; ++i) {
-        const auto start = std::chrono::steady_clock::now();
-        const auto list = complete_at(engine, analyzer, uri_from_path(top), 0,
-                                      static_cast<int>(kIncludeLine.size()));
-        best = std::min(best, std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - start).count());
-        REQUIRE(list.items.size() == items);
+    std::string top;
+    size_t items;
+
+    IncludeProject(int dirs, int headers)
+        : tree("lazyverilog-include-scaling-" + std::to_string(dirs)),
+          top(tree.write("rtl/top.sv", "")),
+          items(headers + 1) { // and top.sv itself, from its own directory
+        std::vector<std::string> incdirs;
+        for (int d = 0; d < dirs; ++d)
+            incdirs.push_back((tree.root / ("inc" + std::to_string(d))).string());
+        for (int h = 0; h < headers; ++h)
+            tree.write("inc" + std::to_string(h % dirs) + "/h" + std::to_string(h) + ".svh", "");
+        analyzer.set_include_dirs(incdirs);
+        // The first completion lists the directories.
+        REQUIRE(complete_include(engine, analyzer, top).items.size() == items);
     }
-    return {best, include_dir_listing_count() - listed};
-}
+
+    double cost() {
+        return scaling::cost([&] {
+            for (int k = 0; k < 10; ++k)
+                REQUIRE(complete_at(engine, analyzer, uri_from_path(top), 0,
+                                    static_cast<int>(kIncludeLine.size()))
+                            .items.size() == items);
+        });
+    }
+};
 
 } // namespace
 
 TEST_CASE("completion: warm `include cost does not grow with the +incdir+ count",
           "[completion][include][scaling]") {
-    constexpr int kHeaders = 256;
-    constexpr int kRuns = 15;
     // The same 256 headers, in one directory or spread over 256.
-    const auto [one, one_relisted] =
-        fastest_include_completion_ms("lazyverilog-include-scaling-1", 1, kHeaders, kRuns);
-    const auto [many, many_relisted] =
-        fastest_include_completion_ms("lazyverilog-include-scaling-n", kHeaders, kHeaders, kRuns);
-    const double ratio = many / one;
-    std::cout << "\n[include completion scaling] " << kHeaders << " headers in 1 -> " << kHeaders
-              << " +incdir+: " << one << " -> " << many << " ms (ratio " << ratio << ")\n";
-    // Only the first completion lists a directory.
-    CHECK(one_relisted == 0);
-    CHECK(many_relisted == 0);
-    // A cache lookup per directory: ~1.4-3 here.  Re-listing each one per
-    // request is what this guards against, and costs an order of magnitude more.
-    CHECK(ratio < 4.0);
+    IncludeProject one(1, 256);
+    IncludeProject many(256, 256);
+    const size_t listed = include_dir_listing_count();
+    // A key and a cache lookup per directory.  The key is a joined string;
+    // made with std::filesystem::path it fails this (include_dir_key()).
+    scaling::check(
+        "`include completion", 2.5, 1, [&] { return one.cost(); }, [&] { return many.cost(); });
+    // And no directory is listed again, which a ratio near the limit could hide.
+    CHECK(include_dir_listing_count() == listed);
 }

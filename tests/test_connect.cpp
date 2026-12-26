@@ -1,8 +1,7 @@
 #include "analyzer.hpp"
 #include "features/connect.hpp"
+#include "scaling.hpp"
 #include <catch2/catch_test_macros.hpp>
-#include <algorithm>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -570,11 +569,6 @@ TEST_CASE("connect: header edits survive a non-ASCII comment in the port list",
 // buffer into a std::string to find its line and column (twice, once per end of
 // the range), and the line itself was found by counting newlines from byte zero.
 // On a 111 KB module with 4000 declarations one preview took 862 ms.
-//
-// Guarded as a ratio between two structurally identical modules at different
-// sizes, never an absolute budget: the quadratic term shows up as a ratio far
-// above the size ratio, and that survives a shared CI runner where a millisecond
-// threshold would not.
 namespace {
 
 std::string filler_module_source(int declarations) {
@@ -589,60 +583,39 @@ std::string filler_module_source(int declarations) {
     return text;
 }
 
-/// Fastest wall time of one connect preview over a module with @p declarations
-/// declarations.  The minimum, not the median, for the reason the shared-header
-/// guard takes it: the cost being measured is extra work, which raises the
-/// floor, and everything a loaded runner adds only ever makes a sample slower.
-double fastest_preview_ms(int declarations, int runs) {
+/// A module with @p declarations declarations, open in its own analyzer.
+struct PreviewFile {
     Analyzer analyzer;
-    const std::string uri =
-        "file:///tmp/connect_scaling_" + std::to_string(declarations) + ".sv";
-    analyzer.open(uri, filler_module_source(declarations));
+    std::string uri;
+    int previews = 0;
 
-    std::vector<double> samples;
-    samples.reserve(static_cast<size_t>(runs));
-    for (int i = 0; i < runs; ++i) {
-        const auto start = std::chrono::steady_clock::now();
-        const auto preview = connect_apply_preview_json(
-            analyzer, uri, "top.u_src", "y", "top.u_leaf", "i",
-            "w_" + std::to_string(i));
-        const auto elapsed =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-                .count();
-        REQUIRE(preview.find("\"error\"") == std::string::npos);
-        samples.push_back(elapsed);
+    explicit PreviewFile(int declarations)
+        : uri("file:///tmp/connect_scaling_" + std::to_string(declarations) + ".sv") {
+        analyzer.open(uri, filler_module_source(declarations));
     }
-    std::sort(samples.begin(), samples.end());
-    return samples.front();
-}
+
+    double preview_cost() {
+        const std::string wire = "w_" + std::to_string(previews++);
+        std::string preview;
+        const double cost = scaling::cost([&] {
+            preview = connect_apply_preview_json(analyzer, uri, "top.u_src", "y", "top.u_leaf", "i",
+                                                 wire);
+        });
+        REQUIRE(preview.find("\"error\"") == std::string::npos);
+        return cost;
+    }
+};
 
 } // namespace
 
 TEST_CASE("connect: preview cost is linear in declaration count", "[connect][scaling]") {
-    constexpr int kSmall = 250;
-    constexpr int kLarge = 1000; // 4x the declarations, and ~4x the file
-    // A sample is only 0.16 / 0.6 ms, so a loaded `ctest -j4` once measured
-    // 0.16 / 0.96 ms = 6.1 against the 8.0 limit: seven samples of the large
-    // half were not enough for one to dodge the stalls.  Twenty-one cost
-    // ~15 ms more.  Growing the input instead does not help here: at
-    // 1000 -> 4000 the healthy ratio rose to ~4.5 (cache) and a heavily loaded
-    // run reached 8.9, while 21 runs at this size stayed under 5.0 in the
-    // same 40 loaded runs.
-    constexpr int kRuns = 21;
-
-    (void)fastest_preview_ms(kSmall, 2); // warm the allocator
-
-    const double small_ms = fastest_preview_ms(kSmall, kRuns);
-    const double large_ms = fastest_preview_ms(kLarge, kRuns);
-    const double ratio = large_ms / small_ms;
-
-    std::cout << "\n[connect scaling] decls " << kSmall << " -> " << kLarge << ": " << small_ms
-              << " ms -> " << large_ms << " ms  ratio=" << ratio << "\n";
-
-    // Linear in the 4x input is ~4.  The quadratic form this guards against was
-    // ~16.  8 leaves room for a loaded runner without letting the product term
-    // back in.
-    CHECK(ratio < 8.0);
+    PreviewFile small(250);
+    PreviewFile large(1000);
+    // The quadratic form this guards against was ~16 for four times the
+    // declarations: 4 here.
+    scaling::check(
+        "connect preview", 2.0, 4, [&] { return small.preview_cost(); },
+        [&] { return large.preview_cost(); });
 }
 
 TEST_CASE("connect: a hierarchy path with stray dots resolves like its canonical spelling",

@@ -92,9 +92,9 @@ Two causes, both invisible on the small files the unit tests use:
 The guard is `foldingRange: cost grows with the file, not with its square` in
 `tests/test_folding_ranges.cpp` (`[folding][scaling]`).  It is a ratio between
 two inputs of the same shape and different size, never a millisecond budget:
-doubling the file should roughly double the cost.  Measured at 2.1-2.5 across a
-16x range of sizes; the quadratic version it replaced measures 3.3-3.8 and fails
-it.
+doubling the file should roughly double the cost.  When it was written it
+measured 2.1-2.5 across a 16x range of sizes, and 3.3-3.8 on the quadratic
+version it replaced.
 
 ### Answering before the parse lands
 

@@ -1,8 +1,9 @@
 #include "analyzer.hpp"
 #include "features/folding_range.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
-#include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -1205,10 +1206,6 @@ endmodule
 // Both are invisible on the small files the cases above use and dominate on a
 // real RTL block: a 13k-line file spent ~170 ms per request, which an editor
 // then serialized ahead of the completion the user was waiting for.
-//
-// Guard it as a ratio between two inputs of the same shape and different size,
-// never a millisecond budget: a doubled file should cost about twice as much,
-// and anything quadratic costs four times.
 
 namespace {
 
@@ -1245,12 +1242,9 @@ static std::string folding_scaling_source(int stages) {
     return text;
 }
 
-/// Fastest of @p runs, for the reason test_shared_header_scaling.cpp takes the
-/// minimum: the cost being guarded is a fixed amount of extra work, so it raises
-/// the floor, and everything a shared runner adds only ever makes a sample
-/// slower.
+/// One foldingRange over @p source, on a fresh Analyzer.
 ///
-/// **Every run needs its own document snapshot.**  `provide_folding_range()`
+/// **Every sample needs its own document snapshot.**  `provide_folding_range()`
 /// caches its answer on the immutable `DocumentState` it computed it from, so a
 /// second request against the same snapshot returns a copy of the first one's
 /// vector.  Sampling one document therefore measures one computation and N-1
@@ -1261,121 +1255,37 @@ static std::string folding_scaling_source(int stages) {
 ///
 /// This is the trap docs/dev/indexing.md describes for the shard cache -- "a
 /// warm test has to distinguish a hit from a reparse" -- in the folding tests.
-/// A fresh `Analyzer` and a run-unique URI are what keep every sample a real
-/// computation.  `Analyzer::open()` parses synchronously and returns before the
-/// timed region starts, so it is not charged to the measurement.
-/// One timed foldingRange over @p source, on a fresh Analyzer.
-///
-/// Split out of fastest_folding_ms() so a caller can interleave two sizes
-/// without rebuilding either source between samples; @p tag only keeps the URIs
-/// distinct.
-static double folding_ms_once(const std::string& source, const std::string& tag,
-                              size_t& folds_out) {
-    Analyzer          analyzer;
-    const std::string uri = "file:///fold_scaling_" + tag + ".sv";
+/// A fresh `Analyzer` is what keeps every sample a real computation.
+/// `Analyzer::open()` parses synchronously and returns before the measured
+/// region starts, so it is not charged to the measurement.
+static double folding_cost(const std::string& source, size_t& folds) {
+    Analyzer analyzer;
+    const std::string uri = "file:///fold_scaling.sv";
     analyzer.open(uri, source);
-
-    const auto start = std::chrono::steady_clock::now();
-    auto       folds = provide_folding_range(analyzer, make_params(uri));
-    const auto ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
-    folds_out = folds.size();
-    return ms;
+    return scaling::cost([&] { folds = provide_folding_range(analyzer, make_params(uri)).size(); });
 }
 
-static double fastest_folding_ms(int stages, int runs, size_t& folds_out) {
-    const std::string source = folding_scaling_source(stages);
-
-    std::vector<double> samples;
-    samples.reserve((size_t)runs);
-    for (int i = 0; i < runs; ++i) {
-        samples.push_back(folding_ms_once(
-            source, std::to_string(stages) + "_" + std::to_string(i), folds_out));
-    }
-    std::sort(samples.begin(), samples.end());
-    return samples.front();
+/// @p stages stages against four times as many: a quadratic pass is ~4.
+static void check_folding_scales(const std::string& name, int stages) {
+    const std::string small = folding_scaling_source(stages);
+    const std::string large = folding_scaling_source(stages * 4);
+    size_t small_folds = 0, large_folds = 0;
+    scaling::check(
+        name, 2.0, 4, [&] { return folding_cost(small, small_folds); },
+        [&] { return folding_cost(large, large_folds); });
+    // Like for like: the large input must really be four times the small one.
+    // The module's own fold is the one that is not per stage.
+    REQUIRE(small_folds > size_t(stages) * 12);
+    CHECK(large_folds - 1 == (small_folds - 1) * 4);
 }
 
 } // namespace
 
-/// Fastest equal-length samples of foldingRange over @p small_source and over
-/// @p large_source (@p factor times its size), alternated over @p runs rounds.
-///
-/// One small sample is @p factor computations, so both samples take about as
-/// long.  Against a single small computation, the longer large sample is the
-/// likelier one to catch a scheduler stall, and min-of-N then compares clean
-/// small samples with noisy large ones: macOS runners measured 3.01-3.05 for
-/// a 2x step against a 3.0 limit with nothing quadratic.  Linear is ~1 here.
-struct FoldRatio {
-    double small_ms = 0;
-    double large_ms = 0;
-    size_t small_folds = 0;
-    size_t large_folds = 0;
-    std::vector<double> small_samples;
-    std::vector<double> large_samples;
-    double ratio() const { return large_ms / small_ms; }
-};
-
-static FoldRatio interleaved_fold_ratio(const std::string& small_source,
-                                        const std::string& large_source, int factor, int runs,
-                                        const std::string& tag) {
-    FoldRatio out;
-    for (int round = 0; round < runs; ++round) {
-        const auto id = tag + std::to_string(round);
-        double small = 0;
-        for (int k = 0; k < factor; ++k)
-            small += folding_ms_once(small_source, id + "_s" + std::to_string(k), out.small_folds);
-        out.small_samples.push_back(small);
-        out.large_samples.push_back(folding_ms_once(large_source, id + "_l", out.large_folds));
-    }
-    out.small_ms = *std::min_element(out.small_samples.begin(), out.small_samples.end());
-    out.large_ms = *std::min_element(out.large_samples.begin(), out.large_samples.end());
-    return out;
-}
-
-static void print_fold_ratio(const char* label, const FoldRatio& r) {
-    // Every sample, not just the two that decide the ratio: a failure here is
-    // usually about the spread, and one number cannot show it.
-    std::cout << "\n[" << label << "] folds=" << r.small_folds << " ms=" << r.small_ms
-              << "  folds=" << r.large_folds << " ms=" << r.large_ms << " ratio=" << r.ratio()
-              << "\n  small:";
-    for (double sample : r.small_samples)
-        std::cout << " " << sample;
-    std::cout << "\n  large:";
-    for (double sample : r.large_samples)
-        std::cout << " " << sample;
-    std::cout << "\n";
-}
-
 TEST_CASE("foldingRange: cost grows with the file, not with its square",
           "[folding][scaling]") {
-    // 480 stages against 1920, four small computations per sample.  Linear is
-    // ~1 and quadratic ~4: the passes this replaced measured 3.5 for a 2x step
-    // at 240 stages, already 1.75x past linear on one doubling.
-    constexpr int kStages = 480;
-    constexpr int kFactor = 4;
-    constexpr int kRuns   = 5;
-
-    const std::string small_source = folding_scaling_source(kStages);
-    const std::string large_source = folding_scaling_source(kStages * kFactor);
-    // Warm the allocator and instruction cache so the first measured half is not
-    // charged for both.
-    size_t warm = 0;
-    (void)folding_ms_once(small_source, "warm", warm);
-
-    const auto r = interleaved_fold_ratio(small_source, large_source, kFactor, kRuns, "grow");
-    print_fold_ratio("folding scaling", r);
-
-    // Like for like: the large input must really be kFactor times the small one.
-    REQUIRE(r.small_folds > 0);
-    // The module's own fold is the one that is not per stage.
-    CHECK(r.large_folds - 1 == (r.small_folds - 1) * kFactor);
-
-    // Measured ~1.0 on Windows.  2 is halfway between linear and quadratic in
-    // log terms, and leaves room for macOS's memory effects (a 2x step there
-    // measured ~2.5 by median, so ~1.6 over this 4x step).
-    CHECK(r.ratio() < 2.0);
+    // The passes this replaced measured 3.5 for a 2x step at 240 stages,
+    // already 1.75x past linear on one doubling.
+    check_folding_scales("folding", 480);
 }
 
 TEST_CASE("foldingRange: cost stays linear at large fold counts", "[folding][scaling]") {
@@ -1388,66 +1298,33 @@ TEST_CASE("foldingRange: cost stays linear at large fold counts", "[folding][sca
     //
     // So span the last two doublings: 12k folds against 50k.  The old shape
     // costs 2.8 x 5.86 = ~16x there, ~4 past linear.
-    //
-    // Five rounds: the statistic is the minimum, because the cost being
-    // guarded raises the floor and everything a shared runner adds only ever
-    // makes a sample slower, and two samples were a poor estimate of that
-    // floor on the darwin-x64 job (which runs translated through Rosetta).
-    constexpr int kStages = 960;
-    constexpr int kFactor = 4;
-    constexpr int kRuns   = 5;
-
-    const std::string small_source = folding_scaling_source(kStages);
-    const std::string large_source = folding_scaling_source(kStages * kFactor);
-
-    const auto r = interleaved_fold_ratio(small_source, large_source, kFactor, kRuns, "lin");
-    print_fold_ratio("folding scaling, large", r);
-
-    REQUIRE(r.small_folds > 12000);
-    CHECK(r.large_folds - 1 == (r.small_folds - 1) * kFactor);
-
-    // Measured ~1.0 on Windows; the version this replaced is ~4 and fails.
-    CHECK(r.ratio() < 2.0);
+    check_folding_scales("folding, many folds", 960);
 }
 
 TEST_CASE("foldingRange: the scaling guard measures a computation, not a cache hit",
           "[folding][scaling]") {
-    // The guard above is only meaningful while `fastest_folding_ms()` samples
-    // real computations.  A per-snapshot cache landed between that helper being
+    // The guards above are only meaningful while folding_cost() samples real
+    // computations.  A per-snapshot cache landed between that helper being
     // written and this one, and turned every sample after the first into a
     // vector copy -- so the guard reported 0.0087 ms for an input that costs
     // 7.2 ms, and could no longer fail for any reason.
     //
     // Pin both halves of that story: the cache must serve a repeat, and the
     // helper must not be measuring it.
-    constexpr int kStages = 240;
-
+    const std::string source = folding_scaling_source(240);
     Analyzer          analyzer;
     const std::string uri = "file:///fold_cache_probe.sv";
-    analyzer.open(uri, folding_scaling_source(kStages));
-
-    const auto time_one = [&] {
-        const auto start = std::chrono::steady_clock::now();
-        auto       folds = provide_folding_range(analyzer, make_params(uri));
-        REQUIRE(folds.size() > 0);
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
+    analyzer.open(uri, source);
+    const auto repeat_cost = [&] {
+        return scaling::cost(
+            [&] { REQUIRE(!provide_folding_range(analyzer, make_params(uri)).empty()); });
     };
+    (void)repeat_cost(); // populates the snapshot's cache
 
-    (void)time_one(); // populates the snapshot's cache
-    double cached_ms = time_one();
-    for (int i = 0; i < 4; ++i)
-        cached_ms = std::min(cached_ms, time_one());
-
-    size_t       folds       = 0;
-    const double computed_ms = fastest_folding_ms(kStages, 3, folds);
-
-    std::cout << "\n[folding cache] computed=" << computed_ms << " ms  cached repeat=" << cached_ms
-              << " ms\n";
-
-    // Measured ~7.2 ms against ~0.009 ms, so this has three orders of magnitude
-    // of headroom; it fires only if the helper starts sampling cached answers.
-    CHECK(computed_ms > cached_ms * 10.0);
+    // Measured ~7.2 ms against ~0.009 ms.
+    size_t folds = 0;
+    scaling::check(
+        "folding, cached repeat", 0.1, 1, [&] { return folding_cost(source, folds); }, repeat_cost);
 }
 
 // ── Folds while a parse is in flight ──────────────────────────────────────

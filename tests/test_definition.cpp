@@ -1,8 +1,9 @@
 #include "analyzer.hpp"
 #include "features/hover.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
-#include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -838,67 +839,63 @@ TEST_CASE("definition: unqualified name does not leak into another module's para
 // is invisible in functional tests and only shows up at project scale, so this
 // guards the shape of the lookup rather than any single feature.
 //
-// The probe is an *unresolvable* identifier because that is the worst case: it
-// exhausts every resolution path before returning nothing.
-TEST_CASE("definition: unresolvable identifier stays fast on a large project",
-          "[definition][performance]") {
-    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_perf_pkgs";
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
+// The probe is a member no package declares because that is the worst case: it
+// is looked up in every shard before nothing is returned.  (An unqualified name
+// still scans the values of every shard: find_generic_definition_from_index().)
+namespace {
 
-    constexpr int kPackages = 300;
-    constexpr int kParamsPerPackage = 40;
-
-    std::vector<std::string> paths;
-    paths.reserve(kPackages);
-    for (int p = 0; p < kPackages; ++p) {
-        std::string text = "package perf_pkg_" + std::to_string(p) + ";\n";
-        for (int v = 0; v < kParamsPerPackage; ++v) {
-            text += "    parameter int P_" + std::to_string(p) + "_" + std::to_string(v) + " = " +
-                    std::to_string(v) + ";\n";
-        }
-        text += "endpackage\n";
-
-        const auto path = dir / ("perf_pkg_" + std::to_string(p) + ".sv");
-        std::ofstream out(path);
-        REQUIRE(out.good());
-        out << text;
-        out.close();
-        paths.push_back(path.string());
-    }
-
+/// An open file naming a member its package does not declare, in a project of 40
+/// closed packages of @p parameters parameters each.
+struct UndeclaredMember {
+    std::filesystem::path dir;
+    std::string uri = "file:///tmp/lazyverilog_undeclared_member_top.sv";
     Analyzer analyzer;
-    const std::string top_uri = "file:///tmp/lazyverilog_perf_top.sv";
-    analyzer.set_extra_files(paths);
-    analyzer.wait_for_background_index_idle();
-    analyzer.open(top_uri,
-                  "module perf_top;\n"
-                  "logic [NOT_DECLARED_ANYWHERE-1:0] addr;\n"
-                  "endmodule\n");
 
-    // Warm up caches so the measurement reflects steady-state request cost.
-    for (int i = 0; i < 20; ++i)
-        (void)analyzer.definition_of(top_uri, 1, 7);
-
-    constexpr int kIterations = 200;
-    const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < kIterations; ++i) {
-        auto loc = analyzer.definition_of(top_uri, 1, 7);
-        CHECK_FALSE(loc.has_value());
+    explicit UndeclaredMember(int parameters)
+        : dir(std::filesystem::temp_directory_path() /
+              ("lazyverilog_undeclared_member_" + std::to_string(parameters))) {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        std::vector<std::string> paths;
+        for (int p = 0; p < 40; ++p) {
+            std::string text = "package perf_pkg_" + std::to_string(p) + ";\n";
+            for (int v = 0; v < parameters; ++v)
+                text += "    parameter int P_" + std::to_string(p) + "_" + std::to_string(v) +
+                        " = " + std::to_string(v) + ";\n";
+            const auto path = dir / ("perf_pkg_" + std::to_string(p) + ".sv");
+            std::ofstream(path) << text << "endpackage\n";
+            paths.push_back(path.string());
+        }
+        analyzer.set_extra_files(paths);
+        analyzer.wait_for_background_index_idle();
+        analyzer.open(uri, "module perf_top;\n"
+                           "logic [perf_pkg_0::NOT_DECLARED-1:0] addr;\n"
+                           "endmodule\n");
     }
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    const double mean_us =
-        std::chrono::duration<double, std::micro>(elapsed).count() / kIterations;
+    ~UndeclaredMember() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
 
-    INFO("mean go-to-definition on unresolvable identifier: " << mean_us << " us");
-    // Deliberately loose.  A linear scan over 12,000 values measured ~172 us
-    // against a ~62 us keyed baseline; this catches that regression without
-    // being a flake generator on a loaded CI machine.  x86_64 macOS CI runs
-    // under Rosetta translation on Apple Silicon runners and measured 124.7 us
-    // in steady state, so the margin needs to clear that noise too.
-    CHECK(mean_us < 160.0);
+    /// Twenty go-to-definitions on it.
+    double lookup_cost() {
+        return scaling::cost([&] {
+            for (int i = 0; i < 20; ++i)
+                CHECK_FALSE(analyzer.definition_of(uri, 1, 20).has_value());
+        });
+    }
+};
 
-    std::filesystem::remove_all(dir);
+} // namespace
+
+TEST_CASE("definition: a package member nothing declares is looked up by its key",
+          "[definition][scaling]") {
+    // Each closed file costs a keyed lookup, so both projects have as many.
+    UndeclaredMember small(20);
+    UndeclaredMember large(640); // 32x the values
+    scaling::check(
+        "definition of an undeclared member", 3.0, 1, [&] { return small.lookup_cost(); },
+        [&] { return large.lookup_cost(); });
 }
 
 TEST_CASE("definition: class member access walks the extends chain across files",
@@ -2755,16 +2752,15 @@ struct IdentifierAtFile {
         analyzer.open(uri, text);
     }
 
-    /// Milliseconds for @p calls lookups of the cursor.
-    double sample_ms(int calls) {
-        const auto start = std::chrono::steady_clock::now();
-        for (int k = 0; k < calls; ++k) {
-            const auto found = analyzer.identifier_at(uri, line, 10);
-            REQUIRE(found.has_value());
-            REQUIRE(found->name == "probe");
-        }
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
+    /// Twenty lookups of the cursor.
+    double lookup_cost() {
+        return scaling::cost([&] {
+            for (int k = 0; k < 20; ++k) {
+                const auto found = analyzer.identifier_at(uri, line, 10);
+                REQUIRE(found.has_value());
+                REQUIRE(found->name == "probe");
+            }
+        });
     }
 };
 
@@ -2776,40 +2772,10 @@ struct IdentifierAtFile {
 // cursor, so code far from it costs nothing.
 TEST_CASE("definition: the cursor lookup does not walk code away from the cursor",
           "[definition][scaling]") {
-    constexpr int kSmall = 250;
-    constexpr int kLarge = 4000; // 16x the code outside the cursor's module
-    // Both sides do the same work, so the samples are of equal length.  What
-    // decided the ratio was five sequential rounds a side: one stall on all
-    // five small samples, or on none of the large ones, and it read 2.84 or
-    // 0.41 (macOS).  60 interleaved rounds instead.  The samples stay short
-    // (20 lookups, ~1 ms): on a saturated machine a 500-lookup sample was
-    // almost never clean, and min-of-15 of those read 2.4-2.9.
-    constexpr int kCalls = 20;
-    constexpr int kRuns = 60;
-
-    IdentifierAtFile small(kSmall);
-    IdentifierAtFile large(kLarge);
-    (void)small.sample_ms(kCalls); // warm both before the first measured round
-    (void)large.sample_ms(kCalls);
-
-    std::vector<double> small_samples;
-    std::vector<double> large_samples;
-    for (int round = 0; round < kRuns; ++round) {
-        small_samples.push_back(small.sample_ms(kCalls));
-        large_samples.push_back(large.sample_ms(kCalls));
-    }
-    const double small_ms = *std::min_element(small_samples.begin(), small_samples.end());
-    const double large_ms = *std::min_element(large_samples.begin(), large_samples.end());
-    const double ratio = large_ms / small_ms;
-    std::cout << "\n[identifier_at scaling] statements " << kSmall << " -> " << kLarge << ": "
-              << small_ms << " ms -> " << large_ms << " ms  ratio=" << ratio << "\n  small:";
-    for (double sample : small_samples)
-        std::cout << " " << sample;
-    std::cout << "\n  large:";
-    for (double sample : large_samples)
-        std::cout << " " << sample;
-    std::cout << "\n";
-
+    IdentifierAtFile small(250);
+    IdentifierAtFile large(4000); // 16x the code outside the cursor's module
     // A whole-file walk is ~16; skipping the other modules is ~1.
-    CHECK(ratio < 4.0);
+    scaling::check(
+        "identifier at the cursor", 4.0, 1, [&] { return small.lookup_cost(); },
+        [&] { return large.lookup_cost(); });
 }
