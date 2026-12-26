@@ -1177,12 +1177,6 @@ std::vector<Location> Analyzer::rename_locations(const std::string& uri, int lin
 std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int line, int col,
                                                      const std::string& new_name,
                                                      std::string& refusal, bool& changed) const {
-    const auto state = get_state(uri);
-    changed = state && !state->tree && !parse_failed(uri);
-    const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
-    if (!name)
-        return {};
-    const auto extra = extra_index_snapshot_ptr();
     const auto open_now = [&] {
         std::map<std::string, std::shared_ptr<const DocumentState>> open;
         std::lock_guard<std::mutex> lock(map_mutex_);
@@ -1190,7 +1184,16 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
             open.emplace(open_uri, open_state);
         return open;
     };
+    // The file asked from is of the same moment as what is compared with at the
+    // end: read apart, a parse that began in between looked like no change.
+    const auto extra = extra_index_snapshot_ptr();
     const auto open = open_now();
+    const auto asked = open.find(uri);
+    const auto state = asked != open.end() ? asked->second : nullptr;
+    changed = state && !state->tree && !parse_failed(uri);
+    const auto name = state ? name_in_state(*state, uri, line, col) : std::nullopt;
+    if (!name)
+        return {};
     const auto same_open = [&](const auto& states) {
         return states.size() == open.size() &&
                std::all_of(states.begin(), states.end(), [&](const auto& entry) {

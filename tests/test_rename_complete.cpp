@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -2405,4 +2406,35 @@ TEST_CASE("rename complete: an open package without the name is still being pars
     });
     CHECK(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)).changes->size() == 2);
     later.join();
+}
+
+// A header is parsed again when what `include`s it is indexed.
+TEST_CASE("rename complete: the file asked from is parsed again meanwhile",
+          "[rename][rename-complete]") {
+    const Project project("cfg", {{"p.sv", "package p;\n  class <cfg>; endclass\n"
+                                           "  class env; <cfg> c; endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", true);
+    const auto uri = project.uri("p.sv");
+    const auto& text = project.files.front().text;
+    std::atomic<bool> stop{false};
+    std::thread parses([&] {
+        while (!stop) {
+            analyzer.enqueue_parse(uri, text);
+            analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+        }
+    });
+    const auto at = Project::position(text, project.files.front().marks.front());
+    std::string wrong;
+    for (int i = 0; i < 2000 && wrong.empty(); ++i) {
+        std::string refusal;
+        const auto found = analyzer.rename_locations(uri, at.line, at.character, "other", refusal);
+        if (refusal.empty() && found.size() != 2)
+            wrong = std::to_string(found.size()) + " places in round " + std::to_string(i);
+        if (!analyzer.identifier_at(uri, at.line, at.character))
+            wrong = "no name in round " + std::to_string(i);
+    }
+    stop = true;
+    parses.join();
+    CHECK(wrong == "");
 }

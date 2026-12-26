@@ -7222,7 +7222,7 @@ identifier_in_state(const DocumentState& state, const std::string& uri, int line
 
 std::optional<IdentifierAtPosition> Analyzer::identifier_at(const std::string& uri, int line,
                                                             int col) const {
-    auto state = get_state(uri);
+    auto state = get_parsed_state(uri); // one that is parsed again has no names
     if (!state)
         return std::nullopt;
     return name_in_state(*state, uri, line, col);
