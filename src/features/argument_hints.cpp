@@ -107,8 +107,7 @@ bool randomizes_own_scope(const ExpressionSyntax& call) {
         object = member->left;
     else if (const auto* scoped = callee.as_if<ScopedNameSyntax>())
         object = scoped->left;
-    return object &&
-           (object->kind == SyntaxKind::ThisHandle || scope_name(*object) == "std");
+    return object && (object->kind == SyntaxKind::ThisHandle || scope_name(*object) == "std");
 }
 
 /// Collects the calls of the classes of one file that could show a hint.
@@ -189,8 +188,8 @@ struct CallCollector : public SyntaxVisitor<CallCollector> {
     void handle(const InvocationExpressionSyntax& node) {
         // A name in an inline constraint is the object's before it is this
         // class's (LRM 18.7), unless `local::` says otherwise.
-        const bool objects = object_depth > 0 && node.getFirstToken().kind !=
-                                                     parsing::TokenKind::LocalKeyword;
+        const bool objects =
+            object_depth > 0 && node.getFirstToken().kind != parsing::TokenKind::LocalKeyword;
         if (node.arguments && !objects && !may_be_queue_insert(*node.left) &&
             !is_known_by_heart(*node.left))
             add(callee_name(*node.left), *node.arguments);
@@ -375,11 +374,10 @@ std::vector<size_t> match(const Call& call, const std::vector<FormalArgument>& f
         const auto& argument = call.arguments[i];
         size_t formal = i;
         if (!argument.name.empty())
-            formal = size_t(std::find_if(formals.begin(), formals.end(),
-                                         [&](const FormalArgument& f) {
-                                             return f.name == argument.name;
-                                         }) -
-                            formals.begin());
+            formal = size_t(
+                std::find_if(formals.begin(), formals.end(),
+                             [&](const FormalArgument& f) { return f.name == argument.name; }) -
+                formals.begin());
         if (formal >= formals.size())
             return {};
         given[formal] = argument.value || !argument.name.empty();
@@ -399,15 +397,16 @@ std::string label_for(const std::string& formal) {
 
 } // namespace
 
-void append_argument_hints(const Analyzer& analyzer, const DocumentState& state, int first_line,
+void append_argument_hints(const Analyzer& analyzer,
+                           const std::shared_ptr<const DocumentState>& state, int first_line,
                            int last_line, std::vector<lsInlayHint>& hints) {
-    const auto buffers = state.tree->getSourceBufferIds();
+    const auto buffers = state->tree->getSourceBufferIds();
     if (buffers.empty())
         return;
-    const auto& sm = state.tree->sourceManager();
+    const auto& sm = state->tree->sourceManager();
     CallCollector collector(sm, buffers[0], first_line, last_line,
-                            !get_structural_index(state).classes.empty());
-    state.tree->root().visit(collector);
+                            !get_structural_index(*state).classes.empty());
+    state->tree->root().visit(collector);
     auto& calls = collector.calls;
     if (calls.empty())
         return;
@@ -419,20 +418,21 @@ void append_argument_hints(const Analyzer& analyzer, const DocumentState& state,
                             [](const Call& a, const Call& b) { return a.callee == b.callee; }),
                 calls.end());
 
-    std::vector<Position> callees;
-    callees.reserve(calls.size());
+    std::vector<Position> positions;
+    positions.reserve(calls.size());
     for (const auto& call : calls)
-        callees.push_back(call.callee);
-    const auto formals = analyzer.callee_formals(state, callees);
+        positions.push_back(call.callee);
+    const auto callees = analyzer.callees(state, positions);
 
     for (size_t c = 0; c < calls.size(); ++c) {
-        if (!formals[c])
+        const auto& formals = callees[c].formals;
+        if (!formals)
             continue;
         const auto& arguments = calls[c].arguments;
-        const auto matched = match(calls[c], *formals[c]);
+        const auto matched = match(calls[c], *formals);
         for (size_t i = 0; i < matched.size(); ++i) {
             const auto& argument = arguments[i];
-            const auto& formal = (*formals[c])[matched[i]].name;
+            const auto& formal = (*formals)[matched[i]].name;
             if (!argument.value || argument.at.first < first_line ||
                 argument.at.first > last_line || speaks_for_itself(*argument.value, formal))
                 continue;

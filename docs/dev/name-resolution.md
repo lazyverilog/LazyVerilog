@@ -1,6 +1,7 @@
 # Name resolution
 
-How find-references and rename decide what a written name means.
+How find-references, rename, signature help and argument hints decide what a written name
+means.
 
 ## Why
 
@@ -57,6 +58,12 @@ generate `if` are *twins*: what two of them declare by one name is one family.
 `clash()` answers for a new name: whether a use of the target would mean
 something else by it, or a use of it the target. A rename asks before it edits.
 
+What shows one answer (`Analyzer::callees()`: signature help, argument hints) asks a
+resolver made `For::Display`. A type parameter is then its default, where a rename has to
+reach every type the project gives it; and a class that the text does not see is the one
+that a single package has, for a file no package `include`s yet. Both resolvers read the
+same graphs.
+
 It has no notion of the name being searched for, so it cannot be tuned for one
 request. References are the uses whose answer is in the target's *family*: the
 declarations the language makes one name (a prototype and its body, an override
@@ -85,6 +92,18 @@ of it, the nearest by path, in front of its text (`Analyzer::expand_macros()`).
 That is done at the first request and kept per file until its graph or those
 definitions change: the first request after an edit of such a file costs one more
 parse of it.
+
+What is asked at every edit (`callees()`) does not wait for that (`Expand::Known`): it takes
+the closed files as far as they have been read, and has the background loop read the rest,
+which then has the hints asked for again. A definition may have changed since
+(`Analyzer::macro_sources()`): what was read before is shown until the background has compared it,
+and a rename or find-references compares it at once.
+
+The project has one reading of a header. `callees()` shows nothing for a declaration in a header
+that the open file `include`s and reads without that declaration (another `` `ifdef `` branch).
+
+A file that is listed and `include`d has two shards when it does not read the same on its
+own. Its graph is the one of the place that `include`s it.
 
 ## Cost
 

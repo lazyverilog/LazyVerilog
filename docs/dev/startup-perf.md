@@ -78,14 +78,13 @@ they cannot gate a pull request.  These do, and run in CI as part of `ctest`:
 - *index build cost is flat in unreferenced macro count* — a timing check written
   as a **ratio between two headers that differ only in the shape of their macro
   bodies**: same byte count, same macro count, same declarations, so parsing and
-  every other pass cancel.  It reports the fastest of 11 `SyntaxIndex::build()`
-  runs per side, because the cost being measured is a raised floor and runner
-  noise only ever adds time.  Threshold is 2x; the healthy ratio is ~1.0 and the
-  regression it was written for measured ~2.9.
+  every other pass cancel.  Threshold is 1.3x; the healthy ratio is ~1.0 and the
+  regression it was written for measures ~1.6.
 
-Write new scaling guards the same way — a ratio against a structurally identical
-input, minimum of N runs — rather than an absolute millisecond budget, which is
-what makes them safe on a shared CI runner.
+Write new scaling guards with `scaling::check()` (`tests/scaling.hpp`) — a ratio
+of CPU time against a structurally identical input —
+rather than an absolute millisecond budget or wall time, which is what makes
+them safe on a shared CI runner.
 
 ## Reproducing a shared-header project
 

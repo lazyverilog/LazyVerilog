@@ -2,16 +2,16 @@
 // OpenTitan and CIRCT-style RTL.  Every case asserts the exact output and
 // that formatting it again changes nothing; cases that once produced code
 // slang rejects also parse the output.
-#include "features/formatter.hpp"
-#include "features/formatter_lexer.hpp"
-#include "features/formatter_branches.hpp"
 #include "config.hpp"
+#include "features/formatter.hpp"
+#include "features/formatter_branches.hpp"
+#include "features/formatter_lexer.hpp"
+#include "scaling.hpp"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <regex>
 #include <slang/diagnostics/DiagnosticEngine.h>
 #include <slang/syntax/SyntaxTree.h>
-#include <algorithm>
-#include <chrono>
-#include <regex>
 #include <sstream>
 #include <string>
 
@@ -32,6 +32,20 @@ bool parses_cleanly(const std::string& text) {
             return false;
     }
     return true;
+}
+
+/// scaling::check() of format_source() over two files of the same size:
+/// @p large holds one long statement (or list, or group) where @p small holds
+/// several short ones.  A short file formatted several times is no match for a
+/// long one: it stays in the cache, and the ratio was 1.3 on one CPU and 2.5
+/// on another with nothing slower in the code.
+void check_format_scales(const std::string& name, double limit, const std::string& small,
+                         const std::string& large,
+                         const FormatOptions& opts = FormatOptions{}) {
+    const auto formatting = [&opts](const std::string& src) {
+        return [&] { return scaling::cost([&] { REQUIRE(!format_source(src, opts).empty()); }); };
+    };
+    scaling::check(name, limit, 1, formatting(small), formatting(large));
 }
 
 FormatOptions indent4() {
@@ -8491,42 +8505,25 @@ TEST_CASE("formatter: a statement of many calls formats in linear time", "[forma
     // `(` -- for each gap: O(n^3) in one statement's calls, 52 s for 2000.
     // Then SyntaxPass, WrapPass and SpacingPass each still walked back over
     // the statement from every `(` (header keyword, `function`/`task`
-    // before it): O(n^2).  A ratio against the same statement four times
-    // longer, min of interleaved runs: linear is 4, quadratic 16.
-    auto statement = [](int n, const char* sep) {
-        std::string s = "module m;\n  assign x = ";
-        for (int i = 0; i < n; ++i)
-            s += (i ? std::string(sep) : std::string()) + "f" + std::to_string(i) + "(a, b)";
-        return s + ";\nendmodule\n";
-    };
-    constexpr int kCalls = 2000; // ~15 ms on the small side
-    constexpr int kRuns = 11;
-    for (const char* sep : {" + ", " +\n    "}) {
-        CAPTURE(sep);
-        const std::string small = statement(kCalls, sep);
-        const std::string large = statement(kCalls * 4, sep);
-        double small_best = 1e9, large_best = 1e9;
-        for (int r = 0; r < kRuns; ++r) {
-            for (int side = 0; side < 2; ++side) {
-                const auto t0 = std::chrono::steady_clock::now();
-                const std::string out = format_source(side ? large : small, FormatOptions{});
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                REQUIRE(!out.empty());
-                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-            }
+    // before it): O(n^2).
+    auto statements = [](int copies, int n, const char* sep) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  assign x = ";
+            for (int i = 0; i < n; ++i)
+                s += (i ? std::string(sep) : std::string()) + "f" + std::to_string(i) + "(a, b)";
+            s += ";\n";
         }
-        const double ratio = large_best / small_best;
-        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        // Linear measures 4-5 alone and up to 8.6 beside eleven busy test
-        // processes (the larger input feels the cache pressure more); the
-        // quadratic code measured 15 to 17.  CI runners have read higher than
-        // local ones before, so the limit sits between with room both ways.
-        CHECK(ratio < 12.0);
-    }
+        return s + "endmodule\n";
+    };
+    constexpr int kCalls = 2000;
+    for (const auto& [name, sep] : {std::pair{"calls on one line", " + "},
+                                    std::pair{"calls on lines of their own", " +\n    "}})
+        check_format_scales(name, 2.0, statements(4, kCalls, sep), statements(1, kCalls * 4, sep));
 }
 
 TEST_CASE("formatter: a run of comments in one statement formats in linear time", "[formatter][scaling]") {
-    // 1 statement holding a run of 8000 comments against 80 holding 100, the
+    // 1 statement holding a run of 16000 comments against 160 holding 100, the
     // same tokens but for the statements' own.
     auto statements = [](const char* before, const char* after, int copies, int comments) {
         std::string s = "module m;\ninitial begin\n";
@@ -8540,25 +8537,12 @@ TEST_CASE("formatter: a run of comments in one statement formats in linear time"
     };
     FormatOptions opts;
     opts.column_limit = 80;
-    auto seconds = [&](const std::string& src) {
-        const auto start = std::chrono::steady_clock::now();
-        const std::string out = format_source(src, opts);
-        const auto stop = std::chrono::steady_clock::now();
-        CHECK(!out.empty());
-        return std::chrono::duration<double>(stop - start).count();
-    };
     const std::pair<const char*, const char*> shapes[] = {
         {"x = a + ", "b;\n"}, {"foo(a, ", "b);\n"}, {"foo(", "b);\n"}, {"x = a ", "+ b;\n"}};
-    for (const auto& [before, after] : shapes) {
-        const std::string many = statements(before, after, 80, 100), one = statements(before, after, 1, 8000);
-        double many_best = 1e9, one_best = 1e9;
-        for (int run = 0; run < 5; ++run) {
-            many_best = std::min(many_best, seconds(many));
-            one_best = std::min(one_best, seconds(one));
-        }
-        INFO(before << "...: 80 runs " << many_best << " s, one run " << one_best << " s, ratio " << one_best / many_best);
-        CHECK(one_best / many_best < 3.0);
-    }
+    for (const auto& [before, after] : shapes)
+        check_format_scales(std::string("comments after `") + before + "`", 2.0,
+                            statements(before, after, 160, 100),
+                            statements(before, after, 1, 16000), opts);
 }
 
 TEST_CASE("formatter: a row of macros in one statement formats in linear time",
@@ -8577,64 +8561,35 @@ TEST_CASE("formatter: a row of macros in one statement formats in linear time",
         }
         return s + "endmodule\n";
     };
-    auto seconds = [](const std::string& src) {
-        const auto start = std::chrono::steady_clock::now();
-        const std::string out = format_source(src, FormatOptions{});
-        const auto stop = std::chrono::steady_clock::now();
-        CHECK(!out.empty());
-        return std::chrono::duration<double>(stop - start).count();
-    };
-    for (const char* line : {"`A\n", "`OP\nb\n"}) {
-        const std::string many = statements(line, 80, 200), one = statements(line, 1, 16000);
-        double many_best = 1e9, one_best = 1e9;
-        for (int run = 0; run < 5; ++run) {
-            many_best = std::min(many_best, seconds(many));
-            one_best = std::min(one_best, seconds(one));
-        }
-        INFO(line << ": 80 rows " << many_best << " s, one row " << one_best << " s, ratio "
-                  << one_best / many_best);
-        CHECK(one_best / many_best < 4.0);
-    }
+    for (const auto& [name, line] :
+         {std::pair{"macros", "`A\n"}, std::pair{"macros and operands", "`OP\nb\n"}})
+        check_format_scales(name, 2.0, statements(line, 80, 200), statements(line, 1, 16000));
 }
 
 TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
     // WrapPass collected each searched statement's lists by scanning every
     // list of the file (lists_within()): O(statements x lists), 10.5 s for
     // a 160k-line file of broken calls.  Each statement here is searched
-    // (the user's break after `+` is kept, no limit) and holds two lists.
-    // A ratio against the same statements a tenth as many, min of
-    // interleaved runs: linear is 10, quadratic 100.
-    auto file = [](int statements) {
+    // (the user's break after `+` is kept, no limit).  25000 statements of
+    // two lists against 2500 of twenty.
+    auto file = [](int statements, int lists) {
         std::string s = "module m;\n";
-        for (int i = 0; i < statements; ++i)
-            s += "  assign x = {a} +\n    {b};\n";
+        for (int i = 0; i < statements; ++i) {
+            s += "  assign x = {a}";
+            for (int k = 1; k < lists; ++k)
+                s += " +\n    {b}";
+            s += ";\n";
+        }
         return s + "endmodule\n";
     };
-    constexpr int kStatements = 2500;
-    constexpr int kRuns = 5;
-    const std::string small = file(kStatements), large = file(kStatements * 10);
-    double small_best = 1e9, large_best = 1e9;
-    for (int r = 0; r < kRuns; ++r) {
-        for (int side = 0; side < 2; ++side) {
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::string out = format_source(side ? large : small, FormatOptions{});
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            REQUIRE(!out.empty());
-            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-        }
-    }
-    const double ratio = large_best / small_best;
-    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-    // Linear measures 13-14 alone (the larger input feels the cache more);
-    // the scan over every list measured 45 to 53.  Room for a busy machine.
-    CHECK(ratio < 30.0);
+    check_format_scales("broken statements", 2.0, file(2500, 20), file(25000, 2));
 }
 
 TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
     // Chains side by side share their branch runs (branch_runs()): 200
-    // `ifdef/`else chains take two layout runs, not 2^200.  Against the same
-    // file with each directive turned into a comment (one run, the same
-    // tokens), two runs plus the copies measure about 2.
+    // `ifdef/`else chains take two layout runs, not 2^200.  The runs are
+    // counted; the cost, against the same file with each directive turned into
+    // a comment (one run, the same tokens), is for what else a chain may cost.
     auto file = [](bool directives) {
         std::string s = "module m;\n";
         for (int i = 0; i < 200; ++i) {
@@ -8645,23 +8600,11 @@ TEST_CASE("formatter: a file of many conditional chains formats in two runs' tim
         }
         return s + "endmodule\n";
     };
-    const std::string chains = file(true), comments = file(false);
-    constexpr int kRuns = 7;
-    double chains_best = 1e9, comments_best = 1e9;
-    for (int r = 0; r < kRuns; ++r) {
-        for (int side = 0; side < 2; ++side) {
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::string out = format_source(side ? chains : comments, FormatOptions{});
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            REQUIRE(!out.empty());
-            (side ? chains_best : comments_best) = std::min(side ? chains_best : comments_best, s);
-        }
-    }
-    const double ratio = chains_best / comments_best;
-    INFO("comments " << comments_best << " s, chains " << chains_best << " s, ratio " << ratio);
-    // Two runs measure about 2; a third run or a per-run copy that grew with
-    // the file would pass 3.  Room for a busy machine.
-    CHECK(ratio < 5.0);
+    svfmt::TokenStream tokens = svfmt::TokenCollector(file(true), FormatOptions{}).collect();
+    std::vector<svfmt::TokenStream> runs;
+    svfmt::format_tokens(tokens, FormatOptions{}, &runs);
+    CHECK(runs.size() == 2);
+    check_format_scales("conditional chains", 1.6, file(false), file(true));
 }
 
 TEST_CASE("formatter: a long parameter list formats in linear time with declaration alignment",
@@ -8670,33 +8613,21 @@ TEST_CASE("formatter: a long parameter list formats in linear time with declarat
     // bracket encloses it (a struct body's members are declarations, a
     // parameter list's items are not).  That walked back over the list from
     // every line: O(n^2) in its length, 33 s for 32000 parameters.  It is a
-    // SyntaxPass fact now.  Ratio against a list four times longer, min of
-    // interleaved runs: linear is 4, quadratic 16.
-    auto header = [](int n) {
-        std::string s = "module m #(\n";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ",\n" : "") + std::string("  parameter int P") + std::to_string(i) + " = 1";
-        return s + "\n) ();\nendmodule\n";
+    // SyntaxPass fact now.
+    auto headers = [](int copies, int n) {
+        std::string s;
+        for (int c = 0; c < copies; ++c) {
+            s += "module m #(\n";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ",\n" : "") + std::string("  parameter int P") + std::to_string(i) + " = 1";
+            s += "\n) ();\nendmodule\n";
+        }
+        return s;
     };
     FormatOptions opts;
     opts.var_declaration.align = true;
-    constexpr int kParams = 8000;
-    constexpr int kRuns = 3;
-    const std::string small = header(kParams);
-    const std::string large = header(kParams * 4);
-    double small_best = 1e9, large_best = 1e9;
-    for (int r = 0; r < kRuns; ++r) {
-        for (int side = 0; side < 2; ++side) {
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::string out = format_source(side ? large : small, opts);
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            REQUIRE(!out.empty());
-            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-        }
-    }
-    const double ratio = large_best / small_best;
-    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-    CHECK(ratio < 12.0);
+    constexpr int kParams = 2000;
+    check_format_scales("parameters", 2.0, headers(4, kParams), headers(1, kParams * 4), opts);
 }
 
 TEST_CASE("formatter: calls in a concatenation after many arguments format in linear time",
@@ -8704,84 +8635,67 @@ TEST_CASE("formatter: calls in a concatenation after many arguments format in li
     // `f(a0, ..., aN, {g(0), ..., g(N)})` -- WrapPass asks, at each `g(`,
     // whether a struct body lies between it and `f(`; that asked whether the
     // `{` opens one by walking back over every `aK`: O(n^2).  It is a
-    // SyntaxPass fact now.  Ratio against an input four times longer.
-    auto statement = [](int n) {
-        std::string s = "module m;\n  initial x = f(";
-        for (int i = 0; i < n; ++i)
-            s += "a" + std::to_string(i) + ", ";
-        s += "{";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", g(" : "g(") + std::to_string(i) + ")";
-        return s + "});\nendmodule\n";
-    };
-    constexpr int kArgs = 6000;
-    constexpr int kRuns = 3;
-    const std::string small = statement(kArgs);
-    const std::string large = statement(kArgs * 4);
-    double small_best = 1e9, large_best = 1e9;
-    for (int r = 0; r < kRuns; ++r) {
-        for (int side = 0; side < 2; ++side) {
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::string out = format_source(side ? large : small, FormatOptions{});
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            REQUIRE(!out.empty());
-            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
+    // SyntaxPass fact now.
+    auto statements = [](int copies, int n) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  initial x = f(";
+            for (int i = 0; i < n; ++i)
+                s += "a" + std::to_string(i) + ", ";
+            s += "{";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", g(" : "g(") + std::to_string(i) + ")";
+            s += "});\n";
         }
-    }
-    const double ratio = large_best / small_best;
-    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-    CHECK(ratio < 12.0);
+        return s + "endmodule\n";
+    };
+    constexpr int kArgs = 3000;
+    check_format_scales("calls in a concatenation", 2.0, statements(4, kArgs), statements(1, kArgs * 4));
 }
 
 TEST_CASE("formatter: a statement searched again without its joined breaks formats in linear time",
           "[formatter][scaling]") {
     // With no limit, a statement the search refuses with the user's breaks in
     // it is searched again with all of them joined (break_long_lines()): once,
-    // not once per break.  Ratio against a statement four times longer:
-    // linear is 4, a search per break 16.
-    auto statement = [](int n) {
-        std::string s = "module m;\n  initial foo(";
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", " : "") + std::string("r.randomize() with { a") + std::to_string(i) + " == b +\nc && d; }";
-        return s + ");\nendmodule\n";
+    // not once per break.
+    auto statements = [](int copies, int n) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += "  and ";
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", " : "") + std::string("g") + std::to_string(i) + " (y, a +\nb)";
+            s += ";\n";
+        }
+        return s + "endmodule\n";
     };
     constexpr int kBlocks = 1500;
-    constexpr int kRuns = 3;
-    const std::string small = statement(kBlocks);
-    const std::string large = statement(kBlocks * 4);
-    double small_best = 1e9, large_best = 1e9;
-    for (int r = 0; r < kRuns; ++r) {
-        for (int side = 0; side < 2; ++side) {
-            const auto t0 = std::chrono::steady_clock::now();
-            const std::string out = format_source(side ? large : small, FormatOptions{});
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            REQUIRE(!out.empty());
-            (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-        }
-    }
-    const double ratio = large_best / small_best;
-    INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-    CHECK(ratio < 12.0);
+    check_format_scales("joined breaks", 2.0, statements(4, kBlocks), statements(1, kBlocks * 4));
 }
 
 TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[formatter][scaling]") {
     // Each round renders the file and takes the widest overflowing line out
     // of each run of them.  A run of lines all past the limit took one round
     // a line: O(n^2), 1.8 s for 1000 declarations.  They leave together now,
-    // and past 16 rounds every overflowing line leaves at once.  Ratio
-    // against the same group four times longer, min of interleaved runs:
-    // linear is 4, quadratic 16.
-    auto group = [](int n, bool already_long) {
-        std::string s = "module m;\n";
-        for (int i = 0; i < n; ++i) {
-            // Already long: every line past 60 unaligned, each a column
-            // wider.  Else every line fits alone and only the widest name's
-            // padding pushes the rest past the limit.
-            const std::string name = "s" + std::to_string(100000 + i) +
-                                     std::string(already_long ? 0 : i * 40 / n, 'x');
-            s += "logic " + name + " = " + std::string(already_long ? 60 + i : 20, 'y') + ";\n";
+    // and past 16 rounds every overflowing line leaves at once.
+    // Four modules of 150 lines against one of 600.
+    auto groups = [](int copies, int n, bool already_long) {
+        std::string s;
+        for (int line = 0; line < copies * n; ++line) {
+            const int i = line % n;
+            if (i == 0)
+                s += "module m;\n";
+            // Already long: every line past 60 unaligned, each a
+            // column wider: widths that repeat would leave several to a round,
+            // and hide the fault.  Else every line fits alone and only the widest type's
+            // padding pushes the rest past the limit.  No `=`: a line that is
+            // too long breaks after it.
+            const int type = already_long ? i % 2 : i * 30 / n;
+            s += "t" + std::string(type, 'x') + " s" +
+                 std::string(already_long ? 60 + i : 45 - type, 'y') + ";\n";
+            if (i == n - 1)
+                s += "endmodule\n";
         }
-        return s + "endmodule\n";
+        return s;
     };
     FormatOptions o;
     o.column_limit = 60;
@@ -8791,25 +8705,10 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
     o.var_declaration.section3_min_width = 0;
     o.var_declaration.section4_min_width = 0;
     constexpr int kLines = 150;
-    constexpr int kRuns = 5;
-    for (bool already_long : {true, false}) {
-        CAPTURE(already_long);
-        const std::string small = group(kLines, already_long);
-        const std::string large = group(kLines * 4, already_long);
-        double small_best = 1e9, large_best = 1e9;
-        for (int r = 0; r < kRuns; ++r) {
-            for (int side = 0; side < 2; ++side) {
-                const auto t0 = std::chrono::steady_clock::now();
-                const std::string out = format_source(side ? large : small, o);
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                REQUIRE(!out.empty());
-                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-            }
-        }
-        const double ratio = large_best / small_best;
-        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        CHECK(ratio < 12.0);
-    }
+    for (bool already_long : {true, false})
+        check_format_scales(
+            already_long ? "alignment, lines already long" : "alignment, lines pushed out", 2.0,
+            groups(4, kLines, already_long), groups(1, kLines * 4, already_long), o);
 }
 
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
@@ -8817,17 +8716,18 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
     // (now the item parser's) asked each instance about the one before it,
     // all the way back to the first, and spacing_gap() walked back from
     // every `:` (`u1[1:0]`) looking for a config's `use`: O(n^2) in one
-    // statement's instances.  Ratio against the same statement eight times
-    // longer, min of interleaved runs: linear is 8, quadratic 64.  A 4x step
-    // left the quadratic plain shape at 13 against a limit of 12.
+    // statement's instances.
     // `sub u0 (a, b), ...`, `sub u0[1:0] (a, b), ...`, `and g0 (a, b), ...`
-    auto statement = [](int n, const char* head, const char* name, const char* dims) {
-        std::string s = std::string("module m;\n  ") + head;
-        for (int i = 0; i < n; ++i)
-            s += (i ? ", " : " ") + std::string(name) + std::to_string(i) + dims + " (a, b)";
-        return s + ";\nendmodule\n";
+    auto statements = [](int copies, int n, const char* head, const char* name, const char* dims) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += std::string("  ") + head;
+            for (int i = 0; i < n; ++i)
+                s += (i ? ", " : " ") + std::string(name) + std::to_string(i) + dims + " (a, b)";
+            s += ";\n";
+        }
+        return s + "endmodule\n";
     };
-    constexpr int kRuns = 7;
     struct Shape {
         const char* head;
         const char* name;
@@ -8837,35 +8737,15 @@ TEST_CASE("formatter: a statement of many chained instances formats in linear ti
     // The array shape was the slowest quadratic one (146 s for 16000), so it
     // runs smaller: a regression still fails in seconds, not minutes.
     const Shape shapes[] = {{"sub", "u", "", 4000}, {"and", "g", "", 4000}, {"sub", "u", "[1:0]", 1000}};
-    for (const Shape& shape : shapes) {
-        CAPTURE(shape.head, shape.dims, shape.instances);
-        const std::string small = statement(shape.instances, shape.head, shape.name, shape.dims);
-        const std::string large = statement(shape.instances * 8, shape.head, shape.name, shape.dims);
-        double small_best = 1e9, large_best = 1e9;
-        for (int r = 0; r < kRuns; ++r) {
-            for (int side = 0; side < 2; ++side) {
-                const auto t0 = std::chrono::steady_clock::now();
-                const std::string out = format_source(side ? large : small, FormatOptions{});
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                REQUIRE(!out.empty());
-                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-            }
-            // Linear takes well under a second here; past this, more runs
-            // only make a regression slower to report.
-            if (large_best > 5.0)
-                break;
-        }
-        const double ratio = large_best / small_best;
-        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        // Linear measured 10-11 alone and up to 15 beside six busy
-        // [formatter] processes; the quadratic code 51 to 70 alone.
-        CHECK(ratio < 25.0);
-    }
+    for (const Shape& shape : shapes)
+        check_format_scales(std::string("instances of ") + shape.head + shape.dims, 2.5,
+                            statements(8, shape.instances, shape.head, shape.name, shape.dims),
+                            statements(1, shape.instances * 8, shape.head, shape.name, shape.dims));
 }
 
 TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     // StructureParser (SyntaxPass's item step) is one forward pass.  Timed
-    // alone, on streams SyntaxPass has annotated, min of interleaved runs,
+    // alone, on streams SyntaxPass has annotated,
     // shapes whose ratio does not hang on the cache:
     // - depth: brace-less `if (c)` / `else` nested 25 deep (400 copies)
     //   against 200 deep (50 copies), the same token count, so the cache is
@@ -8874,8 +8754,9 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     //   that grows with the depth goes toward 8.  (A step of 2 in depth, 100
     //   vs 200, let a per-item walk of the stack that tripled the parse pass
     //   at 1.44.)
-    // - length: a file of `assign`s against one 8 times longer: linear is 8,
-    //   quadratic 64; a step out of the cache adds at most about 2.
+    // - length: one file of 40000 `assign`s against 8 files of 5000: linear
+    //   is 1, quadratic 8.  Eight files, not one eight times: that one would
+    //   stay in the cache while the long file does not fit (3.5 on one CPU).
     auto nested = [](int depth, int copies) {
         std::string s = "module m;\ninitial begin\n";
         for (int copy = 0; copy < copies; ++copy) {
@@ -8908,38 +8789,34 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
         svfmt::SyntaxPass{}.run(tokens);
         return tokens;
     };
-    constexpr int kRuns = 15;
     struct Shape {
         const char* name;
         std::string small, large;
+        int copies; // streams of `small`, as many tokens as `large` in all
         double limit;
     };
     const Shape shapes[] = {
-        {"nested if/else, depth 25 vs 200 at equal size", nested(25, 400), nested(200, 50), 1.5},
+        {"nested if/else, depth 25 and 1000", nested(25, 400), nested(1000, 10), 1, 1.5},
         // A walk of the open blocks per closer measures far above 3.
-        {"stray closers, depth 25 vs 1000 at equal size", stray(25, 400), stray(1000, 10), 3.0},
-        // 30: head measures up to about 21 here, a bigger cache or a heavier
-        // miss penalty can add a few; a quadratic step measures 36 or more.
-        {"assigns, 5000 vs 40000 lines", assigns(5000), assigns(40000), 30.0},
+        {"stray closers, depth 25 and 1000", stray(25, 400), stray(1000, 10), 1, 3.0},
+        {"assigns, 5000 and 40000 lines", assigns(5000), assigns(40000), 8, 3.0},
     };
     for (const Shape& shape : shapes) {
-        CAPTURE(shape.name);
-        svfmt::TokenStream small = annotated(shape.small), large = annotated(shape.large);
-        double small_best = 1e9, large_best = 1e9;
-        for (int r = 0; r < kRuns; ++r) {
-            for (int side = 0; side < 2; ++side) {
-                svfmt::TokenStream& tokens = side ? large : small;
-                const auto t0 = std::chrono::steady_clock::now();
-                svfmt::StructureParser(tokens).run();
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-            }
-        }
-        // The deepest token is 200 levels in, and every `else` starts an item.
-        REQUIRE(large.back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
-        const double ratio = large_best / small_best;
-        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        CHECK(ratio < shape.limit);
+        std::vector<svfmt::TokenStream> small, large;
+        for (int copy = 0; copy < shape.copies; ++copy)
+            small.push_back(annotated(shape.small));
+        large.push_back(annotated(shape.large));
+        const auto parsing = [](std::vector<svfmt::TokenStream>& streams) {
+            return [&] {
+                return scaling::cost([&] {
+                    for (svfmt::TokenStream& tokens : streams)
+                        svfmt::StructureParser(tokens).run();
+                });
+            };
+        };
+        scaling::check(shape.name, shape.limit, 1, parsing(small), parsing(large));
+        // The deepest token is 1000 levels in, and every `else` starts an item.
+        REQUIRE(large[0].back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
     }
 }
 

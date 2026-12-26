@@ -764,6 +764,7 @@ add_library(lazyverilog-core STATIC
     src/name_resolver.cpp
     src/unread_names.cpp
     src/find_references.cpp
+    src/callees.cpp
     src/port_order.cpp
     src/formal_arguments.cpp
     src/module_facts.cpp
@@ -830,6 +831,7 @@ enable_testing()
 
 set(LAZYVERILOG_TEST_SOURCES
     tests/test_main.cpp
+    tests/test_scaling.cpp
     tests/test_config.cpp
     tests/test_cpu_budget.cpp
     tests/test_path_uri.cpp

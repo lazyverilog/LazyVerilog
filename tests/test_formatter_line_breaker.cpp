@@ -4,16 +4,16 @@
 // `<name>.expected.sv` is clang-format's output (tools/gen_line_breaker_refs.py)
 // or hand-written.  `pending` marks a fixture whose breaking is not implemented
 // yet: the harness skips it until that word is removed from the header.
-#include "features/formatter.hpp"
 #include "config.hpp"
+#include "features/formatter.hpp"
 #include "features/formatter_lexer.hpp"
 #include "features/formatter_line_breaker.hpp"
 #include "features/formatter_passes.hpp"
+#include "scaling.hpp"
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cctype>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1258,10 +1258,42 @@ endmodule
 }
 
 TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
-    // The search is bounded by its state limit, so ten times the operands (or
-    // ten times the nesting) costs about ten times the time, not the square or
-    // the power of it.  A ratio against the same shape a tenth of the size,
-    // min of interleaved runs: linear is 10, quadratic 100.
+    // Two bounds keep the search linear, and each shape below notices one of
+    // them gone: the state limit, past which states are compared without their
+    // levels (3.6 on the tree without it), and past that the bound on the states
+    // of each token (8.7 on the nested operators without it).
+    auto name = [](int i) {
+        return std::string(static_cast<size_t>(2 + (i * 7) % 13), static_cast<char>('a' + i % 26));
+    };
+    std::function<std::string(int, int)> tree = [&](int depth, int i) -> std::string {
+        if (depth == 0)
+            return name(i);
+        const std::string l = tree(depth - 1, i * 2), r = tree(depth - 1, i * 2 + 1);
+        return depth % 3 == 0   ? "g(" + l + ", " + r + ")"
+               : depth % 3 == 1 ? "(" + l + " + " + r + ")"
+                                : "{" + l + ", " + r + "}";
+    };
+    auto operators = [&](int depth) {
+        std::string s;
+        for (int i = 0; i < depth; ++i)
+            s += name(i) + " + " + name(i + 1) + " * (";
+        s += "a";
+        for (int i = 0; i < depth; ++i)
+            s += " && " + name(i + 5) + " ? " + name(i + 2) + " : b)";
+        return s;
+    };
+    const auto formatting = [](const std::string& expr) {
+        FormatOptions o;
+        o.column_limit = 60;
+        return [o, src = "module m;\nassign x = " + expr + ";\nendmodule\n"] {
+            return scaling::cost([&] { CHECK(!format_source(src, o).empty()); });
+        };
+    };
+    scaling::check("line breaker, tree", 2.0, 16, formatting(tree(6, 0)), formatting(tree(10, 0)));
+    scaling::check("line breaker, nested operators", 2.0, 4, formatting(operators(5)),
+                   formatting(operators(20)));
+
+    // What comes out past the state limit is a layout all the same.
     auto chain = [](int operands) {
         std::string s = "module m;\n  assign x = ";
         for (int i = 0; i < operands; ++i)
@@ -1278,38 +1310,15 @@ TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling
     FormatOptions opts;
     opts.column_limit = 80;
 
-    struct Shape {
-        const char* name;
-        std::string small;
-        std::string large;
-    };
-    const Shape shapes[] = {{"&& chain", chain(50), chain(500)}, {"nested parentheses", nested(4), nested(40)}};
-    for (const auto& shape : shapes) {
-        CAPTURE(shape.name);
-        double small_best = 1e9, large_best = 1e9;
-        std::string small_out, large_out;
-        for (int r = 0; r < 5; ++r) {
-            for (int side = 0; side < 2; ++side) {
-                const auto t0 = std::chrono::steady_clock::now();
-                std::string out = format_source(side ? shape.large : shape.small, opts);
-                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                (side ? large_best : small_best) = std::min(side ? large_best : small_best, s);
-                (side ? large_out : small_out) = std::move(out);
-            }
-        }
-        const double ratio = large_best / small_best;
-        INFO("small " << small_best << " s, large " << large_best << " s, ratio " << ratio);
-        CHECK(ratio < 30.0);
-
-        for (const std::string* out : {&small_out, &large_out}) {
-            CHECK(format_source(*out, opts) == *out);
-            std::istringstream lines(*out);
-            for (std::string line; std::getline(lines, line);) {
-                CAPTURE(line);
-                // Past the limit only as one token too wide to fit; there is
-                // none here (names and punctuation are all short).
-                CHECK(line.size() <= 80);
-            }
+    for (const std::string& src : {chain(50), chain(500), nested(4), nested(40)}) {
+        const std::string out = format_source(src, opts);
+        CHECK(format_source(out, opts) == out);
+        std::istringstream lines(out);
+        for (std::string line; std::getline(lines, line);) {
+            CAPTURE(line);
+            // Past the limit only as one token too wide to fit; there is
+            // none here (names and punctuation are all short).
+            CHECK(line.size() <= 80);
         }
     }
 
@@ -1527,8 +1536,8 @@ endmodule
 
 TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-breaker][scaling]") {
     // The levels a state is nested in are shared between the states, not
-    // copied into each.  Ten times as deep: a ratio of 14 to 26 here (the
-    // indentation alone is quadratic), 70 to 90 with the copies.
+    // copied into each: 1.7 to 2.2 here (the indentation alone is
+    // quadratic), 7.7 to 9.4 with the copies.
     auto parentheses = [](int depth) {
         std::string s = std::string(static_cast<size_t>(depth), '(') + "seed";
         for (int i = 0; i < depth; ++i)
@@ -1551,19 +1560,15 @@ TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-bre
         std::string small;
         std::string large;
     };
-    for (const Shape& shape : {Shape{"parentheses", parentheses(50), parentheses(500)}, Shape{"calls", calls(50), calls(500)}}) {
-        double best[2] = {1e9, 1e9};
-        for (int run = 0; run < 10; ++run)
-            for (int side = 0; side < 2; ++side) {
-                const auto start = std::chrono::steady_clock::now();
-                const std::string out = format_source(side ? shape.large : shape.small, opts);
-                const auto stop = std::chrono::steady_clock::now();
-                CHECK(!out.empty());
-                best[side] = std::min(best[side], std::chrono::duration<double>(stop - start).count());
-            }
-        INFO(shape.name << ": small " << best[0] << " s, large " << best[1] << " s, ratio " << best[1] / best[0]);
-        CHECK(best[1] / best[0] < 50.0);
-    }
+    const auto formatting = [&opts](const std::string& src) {
+        return [&opts, src] {
+            return scaling::cost([&] { CHECK(!format_source(src, opts).empty()); });
+        };
+    };
+    for (const Shape& shape : {Shape{"parentheses", parentheses(50), parentheses(500)},
+                               Shape{"calls", calls(50), calls(500)}})
+        scaling::check(std::string("line breaker, nested ") + shape.name, 5.0, 10,
+                       formatting(shape.small), formatting(shape.large));
 }
 
 TEST_CASE("line breaker: a list with a body before its last item breaks after its bracket",

@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "features/inlay_hints.hpp"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
@@ -393,13 +394,18 @@ TEST_CASE("inlay hints: an edit in flight is answered without waiting for its pa
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, kInlaySource + "\n// edit\n");
 
-    // The held parse never lands, so the old 150 ms wait ran out every time.
-    const auto start = std::chrono::steady_clock::now();
-    const auto hints = provide_inlay_hints(analyzer, uri, 0, 20, &stale);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    CHECK(hints.size() == 4);
-    CHECK(stale);
-    CHECK(elapsed < std::chrono::milliseconds(150));
+    // The parse is held and never lands, so a wait of 10 ms or more runs out
+    // in full on every try.  The shortest of ten is then at least that wait,
+    // however busy the machine; without one it is far below a millisecond.
+    auto shortest = std::chrono::steady_clock::duration::max();
+    for (int i = 0; i < 10; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto hints = provide_inlay_hints(analyzer, uri, 0, 20, &stale);
+        shortest = std::min(shortest, std::chrono::steady_clock::now() - start);
+        CHECK(hints.size() == 4);
+        CHECK(stale);
+    }
+    CHECK(shortest < std::chrono::milliseconds(10));
 
     analyzer.set_parse_paused(false);
 }

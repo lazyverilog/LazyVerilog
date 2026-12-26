@@ -208,7 +208,7 @@ std::vector<lsInlayHint> provide_inlay_hints(const Analyzer& analyzer, const std
 
     auto hints = port_hints(analyzer, uri, state, range_start_line, range_end_line);
     if (argument_names)
-        append_argument_hints(analyzer, *state, range_start_line, range_end_line, hints);
+        append_argument_hints(analyzer, state, range_start_line, range_end_line, hints);
     return hints;
 }
 

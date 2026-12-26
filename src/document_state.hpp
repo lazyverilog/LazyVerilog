@@ -187,10 +187,6 @@ struct DocumentState {
     // as completion's member access and `::` resolution read them.  Filled on
     // first use, so a member-access request walks the tree for typedefs once
     // per snapshot rather than once per lookup.
-    // Analyzer::callee_formals() for the calls last asked about in this text.
-    mutable std::mutex callee_formals_mutex_;
-    mutable std::shared_ptr<const struct CalleeFormalsCache> callee_formals_cache_;
-
     // The name graphs of this text and of the files it `include`s, for
     // find-references; built on first use.  See document_names() in
     // find_references.cpp.

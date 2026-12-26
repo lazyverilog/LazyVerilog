@@ -8,13 +8,15 @@
 #include "analyzer.hpp"
 #include "diagram_trace.hpp"
 #include "features/diagram.hpp"
+#include "scaling.hpp"
 #include "string_utils.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
 
 namespace fs = std::filesystem;
@@ -807,19 +809,17 @@ TEST_CASE("diagram: drawing scales with the size of the module", "[diagram][scal
                     ");\n  assign m" + std::to_string(i) + " = n" + std::to_string(i) + " & a;\n";
         return text + "endmodule\n";
     };
-    const auto time = [&](int blocks) {
-        Analyzer analyzer;
+    const auto drawing = [&](Analyzer& analyzer, int blocks) {
         analyzer.open(kUri, text_of(blocks));
-        const auto state = analyzer.get_state(kUri);
-        auto best = std::chrono::steady_clock::duration::max();
-        for (int run = 0; run < 5; ++run) {
-            const auto start = std::chrono::steady_clock::now();
-            diagram::render(diagram::read_modules(analyzer, *state), {.width = 120, .full = true});
-            best = std::min(best, std::chrono::steady_clock::now() - start);
-        }
-        return double(best.count());
+        return [&analyzer, state = analyzer.get_state(kUri)] {
+            return scaling::cost([&] {
+                diagram::render(diagram::read_modules(analyzer, *state),
+                                {.width = 120, .full = true});
+            });
+        };
     };
-    CHECK(time(2000) / time(500) < 12);
+    Analyzer small, large;
+    scaling::check("diagram", 2.0, 4, drawing(small, 500), drawing(large, 2000));
 }
 
 // ── Found in review: each was drawn wrong, or left out without a word ────────
@@ -1722,21 +1722,118 @@ TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
         CHECK(name.ends_with("*"));
 }
 
+TEST_CASE("diagram: says that modules are missing only while some can still arrive", "[diagram]") {
+    const auto dir = fs::temp_directory_path() / "lazyverilog_diagram_missing";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto file = [&](const std::string& name, const std::string& text) {
+        std::ofstream(dir / name) << text;
+        return (dir / name).string();
+    };
+    const std::string top_text = "module top;\n  absent u_absent();\n  mid u_mid();\nendmodule\n";
+    const auto top = file("top.sv", top_text);
+    const auto mid = file("mid.sv", "module mid;\nendmodule\n");
+    const auto late = file("late.sv", "module late;\nendmodule\n");
+    const auto uri = uri_from_path(top);
+
+    // Holds the publish before it is installed until told to go on.  A wait ends
+    // by itself, so that a failure is reported and does not hang.
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool held = true;
+    int reached = 0;
+    const auto hold = [&](bool value) {
+        std::lock_guard lock(mutex);
+        held = value;
+        reached = 0;
+        changed.notify_all();
+    };
+    const auto wait_for_publish = [&] {
+        std::unique_lock lock(mutex);
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return reached > 0; }));
+    };
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_index_build_hook_for_testing([&] {
+        std::unique_lock lock(mutex);
+        ++reached;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(30), [&] { return !held; });
+    });
+    const auto note = [&] {
+        return diagram::provide_diagram(analyzer, uri, {}).find("still being indexed") !=
+               std::string::npos;
+    };
+    analyzer.open(uri, top_text);
+
+    // The file is read, but the index that has it is not published.
+    analyzer.set_extra_files({mid});
+    wait_for_publish();
+    CHECK_FALSE(analyzer.files_unread());
+    CHECK(note());
+
+    // That one is dropped: the list changed while it was built.
+    analyzer.set_extra_files({top, mid, late});
+    CHECK(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+    CHECK(analyzer.project_index_snapshot()->shards.size() == 3);
+    CHECK_FALSE(note());
+
+    // After an edit nothing new can arrive, though the publish is still to come:
+    // at once, and once it has begun.
+    hold(true);
+    analyzer.enqueue_parse(uri, "\n" + top_text);
+    REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(30)));
+    CHECK_FALSE(note());
+    wait_for_publish();
+    CHECK_FALSE(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+
+    // Nor from a closed file that is read again.
+    hold(true);
+    analyzer.refresh_changed_extra_files({uri_from_path(mid)});
+    CHECK_FALSE(note());
+    wait_for_publish();
+    CHECK_FALSE(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+
+    // A listed file that is not there ends the load like any other.
+    analyzer.set_extra_files({top, mid, (dir / "missing.sv").string()});
+    REQUIRE(analyzer.wait_until_read());
+    CHECK(analyzer.project_index_snapshot()->shards.size() == 2);
+    CHECK_FALSE(note());
+
+    // A list with nothing in it brings nothing.
+    analyzer.set_extra_files({top, mid});
+    analyzer.set_extra_files({});
+    REQUIRE(analyzer.wait_until_read());
+    CHECK_FALSE(note());
+
+    // Not even when files were read for the list before, and not published.
+    hold(true);
+    analyzer.set_extra_files({mid});
+    wait_for_publish();
+    CHECK(note());
+    analyzer.set_extra_files({});
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+    CHECK_FALSE(note());
+    fs::remove_all(dir);
+}
+
 TEST_CASE("diagram: full of one bus on many blocks grows with its size", "[diagram][scaling]") {
-    const auto cost = [](int cells) {
+    const auto drawing = [](int cells) {
         std::string text = "module c (input a, output y); assign y = a; endmodule\n"
                            "module m (input a);\n  wire [" + std::to_string(cells) + ":0] n;\n";
         for (int i = 0; i < cells; ++i)
             text += "  c u" + std::to_string(i) + " (.a(a), .y(n[" + std::to_string(i) + "]));\n";
         // The blocks past the limit are ends too, only not drawn.
-        const auto modules = model(text + "endmodule\n");
-        double best = 1e9;
-        for (int run = 0; run < 3; ++run) {
-            const auto start = std::chrono::steady_clock::now();
-            diagram::render(modules, {.width = 120, .full = true});
-            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        }
-        return best;
+        return [modules = model(text + "endmodule\n")] {
+            return scaling::cost([&] { diagram::render(modules, {.width = 120, .full = true}); });
+        };
     };
-    CHECK(cost(3200) < cost(400) * 8 * 3); // quadratic: 64 times
+    scaling::check("diagram, one bus", 3.0, 8, drawing(400), drawing(3200));
 }

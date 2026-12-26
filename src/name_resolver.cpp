@@ -361,7 +361,8 @@ Resolver::Found Resolver::in_package(std::string_view package, std::string_view 
 
 Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool type_only,
                                    const Context& at) {
-    for (const bool wildcard : {false, true})
+    for (const bool wildcard : {false, true}) {
+        Found first_found;
         for (const auto& part : project_.parts(scope)) {
             const auto& graph = project_.graph(part.shard);
             const auto [first, last] = graph.imported(part.scope);
@@ -373,11 +374,25 @@ Resolver::Found Resolver::imported(ScopeRef scope, std::string_view name, bool t
                     std::pair{at.line, at.col} < std::pair{import->line, import->col})
                     continue;
                 std::set<ScopeRef> seen;
-                if (auto found = in_package(graph.text(import->package), name, type_only, at, seen);
-                    found.kind != Meaning::Foreign)
+                auto found = in_package(graph.text(import->package), name, type_only, at, seen);
+                if (found.kind == Meaning::Foreign)
+                    continue;
+                if (!wildcard || found.kind == Meaning::Unknown)
                     return found;
+                if (first_found.kind == Meaning::Foreign) {
+                    first_found = std::move(found);
+                } else if (std::ranges::find_first_of(found.decls, first_found.decls) ==
+                           found.decls.end()) { // LRM 26.3: neither is imported
+                    std::ranges::copy(found.decls, std::back_inserter(first_found.decls));
+                    first_found.kind = Meaning::Unknown;
+                    first_found.why =
+                        "two packages imported with `*` have a `" + std::string(name) + "` each";
+                }
             }
         }
+        if (first_found.kind != Meaning::Foreign)
+            return first_found;
+    }
     return {};
 }
 
@@ -534,8 +549,43 @@ Resolver::Found Resolver::lookup(const Context& at, std::string_view name, bool 
         found.decls.insert(found.decls.end(), maybe.begin(), maybe.end());
     }
     if (found.kind == Meaning::Foreign)
+        if (auto elsewhere = packaged(name); elsewhere.kind == Meaning::Found)
+            return elsewhere;
+    if (found.kind == Meaning::Foreign)
         found.given = std::move(given);
     return found;
+}
+
+Resolver::Found Resolver::packaged(std::string_view name) {
+    if (purpose_ != For::Display)
+        return {};
+    const auto [it, added] = packaged_.try_emplace(std::string(name));
+    if (!added)
+        return it->second;
+    Found found;
+    std::set<ScopeRef> packages;
+    std::set<std::pair<uint32_t, uint32_t>> written;
+    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+        const auto& graph = project_.graph(i);
+        const auto [first, last] = graph.declared(graph.find(name));
+        for (const auto* decl = first; decl != last; ++decl) {
+            const auto scope = project_.whole({i, decl->scope});
+            if (!is_type(decl->kind) || project_.scope(scope).kind != ScopeKind::Package)
+                continue;
+            // A file two packages `include` is one class all the same.
+            const auto at = uint32_t(decl - graph.decls.data());
+            if (!written.emplace(project_.shards()[i].file, at).second)
+                continue;
+            packages.insert(scope);
+            found.decls.push_back({i, at});
+        }
+    }
+    project_.prefer_first_reading(found.decls);
+    if (packages.size() == 1)
+        found.kind = Meaning::Found;
+    else
+        found.decls.clear();
+    return it->second = found;
 }
 
 // ── types ───────────────────────────────────────────────────────────────────
@@ -1268,6 +1318,16 @@ Meaning Resolver::resolve(uint32_t shard, const Use& use) {
     case Role::Argument:
         result = argument(at, use, name);
         break;
+    case Role::New: {
+        // A class that writes no constructor has one without arguments (LRM 8.7).
+        const auto& callee = use.qualifier == kNone ? Expr{} : graph.exprs[use.qualifier];
+        if (callee.kind == ExprKind::Member)
+            if (const auto of = value(at, callee.base);
+                of.kind == Type::Class && of.dims == 0 &&
+                declared(of.scope, "new", false, nullptr).decls.empty())
+                return {};
+        return meaning(called(at, use.qualifier));
+    }
     case Role::Port:
     case Role::Parameter: {
         const auto of = type(at, use.qualifier);
@@ -1560,7 +1620,8 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     const auto cls = opening({parameter.shard, decl.scope});
     std::vector<Type> types;
     const auto name = project_.graph(cls.shard).text(project_.scope(cls).name);
-    for (uint32_t i = 0; i < project_.shards().size(); ++i) {
+    const auto everywhere = purpose_ == For::Rename ? project_.shards().size() : size_t(0);
+    for (uint32_t i = 0; i < everywhere; ++i) {
         const auto& graph = project_.graph(i);
         const auto id = graph.find(name);
         if (id == kNone)

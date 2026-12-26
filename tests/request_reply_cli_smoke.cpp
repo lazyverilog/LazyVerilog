@@ -360,6 +360,52 @@ void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& wor
            "rtlTreeReverse right behind an edit shows the hierarchy");
 }
 
+/// While the project loads, the tree is answered at once as far as it is known.
+/// A file without a module has its final answer then: null, not an error.
+void a_tree_of_a_loading_project_is_answered(const fs::path& server_bin, const fs::path& work) {
+    const fs::path project = work / "loading";
+    fs::create_directories(project);
+    std::ofstream(project / "lazyverilog.toml") << "[design]\nvcode = \"lv.f\"\n";
+    {
+        std::ofstream filelist(project / "lv.f");
+        for (int i = 0; i < 100; ++i) {
+            const std::string name = "sub" + std::to_string(i);
+            filelist << name << ".sv\n";
+            std::ofstream(project / (name + ".sv")) << "module " << name << ";\nendmodule\n";
+        }
+    }
+    const std::string root_uri = "file://" + (project / "").generic_string();
+    const std::string doc_uri = "file://" + (project / "top.sv").generic_string();
+    const std::string class_uri = "file://" + (project / "c.sv").generic_string();
+    const std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"rootUri":")" +
+              root_uri + R"(","capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" +
+              doc_uri +
+              R"(","languageId":"systemverilog","version":1,)"
+              R"("text":"module top;\n  sub99 u_sub ();\nendmodule\n"}}})") +
+        frame(R"({"jsonrpc":"2.0","id":120,"method":"workspace/executeCommand","params":{)"
+              R"("command":"lazyverilog.rtlTree","arguments":[")" +
+              doc_uri + R"("]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" +
+              class_uri +
+              R"(","languageId":"systemverilog","version":1,)"
+              R"("text":"class c;\nendclass\n"}}})") +
+        frame(R"({"jsonrpc":"2.0","id":121,"method":"workspace/executeCommand","params":{)"
+              R"("command":"lazyverilog.rtlTree","arguments":[")" +
+              class_uri + R"("]}})") +
+        frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
+    const auto result = run_command(server_bin, "", &session);
+    expect(contains(reply_for(result.stdout_text, 120), "u_sub"),
+           "rtlTree in a loading project shows what is known");
+    expect(contains(reply_for(result.stdout_text, 121), R"("result":null)"),
+           "rtlTree of a file without a module is null while the project loads");
+}
+
 /// Params of another type than they should have do not end the server: the request
 /// is answered as an empty one.  `null` and `[]` are what clients send for nothing.
 void unreadable_requests_are_answered(const fs::path& server_bin, const fs::path& work) {
@@ -526,6 +572,7 @@ int main(int argc, char** argv) {
            "a didChange for an unopened file does not create a buffer");
 
     commands_wait_for_the_parse(server_bin, work);
+    a_tree_of_a_loading_project_is_answered(server_bin, work);
     unreadable_requests_are_answered(server_bin, work);
 
     input_end_ends_the_server(server_bin, work);
