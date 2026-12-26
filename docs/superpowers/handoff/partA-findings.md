@@ -31,3 +31,11 @@ depend on the minimums, so the shape is what counts in the outputs below.
     `output logic res_o` -> `output logic res_o` with no columns. Without the comment -> `output      logic                   res_o`.
     Expected: the same with and without it. `lines_to_give_way()` takes a run of neighbouring lines past the limit for a group;
     the aligners' groups go past comments and broken rows. The engine knows its groups, so it can say which rows are one.
+11. **The `,` column pushes a trailing comment past the limit and the line does not give way** (review of #359/#360; enum and
+    modport aligners, column_limit 40): only the code's width is compared, not the `// t` after the `,`. Main does it too.
+12. **`function` in a second prototype after one `import` has no `is_prototype` fact** (`import task t(), function int f()`),
+    although slang says it is one. Seen on 7f07812, which does not touch that fact.
+
+For the owner, after the refactor PR (goes with the questions of partA-decisions): the skill gives every row of a modport group
+one `,` column, but a row without a direction (`c,`, `.b(y),`, since #359 `function int f(),`) has none. The engine could treat
+the whole element as one field over the direction and signal columns.
