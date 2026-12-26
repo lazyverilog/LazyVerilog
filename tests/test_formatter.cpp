@@ -4246,6 +4246,33 @@ TEST_CASE("formatter: a macro that holds its item's ; ends it at its line's end"
           "  end\nendmodule\n");
 }
 
+TEST_CASE("formatter: a macro in a for header stays in its clause", "[formatter][macro]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    for (const std::string text : {"module m;\n  initial\n    for (int i = 0; `COND(i)\n         "
+                                   "b;\n         i++)\n      x = 1;\nendmodule\n",
+                                   "module m;\n  for (genvar i = 0; `COND(i) b; i++) begin\n    "
+                                   "sub u();\n  end\nendmodule\n",
+                                   // A macro that holds the header's `,` or `;` ends a clause, not an item.
+                                   "module m;\n  initial\n    for (i = 0; i < 3; i += 1 `ALSO\n"
+                                   "                           j += 1)\n      x = 1;\nendmodule\n",
+                                   "module m;\n  initial\n    for (i = 0; i <= N `SEMI\n"
+                                   "                    i += 1)\n      x = 1;\nendmodule\n"}) {
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    }
+    // Elsewhere a `;` ends an item: in a macro's arguments, a constraint, a
+    // production.
+    for (const std::string text :
+         {"class k;\n  constraint c {\n    a < 1;\n    `C(a)\n    b < 1;\n  }\nendclass\n",
+          "module m;\n  initial begin\n    randsequence (m)\n      m: {\n        x = 1;\n        "
+          "`M(a)\n"
+          "        y = 1;\n      };\n    endsequence\n  end\nendmodule\n"}) {
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    }
+}
+
 TEST_CASE("formatter: the line after a macro starts an item only if nothing else fits",
           "[formatter][macro]") {
     FormatOptions opts;
