@@ -42,7 +42,36 @@ struct Owner {
     bool replicated = false;
     // An initializer's `=`: its declarator is an enum's member.
     bool enum_member = false;
+    // The declarator the token belongs to -- its name, or its initializer's
+    // `=` -- declares a variable, a net or a member (declares_variables()).
+    bool of_variable = false;
 };
+
+// Does `node` declare variables var_declaration lines up: a variable, net,
+// member or genvar declaration whose type is not a struct, union or enum
+// written out in it?
+bool declares_variables(const SyntaxNode& node) {
+    const slang::syntax::DataTypeSyntax* type = nullptr;
+    switch (node.kind) {
+    case SyntaxKind::DataDeclaration: type = node.as<slang::syntax::DataDeclarationSyntax>().type; break;
+    case SyntaxKind::NetDeclaration: {
+        // `interconnect ic;` has no type and no columns.
+        const auto& net = node.as<slang::syntax::NetDeclarationSyntax>();
+        if (net.netType.kind == TokenKind::InterconnectKeyword)
+            return false;
+        type = net.type;
+        break;
+    }
+    case SyntaxKind::StructUnionMember: type = node.as<slang::syntax::StructUnionMemberSyntax>().type; break;
+    case SyntaxKind::LocalVariableDeclaration:
+        type = node.as<slang::syntax::LocalVariableDeclarationSyntax>().type;
+        break;
+    case SyntaxKind::GenvarDeclaration: return true;
+    default: return false;
+    }
+    return type->kind != SyntaxKind::StructType && type->kind != SyntaxKind::UnionType &&
+           type->kind != SyntaxKind::EnumType;
+}
 
 void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::BufferID buffer,
              std::map<size_t, Owner>& out) {
@@ -64,7 +93,13 @@ void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::Buff
             gp->as<slang::syntax::MultipleConcatenationExpressionSyntax>().concatenation.get() == owner;
         const bool enum_member = gp && gp->kind == SyntaxKind::Declarator && gp->parent &&
                                  gp->parent->kind == SyntaxKind::EnumType;
-        out[loc.offset()] = {tok.kind, owner->kind, gp ? gp->kind : SyntaxKind::Unknown, replicated, enum_member};
+        // A genvar's name has no declarator around it.
+        const SyntaxNode* declaration = owner->kind == SyntaxKind::EqualsValueClause && gp ? gp->parent : gp;
+        const bool of_variable = declaration && declares_variables(*declaration) &&
+                                 (owner->kind == SyntaxKind::Declarator || owner->kind == SyntaxKind::IdentifierName ||
+                                  gp->kind == SyntaxKind::Declarator);
+        out[loc.offset()] = {tok.kind,   owner->kind, gp ? gp->kind : SyntaxKind::Unknown,
+                             replicated, enum_member, of_variable};
     }
 }
 
@@ -195,6 +230,14 @@ const std::vector<Fact>& facts() {
                      o.owner == SyntaxKind::ModportClockingPort) &&
                     o.kind != TokenKind::Comma && o.kind != TokenKind::Identifier;
          }},
+        // A variable, net or member declaration's names and initializers --
+        // not a port's, a parameter's, a typedef's or a `for` header's.
+        {"declarator name",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::DeclaratorName; },
+         [](const Owner& o) { return o.kind == TokenKind::Identifier && o.of_variable; }},
+        {"initializer assign",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::InitializerAssign; },
+         [](const Owner& o) { return o.kind == TokenKind::Equals && o.of_variable; }},
     };
     return table;
 }

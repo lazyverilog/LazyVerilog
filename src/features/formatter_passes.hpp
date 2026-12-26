@@ -2791,7 +2791,8 @@ public:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
         // DeclarationStart, PackedDimensionOpen, EnumValueAssign, ModportDirection,
-        // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
+        // DeclaratorName, InitializerAssign, TrailingDimensionOpen, a delay's
+        // DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
         // and a brace-body member's member_kind.
         if (items == Items::Parse)

@@ -1438,7 +1438,8 @@ private:
     // At the first token of every item and brace-body member, past its
     // attributes: does a declaration var_declaration lines up start there?
     // Read up to the next item's or member's start.  Its first token takes
-    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen.
+    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen, and
+    // its declarators their own roles (declarators()).
     void declarations() {
         std::vector<size_t> units;
         for (size_t x = 0; x < size(); ++x)
@@ -1454,12 +1455,36 @@ private:
                     break;
                 first = n;
             }
-            size_t packed = npos;
-            if (role(first) != TokenRole::None || !declares_variable(first, end, packed))
+            VariableDeclaration d;
+            if (role(first) != TokenRole::None || !declares_variable(first, end, d))
                 continue;
             set_role(first, TokenRole::DeclarationStart);
-            if (packed != npos && role(packed) == TokenRole::None)
-                set_role(packed, TokenRole::PackedDimensionOpen);
+            if (d.packed != npos && role(d.packed) == TokenRole::None)
+                set_role(d.packed, TokenRole::PackedDimensionOpen);
+            declarators(d.name, d.end);
+        }
+    }
+    // What declares_variable() read: the packed dimension's `[` (npos
+    // without one), the first declarator's name, and the `;`, or where the
+    // read stopped when none came.
+    struct VariableDeclaration {
+        size_t packed = npos;
+        size_t name = npos;
+        size_t end = npos;
+    };
+    // `a, b [2] = '{0, 1}` -- each declarator from the first one's `name` up
+    // to `end`: its name takes DeclaratorName, the `=` before its
+    // initializer InitializerAssign.
+    void declarators(size_t name, size_t end) {
+        while (name != npos && is_identifier_like(t_[name])) {
+            if (role(name) == TokenRole::None)
+                set_role(name, TokenRole::DeclaratorName);
+            const size_t comma = first_top_level_comma(name, end);
+            size_t eq = npos;
+            declaration_semicolon(name, comma, eq);
+            if (eq != npos)
+                set_role(eq, TokenRole::InitializerAssign);
+            name = comma < end ? next_code_before(comma + 1, end) : npos;
         }
     }
     static bool opens_group(TK k) {
@@ -1531,17 +1556,15 @@ private:
         return npos;
     }
     // Does a variable declaration var_declaration lines up start at `first`
-    // (past attributes), read up to `end`?  `packed` gets its packed
-    // dimension's `[`.  A leading type keyword is not enough: `void'(...)`
-    // and `int'(x)` are casts, `static function base #(T) create();` is a
-    // subroutine header, `int W = 8)` inside parentheses a later line of a
-    // wrapped list, `input` a port's, `virtual class` a class; and a name
-    // before a name is not either: `arr[i] <= d;`, `x[0]: y = 1;`,
-    // `data[0] < data[1];`, `ifs[i].ready = r;` and `memory u_mem();` are no
-    // declarations.  A declaration broken past its `=` is one by what comes
-    // before the `=`.
-    bool declares_variable(size_t first, size_t end, size_t& packed) const {
-        packed = npos;
+    // (past attributes), read up to `end`?  `out` gets what it read.  A
+    // leading type keyword is not enough: `void'(...)` and `int'(x)` are
+    // casts, `static function base #(T) create();` is a subroutine header,
+    // `int W = 8)` inside parentheses a later line of a wrapped list, `input`
+    // a port's, `virtual class` a class; and a name before a name is not
+    // either: `arr[i] <= d;`, `x[0]: y = 1;`, `data[0] < data[1];`,
+    // `ifs[i].ready = r;` and `memory u_mem();` are no declarations.  A
+    // declaration broken past its `=` is one by what comes before the `=`.
+    bool declares_variable(size_t first, size_t end, VariableDeclaration& out) const {
         if (first == npos || end <= first || is_port_direction(kind(first)))
             return false;
         // A struct member is a declaration inside parentheses too:
@@ -1622,6 +1645,7 @@ private:
             after_name = next_code(match(after_name) + 1);
         if (after_name != npos && after_name < semi && kind(after_name) == TK::OpenParenthesis)
             return false;
+        size_t packed = npos;
         for (size_t k = type_last + 1; k < first_name; ++k)
             if (kind(k) == TK::OpenBracket) {
                 packed = k;
@@ -1633,6 +1657,7 @@ private:
             if (close != npos && first_name > packed && first_name < close)
                 return false;
         }
+        out = {packed, first_name, semi};
         return true;
     }
 
