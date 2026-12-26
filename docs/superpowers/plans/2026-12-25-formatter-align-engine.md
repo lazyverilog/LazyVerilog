@@ -45,3 +45,13 @@ gets worse than main; what main does too goes to `handoff/ALL-OPEN.md` and is fi
     CLAUDE.md, the skill).
 
 Then a whole-branch review by an agent that wrote none of it, PR, CI on every platform, squash merge.
+
+## Order after the refactor PR (2026-12-26)
+
+1. `fix/type-name-end` (#358) goes before the refactor.
+2. The refactor PR keeps the older ANSI port loop, untouched.
+3. The give-way rule asks the engine which rows are one group: `lines_to_give_way()` ends a run at a line without columns, so a
+   short port after a port broken over lines, or after a comment line, gives way as if it were the widest.
+4. Then `wip/ansi-second-writer.patch` (removes the older loop; repairs `P [3]`). Before 3 it makes two corpus ports worse
+   (alu_wrapper.sv, perf_counters.sv, fixed widths, limit 60). Sort its random differences by shape first.
+5. The remaining behaviour changes, one PR each.

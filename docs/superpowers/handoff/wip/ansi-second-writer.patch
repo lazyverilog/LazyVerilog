@@ -1,0 +1,110 @@
+From 120b29147ceb5dc42e8985b29b731d177f1b0737 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 16:29:16 +0000
+Subject: [PATCH] fix(formatter): a subscript in an ANSI port keeps to its name
+
+With port_declaration.align and small minimums, `input int a = P[3]` became
+`P [3]` and `.o(y[1])` became `.o(y [1])`. An older loop placed the type
+and the first `[` of every ANSI port line before align_declaration_items()
+placed the whole list. What the second did not overwrite stayed: a `[`
+that is no dimension of the port, and the first one of a port broken over
+lines, which then stood on a column of its own.
+
+The older loop is gone; align_declaration_items() alone places ANSI ports.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDZk4v3TCQeZh9fkAYA
+---
+ src/features/formatter_passes.hpp    | 38 ----------------------------
+ tests/test_formatter_regressions.cpp | 29 +++++++++++++++++++++
+ 2 files changed, 29 insertions(+), 38 deletions(-)
+
+diff --git a/src/features/formatter_passes.hpp b/src/features/formatter_passes.hpp
+index ddda6c0..8b0c6be 100644
+--- a/src/features/formatter_passes.hpp
++++ b/src/features/formatter_passes.hpp
+@@ -5487,44 +5487,6 @@ public:
+ 
+                 li = j;
+             }
+-
+-            for (const auto& ln : lines) {
+-                if (ln.first == npos || ln.yields || !is_port_direction(tokens[ln.first].lex.kind) ||
+-                    tokens[ln.first].immutable.syntax.paren_depth == 0)
+-                    continue;
+-                // Module ports only: a hanging function or task argument list
+-                // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
+-                // direction-led lines too, and its layout places them.
+-                const size_t list_delim = layout_prev(tokens, ln.first);
+-                if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
+-                    continue;
+-                size_t dim = npos;
+-                for (size_t k = ln.first + 1; k < ln.end; ++k) {
+-                    if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
+-                        kind_is(tokens[k], TK::OpenBrace))
+-                        break;
+-                    if (kind_is(tokens[k], TK::OpenBracket)) {
+-                        dim = k;
+-                        break;
+-                    }
+-                }
+-                if (dim == npos)
+-                    continue;
+-                size_t type_first = layout_next(tokens, ln.first + 1, dim);
+-                if (type_first == npos || type_first >= dim)
+-                    continue;
+-                int base = tokens[ln.first].mutable_.indent.base_indent;
+-                int type_col = base + token_width(tokens[ln.first]) + 1;
+-                tokens[type_first].mutable_.align.enabled = true;
+-                tokens[type_first].mutable_.align.target_column = type_col;
+-                int type_width = rendered_width(tokens, type_first, dim);
+-                int dim_target = type_col + type_width + 1;
+-                if (!opts_.port_declaration.align_adaptive)
+-                    dim_target = std::max(dim_target, base + opts_.port_declaration.section1_min_width +
+-                                                      opts_.port_declaration.section2_min_width);
+-                tokens[dim].mutable_.align.enabled = true;
+-                tokens[dim].mutable_.align.target_column = dim_target;
+-            }
+         }
+ 
+         // `input logic clk, rst_n,` -- WrapPass keeps the bare names of one
+diff --git a/tests/test_formatter_regressions.cpp b/tests/test_formatter_regressions.cpp
+index ebb42b3..5ad0fe9 100644
+--- a/tests/test_formatter_regressions.cpp
++++ b/tests/test_formatter_regressions.cpp
+@@ -12852,3 +12852,32 @@ TEST_CASE("formatter regression: a dist takes a line per row in a block broken f
+     const std::string kept = head + " " + row + " });\n  end\nendmodule\n";
+     CHECK(format_stable(kept, opts) == kept);
+ }
++
++TEST_CASE("align by item: a subscript in an ANSI port's default or expression keeps to its name",
++          "[formatter][regression][align]") {
++    // The port's `[` columns are its own dimensions': no other `[` on the
++    // line takes one.
++    FormatOptions opts;
++    opts.default_indent_level_inside_outmost_block = 1;
++    opts.port_declaration.align = true;
++    opts.port_declaration.section1_min_width = 0;
++    opts.port_declaration.section2_min_width = 0;
++    opts.port_declaration.section3_min_width = 0;
++    opts.port_declaration.section4_min_width = 0;
++    opts.port_declaration.section5_min_width = 0;
++    for (const bool adaptive : {true, false}) {
++        INFO(adaptive);
++        opts.port_declaration.align_adaptive = adaptive;
++        for (const char* ports : {"  input int a = P[3],\n  input int bbbb\n", "  output .o(y[1]),\n  output .p(x[2])\n"}) {
++            INFO(ports);
++            const std::string input = "module m(\n" + std::string(ports) + ");\nendmodule\n";
++            CHECK(format_stable(input, opts) == input);
++        }
++    }
++    // A port broken over lines stands on no column, its first `[` neither.
++    opts.port_declaration.section1_min_width = 12;
++    opts.port_declaration.section2_min_width = 12;
++    const std::string broken = format_stable("module m(\n  input logic [\n`ifdef W\n  31\n`else\n  7\n`endif\n"
++                                             "  :0] a,\n  input logic b\n);\nendmodule\n", opts);
++    CHECK(broken.find("  input logic [\n") != std::string::npos);
++}
+-- 
+2.43.0
+

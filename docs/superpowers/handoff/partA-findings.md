@@ -26,3 +26,8 @@ depend on the minimums, so the shape is what counts in the outputs below.
 8. **An ANSI group with no directed port is one column too wide** (section1 = 0, section3 = 5): `my_t x` ->
    `my_t  x`. Expected `my_t x`.
 9. Not a bug, to decide: a `verilog_format: off` region ends no group (mapping, 3).
+10. **A short row gives way in place of the long one when a line without columns stands between them**: column_limit 60, all
+    aligners on, minimums 0. ANSI ports `input my_long_package_name::my_long_type_t fu_data_i,` / `// comment` /
+    `output logic res_o` -> `output logic res_o` with no columns. Without the comment -> `output      logic                   res_o`.
+    Expected: the same with and without it. `lines_to_give_way()` takes a run of neighbouring lines past the limit for a group;
+    the aligners' groups go past comments and broken rows. The engine knows its groups, so it can say which rows are one.
