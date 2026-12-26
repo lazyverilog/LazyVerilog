@@ -1249,6 +1249,45 @@ TEST_CASE("line breaker: a list's last item is laid out alike however many come 
     }
 }
 
+TEST_CASE("line breaker: an operand breaks inside after an operator that starts the line",
+          "[formatter][line-breaker]") {
+    // After an operator the line did not break at, its operand does not break
+    // inside.  A line that starts with the operator (after a comment's line)
+    // did break there: the layouts are clang-format's (LLVM, ColumnLimit 40).
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const std::vector<std::string> statements = {
+        R"(    MISA_VALUE =
+        (A_EXTENSIONxxxxxxxxxxxxxxxxxxx +
+         0) // A
+        | (RV32BEnabledxxxxxxxxxxxxx +
+           yyyyyyyyyyy) // B
+        | (0 + 3) // D
+        | (INTEGERxxxxxxxxxxxxxxxx +
+           zzzzzzzzzzzzz);
+)",
+        R"(    if (aaaaaaaaaaaa // c
+        && (bbbbbbbbbbbbbbbbbbbb ==
+            cccccccccccccc) // d
+        && {ddddddddddddd,
+            eeeeeeeeeeeeeeeee} &&
+        gggggg)
+      x = 1;
+)",
+        // An operator inside the line: the line breaks after it first.
+        R"(    y = aaaaaaaaaaaaaaaaaaaaaaa & bbbb &
+        (cccccccccccccccc |
+         ddddddddddddddddd);
+)",
+    };
+    for (const std::string& statement : statements) {
+        CAPTURE(statement);
+        const std::string expected =
+            "module m;\n  initial begin\n" + statement + "  end\nendmodule\n";
+        CHECK(format_source(expected, opts) == expected);
+    }
+}
+
 TEST_CASE("line breaker: a large nested expression keeps to the limit", "[formatter][line-breaker]") {
     // A layout within the limit exists.  Past the state limit a cheap state
     // that can break nowhere does not stand for one that can.

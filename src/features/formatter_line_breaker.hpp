@@ -736,7 +736,6 @@ struct ParenState {
     bool break_before_parameter{false};
     bool no_line_break{false};
     bool no_line_break_in_operand{false};
-    bool last_operator_wrapped{true};
     bool chained_conditional{false};
     // A list's bracket (index into the search's lists), and whether this
     // layout breaks it one item per line.  A broken block list's items
@@ -747,10 +746,10 @@ struct ParenState {
     int close_column{-1};
 
     auto key() const {
-        return std::make_tuple(indent, anchor, last_space, last_space_anchor, question_column, question_token,
-                               precedence, close, bracket, contains_line_break, break_before_parameter, no_line_break,
-                               no_line_break_in_operand, last_operator_wrapped, chained_conditional, list, expanded,
-                               layout, close_column);
+        return std::make_tuple(indent, anchor, last_space, last_space_anchor, question_column,
+                               question_token, precedence, close, bracket, contains_line_break,
+                               break_before_parameter, no_line_break, no_line_break_in_operand,
+                               chained_conditional, list, expanded, layout, close_column);
     }
 };
 
@@ -998,7 +997,7 @@ public:
         start.line_column = seg_.indent;
         start.stack.top = ParenState{seg_.indent};
         start.stack.top.last_space = seg_.indent;
-        const long long first = advance(start, false);
+        const long long first = advance(start);
         place({start, first, npos, false, 0, npos, -1, ListLayout::Whole});
 
         auto push = [&](size_t from, bool newline) {
@@ -1011,7 +1010,7 @@ public:
             } else {
                 on_current_line(child.state);
             }
-            child.penalty += advance(child.state, newline);
+            child.penalty += advance(child.state);
             place(std::move(child));
         };
 
@@ -1675,14 +1674,15 @@ private:
             top.anchor = s_.index(p);
         }
         // An operand after an operator the line did not break at may not
-        // break inside (unless the operator has two operands); after a
-        // ternary `:` only if that `:` started its line.
+        // break inside (unless the operator has two operands).  One that
+        // starts the line broke there: a ternary's `:`, any after a comment's
+        // line (clang's BreakBeforeOperator).
         if (!s_.comment(p) && (s_.binary(prev) || s_.comma(prev) || s_.ternary_colon(prev)) &&
-            s_.level(prev) != kAssignment && s_.level(prev) != kRelational && s_.level(prev) != kSpaceship) {
-            const bool before_operator = s_.ternary_colon(prev);
+            s_.level(prev) != kAssignment && s_.level(prev) != kRelational &&
+            s_.level(prev) != kSpaceship && prev != st.line_first) {
             const bool two_operands = shape_.operator_index[prev] == 0 && !shape_.next_operator[prev] &&
                                       !s_.conditional(prev);
-            if ((!before_operator && !two_operands) || (!top.last_operator_wrapped && before_operator))
+            if (!two_operands)
                 top.no_line_break_in_operand = true;
         }
         st.column += spaces;
@@ -1714,22 +1714,18 @@ private:
     // ContinuationIndenter::moveStateToNextToken, and the excess the token
     // runs past the limit (handleEndOfLine), the `;` and trailing comment
     // counted like any token.
-    long long advance(LineState& st, bool newline) const {
+    long long advance(LineState& st) const {
         const size_t p = st.next;
         {
             ParenState& top = st.stack.top;
             if (s_.comma(p) || s_.binary(p))
                 top.no_line_break_in_operand = false;
-            if (s_.binary(p))
-                top.last_operator_wrapped = newline;
-            if (s_.conditional(p) && !s_.conditional(s_.code_before(p)))
-                top.last_operator_wrapped = newline;
             if (s_.question(p)) {
                 top.question_column = st.column;
                 top.question_token = s_.index(p);
             }
         }
-        past_fake_lparens(st, newline);
+        past_fake_lparens(st);
         past_scope_closer(st);
         past_scope_opener(st);
         past_fake_rparens(st);
@@ -1738,8 +1734,7 @@ private:
         return st.column > limit_ ? BreakCost::kExcessChar * (st.column - limit_) : 0;
     }
 
-    void past_fake_lparens(LineState& st, bool newline) const {
-        (void)newline;
+    void past_fake_lparens(LineState& st) const {
         const size_t p = st.next;
         const std::vector<int>& levels = shape_.lparens[p];
         if (levels.empty())
@@ -1754,7 +1749,6 @@ private:
             const ParenState parent = st.stack.top;
             ParenState next = parent;
             next.contains_line_break = false;
-            next.last_operator_wrapped = true;
             next.chained_conditional = false;
             next.no_line_break = parent.no_line_break || parent.no_line_break_in_operand;
             next.precedence = *level;
