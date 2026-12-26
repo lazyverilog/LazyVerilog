@@ -29,7 +29,7 @@ One C++ file per LSP feature or command. Each file implements the handler logic 
 | `completion.cpp/.hpp` | `textDocument/completion` — code completion |
 | `signature_help.cpp/.hpp` | `textDocument/signatureHelp` — function signature hints |
 | `inlay_hints.cpp/.hpp` | `textDocument/inlayHint` — port directions and counts of module instances |
-| `argument_hints.cpp/.hpp` | The class half of inlay hints: formal names before positional arguments (`Analyzer::callee_formals()`) |
+| `argument_hints.cpp/.hpp` | The class half of inlay hints: formal names before positional arguments (`Analyzer::callees()`) |
 | `code_action.cpp/.hpp` | `textDocument/codeAction` — quick fixes and refactoring |
 | `macro_role.cpp/.hpp` | Code action that lists an unknown macro under its `[format.macros]` role in `lazyverilog.toml`, from its indexed `` `define `` body |
 | `rename.cpp/.hpp` | `textDocument/rename` — symbol rename across workspace |

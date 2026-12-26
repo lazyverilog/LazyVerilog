@@ -456,15 +456,13 @@ holds the other worker; on one CPU it always is.
 ## Argument names on class calls (#65)
 
 `append_argument_hints()` walks the tree once for the calls in the requested lines and asks
-`Analyzer::callee_formals()` about all of them together.  That is the inference of
-`definition_of_state()`, once per call, so everything a second call would ask again is kept for
-the request in `DefinitionTreeQueries` (classes by name, what a class extends, the methods it
-inherits).  A name is followed through at most `kMaxTypeNames` others, or classes that extend and
-parameterize each other in circles would never end; a lookup cut short shows nothing.  The answer
-is kept on the `DocumentState` until the buffer, another open buffer or the project snapshot
-changes, because the editor asks again while the parse runs and gets the old tree's answer.  One
-answer is kept, for one set of calls: a request for another range, right after scrolling, is
-worked out again.
+`Analyzer::callees()` about all of them together. Their names are resolved by the name resolver
+([name-resolution.md](name-resolution.md)) over the graphs of the project, which are kept, with
+every answer worked out so far, until a buffer or the project snapshot changes. An edit
+therefore costs a new project of the same graphs and the types that the calls of the file go
+through. While the parse of an edit runs, the old tree and its graph answer.
+
+The table is of the inference this replaced (#285), which walked the shards for each kind of call:
 
 Server round trip on Windows, whole file, uvm-core indexed, a generated register model:
 

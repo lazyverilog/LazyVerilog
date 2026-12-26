@@ -465,7 +465,6 @@ struct RtlTreeNode {
     bool truncated{false};
 };
 
-struct DefinitionTreeQueries;
 struct FormalArgument;
 
 /// The class declarations one request asks about, in the asking file, the other
@@ -598,25 +597,18 @@ class Analyzer {
     /// Resolve definition location for symbol at (line, col).
     std::optional<Location> definition_of(const std::string& uri, int line, int col) const;
 
-    /// The subroutine called at @p line:@p col, the position of its name in
-    /// `recv.f(...)`, `C::f(...)`, `super.new(...)` or `target = new(...)`.
-    ///
-    /// Differs from definition_of() in two ways.  `new` is a name here: the
-    /// constructor of the class assigned to.  And a receiver or target whose
-    /// type is not known gives nothing, where a click still tries the bare name:
-    /// a caller about to show parameters must not show some other subroutine's.
-    std::optional<Location> callee_definition(const std::string& uri, int line, int col) const;
-
-    /// The formals of the subroutine called at each of @p callees, sorted
-    /// (line, column) positions as callee_definition() takes them, against
-    /// @p state's tree.  Null for one that is not known.
-    ///
-    /// The same inference, asked about many calls at once.  Also answers a bare
-    /// `f(...)` in a class: its method, inherited or not, or a subroutine of
-    /// its package or of one that package imports.
-    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
-    callee_formals(const DocumentState& state,
-                   const std::vector<std::pair<int, int>>& callees) const;
+    /// What a call calls.
+    struct Callee {
+        Location location;
+        /// Null when it is not known: a caller about to show parameters must not
+        /// show some other subroutine's.
+        std::shared_ptr<const std::vector<FormalArgument>> formals;
+    };
+    /// The subroutine called at each of @p positions, a (line, column) of its name
+    /// in `f(...)`, `recv.f(...)`, `C::f(...)`, `super.new(...)` or
+    /// `target = new(...)`, against @p state's tree.
+    std::vector<Callee> callees(const std::shared_ptr<const DocumentState>& state,
+                                const std::vector<std::pair<int, int>>& positions) const;
 
     /// Return the identifier token under a position using the parsed SyntaxTree.
     std::optional<IdentifierAtPosition> identifier_at(const std::string& uri, int line,
@@ -951,10 +943,6 @@ class Analyzer {
     ranked_extra_files(const std::shared_ptr<const std::vector<ExtraFileInfo>>& files,
                        uint64_t layout, std::string_view from_path) const;
 
-    /// What a definition is for: see callee_definition() for a callee.  A click
-    /// also takes a guess when nothing better is found.
-    enum class DefinitionUse { Click, Callee };
-
     /// @p ranked is the candidate files **in the order they should be tried**.
     /// Every search below takes the first that can answer, so that order is
     /// what decides which project a name resolves into; the caller owns it
@@ -964,9 +952,7 @@ class Analyzer {
     std::optional<Location>
     definition_of_state(const DocumentState& state, const std::string& uri, int line, int col,
                         std::span<const ExtraFileInfo* const> ranked,
-                        const std::string* skip_extra_uri = nullptr,
-                        DefinitionTreeQueries* tree_queries = nullptr,
-                        DefinitionUse use = DefinitionUse::Click) const;
+                        const std::string* skip_extra_uri = nullptr) const;
 
     struct ExtraFileCacheEntry {
         std::string path;
@@ -1063,10 +1049,6 @@ class Analyzer {
     /// Bumps include_graph_generation_ when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
-    /// callee_formals() without the answer remembered on @p state.
-    std::vector<std::shared_ptr<const std::vector<FormalArgument>>>
-    compute_callee_formals(const DocumentState& state,
-                           const std::vector<std::pair<int, int>>& callees) const;
     std::shared_ptr<const std::vector<ExtraFileInfo>> build_extra_file_snapshot_locked() const;
     /// The current ExtraFileInfo snapshot, built or brought up to date.
     /// Requires map_mutex_.
@@ -1200,17 +1182,36 @@ class Analyzer {
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;
     mutable std::shared_ptr<ProjectNames> project_names_;
+    /// Which files that call macros another file defines are read with them.
+    enum class Expand : uint8_t {
+        All,
+        /// The open ones, and of the others those that have been: for what is
+        /// asked at every edit.  The background loop is told to read the rest.
+        Known,
+    };
+    /// Sorts @p states.
+    std::shared_ptr<ProjectNames>
+    project_names(std::vector<std::shared_ptr<const DocumentState>>& states,
+                  const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
+                  const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
+    /// The buffers that have a tree.
+    std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;
     /// A file's graph read again with definitions it did not see, by its uri.
     struct ExpandedNames {
         std::weak_ptr<const names::Graph> of;
         std::string definitions;
-        std::shared_ptr<const names::Graph> graph;
+        std::shared_ptr<const names::Graph> graph; ///< null when nothing defines them
     };
-    mutable std::unordered_map<std::string, ExpandedNames> expanded_names_;
-    /// Has each of @p files that calls macros another file defines read with them.
-    void expand_macros(std::vector<names::File>& files,
+    using ExpandedByUri = std::unordered_map<std::string, std::shared_ptr<const ExpandedNames>>;
+    mutable ExpandedByUri expanded_names_; ///< under project_names_mutex_
+    /// Held while Expand::All reads files, so that two do not read the same ones.
+    mutable std::mutex expanding_mutex_;
+    /// Gives @p files their graphs as @p expand says, and @p known what it read.
+    /// Whether a file was left as it was.
+    bool expand_macros(std::vector<names::File>& files,
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
-                       const std::vector<ExtraIndexInfo>& extra) const;
+                       const std::vector<ExtraIndexInfo>& extra, Expand expand,
+                       ExpandedByUri& known) const;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;
@@ -1251,6 +1252,10 @@ class Analyzer {
     // the count, not a flag, because several workers drain the queue at once.
     mutable int background_index_active_{0};
     mutable bool background_publish_requested_{false};
+    /// Expand::Known left files out; see project_names().
+    mutable bool background_expansion_requested_{false};
+    /// Nothing queued, running or being built.
+    bool background_idle_locked() const;
     // Publishes building their snapshot with map_mutex_ released; idle waits
     // for them, so a waiter reads the snapshot they install and no longer
     // finds the one it replaced alive.

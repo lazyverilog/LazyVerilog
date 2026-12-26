@@ -492,7 +492,7 @@ endpackage
 )");
 }
 
-TEST_CASE("argument hints: a base class nobody declares may hide what the package has",
+TEST_CASE("argument hints: a base class nobody declares leaves what the package has",
           "[inlay][arguments]") {
     check(R"(
 package p;
@@ -500,7 +500,7 @@ package p;
   class c extends unknown_c;
     function void own(int first, int second); endfunction
     function void f();
-      mix(1, 2);
+      mix(«own_a:»1, «own_b:»2);
       own(«first:»1, «second:»2);
       p::mix(«own_a:»1, «own_b:»2);
       super.build(1, 2);
@@ -539,7 +539,7 @@ TEST_CASE("argument hints: a nearer declaration hides an imported subroutine",
 module top;
   import lib_pkg::*;
   function void mix(int own_a, int own_b); endfunction
-  class c; function void f(); mix(1, 2); endfunction endclass
+  class c; function void f(); mix(«own_a:»1, «own_b:»2); endfunction endclass
 endmodule
 )");
     }
@@ -549,7 +549,7 @@ package p;
   import lib_pkg::*;
   class outer;
     static function void mix(int own_a, int own_b); endfunction
-    class inner; function void f(); mix(1, 2); endfunction endclass
+    class inner; function void f(); mix(«own_a:»1, «own_b:»2); endfunction endclass
   endclass
 endpackage
 )");
@@ -558,18 +558,17 @@ endpackage
         check(lib + R"(
 import lib_pkg::*;
 function void mix(int own_a, int own_b); endfunction
-class c; function void f(); mix(1, 2); other(«lib_a:»1, «lib_b:»2); endfunction endclass
+class c; function void f(); mix(«own_a:»1, «own_b:»2); other(«lib_a:»1, «lib_b:»2); endfunction endclass
 )");
     }
     SECTION("an import in the method") {
-        // Its range in the index is the rest of the package, so `g` loses too.
         check(lib + R"(
 package p;
   function void mix(int own_a, int own_b); endfunction
   class c;
     function void e(); mix(«own_a:»1, «own_b:»2); endfunction
-    function void f(); import lib_pkg::*; mix(1, 2); endfunction
-    function void g(); mix(1, 2); endfunction
+    function void f(); import lib_pkg::*; mix(«lib_a:»1, «lib_b:»2); endfunction
+    function void g(); mix(«own_a:»1, «own_b:»2); endfunction
   endclass
 endpackage
 )");
@@ -1184,15 +1183,13 @@ endinterface
         check_open(analyzer, expected, files.uri("use.sv"));
     };
     with_files({{"bus.sv", bus}}, named);
-    // The index of an open file has no argument lists of interface tasks.
-    // Nothing, then, and not what the file said before it was edited.
-    check(bus + none);
+    check(bus + named);
     const ClosedFiles files({{"bus.sv", bus}});
     Analyzer analyzer;
     analyzer.set_extra_files(files.paths);
     analyzer.wait_for_background_index_idle();
     analyzer.open(files.uri("bus.sv"), "// one\n// two\n" + bus);
-    check_open(analyzer, none, files.uri("use.sv"));
+    check_open(analyzer, named, files.uri("use.sv"));
     // Or its arguments renamed.
     Analyzer renamed;
     renamed.set_extra_files(files.paths);
@@ -1200,15 +1197,16 @@ endinterface
     auto edited = bus;
     edited.replace(edited.find("b_addr"), 6, "c_addr");
     renamed.open(files.uri("bus.sv"), edited);
-    check_open(renamed, none, files.uri("use.sv"));
-    // Two interfaces of the name, or a class of it: no telling.
+    check_open(renamed, use("«c_addr:»", "«b_data:»"), files.uri("use.sv"));
+    // Two interfaces of the name, or a class of it: the nearest, and a class is no
+    // interface.
     with_files({{"bus.sv", bus}, {"other.sv", "interface bus_if;\n\n  task drive(int o_a, int o_b); endtask\nendinterface\n"}},
-               none);
-    with_files({{"bus.sv", bus}, {"cls.sv", "package q; class bus_if; endclass endpackage\n"}}, none);
+               named);
+    with_files({{"bus.sv", bus}, {"cls.sv", "package q; class bus_if; endclass endpackage\n"}}, named);
     with_files({{"bus.sv", bus},
                 {"cls.sv", "package q; class bus_if; endclass endpackage\n"
                            "package r; class bus_if; endclass endpackage\n"}},
-               none);
+               named);
 }
 
 TEST_CASE("argument hints: a class's own struct hides a typedef of its base", "[inlay][arguments]") {
@@ -1715,8 +1713,8 @@ package p;
     x_c m;
     function void f();
       x_c v;
-      begin y_c v; end v.go(1, 2);
-      begin y_c m; end m.go(1, 2);
+      begin y_c v; end v.go(«x_len:»1, «x_gap:»2);
+      begin y_c m; end m.go(«x_len:»1, «x_gap:»2);
       v.go(«x_len:»1, «x_gap:»2);
       begin
         y_c v;
@@ -1759,7 +1757,7 @@ TEST_CASE("argument hints: a callee that is not known shows nothing", "[inlay][a
 class other_c; task go(int first, int second); endtask function new(int a_id, int a_kind); endfunction endclass
 interface clk_if; task apply_reset(int width, int gap = 0); endtask endinterface
 class c;
-  virtual clk_if vif; // the index does not hold an interface's subroutines
+  virtual clk_if vif;
   missing_c m;
   mailbox #(int) mbx;
   event ev;
@@ -1767,18 +1765,82 @@ class c;
   function other_c get(int which, int how); return null; endfunction
   function new(); cg = new(1, 2); endfunction
   task run();
-    vif.apply_reset(10, 2);
+    vif.apply_reset(«width:»10, «gap:»2);
     m.go(1, 2);
     m = new(1, 2);
     undeclared.go(1, 2);
     undeclared(1, 2);
     mbx.put(1, 2);
-    get(«which:»1, «how:»2).go(1, 2);
+    get(«which:»1, «how:»2).go(«first:»1, «second:»2);
     missing_pkg::go(1, 2);
     missing_c#(3)::go(1, 2);
   endtask
 endclass
 )");
+}
+
+TEST_CASE("argument hints: callees that need more than the name of a class", "[inlay][arguments]") {
+    // Each of these showed nothing before the resolver was asked.
+    check(R"(
+package q;
+  class r; function void set(int val, int bias); endfunction endclass
+  r top;
+endpackage
+package p;
+  import q::*;
+  class act; function void go(int spd, int dir); endfunction endclass
+  class cfg_t;
+    act active; static cfg_t inst;
+    function act get(); return active; endfunction
+    function cfg_t me(); return this; endfunction
+  endclass
+  class outer #(type T = act);
+    class nest extends T; function void own(int fst, int snd); endfunction endclass
+  endclass
+  class other; function void go(int wrong, int also); endfunction endclass
+  class c extends outer #(act)::nest;
+    cfg_t cfg; cfg_t arr[4];
+    covergroup cg with function sample(int val, bit en); coverpoint val; endgroup
+    function new(); cg = new; endfunction
+    function void f();
+      cg.sample(«val:»3, «en:»1);
+      top.set(«val:»1, «bias:»2);
+      cfg.get().go(«spd:»1, «dir:»2);
+      arr[1].me().me().active.go(«spd:»1, «dir:»2);
+      cfg_t::inst.active.go(«spd:»1, «dir:»2);
+      super.go(«spd:»1, «dir:»2);
+      own(«fst:»1, «snd:»2);
+    endfunction
+  endclass
+endpackage
+module m;
+  import p::*;
+  function automatic int calc(int left, int right); return 0; endfunction
+  class d; function int f(); return calc(«left:»1, «right:»2); endfunction endclass
+endmodule
+)");
+}
+
+TEST_CASE("argument hints: a file that two packages include, or none", "[inlay][arguments]") {
+    // Only one of the packages has the class; a file nothing includes yet sees
+    // the only class of that name.
+    const std::string use = "class c;\n  item h;\n"
+                            "  function void f(); h.go(«len:»1, «gap:»2); endfunction\nendclass\n";
+    const auto item = [](const std::string& package, const std::string& rest) {
+        return "package " + package + ";\n" + rest + "endpackage\n";
+    };
+    const std::string cls = "class item; function void go(int len, int gap); endfunction endclass\n";
+    const ClosedFiles files({{"a.sv", item("a", cls + "`include \"use.svh\"\n")},
+                             {"b.sv", item("b", "`include \"use.svh\"\n")},
+                             {"use.svh", without_hints(use)}});
+    Analyzer analyzer;
+    analyzer.set_extra_files({files.paths[0], files.paths[1]});
+    analyzer.wait_for_background_index_idle();
+    check_open(analyzer, use, files.uri("use.svh"));
+
+    check_with({{"a.sv", item("a", cls)}}, use);
+    const std::string wrong = "class item; function void go(int other, int one); endfunction endclass\n";
+    check_with({{"a.sv", item("a", cls)}, {"b.sv", item("b", wrong)}}, without_hints(use));
 }
 
 // ── Calls that do not fit what was found ─────────────────────────────────────
@@ -1793,7 +1855,7 @@ class c;
     go(1, 2, 3, 4);
     go(1, .unknown(2), .second(3));
     go(, 1);
-    old_style(1, 2);
+    old_style(«first:»1, «second:»2);
     go(«first:»1, «second:»2);
   endfunction
 endclass
@@ -1935,7 +1997,7 @@ endclass
     check(macros + classes + "class two_port; `PORT_COMMON(two)\nendclass\n" + R"(
 class c;
   one_port p;
-  function void f(); p = new("p", 3); endfunction
+  function void f(); p = new("p", «one_size:»3); endfunction
 endclass
 )");
     check_with({{"ports.sv", macros + classes}}, use);

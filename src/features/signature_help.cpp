@@ -907,9 +907,10 @@ std::optional<lsSignatureHelp> provide_signature_help(const Analyzer& analyzer,
         const int callee_line = params.position.line -
                                 (int)std::count(prefix.begin() + (std::ptrdiff_t)line_start,
                                                 prefix.end(), '\n');
-        if (auto def = analyzer.callee_definition(
-                params.textDocument.uri.raw_uri_, callee_line,
-                lsp_column_from_byte_offset(state->text, line_start, ctx->name_offset))) {
+        const auto callee = analyzer.callees(
+            state, {{callee_line, lsp_column_from_byte_offset(state->text, line_start,
+                                                              ctx->name_offset)}});
+        if (const auto* def = callee[0].formals ? &callee[0].location : nullptr) {
             if (def->uri == params.textDocument.uri.raw_uri_) {
                 subroutine = subroutine_at_declaration(*state->tree, ctx->name, def->line, def->col);
             } else {

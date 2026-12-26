@@ -520,6 +520,29 @@ TEST_CASE("rename complete: refused when a macro's body writes a signal of the m
                   "STALL");
 }
 
+TEST_CASE("rename complete: refused when a macro's argument has the name as its default",
+          "[rename][rename-complete]") {
+    // The calls that leave the argument out write it, and where it is written is
+    // not in their file.
+    check_refused(Project("root", {{"m.svh", "\n\n`define LOG(X, TO = root()) TO.log(X)\n"},
+                                   {"p.sv", "`include \"m.svh\"\npackage p;\nclass o;\n"
+                                            "  function void log(int n); endfunction\nendclass\n"
+                                            "function o <root>(); return null; endfunction\n"
+                                            "function void f();\n  `LOG(1);\n  `LOG(1, <root>());\n"
+                                            "endfunction\nendpackage\n"}}),
+                  "LOG");
+}
+
+TEST_CASE("rename complete: an argument of a constructor that is returned, or in parentheses",
+          "[rename][rename-complete]") {
+    check_complete(Project("size", {{"p.sv", "package p;\nclass c;\n"
+                                             "  function new(int <size>); endfunction\n"
+                                             "  static function c make(); return new(.<size>(1)); endfunction\n"
+                                             "  extern static function c made();\nendclass\n"
+                                             "function c c::made();\n  c h;\n  h = (new(.<size>(2)));\n"
+                                             "  return (new(.<size>(3)));\nendfunction\nendpackage\n"}}));
+}
+
 TEST_CASE("rename complete: refused when a macro pastes the name together",
           "[rename][rename-complete]") {
     check_refused(Project("write_in",
