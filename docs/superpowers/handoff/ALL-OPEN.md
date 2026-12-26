@@ -354,6 +354,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Rename refuses with "cannot find the declaration" right after the project loads, rarely (main: 1 of 2400 runs under load; failed
   Windows CI of #338 once): "idle" is announced before open headers are parsed again. Own PR, first in implementer C's list.
 - Review of the rename race fix: `Analyzer::stop()` does not wake a request that waits for a parse held back by the debounce; it sits out its limit (main too).
+- Windows has a 1 MB stack: 400 calls with blocks nested in each other end the server there with a column limit (#340 and the nested-blocks PR after #341 fix it).
+  Before a PR on recursive code, run its tests with `ulimit -s 1024` on Linux.
 - Nightly fuzz of 2026-12-26 (main 4d4b67c): references and rename read a value that is gone when a design unit is declared twice
   (`Project::parts()` returns a view of its argument, `add_twins()` gives it a temporary; since #301). In work.
 - Review 17: formatting time grows with the square of the bracket depth or a little worse (`(` 14,000 deep: 3 s, main too).
