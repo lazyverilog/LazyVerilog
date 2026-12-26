@@ -45,11 +45,9 @@ int main(int argc, char* argv[]) {
         LazyVerilogServer server(implicit_mode);
         server.run();
     }
-    // Not `return`: exit() flushes every stdio stream, stdin included, and the
-    // transport's detached reader thread holds stdin's lock while it blocks in
-    // read().  With glibc's locking _IO_flush_all that waits until the client
-    // closes the pipe, so `exit` never ends the process.  Everything that had
-    // to finish was joined by ~LazyVerilogServer; flush what we wrote and go.
+    // Not `return`: the transport's reader thread is detached, and may still be in
+    // its last instructions when exit() would destroy the statics.  Everything
+    // that had to finish was joined by ~LazyVerilogServer; flush what we wrote and go.
     std::cout.flush();
     std::cerr.flush();
     std::fflush(stdout);
