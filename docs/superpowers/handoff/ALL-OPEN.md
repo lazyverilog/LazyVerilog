@@ -361,6 +361,11 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Review 18: `//` with thousands of blanks and then text ends the server (5,000 with a 1 MB stack, 40,000 with 8 MB, no column limit needed):
   the format-off pattern (a user option) runs in `std::regex`, which calls itself once per character. OWNER DECISION (2026-12-26): change the engine to
   boost::regex, already in the build through slang, for the format markers, lint and AutoFF. The patterns that differ go in the release note. In work.
+- An edit can be lost: `enqueue_parse_if_current()` updates `docs_` and `parse_pending_` under two locks, and the reparse of open headers between them
+  lets the older job replace the newer one. The buffer then has no tree until the next edit. With 3 ms between the steps main loses 2 of 240 edits.
+  The queue must never replace a job with an older version.
+- #336, by reading only: a closed file whose read throws in `Expand::All` stores nothing, so each inlay hint request asks for the expansion again
+  and its end refreshes the hints: possibly for ever. Store "read, no result".
 - Nightly fuzz of 2026-12-26 (main 4d4b67c): references and rename read a value that is gone when a design unit is declared twice
   (`Project::parts()` returns a view of its argument, `add_twins()` gives it a temporary; since #301). In work.
 - Review 17: formatting time grows with the square of the bracket depth or a little worse (`(` 14,000 deep: 3 s, main too).
