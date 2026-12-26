@@ -154,3 +154,38 @@ A regression test for each is needed; the 14 corpus settings do not reach them.
 
 ## Not checked
 Windows, macOS, full ctest, scaling, the other 10 corpus settings.
+
+# Two fixes on b5e6a97: escaped name on a non-ANSI port line, enum member after a macro
+
+**fix/nonansi-escaped-name (3016c8f): NOT READY, one line.** **fix/enum-member-after-macro (89e2a04): READY** once 1 is repaired under it.
+
+## 1. fix/nonansi-escaped-name
+Blocking: a blank before a `,` that needs none, where a block comment stands between (default minimums off, adaptive or not):
+```systemverilog
+input logic aaaaaaaa, \b+ /* c */, d;    // main
+input logic aaaaaaaa, \b+ /* c */ , d;   // 3016c8f
+```
+- 8 of 50 changed lines in 3000 random texts are this one.
+- Cause: `escaped_name_gap()` looks for the name past comments (`layout_prev`), so it asks for a blank that the comment already makes needless. The new use for later names shows it. Fix at the root: read the token right before the delimiter, `tokens[delim - 1].lex.is_escaped_identifier`. With that in my copy the case is gone, and nothing is worse in 5000 random programs; it also takes one needless column from `logic \a+ /* c */ ;`, which main has.
+- Otherwise right, and the right place: the start of the next name follows from where the delimiter really stands. PR text true; its new test fails without the change.
+
+## 2. fix/enum-member-after-macro
+- 4000 random enums (macros, comments, directives, regions, dimensions, attributes left out, broken values, limits 0/40/60/80, adaptive or not): newly unsettled 0, lost 0; past the limit 2 more, 320 fewer. The 2 and the 29 with more padding are members that now fit and stay in their group.
+- `A[2]`, a value broken over lines, a comment line, a directive and a macro broken inside its arguments are right. After an empty format-off region the macro still counts, as on main: the scan does not know `ends_verbatim_line()`, which `line_starts()` does.
+- The changed expectation is right: `STORE_LONGER,` is the widest name on its line, so the `,` follows it.
+- Root cause: the row's start is the right thing to correct in the aligner. What lies under it is that a macro that ends its line and the member below are one list element (elements split at commas only). The wrong indent of that member has the same source, so a repair there would make this scan needless. Not a reason to wait.
+- PR text true, but the corpus example shows one line of 16 that change. Better shown: `LOAD        = 0,` and `STORE          ,`, which had 57 blanks more.
+
+## Main does this too (record only)
+- After such a macro and a comment line, the member stands one level too far left:
+```systemverilog
+    `MEMBERS(1, 2) // t
+    // own
+  D[2] = 4,
+```
+
+## Tests
+701 formatter test cases pass on 89e2a04. Both new tests and the changed expectation fail on b5e6a97. Corpus, 656 files with lists, 2 settings: the one file the text names.
+
+## Not checked
+Windows, macOS, full ctest, scaling, the other 12 settings.

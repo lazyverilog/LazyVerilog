@@ -65,3 +65,6 @@ the whole element as one field over the direction and signal columns.
 
 17. **A macro with an escaped name before a `(` is refused** (`` assign x = `\esc+a (a); ``; the file is left unchanged, nothing is
     lost). Main does it too. Since #359 also in a modport list, where padding had hidden it.
+18. **A member after a macro line and a comment line stands one level too far left** (enum; `` `MEMBERS(1, 2) // t `` / `// own` /
+    `D[2] = 4,`). Main does it too. Same root as finding 16: list elements split only at commas, so a macro on its own line and
+    the element below it are one element. Splitting them there would make the scan for the member's own line (#363) unnecessary.
