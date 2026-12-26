@@ -41,10 +41,16 @@ Arguments you already wrote are kept, and each missing one is filled with the pa
 An empty call such as `add_number(` gets the arguments `.a(a)`, `.b(b)`, `.result(result)`. With
 `use_named_arguments = false` the call above gets `x`, `y`, `result`.
 
+The call can be an argument of another call, a part of an expression or in the condition of an `if`.
+Comments between the arguments are kept. There is no action when an argument would be lost: one more
+than the function has, one with a name it does not have, or a call that is not closed with something
+else behind it.
+
 The result is laid out by the [formatter](../formatter/options.md#format-function-call) and breaks where
-your function-call `layout` does, so formatting the file again leaves it as it is. The whole statement
-holding the call is formatted in place: under a `column_limit`, `x = add_number(a3);` whose arguments
-do not fit after the `=` breaks after the `=`, as formatting the file would.
+your function-call `layout` does, so formatting the file again leaves it as it is. The lines of the statement
+holding the call are formatted with it (of an `if`, those of its condition): under a `column_limit`,
+`x = add_number(a3);` whose arguments do not fit after the `=` breaks after the `=`, as formatting the
+file would.
 
 ```toml
 [autofunc]

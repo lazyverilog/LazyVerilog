@@ -37,40 +37,12 @@ static lsWorkspaceEdit make_range_edit(const std::string& uri, int start_line, i
     return we;
 }
 
-/// @p text formatted as if it started at @p column, every line after the first
-/// indented by that much.  The snippet is formatted from column 0, so a set
-/// column limit is lowered by @p column: the lines then end where they will
-/// once shifted.  It cannot see what comes before it on its line (`x = `), so
-/// it is only the fallback of format_edit_in_context().
-static std::string format_replacement_at_column(
-    const std::string& text,
-    int column,
-    const FormatOptions& options)
-{
-    if (column <= 0)
-        return format_emit_text(text, options);
-
-    FormatOptions at_column = options;
-    if (options.column_limit > 0)
-        at_column.column_limit = std::max(1, options.column_limit - column);
-    std::string formatted = format_emit_text(text, at_column);
-
-    std::string prefix(column, ' ');
-    std::string out;
-    out.reserve(formatted.size() + prefix.size());
-    for (size_t i = 0; i < formatted.size(); ++i) {
-        out += formatted[i];
-        if (formatted[i] == '\n' && i + 1 < formatted.size())
-            out += prefix;
-    }
-    return out;
-}
-
 static size_t line_start_of(const std::string& text, size_t at) {
     const size_t nl = at == 0 ? std::string::npos : text.rfind('\n', at - 1);
     return nl == std::string::npos ? 0 : nl + 1;
 }
 
+/// The LSP position of a byte offset into @p text.
 static lsPosition lsp_position_of(const std::string& text, size_t offset) {
     offset = std::min(offset, text.size());
     const size_t bol = line_start_of(text, offset);
@@ -79,57 +51,38 @@ static lsPosition lsp_position_of(const std::string& text, size_t offset) {
                       lsp_column_from_byte_offset(text, bol, offset));
 }
 
-/// @p edit of @p text (a generated call) as the formatter writes it in the
-/// file: the call is spliced in, the whole file formatted as the range
-/// formatter does, and the edit replaces the enclosing statement -- from its
-/// first line (back over lines ending in an operator or `(` / `,`, so a
-/// `x =` broken before the call is included) to its `;` -- with that
-/// statement's formatted text (formatted_span()).  So the result is what
-/// formatting the file would make of it, wherever the call sits: an
-/// assignment whose arguments do not fit after its `=` breaks after the `=`.
-/// nullopt when the statement cannot be mapped back.
-static std::optional<lsTextEdit> format_edit_in_context(const std::string& text,
-                                                        const lsTextEdit& edit,
-                                                        const FormatOptions& options) {
-    size_t cs = lsp_position_to_byte_offset(text, edit.range.start.line, edit.range.start.character);
-    size_t ce = lsp_position_to_byte_offset(text, edit.range.end.line, edit.range.end.character);
-    if (cs > ce || ce > text.size())
-        return std::nullopt;
-    const std::string spliced = text.substr(0, cs) + edit.newText + text.substr(ce);
-    const size_t gen_end = cs + edit.newText.size();
-
-    size_t begin = line_start_of(text, cs);
-    while (begin > 0) {
-        size_t last = begin - 1; // the previous line's '\n'
-        while (last > 0 && std::isspace(static_cast<unsigned char>(text[last - 1])))
-            --last;
-        if (last == 0)
-            break;
-        const char c = text[last - 1];
-        if (std::string_view("=+-*/%&|^~!<>?:,(").find(c) == std::string_view::npos)
-            break;
-        begin = line_start_of(text, last - 1);
+/// The edit that writes @p call into @p text as the formatter writes it in the
+/// file: the call is spliced in, the whole file formatted as the range formatter
+/// does, and the lines of the statement around it replaced with what they became.
+/// So the result is what formatting the file would make of it, wherever the call
+/// sits: an assignment whose arguments do not fit after its `=` breaks after the
+/// `=`.  The call alone, as generated, when the file cannot be formatted.
+static lsTextEdit autofunc_edit(const std::string& text, const AutoFuncCall& call,
+                                const FormatOptions& options) {
+    lsTextEdit edit;
+    const auto replace = [&](size_t begin, size_t end, std::string with) {
+        edit.range.start = lsp_position_of(text, begin);
+        edit.range.end = lsp_position_of(text, end);
+        edit.newText = std::move(with);
+    };
+    replace(call.begin, call.end, call.text);
+    const std::string spliced = text.substr(0, call.begin) + call.text + text.substr(call.end);
+    // Before the call an offset is the same in both texts; behind it, this much on.
+    const size_t longer = spliced.size() - text.size();
+    std::string formatted;
+    try {
+        formatted = format_source(spliced, options);
+    } catch (const SafeModeError&) {
+        return edit;
     }
-    size_t end = gen_end;
-    if (end == 0 || spliced[end - 1] != ';') {
-        const size_t semi = spliced.find(';', gen_end);
-        if (semi != std::string::npos)
-            end = semi + 1;
-    }
-
-    const std::string formatted = format_source(spliced, options);
-    const auto span = formatted_span(spliced, formatted, begin, end);
-    if (!span || span->source_begin > cs || span->source_end < gen_end)
-        return std::nullopt;
-    // Before the call the spliced text is the file's; after it, shifted by
-    // how much longer the call got.
-    const size_t orig_end = span->source_end - edit.newText.size() + (ce - cs);
-    lsTextEdit out;
-    out.range.start = lsp_position_of(text, span->source_begin);
-    out.range.end = lsp_position_of(text, orig_end);
-    out.newText =
-        formatted.substr(span->formatted_begin, span->formatted_end - span->formatted_begin);
-    return out;
+    const auto span =
+        formatted_span(spliced, formatted, call.item_begin,
+                       std::max(call.item_end + longer, call.begin + call.text.size()));
+    if (span)
+        replace(
+            span->source_begin, span->source_end - longer,
+            formatted.substr(span->formatted_begin, span->formatted_end - span->formatted_begin));
+    return edit;
 }
 
 /// Leading whitespace of a 0-based line, or "" when the line has none.
@@ -164,15 +117,6 @@ static std::string indent_replacement_lines(const std::string& text, const std::
     return out;
 }
 
-/// The LSP position of a byte offset into @p text.
-static lsPosition position_at(const std::string& text, size_t offset) {
-    const auto head = std::string_view(text).substr(0, offset);
-    const auto newline = head.rfind('\n');
-    const size_t line_start = newline == std::string_view::npos ? 0 : newline + 1;
-    return lsPosition((int)std::count(head.begin(), head.end(), '\n'),
-                      lsp_column_from_byte_offset(text, line_start, offset));
-}
-
 /// AutoInst with positional connections: the edit, or an action that only says
 /// why there is none.  Not CodeAction.disabled: VS Code hides those from the
 /// quick fix menu, so nobody would read the reason.
@@ -194,8 +138,8 @@ static CodeAction positional_autoinst_action(const AutoinstPositional& result,
         return action;
     }
     action.title = "AutoInst: expand " + result.module_name;
-    const auto begin = position_at(text, result.begin);
-    const auto end = position_at(text, result.end);
+    const auto begin = lsp_position_of(text, result.begin);
+    const auto end = lsp_position_of(text, result.end);
     const auto indent = leading_whitespace_of_line(text, begin.line);
     // The first line goes where the statement already starts.
     const auto formatted =
@@ -336,30 +280,15 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 3. AutoFunc ──────────────────────────────────────────────────────────
     try {
-        auto we = autofunc(analyzer, uri, line, col, config.autofunc,
-                           config.format.function_call);
-        if (we) {
-            if (we->changes) {
-                for (auto& [_, edits] : *we->changes) {
-                    for (auto& edit : edits) {
-                        std::optional<lsTextEdit> in_context;
-                        try {
-                            in_context = format_edit_in_context(state->text, edit, config.format);
-                        } catch (const SafeModeError&) {
-                            // The spliced file did not format safely: format the call alone.
-                        }
-                        if (in_context)
-                            edit = std::move(*in_context);
-                        else
-                            edit.newText = format_replacement_at_column(
-                                edit.newText, edit.range.start.character, config.format);
-                    }
-                }
-            }
+        if (const auto call = autofunc(analyzer, *state, line, col, config.autofunc,
+                                       config.format.function_call)) {
+            const auto edit = autofunc_edit(state->text, *call, config.format);
+            lsWorkspaceEdit we;
+            we.changes = std::map<std::string, std::vector<lsTextEdit>>{{uri, {edit}}};
             CodeAction action;
             action.title = "AutoFunc: expand function call";
             action.kind = optional<std::string>(std::string("refactor.rewrite"));
-            action.edit = optional<lsWorkspaceEdit>(*we);
+            action.edit = optional<lsWorkspaceEdit>(std::move(we));
             actions.push_back(std::move(action));
         }
     } catch (const SafeModeError&) {

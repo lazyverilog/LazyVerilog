@@ -1461,13 +1461,9 @@ endmodule
     options.indent_size = 4;
     options.use_named_arguments = true;
 
-    auto edit = autofunc(analyzer, uri, 7, 9, options);
-    REQUIRE(edit.has_value());
-    REQUIRE(edit->changes.has_value());
-    auto it = edit->changes->find(uri);
-    REQUIRE(it != edit->changes->end());
-    REQUIRE(it->second.size() == 1);
-    CHECK(it->second[0].newText == "sum(\n            .i_a(1),\n            .i_b(2)\n        );");
+    const auto call = autofunc(analyzer, *analyzer.get_state(uri), 7, 9, options);
+    REQUIRE(call.has_value());
+    CHECK(call->text == "sum(\n            .i_a(1),\n            .i_b(2)\n        )");
 }
 
 TEST_CASE("autofunc: incomplete call is cursor-position independent", "[autofunc]") {
@@ -1495,18 +1491,12 @@ endmodule
         "        .result(result)\n"
         "    );";
 
+    const auto state = analyzer.get_state(uri);
     for (int col : {4, 5, 13}) {
-        auto edit = autofunc(analyzer, uri, 6, col, options);
-        REQUIRE(edit.has_value());
-        REQUIRE(edit->changes.has_value());
-        auto it = edit->changes->find(uri);
-        REQUIRE(it != edit->changes->end());
-        REQUIRE(it->second.size() == 1);
-        CHECK(it->second[0].range.start.line == 6);
-        CHECK(it->second[0].range.start.character == 4);
-        CHECK(it->second[0].range.end.line == 6);
-        CHECK(it->second[0].range.end.character == 15);
-        CHECK(it->second[0].newText == expected);
+        const auto call = autofunc(analyzer, *state, 6, col, options);
+        REQUIRE(call.has_value());
+        CHECK(state->text.substr(call->begin, call->end - call->begin) == "add_number(");
+        CHECK(call->text == expected);
     }
 }
 
@@ -1536,10 +1526,7 @@ static std::string autofunc_applied(const std::string& uri, const std::string& b
     const lsTextEdit& edit = change->second[0];
 
     const auto offset = [&](const lsPosition& pos) {
-        size_t at = 0;
-        for (int l = 0; l < pos.line; ++l)
-            at = before.find('\n', at) + 1;
-        return at + pos.character;
+        return lsp_position_to_byte_offset(before, pos.line, pos.character);
     };
     std::string after = before.substr(0, offset(edit.range.start)) + edit.newText +
                         before.substr(offset(edit.range.end));
@@ -1748,6 +1735,193 @@ endmodule
     CHECK(after.find("        add_number(.a(x),\n"
                      "                   .b(y),\n"
                      "                   .result(s));\n") != std::string::npos);
+}
+
+// The action at the `@@` of @p body, the formatted body of a module that has the
+// function f(a, b) and the task t(a, b): that body after it, or "" when there is
+// none.  A body without a syntax error must stay one.
+static std::string autofunc_in_body(const std::string& body,
+                                    Config config = autofunc_config("hanging"),
+                                    const std::string& defines = {}) {
+    const std::string head = defines + "module m;\n"
+                                       "    function int f(int a, int b);\n"
+                                       "        return a + b;\n"
+                                       "    endfunction\n"
+                                       "    task t(int a, int b);\n"
+                                       "    endtask\n";
+    std::string text = head + body + "endmodule\n";
+    const size_t at = text.find("@@");
+    REQUIRE(at != std::string::npos);
+    text.erase(at, 2);
+    const size_t bol = text.rfind('\n', at) + 1;
+    const int line = static_cast<int>(
+        std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n'));
+    const int col = lsp_column_from_byte_offset(text, bol, at);
+
+    const std::string uri = "file:///tmp/autofunc_body.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, text);
+    const auto errors = [&] { return analyzer.get_state(uri)->parse_diagnostics.size(); };
+    const auto errors_before = errors();
+    if (!autofunc(analyzer, *analyzer.get_state(uri), line, col, config.autofunc))
+        return {};
+    const std::string after = autofunc_applied(uri, text, line, col, config);
+    analyzer.open(uri, after);
+    CHECK(errors() <= errors_before);
+    REQUIRE(after.starts_with(head));
+    return after.substr(head.size(),
+                        after.size() - head.size() - std::string("endmodule\n").size());
+}
+
+TEST_CASE("autofunc: what follows the call stays", "[autofunc]") {
+    // An argument of another call.
+    CHECK(autofunc_in_body("    initial begin\n"
+                           "        foo(x, @@f(1, 2));\n"
+                           "    end\n") == "    initial begin\n"
+                                           "        foo(x, f(.a(1),\n"
+                                           "                 .b(2)));\n"
+                                           "    end\n");
+    // Inside an expression.
+    CHECK(autofunc_in_body("    initial begin\n"
+                           "        x = y + @@f(1) + 1;\n"
+                           "    end\n") == "    initial begin\n"
+                                           "        x = y + f(.a(1),\n"
+                                           "                  .b(b)) +\n"
+                                           "            1;\n"
+                                           "    end\n");
+    // One of two declarators.
+    CHECK(autofunc_in_body("    int x = @@f(1), y = 2;\n") == "    int x = f(.a(1),\n"
+                                                              "              .b(b)), y = 2;\n");
+    // A task enabled without a list.
+    CHECK(autofunc_in_body("    initial begin\n"
+                           "        @@t;\n"
+                           "    end\n") == "    initial begin\n"
+                                           "        t(.a(a),\n"
+                                           "          .b(b));\n"
+                                           "    end\n");
+}
+
+TEST_CASE("autofunc: only the statement's own lines change", "[autofunc]") {
+    CHECK(autofunc_in_body("    initial begin\n"
+                           "        if (x)\n"
+                           "            y = 1; // f(3)\n"
+                           "        else if (@@f(1) > 2) begin\n"
+                           "            y = 2;\n"
+                           "        end\n"
+                           "    end\n") == "    initial begin\n"
+                                           "        if (x)\n"
+                                           "            y = 1; // f(3)\n"
+                                           "        else if (f(.a(1),\n"
+                                           "                   .b(b)) > 2) begin\n"
+                                           "            y = 2;\n"
+                                           "        end\n"
+                                           "    end\n");
+    CHECK(autofunc_in_body("    always_comb begin\n"
+                           "        case (s)\n"
+                           "            1: x = 1;\n"
+                           "            @@f(1): x = 2;\n"
+                           "        endcase\n"
+                           "    end\n") == "    always_comb begin\n"
+                                           "        case (s)\n"
+                                           "            1: x = 1;\n"
+                                           "            f(.a(1),\n"
+                                           "              .b(b)): x = 2;\n"
+                                           "        endcase\n"
+                                           "    end\n");
+    // What is around it is not formatted, and stays: a comment that ends like an
+    // open expression, and what the condition guards.
+    const std::string text = "module m;\n"
+                             "    function int f(int a, int b); return a; endfunction\n"
+                             "    initial begin\n"
+                             "          // a sum of =\n"
+                             "        if (x\n"
+                             "            + f(1)) begin\n"
+                             "            y   = 2;\n"
+                             "        end\n"
+                             "    end\n"
+                             "endmodule\n";
+    Analyzer analyzer;
+    const std::string uri = "file:///tmp/autofunc_lines.sv";
+    analyzer.open(uri, text);
+    lsCodeActionParams params;
+    params.textDocument.uri.raw_uri_ = uri;
+    params.range.start = lsPosition(5, 14);
+    for (const auto& action : provide_code_actions(analyzer, autofunc_config("hanging"), params))
+        if (action.title.starts_with("AutoFunc")) {
+            const auto& edit = action.edit->changes->at(uri).at(0);
+            CHECK(edit.range.start.line == 4);
+            CHECK(edit.range.end.line == 5);
+        }
+}
+
+TEST_CASE("autofunc: columns are of the position encoding", "[autofunc]") {
+    CHECK(autofunc_in_body("    initial begin\n"
+                           "        x = \"\xed\x95\x9c\xea\xb8\x80\" + @@f(1);\n"
+                           "    end\n") == "    initial begin\n"
+                                           "        x = \"\xed\x95\x9c\xea\xb8\x80\" + f(.a(1),\n"
+                                           "                       .b(b));\n"
+                                           "    end\n");
+}
+
+TEST_CASE("autofunc: an argument is what the parser takes for one", "[autofunc]") {
+    const auto statement = [](const std::string& call, const std::string& defines = {}) {
+        return autofunc_in_body("    initial begin\n        " + call + "\n    end\n",
+                                autofunc_config("hanging"), defines);
+    };
+    const auto written = [](const std::string& a, const std::string& b) {
+        return "    initial begin\n        t(.a(" + a + "),\n          .b(" + b + "));\n    end\n";
+    };
+    CHECK(statement("@@t({p, q}, \"),(\");") == written("{p, q}", "\"),(\""));
+    CHECK(statement("@@t(, 2);") == written("a", "2"));
+    CHECK(statement("@@t(.b(2));") == written("a", "2"));
+    CHECK(statement("@@t(.b(2), .a());") == written("a", "2"));
+    CHECK(statement("@@t(`UNKNOWN);") == written("`UNKNOWN", "b"));
+    CHECK(statement("@@t(`UNKNOWN(1, 2));") == written("`UNKNOWN(1, 2)", "b"));
+    CHECK(statement("@@t(`SUM(1, `ONE));", "`define ONE 1\n`define SUM(x, y) x + y\n") ==
+          written("`SUM(1, `ONE)", "b"));
+    // The call is an argument of a macro.
+    CHECK(statement("`DO(@@t(1);)", "`define DO(x) x\n").find("t(.a(1),") != std::string::npos);
+    // Comments keep their argument, or follow the comma behind it.
+    CHECK(statement("@@t(1, // one\n          2 // two\n          );") ==
+          "    initial begin\n"
+          "        t(.a(1), // one\n"
+          "          .b(2) // two\n"
+          "          );\n"
+          "    end\n");
+}
+
+TEST_CASE("autofunc: no action where the call is none or an argument would be lost", "[autofunc]") {
+    const auto statement = [](const std::string& text, const std::string& defines = {}) {
+        return autofunc_in_body("    initial begin\n        " + text + "\n    end\n",
+                                autofunc_config("hanging"), defines);
+    };
+    CHECK(statement("x = 1; // @@f(1)") == "");
+    CHECK(statement("x = \"@@f(1)\";") == "");
+    CHECK(statement("x = @@f(1, 2, 3);") == "");
+    CHECK(statement("x = @@f(.other(1));") == "");
+    CHECK(statement("@@t(`TWO);", "`define TWO 1, 2\n") == "");
+    CHECK(statement("@@t(\n`ifdef X\n            1\n`endif\n        );") == "");
+    CHECK(statement("@@t( // later\n        );") == "");
+    // How much of this belongs to the call, nobody knows.
+    CHECK(statement("@@t(1\n        x = f(2);") == "");
+    CHECK(statement("x = @@new(1);") == "");
+    CHECK(autofunc_in_body("    function int f2(int a);\n"
+                           "        return a;\n"
+                           "    endfunction : @@f2\n") == "");
+}
+
+TEST_CASE("autofunc: a call under break_policy never", "[autofunc]") {
+    for (const char* layout : {"block", "hanging"}) {
+        auto config = autofunc_config(layout);
+        config.format.function_call.break_policy = "never";
+        INFO(layout);
+        CHECK(autofunc_in_body("    initial begin\n"
+                               "        @@t(1);\n"
+                               "    end\n",
+                               config) == "    initial begin\n"
+                                          "        t(.a(1), .b(b));\n"
+                                          "    end\n");
+    }
 }
 
 TEST_CASE("autoarg code action formats full module header", "[autoarg]") {

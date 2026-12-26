@@ -1,213 +1,317 @@
 #include "autofunc.hpp"
-#include "../syntax_index.hpp"
+#include "../callee_name.hpp"
 #include "../string_utils.hpp"
+#include "formatter_token.hpp"
+#include <algorithm>
+#include <map>
+#include <optional>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/SourceManager.h>
-#include <optional>
-#include <algorithm>
-#include <cctype>
+#include <span>
 #include <string_view>
 
 using namespace slang;
 using namespace slang::syntax;
+using slang::parsing::Token;
+using slang::parsing::TokenKind;
+using slang::parsing::TriviaKind;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+namespace {
 
-static bool is_ident_char(char ch) {
-    return std::isalnum((unsigned char)ch) || ch == '_';
+// ── The call at the cursor, and what stands around it ────────────────────────
+
+bool is_item(const SyntaxNode& node) {
+    return StatementSyntax::isKind(node.kind) || MemberSyntax::isKind(node.kind);
 }
 
-static bool starts_with_word(std::string_view text, std::string_view word) {
-    if (!text.starts_with(word))
-        return false;
-    return text.size() == word.size() || !is_ident_char(text[word.size()]);
-}
+/// Where the text of the file has what its tree holds.  Of what a macro makes,
+/// that is where the macro is used.
+class Written {
+  public:
+    explicit Written(const DocumentState& state)
+        : sm_(state.tree->sourceManager()), own_(state.tree->getSourceBufferIds()),
+          text_(state.text) {}
 
-static bool starts_with_block_terminator(const std::string& line) {
-    size_t first = line.find_first_not_of(" \t");
-    if (first == std::string::npos)
-        return false;
-    std::string_view trimmed(line.data() + first, line.size() - first);
-    return starts_with_word(trimmed, "end") || starts_with_word(trimmed, "endmodule") ||
-           starts_with_word(trimmed, "endfunction") || starts_with_word(trimmed, "endtask") ||
-           starts_with_word(trimmed, "endcase") || starts_with_word(trimmed, "join");
-}
+    size_t begin(const Token& token) const {
+        auto at = token.location();
+        while (sm_.isMacroLoc(at))
+            at = sm_.isMacroArgLoc(at) ? sm_.getOriginalLoc(at) : sm_.getExpansionLoc(at);
+        return offset(at);
+    }
+    size_t end(const Token& token) const {
+        auto at = token.location() + token.rawText().size();
+        while (sm_.isMacroLoc(at))
+            at = sm_.isMacroArgLoc(at) ? sm_.getOriginalLoc(at) : sm_.getExpansionRange(at).end();
+        return offset(at);
+    }
+    /// Whether the file has @p token itself: it is not missing, and neither a
+    /// macro nor an included file has it.
+    bool has(const Token& token) const {
+        return token && !token.isMissing() && !token.rawText().empty() &&
+               text_.substr(begin(token)).starts_with(token.rawText());
+    }
+    std::string_view between(size_t from, size_t to) const {
+        return text_.substr(from, std::max(from, to) - from);
+    }
 
-static std::optional<IdentifierAtPosition> identifier_from_source_line(
-    const std::vector<std::string>& lines, int line, int col)
-{
-    if (line < 0 || line >= (int)lines.size())
-        return std::nullopt;
+  private:
+    size_t offset(SourceLocation at) const {
+        return std::ranges::find(own_, at.buffer()) == own_.end()
+                   ? text_.size()
+                   : std::min(at.offset(), text_.size());
+    }
 
-    const std::string& src_line = lines[line];
-    if (col < 0 || col >= (int)src_line.size() || !is_ident_char(src_line[col]))
-        return std::nullopt;
-
-    int start = col;
-    while (start > 0 && is_ident_char(src_line[start - 1]))
-        --start;
-
-    int end = col + 1;
-    while (end < (int)src_line.size() && is_ident_char(src_line[end]))
-        ++end;
-
-    return IdentifierAtPosition{
-        .name = src_line.substr(start, end - start),
-        .line = line,
-        .col = start,
-        .end_col = end,
-    };
-}
-
-// ── Find extent of call starting from identifier ─────────────────────────────
-
-struct CallExtent {
-    int start_line;
-    int start_col;
-    int end_line;
-    int end_col;
+    const SourceManager& sm_;
+    const std::span<const BufferID> own_;
+    const std::string_view text_;
 };
 
-static CallExtent find_call_extent(const std::vector<std::string>& lines, int line,
-                                   int ident_start, int ident_end) {
-    const std::string& first = lines[line];
-    int open_pos = ident_end;
-    while (open_pos < (int)first.size() && (first[open_pos] == ' ' || first[open_pos] == '\t'))
-        ++open_pos;
-    if (open_pos >= (int)first.size() || (first[open_pos] != '(' && first[open_pos] != ';'))
-        return {line, ident_start, line, ident_end};
-    if (first[open_pos] == ';')
-        return {line, ident_start, line, ident_end};
+/// `f(...)`, or `f` alone as a statement.
+struct Call {
+    Token name;
+    const SyntaxNode* node{nullptr};
+    const ArgumentListSyntax* arguments{nullptr};
+    /// The first token after it that is there.
+    Token next;
+};
 
-    // Scan forward across lines until parens balance. If parsing recovery leaves an
-    // incomplete call before a block terminator, keep the edit local to the partial call.
-    int depth = 0;
-    int last_arg_line = line;
-    for (int l = line; l < (int)lines.size(); ++l) {
-        const std::string& ln = lines[l];
-        int col_start = (l == line) ? open_pos : 0;
-        if (l != line && depth > 0 && starts_with_block_terminator(ln))
-            return {line, ident_start, last_arg_line, (int)lines[last_arg_line].size()};
+/// Finds the call whose name is at an offset.
+struct CallFinder : public SyntaxVisitor<CallFinder> {
+    const Written& written;
+    const size_t at;
+    Call call;
 
-        for (int c = col_start; c < (int)ln.size(); ++c) {
-            if (ln[c] == '(') ++depth;
-            else if (ln[c] == ')') {
-                --depth;
-                if (depth <= 0) {
-                    int end_col = c + 1;
-                    // Consume trailing semicolon on same line
-                    int pos = end_col;
-                    while (pos < (int)ln.size() && (ln[pos] == ' ' || ln[pos] == '\t')) ++pos;
-                    if (pos < (int)ln.size() && ln[pos] == ';') end_col = pos + 1;
-                    return {line, ident_start, l, end_col};
-                }
-            }
-        }
-        if (ln.find_first_not_of(" \t") != std::string::npos)
-            last_arg_line = l;
+    CallFinder(const Written& written, size_t at) : written(written), at(at) {}
+
+    bool is_at(const Token& name) const {
+        return !call.node && written.has(name) && written.begin(name) <= at &&
+               at <= written.end(name);
     }
+    void handle(const InvocationExpressionSyntax& node) {
+        const auto name = callee_name(*node.left);
+        if (node.arguments && is_at(name))
+            call = {name, &node, node.arguments, {}};
+        else
+            visitDefault(node);
+    }
+    void handle(const ExpressionStatementSyntax& node) {
+        const auto name = callee_name(*node.expr);
+        if (is_at(name))
+            call = {name, node.expr, nullptr, {}};
+        visitDefault(node);
+    }
+    void visitToken(Token token) {
+        if (call.node && !call.next && !token.isMissing())
+            call.next = token;
+    }
+};
 
-    // Unbalanced at EOF — replace only the partial call text, not unrelated lines.
-    return {line, ident_start, last_arg_line, (int)lines[last_arg_line].size()};
+/// The tokens of the statement or declaration around a call, as far as they
+/// stand on its side of the statements in it: `if (f(x))` without what it guards.
+struct ItemTokens {
+    const Written& written;
+    const Token& call;
+    Token first, last;
+    bool past_call{false}, ended{false};
+
+    void collect(const SyntaxNode& node) {
+        for (size_t i = 0; i < node.getChildCount() && !ended; ++i) {
+            const auto* child = node.childNode(i);
+            if (!child)
+                add(node.childToken(i));
+            else if (!is_item(*child))
+                collect(*child);
+            else if (past_call)
+                ended = true;
+            else
+                first = last = {};
+        }
+    }
+    void add(const Token& token) {
+        if (!token || token.isMissing())
+            return;
+        if (!first)
+            first = token;
+        last = token;
+        past_call |= token == call;
+    }
+};
+
+/// Whether the `;` of the statement that @p node ends is missing.
+bool lacks_semicolon(const SyntaxNode* node) {
+    for (const SyntaxNode* parent = node->parent; parent; node = parent, parent = parent->parent) {
+        const size_t last = parent->getChildCount() - 1;
+        if (const auto token = parent->childToken(last))
+            return token.kind == TokenKind::Semicolon && token.isMissing();
+        if (parent->childNode(last) != node)
+            return false;
+    }
+    return false;
 }
 
-// ── Parse existing .port(wire) connections ────────────────────────────────────
+// ── The arguments it has ─────────────────────────────────────────────────────
 
-static std::map<std::string, std::string> parse_existing_connections(
-    const std::string& call_text,
-    const std::vector<std::string>& ports)
-{
-    std::map<std::string, std::string> result;
-    size_t i = 0;
-    while (i < call_text.size()) {
-        if (call_text[i] != '.') { ++i; continue; }
-        size_t name_start = i + 1;
-        if (name_start >= call_text.size() ||
-            (!std::isalpha((unsigned char)call_text[name_start]) && call_text[name_start] != '_')) {
-            ++i;
+struct Argument {
+    std::string value;
+    /// Comments before it, and behind it on its line; see comment_in().
+    std::string before, behind;
+};
+
+/// What is not a comment or a blank at the ends of @p text: where it begins and
+/// ends, both the size of the text when there is nothing else.
+std::pair<size_t, size_t> code_in(std::string_view text) {
+    size_t begin = text.size(), end = text.size();
+    for (size_t i = 0, next; i < text.size(); i = next) {
+        next = i + 1;
+        if (std::string_view(" \t\r\n").find(text[i]) != std::string_view::npos)
+            continue;
+        const auto to = [&](std::string_view closer, size_t from) {
+            const auto at = text.find(closer, from);
+            return at == text.npos ? text.size() : at + closer.size();
+        };
+        if (text.substr(i, 2) == "//") {
+            next = to("\n", i);
             continue;
         }
-        size_t name_end = name_start + 1;
-        while (name_end < call_text.size() &&
-               (std::isalnum((unsigned char)call_text[name_end]) || call_text[name_end] == '_'))
-            ++name_end;
-        std::string port = call_text.substr(name_start, name_end - name_start);
-        size_t start_paren = name_end;
-        while (start_paren < call_text.size() &&
-               (call_text[start_paren] == ' ' || call_text[start_paren] == '\t'))
-            ++start_paren;
-        if (start_paren >= call_text.size() || call_text[start_paren] != '(') {
-            i = name_end;
+        if (text.substr(i, 2) == "/*") {
+            next = to("*/", i + 2);
             continue;
         }
-        int depth = 0;
-        size_t j = start_paren;
-        while (j < call_text.size()) {
-            if (call_text[j] == '(') ++depth;
-            else if (call_text[j] == ')') {
-                --depth;
-                if (depth == 0) {
-                    std::string wire = call_text.substr(start_paren + 1, j - start_paren - 1);
-                    // trim
-                    size_t s = wire.find_first_not_of(" \t\n\r");
-                    size_t e = wire.find_last_not_of(" \t\n\r");
-                    if (s != std::string::npos)
-                        wire = wire.substr(s, e - s + 1);
-                    else
-                        wire.clear();
-                    if (!wire.empty()) result[port] = wire;
-                    i = j + 1;
-                    break;
-                }
-            }
-            ++j;
-        }
-        if (j >= call_text.size()) break;
+        if (text[i] == '"')
+            while (next < text.size() && text[next++] != '"')
+                next += text[next - 1] == '\\';
+        next = std::min(next, text.size());
+        begin = std::min(begin, i);
+        end = next;
     }
+    return {begin, end};
+}
 
-    size_t open_paren = call_text.find('(');
-    if (open_paren == std::string::npos)
+/// The comments in @p text, which has nothing else; with a line's end behind
+/// them if there is one, as a `//` comment needs it.
+std::string comment_in(std::string_view text) {
+    constexpr const char* kBlank = " \t\r\n";
+    const auto first = text.find_first_not_of(kBlank);
+    if (first == text.npos)
+        return {};
+    const auto last = text.find_last_not_of(kBlank) + 1;
+    std::string comment(text.substr(first, last - first));
+    if (text.find('\n', last) != text.npos)
+        comment += '\n';
+    return comment;
+}
+
+/// What the parser makes of the text of a call's arguments.
+struct ArgumentTokens : public SyntaxVisitor<ArgumentTokens> {
+    /// No directive between them but macros, and nothing it had to skip.
+    bool plain{true};
+    Token last; ///< that is there
+    void visitToken(Token token) {
+        for (const auto& trivia : token.trivia())
+            plain &= trivia.kind != TriviaKind::SkippedTokens &&
+                     trivia.kind != TriviaKind::SkippedSyntax &&
+                     trivia.kind != TriviaKind::DisabledText &&
+                     (trivia.kind != TriviaKind::Directive ||
+                      trivia.syntax()->kind == SyntaxKind::MacroUsage);
+        if (!token.isMissing() && token.kind != TokenKind::Placeholder)
+            last = token;
+    }
+};
+
+struct Arguments {
+    std::map<std::string, Argument> by_formal;
+    size_t end{0}; ///< of the list in the text
+};
+
+/// The arguments of @p call, or nothing when one cannot be told or has no
+/// formal: it would be lost.
+std::optional<Arguments> arguments_of(const Call& call, const std::vector<std::string>& formals,
+                                      const Written& written) {
+    Arguments result{{}, written.end(call.name)};
+    if (!call.arguments)
         return result;
+    const auto& list = *call.arguments;
+    const bool closed = !list.closeParen.isMissing();
+    ArgumentTokens tokens;
+    list.visit(tokens);
+    const auto end_of_arguments = tokens.last;
+    if (!closed && call.next)
+        tokens.visitToken(call.next); // the list ends where the parser gave up
+    if (!tokens.plain || !written.has(list.openParen) || !written.has(end_of_arguments))
+        return std::nullopt;
+    result.end = written.end(end_of_arguments);
 
-    std::vector<std::string> positional_args;
-    int depth = 0;
-    size_t arg_start = open_paren + 1;
-    for (size_t j = open_paren; j < call_text.size(); ++j) {
-        char ch = call_text[j];
-        if (ch == '(') {
-            ++depth;
+    // What is between two arguments, without the comma, is comments: those on the
+    // line of the first are its own.
+    Argument none;
+    Argument* previous = &none;
+    const auto behind = [&](std::string_view text) {
+        const auto comment = comment_in(text);
+        if (!comment.empty() && !previous->behind.empty() && previous->behind.back() != '\n')
+            previous->behind += ' ';
+        previous->behind += comment;
+    };
+    size_t from = written.end(list.openParen);
+    size_t position = 0;
+    const size_t children = list.parameters.getChildCount();
+    for (size_t i = 0; i < std::max<size_t>(children, 1); ++i) {
+        // None is there for `f()`, nor for an unknown macro in it.
+        const auto child = children == 0
+                               ? ConstTokenOrSyntax(static_cast<const SyntaxNode*>(nullptr))
+                               : list.parameters.getChild(i);
+        if (child.isToken()) {
+            from = written.end(child.token());
             continue;
         }
-        if (ch == ')') {
-            --depth;
-            if (depth == 0) {
-                positional_args.push_back(call_text.substr(arg_start, j - arg_start));
-                break;
-            }
-            continue;
+        const auto comma = i + 1 < children ? list.parameters.getChild(i + 1).token() : Token{};
+        if (comma && !written.has(comma))
+            return std::nullopt;
+        const auto to = comma ? written.begin(comma)
+                              : result.end - (closed ? list.closeParen.rawText().size() : 0);
+        const auto text = written.between(from, to);
+        const auto [begin, end] = code_in(text);
+        if (begin == end && children <= 1) {
+            behind(text);
+            break;
         }
-        if (ch == ',' && depth == 1) {
-            positional_args.push_back(call_text.substr(arg_start, j - arg_start));
-            arg_start = j + 1;
+        const auto* named = child.node() ? child.node()->as_if<NamedArgumentSyntax>() : nullptr;
+        const auto formal = named                       ? std::string(named->name.valueText())
+                            : position < formals.size() ? formals[position++]
+                                                        : std::string{};
+        if (std::ranges::find(formals, formal) == formals.end() ||
+            result.by_formal.contains(formal))
+            return std::nullopt;
+
+        // On the line of the comma before it, a comment is of the argument there.
+        const auto eol = previous == &none ? text.npos : text.substr(0, begin).find('\n');
+        const size_t own = eol == text.npos ? 0 : eol + 1;
+        behind(text.substr(0, own));
+        previous = &result.by_formal[formal];
+        previous->before = comment_in(text.substr(own, begin - own));
+        if (!named) {
+            previous->value = text.substr(begin, end - begin);
+        } else if (named->openParen && !named->openParen.isMissing()) {
+            const bool ends = !named->closeParen.isMissing();
+            if (!written.has(named->openParen) || (ends && !written.has(named->closeParen)))
+                return std::nullopt;
+            const auto open = written.end(named->openParen);
+            const auto value =
+                written.between(open, ends ? written.begin(named->closeParen) : result.end);
+            const auto [value_begin, value_end] = code_in(value);
+            previous->before += comment_in(value.substr(0, value_begin));
+            previous->value = value.substr(value_begin, value_end - value_begin);
+            behind(value.substr(value_end));
         }
+        behind(text.substr(end));
     }
-
-    for (size_t arg_index = 0; arg_index < positional_args.size() && arg_index < ports.size();
-         ++arg_index) {
-        std::string wire = positional_args[arg_index];
-        size_t s = wire.find_first_not_of(" \t\n\r");
-        size_t e = wire.find_last_not_of(" \t\n\r");
-        if (s == std::string::npos)
-            continue;
-        wire = wire.substr(s, e - s + 1);
-        if (!wire.empty() && wire[0] != '.' && !result.contains(ports[arg_index]))
-            result[ports[arg_index]] = wire;
-    }
-
+    if (!none.behind.empty())
+        return std::nullopt; // a comment and no argument
     return result;
 }
+
+} // namespace
 
 // ── Find function/task ports via AST walk ─────────────────────────────────────
 
@@ -265,110 +369,81 @@ static std::optional<std::vector<std::string>> find_func_or_task_ports(
 // stays with no column limit).  "block": a break after `(`, one argument per
 // line one level in, `)` on its own line.  "hanging": the first argument on the
 // `(` line, the rest aligned after the `(`, `)` after the last.
-static std::string generate_func_call(
-    const std::string& name,
-    const std::vector<std::string>& ports,
-    const std::string& indent,
-    int call_col,
-    const std::map<std::string, std::string>& wire_map,
-    const AutoFuncOptions& options,
-    const FunctionOptions& call)
-{
-    if (ports.empty())
-        return name + "();";
-
-    auto argument = [&](const std::string& p) {
-        std::string wire = p;
-        if (auto it = wire_map.find(p); it != wire_map.end())
-            wire = it->second;
-        return options.use_named_arguments ? "." + p + "(" + wire + ")" : wire;
-    };
-
-    if (call.layout == "hanging") {
-        const std::string align(call_col + name.size() + 1, ' ');
-        std::string out = name + "(";
-        for (size_t i = 0; i < ports.size(); ++i) {
-            if (i > 0)
-                out += ",\n" + align;
-            out += argument(ports[i]);
-        }
-        return out + ");";
-    }
-
-    int base_col = (int)indent.size();
-    int indent_size = std::max(1, options.indent_size);
-    int arg_col = ((base_col + indent_size) / indent_size) * indent_size;
-    if (arg_col <= base_col) arg_col = base_col + indent_size;
-    std::string arg_indent(arg_col, ' ');
-
-    std::string out = name + "(\n";
+static std::string generate_func_call(const std::string& name,
+                                      const std::vector<std::string>& ports,
+                                      const std::string& indent, size_t call_col,
+                                      const std::map<std::string, Argument>& arguments,
+                                      const AutoFuncOptions& options, const FunctionOptions& call) {
+    const bool hanging = call.layout == "hanging";
+    const size_t indent_size = std::max(1, options.indent_size);
+    const std::string line_break =
+        "\n" + std::string(hanging ? call_col + name.size() + 1
+                                   : (indent.size() / indent_size + 1) * indent_size,
+                           ' ');
+    std::string out = name + "(";
     for (size_t i = 0; i < ports.size(); ++i) {
-        std::string comma = (i + 1 < ports.size()) ? "," : "";
-        out += arg_indent + argument(ports[i]) + comma + "\n";
+        if (i > 0 || !hanging)
+            out += line_break;
+        const auto it = arguments.find(ports[i]);
+        const Argument written = it != arguments.end() ? it->second : Argument{};
+        const auto& value = written.value.empty() ? ports[i] : written.value;
+        out += written.before;
+        if (!written.before.empty())
+            out += written.before.back() == '\n' ? line_break.substr(1) : " ";
+        out += options.use_named_arguments ? "." + ports[i] + "(" + value + ")" : value;
+        if (i + 1 < ports.size())
+            out += ',';
+        if (!written.behind.empty())
+            out += ' ' + written.behind;
+        if (written.behind.ends_with('\n') && (i + 1 < ports.size() || !hanging))
+            out.pop_back(); // a break follows
     }
-    out += indent + ");";
-    return out;
+    if (!hanging)
+        out += "\n" + indent;
+    return out + ")";
 }
 
 // ── Main autofunc entry point ─────────────────────────────────────────────────
 
-std::optional<lsWorkspaceEdit> autofunc(
-    const Analyzer& analyzer, const std::string& uri,
-    int line, int col, const AutoFuncOptions& options, const FunctionOptions& call)
-{
-    auto state = analyzer.get_state(uri);
-    if (!state) return std::nullopt;
-
-    auto lines = split_lines_owned(state->text);
-    if (line < 0 || line >= (int)lines.size())
+std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentState& state, int line,
+                                     int col, const AutoFuncOptions& options,
+                                     const FunctionOptions& call_format) {
+    if (!state.tree)
+        return std::nullopt;
+    const std::string& text = state.text;
+    const Written written(state);
+    CallFinder finder(written, lsp_position_to_byte_offset(text, line, col));
+    state.tree->root().visit(finder);
+    const Call& call = finder.call;
+    // A constructor is not found by its name.
+    if (!call.node || call.name.kind == TokenKind::NewKeyword)
         return std::nullopt;
 
-    const std::string& src_line = lines[line];
-
-    // Normalize the cursor to the full source identifier. Slang recovery for incomplete
-    // calls can report a shifted token range, but autofunc should not depend on which
-    // character of the function name the cursor is on.
-    auto ident = identifier_from_source_line(lines, line, col);
-    if (!ident)
-        ident = analyzer.identifier_at(uri, line, col);
-    if (!ident) return std::nullopt;
-
-    // Find call extent (may span multiple lines)
-    auto extent = find_call_extent(lines, line, ident->col, ident->end_col);
-
-    // Look up function/task ports
-    auto ports = find_func_or_task_ports(analyzer, ident->name);
-    if (!ports || ports->empty())
+    const std::string name(call.name.rawText());
+    const auto formals = find_func_or_task_ports(analyzer, std::string(call.name.valueText()));
+    if (!formals || formals->empty())
+        return std::nullopt;
+    const auto arguments = arguments_of(call, *formals, written);
+    if (!arguments)
         return std::nullopt;
 
-    // Extract existing call text (possibly multi-line) for connection preservation
-    std::string call_text;
-    for (int l = extent.start_line; l <= extent.end_line; ++l) {
-        int col_s = (l == extent.start_line) ? extent.start_col : 0;
-        int col_e = (l == extent.end_line)   ? extent.end_col   : (int)lines[l].size();
-        call_text += lines[l].substr(col_s, col_e - col_s);
-        if (l < extent.end_line) call_text += '\n';
-    }
-    auto wire_map = parse_existing_connections(call_text, *ports);
+    AutoFuncCall result;
+    result.begin = written.begin(call.name);
+    result.end = arguments->end;
+    const size_t bol = result.begin == 0 ? 0 : text.rfind('\n', result.begin - 1) + 1;
+    const auto indent = text.substr(bol, text.find_first_not_of(" \t", bol) - bol);
+    result.text = generate_func_call(name, *formals, indent,
+                                     svfmt::text_columns(written.between(bol, result.begin)),
+                                     arguments->by_formal, options, call_format);
+    if (lacks_semicolon(call.node))
+        result.text += ';';
 
-    // Detect line indent
-    std::string indent;
-    for (char c : src_line) {
-        if (c == ' ' || c == '\t') indent += c;
-        else break;
-    }
-
-    // Generate replacement text
-    std::string new_call = generate_func_call(ident->name, *ports, indent, extent.start_col,
-                                              wire_map, options, call);
-
-    // Build workspace edit
-    lsWorkspaceEdit we;
-    lsTextEdit edit;
-    edit.range.start = lsPosition(extent.start_line, extent.start_col);
-    edit.range.end   = lsPosition(extent.end_line,   extent.end_col);
-    edit.newText = new_call;
-    we.changes = std::map<std::string, std::vector<lsTextEdit>>{};
-    (*we.changes)[uri] = {edit};
-    return we;
+    const SyntaxNode* item = call.node;
+    while (item->parent && !is_item(*item))
+        item = item->parent;
+    ItemTokens around{written, call.name, {}, {}};
+    around.collect(*item);
+    result.item_begin = std::min(result.begin, written.begin(around.first));
+    result.item_end = std::max(result.end, written.end(around.last));
+    return result;
 }

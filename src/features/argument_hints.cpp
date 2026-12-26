@@ -1,5 +1,6 @@
 #include "argument_hints.hpp"
 
+#include "../callee_name.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../formal_arguments.hpp"
 #include "../lsp_position.hpp"
@@ -41,19 +42,6 @@ const ExpressionSyntax* plain_expression(const PropertyExprSyntax& expr) {
     const auto* property = expr.as_if<SimplePropertyExprSyntax>();
     const auto* sequence = property ? property->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
     return sequence && !sequence->repetition ? sequence->expr.get() : nullptr;
-}
-
-/// The token that names what a call calls, or an empty one.
-parsing::Token callee_name(const ExpressionSyntax& callee) {
-    if (const auto* name = callee.as_if<IdentifierNameSyntax>())
-        return name->identifier;
-    if (const auto* member = callee.as_if<MemberAccessExpressionSyntax>())
-        return member->name;
-    if (const auto* scoped = callee.as_if<ScopedNameSyntax>())
-        return scoped->right ? callee_name(*scoped->right) : parsing::Token{};
-    if (callee.kind == SyntaxKind::ConstructorName)
-        return callee.as<KeywordNameSyntax>().keyword;
-    return {};
 }
 
 /// Whether @p callee may be `queue.insert(index, item)`, the one built-in method
