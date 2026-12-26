@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -1492,6 +1493,19 @@ TEST_CASE("line breaker: a large nested expression keeps to the limit", "[format
     const std::string out = format_source("module m;\nassign x = " + nested(9, 0) + ";\nendmodule\n", opts);
     CHECK(longest_line(out) <= 40);
     CHECK(format_source(out, opts) == out);
+}
+
+TEST_CASE("line breaker: the depth of an expression has no limit", "[formatter][line-breaker]") {
+    // The call stack must not grow with the input: 6000 deep ended the process.
+    const auto without_blanks = [](std::string text) {
+        std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
+        return text;
+    };
+    FormatOptions opts;
+    opts.column_limit = 60;
+    const std::string text = "module m;\nassign x = " + std::string(7000, '(') + "b" +
+                             std::string(7000, ')') + ";\nendmodule\n";
+    CHECK(without_blanks(format_source(text, opts)) == without_blanks(text));
 }
 
 TEST_CASE("line breaker: a blank after a // comment has no width", "[formatter][line-breaker]") {
