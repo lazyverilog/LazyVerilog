@@ -7,6 +7,9 @@ Builds a JSON instantiation hierarchy tree for the current module.
 - `rtlTree` — forward hierarchy: the module and all its instantiated children (recursively).
 - `rtlTreeReverse` — reverse hierarchy: where the current module is instantiated.
 
+While the project is still being read, the answer comes at once and a message says that the tree may
+be incomplete; ask again in a moment for the whole one.
+
 ![Neovim's RtlTree window listing soc_top, its instances and their children beside the source file](/screenshots/rtl-tree-neovim.webp)
 
 ```toml
