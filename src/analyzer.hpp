@@ -753,11 +753,12 @@ class Analyzer {
     /// the background worker to become idle.  Returns once stop() began, too.
     void wait_for_background_index_idle() const;
 
-    /// Wait for the tree of @p uri and for the queued index work; false if
-    /// either is still to come after the limit below.  For a rename, which must
-    /// see every use: one asked for while a project loads is answered when it has.
-    bool wait_until_read(const std::string& uri, std::chrono::milliseconds at_most =
-                                                     std::chrono::milliseconds::max()) const;
+    /// Wait until everything is read: every open file parsed, and the published
+    /// index up to date with it; false if some of it is still to come after the
+    /// limit below.  For a rename, which must see every use: one asked for while
+    /// a project loads is answered when it has.
+    bool
+    wait_until_read(std::chrono::milliseconds at_most = std::chrono::milliseconds::max()) const;
     /// Half a minute unless a test sets it.
     void set_read_wait_limit(std::chrono::milliseconds limit) { read_wait_limit_ = limit; }
 
@@ -765,21 +766,27 @@ class Analyzer {
     static constexpr const char* kStillReading =
         "the project is still being read; try again in a moment";
 
+    // Three questions about what is still to come.  None of them waits, and none
+    // counts work that only brings an answer up to date: wait_until_read() does.
+
     /// Whether the newest text of the open file @p uri is still to be parsed.
+    /// For what answers from that file's tree.
     bool parse_pending(const std::string& uri) const;
     /// The same for @p state, which the caller took from @p uri before.
     bool parse_pending(const std::string& uri, const DocumentState* state) const;
-
-    /// Whether the published project index is behind: files are still to be
-    /// indexed or published.  For what reads that index, such as a rename.
-    /// Never waits.
-    bool background_index_busy() const;
 
     /// Whether a file the projects list is still to be read, and until then
     /// neither a shard nor an open buffer's tree says what is in it.  For what
     /// reads those directly, such as the RTL tree; a file only read again is
     /// served by the shard it has.  Never waits.
     bool files_unread() const;
+
+    /// Whether the published project index is still to get a file it has never
+    /// had: one the projects list is unread, or one was read and not published
+    /// yet.  For what reads that index and tells the user that a name is missing
+    /// from it, such as a diagram; ask before reading it.  A file only read or
+    /// published again is not one.
+    bool files_unpublished() const;
 
     /// Whether the parser gave up on the newest text of @p uri: no tree will come.
     bool parse_failed(const std::string& uri) const;
@@ -994,7 +1001,13 @@ class Analyzer {
     void schedule_background_project_publish_locked() const;
     bool parse_failed_locked(const std::string& uri) const;
     bool parse_pending_locked(const std::string& uri, const DocumentState* state) const;
+    /// Whether anything follows from what was read: the change of a parsed open
+    /// file is still to reach its shard and the files that include it, or files
+    /// are still to be indexed or published.  For the waits only.
     bool background_index_busy_locked() const;
+    /// Whether a listed file that a worker, the queue or the parse of its buffer
+    /// is still to read is one that @p missing says of.
+    template <typename Missing> bool any_file_to_read_locked(const Missing& missing) const;
     void background_index_loop() const;
     /// Install every shard the on-disk cache can still vouch for and drop those
     /// files from @p background_pending_files_.  Runs on one worker with
@@ -1025,8 +1038,10 @@ class Analyzer {
         std::vector<ProjectIndexSnapshot::Shard> shards;
         std::shared_ptr<const ProjectIndexSnapshot> base;
         std::vector<Patch> patches;
-        /// Header shards lead the shard list; this many of them.
+        /// ProjectIndexSnapshot::header_count of @p shards.
         size_t header_count{0};
+        /// What project_index_files_published_ is once this is installed.
+        uint64_t files_stored{0};
     };
     /// map_mutex_ held; O(changed shards) when the shard layout is unchanged.
     ProjectIndexPublishInput project_index_publish_input_locked() const;
@@ -1265,8 +1280,11 @@ class Analyzer {
     // full gather), or replaced one in place (uri, is header shard).
     mutable bool project_index_layout_dirty_{true};
     mutable std::set<std::pair<std::string, bool>> project_index_changed_shards_;
-    // Header shards at the front of the last gathered shard list.
-    mutable size_t project_index_header_count_{0};
+    // Counts the shards stored of a file that the installed snapshot did not
+    // have, and how many of them the installed one was gathered after:
+    // files_unpublished() is whether some are missing.
+    mutable uint64_t project_index_files_stored_{0};
+    mutable uint64_t project_index_files_published_{0};
 
     // clangd-style background index state.
     //
@@ -1293,9 +1311,13 @@ class Analyzer {
     // for them, so a waiter reads the snapshot they install and no longer
     // finds the one it replaced alive.
     mutable int background_publish_building_{0};
+    // An open file was parsed, and what follows from that is still to be done
+    // or queued: its shard, the files that include it, the open headers it
+    // includes.  Set with the new tree, cleared once all of it is queued.
+    bool open_changes_unshared_{false};
     mutable int background_publish_debounce_ms_{0};
     /// Requests in wait_until_read(): while there are any, nothing is debounced.
-    mutable int read_waiters_{0};
+    mutable std::atomic<int> read_waiters_{0};
     std::atomic<std::chrono::milliseconds> read_wait_limit_{std::chrono::seconds(30)};
     mutable std::chrono::steady_clock::time_point background_publish_due_time_{};
     mutable uint64_t background_generation_{0};
@@ -1544,8 +1566,8 @@ private:
 
     // Parse job queue — coalesced per URI
     std::unordered_map<std::string, ParseJob> parse_pending_;
-    std::mutex parse_mutex_;
-    std::condition_variable parse_cv_;
+    mutable std::mutex parse_mutex_;
+    mutable std::condition_variable parse_cv_;
     /// Notified under map_mutex_ whenever a parse commits a snapshot into
     /// docs_ or fails, so get_parsed_state() can wait for the reparse it raced rather
     /// than poll for it.  Paired with map_mutex_, not parse_mutex_.

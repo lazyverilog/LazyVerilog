@@ -1167,7 +1167,7 @@ std::vector<Location> Analyzer::rename_locations(const std::string& uri, int lin
         if (!changed)
             return locations;
         refusal.clear();
-        if (!wait_until_read(uri))
+        if (!wait_until_read())
             break;
     }
     refusal = kStillReading;
