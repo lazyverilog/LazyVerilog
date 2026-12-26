@@ -30,6 +30,8 @@ struct Analyzer::ProjectNames {
 
     // Not kept alive: a text and its tree are large.
     std::vector<std::weak_ptr<const DocumentState>> open;
+    /// Of each what its text says, before macros of other files are expanded.
+    std::vector<std::shared_ptr<const std::vector<names::File>>> written;
     std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
     /// Of a file by its uri, in `extra`.
     std::shared_ptr<const std::unordered_map<std::string, size_t>> place;

@@ -603,7 +603,10 @@ Analyzer::ProjectNames::ProjectNames(
     std::shared_ptr<const ProjectParseInputs> inputs)
     : open(states.begin(), states.end()), extra(extra),
       place(std::make_shared<const std::unordered_map<std::string, size_t>>(places_of(*extra))),
-      inputs(std::move(inputs)), project(std::move(files)) {}
+      inputs(std::move(inputs)), project(std::move(files)) {
+    for (const auto& state : states)
+        written.push_back(document_names(*state));
+}
 
 bool Analyzer::ProjectNames::is_of(
     const std::vector<std::shared_ptr<const DocumentState>>& states,

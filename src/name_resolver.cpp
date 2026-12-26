@@ -1463,10 +1463,10 @@ void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& 
     }
 }
 
-Resolver::Members Resolver::members(DeclRef cls) {
+Resolver::Members Resolver::members_of_this(uint32_t shard, Id scope) {
     Members result;
     std::set<ScopeRef> seen;
-    add_members(result, named_type(cls, {}), seen);
+    add_members(result, this_type({shard, scope, {}, 0, 0}), seen);
     return result;
 }
 

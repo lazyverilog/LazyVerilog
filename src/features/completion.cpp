@@ -397,9 +397,10 @@ static std::optional<size_t> completion_original_offset(const slang::SourceManag
 }
 
 static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTree& tree) {
-    const auto start = tree.root().sourceRange().start();
+    auto start = tree.root().sourceRange().start();
     if (!start.valid())
         return slang::BufferID{};
+    start = tree.sourceManager().getFullyExpandedLoc(start); // a macro may write it
 
     // The first token of the tree belongs to an `include`d header whenever the
     // file opens with an include that carries declarations.  The document the
@@ -888,6 +889,18 @@ static bool range_contains_offset(const slang::SourceRange& range, size_t offset
     return range.start().offset() <= offset && offset <= range.end().offset();
 }
 
+/// Whether @p range, which stands in @p buffer or not at all, contains @p offset:
+/// not one of a file that is `include`d, whose offsets are its own.
+static bool range_contains_offset(const slang::SourceManager& sm, slang::BufferID buffer,
+                                  const slang::SourceRange& range, size_t offset) {
+    if (!range.start().valid() || !range.end().valid())
+        return false;
+    const auto start = sm.getFullyExpandedLoc(range.start());
+    const auto end = sm.getFullyExpandedLoc(range.end());
+    return start.buffer() == buffer && end.buffer() == buffer && start.offset() <= offset &&
+           offset <= end.offset();
+}
+
 /// A 0-based line and UTF-16 column.
 static std::pair<int, int> place_in(const std::string& text, size_t offset) {
     offset = std::min(offset, text.size());
@@ -896,35 +909,57 @@ static std::pair<int, int> place_in(const std::string& text, size_t offset) {
     return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
 }
 
-/// @p class_name receives where the name of the class is written, when it is one.
+/// Where the class around @p node is, as Analyzer::members_of_class() takes it.
+static std::vector<std::string> class_path(const slang::syntax::SyntaxNode* node) {
+    using namespace slang::syntax;
+    std::vector<std::string> path;
+    for (; node; node = node->parent) {
+        if (const auto* cls = node->as_if<ClassDeclarationSyntax>())
+            path.emplace_back(cls->name.valueText());
+        else if (const auto* module = node->as_if<ModuleDeclarationSyntax>())
+            path.emplace_back(module->header->name.valueText());
+        else if (const auto* body = node->as_if<FunctionDeclarationSyntax>())
+            if (const auto* name = body->prototype->name->as_if<ScopedNameSyntax>())
+                path.push_back(std::string(name->left->getLastToken().valueText()) +
+                               "::" + std::string(name->right->getLastToken().valueText()));
+    }
+    std::ranges::reverse(path);
+    return path;
+}
+
+/// @p in_class receives the class_path() of the scope when it is a class.
 static std::string infer_current_scope(const DocumentState& state, const SyntaxIndex& index,
                                        size_t offset, int line,
-                                       std::optional<std::pair<int, int>>* class_name = nullptr) {
+                                       std::vector<std::string>* in_class = nullptr) {
     if (!state.tree)
         return infer_current_scope_from_index(index, line);
 
     using namespace slang::syntax;
 
     struct Visitor : public SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        slang::BufferID buffer;
         size_t offset;
         std::string result;
         size_t best_width{SIZE_MAX};
-        slang::SourceLocation class_name;
+        const SyntaxNode* cls{nullptr};
 
-        explicit Visitor(size_t offset) : offset(offset) {}
+        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t offset)
+            : sm(sm), buffer(buffer), offset(offset) {}
 
         void consider(const SyntaxNode& node, const slang::parsing::Token& token, bool is_class) {
             std::string name(token.valueText());
             if (name.empty())
                 return;
             const auto range = node.sourceRange();
-            if (!range_contains_offset(range, offset))
+            if (!range_contains_offset(sm, buffer, range, offset))
                 return;
-            const size_t width = range.end().offset() - range.start().offset();
+            const size_t width = sm.getFullyExpandedLoc(range.end()).offset() -
+                                 sm.getFullyExpandedLoc(range.start()).offset();
             if (width <= best_width) {
                 best_width = width;
                 result = std::move(name);
-                class_name = is_class ? token.location() : slang::SourceLocation{};
+                cls = is_class ? &node : nullptr;
             }
         }
 
@@ -948,13 +983,10 @@ static std::string infer_current_scope(const DocumentState& state, const SyntaxI
         }
     };
 
-    Visitor visitor(offset);
+    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), offset);
     state.tree->root().visit(visitor);
-    if (class_name)
-        if (const auto at = completion_original_offset(state.tree->sourceManager(),
-                                                       completion_document_buffer(*state.tree),
-                                                       visitor.class_name))
-            *class_name = place_in(state.text, *at);
+    if (in_class)
+        *in_class = class_path(visitor.cls);
     if (!visitor.result.empty())
         return visitor.result;
     return infer_current_scope_from_index(index, line);
@@ -1271,6 +1303,7 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
     using namespace slang::syntax;
     struct Visitor : SyntaxVisitor<Visitor> {
         const slang::SourceManager& sm;
+        slang::BufferID buffer;
         const CompletionContext& ctx;
         size_t offset;
         std::vector<lsCompletionItem>& items;
@@ -1280,14 +1313,13 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
         int package_depth{0};
         std::vector<bool> block_contains_cursor;
 
-        Visitor(const slang::SourceManager& sm, const CompletionContext& ctx, size_t offset,
-                std::vector<lsCompletionItem>& items, std::unordered_set<std::string>& seen)
-            : sm(sm), ctx(ctx), offset(offset), items(items), seen(seen) {}
+        Visitor(const slang::SourceManager& sm, slang::BufferID buffer,
+                const CompletionContext& ctx, size_t offset, std::vector<lsCompletionItem>& items,
+                std::unordered_set<std::string>& seen)
+            : sm(sm), buffer(buffer), ctx(ctx), offset(offset), items(items), seen(seen) {}
 
         bool contains(const SyntaxNode& node) const {
-            const auto r = node.sourceRange();
-            return r.start().valid() && r.end().valid() &&
-                   r.start().offset() <= offset && offset <= r.end().offset();
+            return range_contains_offset(sm, buffer, node.sourceRange(), offset);
         }
 
         bool before_cursor(const slang::parsing::Token& token) const {
@@ -1414,7 +1446,8 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
         }
     };
 
-    Visitor visitor(state.tree->sourceManager(), ctx, offset, items, seen);
+    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), ctx, offset,
+                    items, seen);
     state.tree->root().visit(visitor);
     return items;
 }
@@ -3461,15 +3494,15 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
                     state.previous_parsed->parse_time <= kPreviousParseWalkBudget
                 ? *state.previous_parsed
                 : state;
-        std::optional<std::pair<int, int>> class_name;
+        std::vector<std::string> in_class;
         ctx.current_scope_name =
             infer_current_scope(parsed, context_index,
-                                position_to_offset(parsed.text, line, col), line, &class_name);
+                                position_to_offset(parsed.text, line, col), line, &in_class);
         auto items = current_file_identifier_items_from_ast(parsed, ctx);
         auto macros = current_file_macro_items_from_ast(state, true);
-        if (class_name) {
+        if (!in_class.empty()) {
             const auto of_class = analyzer.members_of_class(
-                &parsed == &state ? snapshot : state.previous_parsed, *class_name);
+                &parsed == &state ? snapshot : state.previous_parsed, in_class);
             for (const auto& item : items)
                 member_depth.emplace(item.label, 0);
             for (const auto& member : of_class.members)

@@ -310,7 +310,7 @@ Inherited members of a bare identifier are the resolver's answer
 (`Analyzer::members_of_class()`) over the project's names as they were last put
 together, whatever was published since: doing that is O(all files), so a publish
 has the background do it (`refresh_project_names()`).  The request does it only
-for a class that is not in them yet, or not with this base.  Both contexts send at most 200 items with
+for a class that this text did not have then, or that extended something else.  Both contexts send at most 200 items with
 `isIncomplete`.
 
 The publish itself holds `map_mutex_` only to gather its input.  When no shard

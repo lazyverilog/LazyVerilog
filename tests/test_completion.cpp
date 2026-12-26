@@ -4503,6 +4503,58 @@ class c; it h; int z; function void f();
          R"(class k; virtual bus.mp v; function void f(); v.|; endfunction endclass)",
          {"req", "gnt"},
          {}},
+        {"a file that begins with a macro",
+         {{"b.sv", "class base; int el_f; endclass\n"}},
+         R"(`define D typedef int tt;
+`D
+class c extends base; int own_f; function void f(); | endfunction endclass)",
+         {"el_f", "own_f"},
+         {}},
+        {"a body outside its class, in a file that begins with a macro",
+         {{"b.sv", "class base; int el_f; endclass\n"}},
+         R"(`define D typedef int tt;
+`D
+class c extends base; int own_f; extern function void f(); endclass
+function void c::f(); | endfunction)",
+         {"el_f", "own_f"},
+         {}},
+        {"a base whose argument is a macro of another file",
+         {{"defs.sv", "`define XW 8\n"}, {"b.sv", "class base; int el_f; endclass class pb #(int W=1) extends base; endclass\n"}},
+         R"(class c extends pb #(`XW); function void f(); | endfunction endclass)",
+         {"el_f"},
+         {}},
+        {"a file that `include`s a class where the cursor is",
+         {{"far.svh", "class far;\n  int far_f;\n  int far_g;\n  int far_h;\n  int far_i;\n  int far_j;\n  int far_k;\n  int far_l;\nendclass\n"}, {"b.sv", "class base; int el_f; endclass\n"}},
+         R"(class c extends base; int o; function void f(); int a; int b; | endfunction endclass
+`include "far.svh"
+)",
+         {"el_f"},
+         {"far_f"}},
+        {"two classes of one name in a file",
+         {},
+         R"(package p1; class base; int a_f; endclass class c extends base; int a_g; endclass endpackage
+package p2; class base; int el_f; endclass class c extends base; int own_f; function void f(); | endfunction endclass endpackage)",
+         {"el_f", "own_f"},
+         {"a_f", "a_g"}},
+        {"a class in a class of its name",
+         {},
+         R"(class base; int el_f; endclass class c extends base; int xo_1; class c extends base; int xo_2; endclass function void f(); | endfunction endclass)",
+         {"el_f", "xo_1"},
+         {"xo_2"}},
+        {"a class of a package, for a property's type",
+         {{"p.sv", "package p; class pc; typedef int in_t; endclass endpackage\n"}},
+         R"(class c;
+ p::pc::|
+ int y; endclass)",
+         {"in_t"},
+         {"pc"}},
+        {"a class with arguments, for a property's type",
+         {{"p.sv", "class db #(type T = int); typedef T elem_t; endclass class x; endclass\n"}},
+         R"(class c;
+ db#(x)::|
+ int y; endclass)",
+         {"elem_t"},
+         {}},
         {"a comment before the next statement",
          {},
          R"(class it; int el_f; endclass class c; it h; int z; function void f(); h.| // z

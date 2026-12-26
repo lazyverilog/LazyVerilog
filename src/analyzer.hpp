@@ -619,12 +619,13 @@ class Analyzer {
     /// tree.  Nothing when no value and no scope stands before it, as in `u(.p(x))`.
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
                                          std::pair<int, int> behind) const;
-    /// Of the class whose name, where it is declared or as the `C` of a body
-    /// `C::f`, is at @p place in @p state's tree.  Asked at every
-    /// keystroke, so what it inherits is read from the names last put together,
-    /// unless the class or its base is not in those yet.
+    /// Of the class at @p path in @p state's text: the names of the packages,
+    /// modules and classes around it and its own, or `C::f` for the body of `f`
+    /// outside of `C`.  Asked at every keystroke, so it is read from the names
+    /// last put together, unless this text had no such class then or it extended
+    /// another one.
     Members members_of_class(const std::shared_ptr<const DocumentState>& state,
-                             std::pair<int, int> place) const;
+                             const std::vector<std::string>& path) const;
 
     /// What a call calls.
     struct Callee {

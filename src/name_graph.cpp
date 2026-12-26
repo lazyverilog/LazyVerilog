@@ -1823,19 +1823,43 @@ std::vector<FileGraph> build(const SyntaxTree& tree, std::span<const std::string
             return kind == TokenKind::Dot || kind == TokenKind::DoubleColon;
         };
         auto before = TokenKind::Unknown;
+        Id left = kNone; // what stands before the separator
+        std::unordered_map<size_t, Id> before_arguments; // of it, by where they end
         for (size_t i = 0; i < skipped.tokens.size(); ++i) {
             const auto& token = skipped.tokens[i];
+            if (const auto it = before_arguments.find(i); it != before_arguments.end())
+                left = it->second;
             if (Builder::is_name(token)) {
                 builder.scope = scope_at(sm.getFullyExpandedLoc(token.location()));
                 builder.use(token, separates(before) ? Role::Unhandled : Role::Skipped);
-                // `pkg:: x;` in a class, where the parser sees no declaration.
-                if (i + 1 < skipped.tokens.size() && !separates(before) &&
-                    separates(skipped.tokens[i + 1].kind))
-                    builder.behind(skipped.tokens[i + 1],
-                                   i + 2 < skipped.tokens.size() ? skipped.tokens[i + 2] : Token(),
-                                   skipped.tokens[i + 1].kind == TokenKind::Dot ? ExprKind::Member
-                                                                                : ExprKind::Scoped,
-                                   builder.expr(ExprKind::Name, builder.string(token.valueText())));
+                // `pkg::cls:: x;` in a class, where the parser sees no declaration.
+                left = builder.expr(!separates(before)       ? ExprKind::Name
+                                    : before == TokenKind::Dot ? ExprKind::Member
+                                                               : ExprKind::Scoped,
+                                    builder.string(token.valueText()),
+                                    separates(before) ? left : kNone);
+                // `#(...)`, which makes no other class of it for what is asked here.
+                auto next = i + 1;
+                if (next + 1 < skipped.tokens.size() &&
+                    skipped.tokens[next].kind == TokenKind::Hash &&
+                    skipped.tokens[next + 1].kind == TokenKind::OpenParenthesis) {
+                    int depth = 0;
+                    for (++next; next < skipped.tokens.size(); ++next) {
+                        const auto kind = skipped.tokens[next].kind;
+                        depth += int(kind == TokenKind::OpenParenthesis) -
+                                 int(kind == TokenKind::CloseParenthesis);
+                        if (depth == 0)
+                            break;
+                    }
+                    before_arguments.emplace(++next, left);
+                }
+                if (next < skipped.tokens.size() && separates(skipped.tokens[next].kind))
+                    builder.behind(skipped.tokens[next],
+                                   next + 1 < skipped.tokens.size() ? skipped.tokens[next + 1]
+                                                                    : Token(),
+                                   skipped.tokens[next].kind == TokenKind::Dot ? ExprKind::Member
+                                                                               : ExprKind::Scoped,
+                                   left);
             }
             before = token.kind;
         }

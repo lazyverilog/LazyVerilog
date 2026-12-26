@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <map>
+#include <span>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -57,34 +59,56 @@ void spell(const names::Graph& graph, names::Id id, std::string& out) {
     }
 }
 
-struct AskedClass {
-    std::string name;
-    std::string base;  ///< as spell() has it
-    bool body{false};  ///< it is the `C` of `C::f`
+/// Whether the packages, modules and classes around @p scope, and itself, are @p path.
+bool is_at(const names::Graph& graph, names::Id scope, std::span<const std::string> path) {
+    for (; scope != names::kNone; scope = graph.scopes[scope].parent) {
+        const auto& each = graph.scopes[scope];
+        if (each.kind != names::ScopeKind::Package && each.kind != names::ScopeKind::Module &&
+            each.kind != names::ScopeKind::Interface && each.kind != names::ScopeKind::Class)
+            continue;
+        if (path.empty() || graph.text(each.name) != path.back())
+            return false;
+        path = path.first(path.size() - 1);
+    }
+    return path.empty();
+}
+
+/// The class at @p path; see Analyzer::members_of_class().
+struct ClassPlace {
+    std::vector<names::Id> scopes;        ///< of its declaration
+    std::vector<const names::Use*> named; ///< the `f` of a body `C::f`
+    std::vector<std::string> bases;       ///< what each of them extends, or the `C`, as written
 };
 
-std::string base_of(const names::Graph& graph, const names::Decl& decl) {
-    std::string base;
-    if (decl.inner != names::kNone)
-        spell(graph, graph.scopes[decl.inner].base, base);
-    return base;
+ClassPlace find_class(const names::Graph& graph, std::span<const std::string> path) {
+    ClassPlace found;
+    if (path.empty())
+        return found;
+    if (const auto split = path.back().find("::"); split != std::string::npos) {
+        const auto cls = std::string_view(path.back()).substr(0, split);
+        const auto [first, last] =
+            graph.used(graph.find(std::string_view(path.back()).substr(split + 2)));
+        for (const auto* use = first; use != last; ++use)
+            if (use->role == names::Role::Scoped && use->qualifier != names::kNone &&
+                graph.exprs[use->qualifier].name != names::kNone &&
+                graph.text(graph.exprs[use->qualifier].name) == cls &&
+                is_at(graph, use->scope, path.first(path.size() - 1))) {
+                found.named.push_back(use);
+                spell(graph, use->qualifier, found.bases.emplace_back());
+            }
+        return found;
+    }
+    for (names::Id id = 0; id < graph.scopes.size(); ++id)
+        if (graph.scopes[id].kind == names::ScopeKind::Class && is_at(graph, id, path)) {
+            found.scopes.push_back(id);
+            spell(graph, graph.scopes[id].base, found.bases.emplace_back());
+        }
+    return found;
 }
 
-std::optional<AskedClass> class_at(const names::Graph& graph, std::pair<int, int> place) {
-    const auto at_place = [&](const auto& each) {
-        return std::pair{each.line, each.col} == place;
-    };
-    for (const auto& decl : graph.decls)
-        if (decl.kind == names::DeclKind::Class && at_place(decl))
-            return AskedClass{std::string(graph.text(decl.name)), base_of(graph, decl)};
-    if (const auto use = std::ranges::find_if(graph.uses, at_place); use != graph.uses.end())
-        return AskedClass{std::string(graph.text(use->name)), {}, true};
-    return std::nullopt;
-}
-
-bool is_class(const names::Graph& graph, const names::Decl& decl, const AskedClass& asked) {
-    return decl.kind == names::DeclKind::Class && graph.text(decl.name) == asked.name &&
-           base_of(graph, decl) == asked.base;
+const names::Graph* graph_of(const std::vector<names::File>& files, const std::string& uri) {
+    const auto it = std::ranges::find(files, uri, &names::File::uri);
+    return it == files.end() ? nullptr : it->graph.get();
 }
 
 } // namespace
@@ -126,7 +150,7 @@ void Analyzer::add_members(ProjectNames& names,
 }
 
 Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const DocumentState>& state,
-                                             std::pair<int, int> place) const {
+                                             const std::vector<std::string>& path) const {
     if (!state || !state->tree)
         return {};
     std::vector<std::shared_ptr<const DocumentState>> states;
@@ -145,49 +169,28 @@ Analyzer::Members Analyzer::members_of_class(const std::shared_ptr<const Documen
         if (project_names_ && project_names_->inputs == inputs)
             names = project_names_;
     }
-    ++place.first; // the graph's lines are 1-based
     const auto uri = uri_from_path(state->normalized_path);
-    const auto files = document_names(*state);
-    const auto own = std::ranges::find(*files, uri, &names::File::uri);
-    if (own == files->end())
+    const auto* own = graph_of(*document_names(*state), uri);
+    const auto bases = own ? find_class(*own, path).bases : std::vector<std::string>{};
+    if (bases.empty())
         return {};
-    const auto asked = class_at(*own->graph, place);
-    if (!asked)
-        return {};
-    for (const bool last : {false, true}) {
-        if (last)
-            names = project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
-        else if (!names)
-            continue;
-        const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
-        const auto& project = names->project;
-        Members result;
-        bool known = false;
-        for (const auto shard : project.shards_of(uri)) {
-            std::vector<names::DeclRef> found;
-            const auto& graph = project.graph(shard);
-            if (asked->body) {
-                const auto use = std::ranges::find_if(graph.uses, [&](const auto& each) {
-                    return each.role == names::Role::Type && graph.text(each.name) == asked->name;
-                });
-                if (use != graph.uses.end())
-                    found = names->display.resolve(shard, *use).decls;
-            } else {
-                for (uint32_t i = 0; i < graph.decls.size(); ++i)
-                    if (is_class(graph, graph.decls[i], *asked))
-                        found.push_back({shard, i});
-            }
-            for (const auto& cls : found)
-                if (const auto kind = project.decl(cls).kind;
-                    kind == names::DeclKind::Class || kind == names::DeclKind::Typedef) {
-                    known = true;
-                    add_members(*names, names->display.members(cls).levels, result);
-                }
-        }
-        if (known || last)
-            return result;
+    // Compared as both texts have it, not with macros of other files expanded.
+    if (!names || std::ranges::none_of(names->written, [&](const auto& files) {
+            const auto* then = graph_of(*files, uri);
+            return then && find_class(*then, path).bases == bases;
+        }))
+        names = project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
+
+    const std::lock_guard<std::mutex> one_at_a_time(names->mutex);
+    Members result;
+    for (const auto shard : names->project.shards_of(uri)) {
+        const auto place = find_class(names->project.graph(shard), path);
+        for (const auto scope : place.scopes)
+            add_members(*names, names->display.members_of_this(shard, scope).levels, result);
+        for (const auto* use : place.named)
+            add_members(*names, names->display.members(shard, *use).levels, result);
     }
-    return {};
+    return result;
 }
 
 std::optional<Analyzer::Members>

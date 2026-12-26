@@ -157,8 +157,8 @@ class Resolver {
         bool array{false}; ///< the methods of an array or a queue
     };
     Members members(uint32_t shard, const Use& use);
-    /// Those of the class @p cls is, or names.
-    Members members(DeclRef cls);
+    /// Those of the class that `this` is in the scope @p scope.
+    Members members_of_this(uint32_t shard, Id scope);
 
     /// The declarations that are one name with @p decls: they change together.
     /// Not @p everywhere: only those above them, in what a class extends and in the
