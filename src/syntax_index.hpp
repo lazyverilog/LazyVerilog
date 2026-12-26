@@ -456,7 +456,8 @@ struct SyntaxIndex {
     bool lists_unlisted_names{false};
 
     /// Build index from a parsed SyntaxTree.
-    /// @param source  the source text that produced @p tree (used for line-number lookup).
+    /// @param source  the text of the file @p tree was parsed from: with @p restrict_to_uri,
+    ///        its words bound which declarations of other files are kept.
     /// @param restrict_to_uri  when non-empty, index only entries originating in
     ///        that file.  The project indexer uses this to give each `include`d
     ///        header one shard of its own instead of rebuilding the header's
