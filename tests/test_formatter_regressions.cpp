@@ -13512,6 +13512,26 @@ TEST_CASE("align by item: a connection whose `.` stands above its name gives way
     CHECK(format_stable(input, opts) == input);
 }
 
+TEST_CASE("align by item: of a comment over lines inside a header port's type the last line counts",
+          "[formatter][regression][align]") {
+    // The port has no direction, so its type is what stands before the name.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module m (\ninput c,\n/* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n";
+    opts.port_declaration.align_adaptive = false;
+    CHECK(format_stable(input, opts) ==
+          "module m(\n  input          c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+    opts.port_declaration.align_adaptive = true;
+    CHECK(format_stable(input, opts) ==
+          "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+}
+
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
     // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.
