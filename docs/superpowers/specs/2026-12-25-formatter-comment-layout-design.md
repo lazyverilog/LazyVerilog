@@ -316,3 +316,21 @@ Row j with PR 11 needs 2 only (of its 18 unsettled places, the 15 I read all use
 - 5: yes, a comment's last line ends the line at no limit too, as clang-format does. It changes default output, so it is its own
   PR with the corpus diff read.
 - Statements in a macro's arguments stay whole for now; splitting them into items is an open item, not part of this.
+
+## Row j: the cause, and the step (2026-12-26)
+
+Who an inline block comment belongs to is answered in three places: `can_break_before()` ("never before a comment"),
+`line_break_slot()` (the token before it) and `comma_break_slot()` / `comments_leading()` (the code after it). We break the line
+after `/* b */`; read again, the comment ends a line and belongs to the code before it, so the layout changes.
+
+The fix: an inline block comment belongs to the code after it. A break allowed by the token before it (operator, `=`, comma,
+opener) goes before the comment; a break after it is allowed, at clang-format's penalty of 1000, only when the comment starts its
+line, with the code at the comment's column. One function answers for openers, commas and the search.
+
+It removes: the "never before a comment" rule, the list of tokens after which a comment may be broken, `line_break_slot()`'s own
+answer, and perhaps the held commit's special look at the code after a comment.
+
+Order: first small PRs that stand without it (a comma after a comment's line; a statement after a leading comment is searched, if
+main shows it; the column in a case item's statement; `dist` read before its block breaks), then the owner change with row j,
+PR 11 and 5befac0, then K and 16c6047.
+
