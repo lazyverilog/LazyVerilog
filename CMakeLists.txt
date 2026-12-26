@@ -75,6 +75,21 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(slang)
 
+# src/user_pattern.cpp uses the boost::regex that slang fetches.  Say so here,
+# so that a slang without it fails now and not at an include.
+if(SLANG_USE_SYSTEM_BOOST)
+    # slang found it in a directory of its own; its targets are not seen here.
+    find_package(Boost 1.87.0 CONFIG REQUIRED)
+else()
+    FetchContent_GetProperties(boost_regex)
+    if(NOT EXISTS "${boost_regex_SOURCE_DIR}/include/boost/regex.hpp")
+        message(FATAL_ERROR "slang no longer brings boost::regex; fetch it here for src/user_pattern.cpp.")
+    endif()
+endif()
+if(NOT TARGET Boost::headers)
+    message(FATAL_ERROR "slang no longer defines Boost::headers, which src/user_pattern.cpp needs.")
+endif()
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Patch (MinGW only): slang's SourceManager locks a std::shared_mutex on every
 # lookup, and MinGW's is a winpthreads rwlock that serializes across threads;
@@ -754,6 +769,7 @@ add_library(lazyverilog-core STATIC
     src/banner.cpp
     src/config.cpp
     src/cpu_budget.cpp
+    src/user_pattern.cpp
     src/filelist.cpp
     src/analyzer.cpp
     src/dynamic_file_index.cpp
@@ -819,6 +835,8 @@ target_link_libraries(lazyverilog-core
         slang::slang
         lspcpp
         tomlplusplus::tomlplusplus
+    PRIVATE
+        Boost::headers
 )
 
 add_executable(lazyverilog-lsp src/main.cpp src/server.cpp)
@@ -862,6 +880,7 @@ set(LAZYVERILOG_TEST_SOURCES
     tests/test_formatter_cst_oracle.cpp
     tests/test_formatter_align_oracle.cpp
     tests/test_formatter_syntax_coverage.cpp
+    tests/test_user_pattern.cpp
     tests/test_lint.cpp
     tests/test_lint_codes.cpp
     tests/test_autoff.cpp

@@ -302,7 +302,9 @@ std::vector<lsDocumentSymbol> provide_document_symbols(const Analyzer& analyzer,
     std::vector<lsDocumentSymbol> result;
 
     const auto& uri = params.textDocument.uri.raw_uri_;
-    auto state = analyzer.get_state(uri);
+    // Right behind an edit the parse still runs.  The client asks once per
+    // change, so no outline would stay: wait, then answer from the last parse.
+    auto state = analyzer.get_parsed_state(uri);
     if (!state || !state->tree)
         return result;
 

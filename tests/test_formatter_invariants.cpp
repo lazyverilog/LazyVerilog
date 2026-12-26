@@ -1951,17 +1951,19 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             // mapping each to a position (skipped tokens left out) and the
             // code position before and after it.  The search reads tokens
             // only through these positions.
-            {"read", "first + 1", 1},                // the segment's size
-            {"read", "for (const size_t k : ", 2},   // Segment::skipped / fixed_starts, lists not the stream
+            {"position", "after - 1", 1},            // placed_, not the stream
+            {"read", "last + 1", 1},                 // the segment's end
+            {"read", "for (const TokenRange& out : ", 1}, // Segment::skipped, a list not the stream
+            {"read", "for (const size_t k : ", 1},   // Segment::fixed_starts, a list not the stream
             {"read", "++k", 1},                      // token index -> position
             {"read", "++p", 1},                      // widths, gaps, levels, code before
             {"read", "q--", 1},                      // code after
             {"read", "p - 1", 2},                    // single-line columns: a running sum, same pass
             // ExpressionShape: clang's ExpressionParser over the positions,
-            // one forward pass; a fake paren count and the level recursion.
+            // one forward pass; a fake paren count and the levels.
             {"add_fake_paren", "++rparens", 1},      // a count at a position, no step
-            {"parse", "level + 1", 1},               // the next precedence level, no position
-            {"parse", "++index", 1},                 // OperatorIndex of the next operator on a level
+            {"go_on", "level + 1", 2},               // the next precedence level, no position
+            {"go_on", "++e", 1},                     // OperatorIndex of the next operator on a level
             {"first_code", "p = s_.code_after(p)", 1},       // past the comments the segment starts with
             {"advance", "cur_ = s_.code_after(cur_)", 1},    // the parser's cursor, one code token on
             // SegmentSearch: the state counters and the positions it places.

@@ -81,8 +81,20 @@ class Project {
     bool read_again(uint32_t shard) const;
     /// @p scope, or what it is a part of: the scope a file is `include`d in.
     ScopeRef whole(ScopeRef scope) const;
+    /// What parts() answers, to iterate over.  Holds the scope itself, which is
+    /// most often all there is, so nothing here points at the caller's.
+    class Parts {
+      public:
+        Parts(ScopeRef scope, std::span<const ScopeRef> all) : scope_(scope), all_(all) {}
+        const ScopeRef* begin() const { return all_.empty() ? &scope_ : all_.data(); }
+        const ScopeRef* end() const { return begin() + (all_.empty() ? 1 : all_.size()); }
+
+      private:
+        ScopeRef scope_;
+        std::span<const ScopeRef> all_; ///< the project's; empty: only scope_
+    };
     /// @p scope, a whole one, and scope 0 of each file `include`d in it.
-    std::span<const ScopeRef> parts(const ScopeRef& scope) const;
+    Parts parts(ScopeRef scope) const;
     /// How text outside of the scope of @p decl can name it.
     enum class Reach : uint8_t {
         Never,  ///< it is in a block that has no name
@@ -328,8 +340,10 @@ class Resolver {
     std::map<std::pair<Context, Id>, Type> values_;
     std::map<std::pair<ScopeRef, EnvPtr>, Type> bases_;
     std::map<std::pair<ScopeRef, EnvPtr>, Lineage> lineages_;
-    std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
-    std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
+    // The names are the resolver's own: it answers more than one request, and
+    // what a request asks about goes away with it.
+    std::map<std::tuple<ScopeRef, EnvPtr, std::string, bool>, Found, std::less<>> members_;
+    std::map<std::tuple<DeclRef, std::string, bool>, Found, std::less<>> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
     std::map<std::string, Found, std::less<>> packaged_;
     std::map<std::string, Found, std::less<>> upward_;
@@ -339,7 +353,7 @@ class Resolver {
     /// with one of them open is not kept.
     /// Of a type parameter: a member of it, or its types.  Of a class: its base.
     using Question =
-        std::variant<std::tuple<DeclRef, std::string_view, bool>, std::pair<ScopeRef, EnvPtr>>;
+        std::variant<std::tuple<DeclRef, std::string, bool>, std::pair<ScopeRef, EnvPtr>>;
     std::set<Question> asked_again_;
     std::set<Question> working_;
 };

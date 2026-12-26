@@ -65,6 +65,10 @@ assign a = b;
 
 Pattern-based naming convention checks. Each option takes a regex string. An empty string (`""`) disables that check.
 
+The syntax is ECMAScript as [Boost.Regex](https://www.boost.org/doc/libs/release/libs/regex/doc/html/boost_regex/syntax/perl_syntax.html)
+reads it, and the pattern must match the whole name. A pattern that is not valid disables its check. A name that
+takes the pattern too long to match gets no diagnostic.
+
 ```toml
 [lint.naming]
 enable = true

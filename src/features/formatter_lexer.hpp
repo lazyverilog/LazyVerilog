@@ -1,14 +1,11 @@
 #pragma once
 
 #include "../slang_source_manager.hpp"
+#include "../user_pattern.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
-#include <iostream>
 #include <memory>
-#include <mutex>
-#include <regex>
 #include <string_view>
-#include <unordered_map>
 #include <slang/diagnostics/Diagnostics.h>
 #include <slang/parsing/Lexer.h>
 #include <slang/syntax/AllSyntax.h>
@@ -18,70 +15,29 @@
 
 namespace svfmt {
 
-using FormatMarkerRegex = std::shared_ptr<const std::regex>;
+using FormatMarkerRegex = std::shared_ptr<const UserPattern>;
 
-inline FormatMarkerRegex compile_format_marker_regex_uncached(const std::string& pattern) {
-    if (pattern.empty()) return nullptr;
-    try {
-        return std::make_shared<const std::regex>(pattern, std::regex::ECMAScript | std::regex::icase);
-    } catch (const std::regex_error&) {
-        return nullptr; // malformed — callers fall back to literal search
-    }
+/// Null for a malformed pattern: is_format_marker() then looks for its text.
+inline FormatMarkerRegex format_marker_regex(const std::string& pattern) {
+    return UserPattern::compile(pattern, UserPattern::Case::Insensitive);
 }
 
-inline FormatMarkerRegex cached_format_marker_regex(const std::string& pattern) {
-    // Regex construction is surprisingly expensive in libstdc++/libc++, and a
-    // TokenCollector is constructed for every format request.  Cache both valid
-    // compiled regexes and invalid/empty patterns (stored as nullptr) so repeated
-    // calls with the common default patterns do not repeatedly recompile.
-    //
-    // One process-wide map under a mutex, held only for the lookup: the cached
-    // regexes are immutable shared_ptr<const std::regex>, so matching runs
-    // unlocked.  It was thread_local, which MinGW's emulated TLS breaks: a
-    // thread's storage is freed before its thread_local destructors run, so
-    // every exiting worker destroyed this map from freed memory (heap
-    // corruption at server exit).
-    static std::mutex mutex;
-    static std::unordered_map<std::string, FormatMarkerRegex> cache;
-    std::lock_guard<std::mutex> lock(mutex);
-
-    auto it = cache.find(pattern);
-    if (it != cache.end())
-        return it->second;
-
-    FormatMarkerRegex compiled = compile_format_marker_regex_uncached(pattern);
-    cache.emplace(pattern, compiled);
-    return compiled;
-}
-
-// Use pre-compiled regex (cached by pattern across TokenCollector instances).
-inline bool is_format_marker(std::string_view comment,
-                              const FormatMarkerRegex& compiled_re,
-                              const std::string& pattern_fallback) {
-    if (compiled_re) {
-        try {
-            return std::regex_search(comment.begin(), comment.end(), *compiled_re);
-        } catch (const std::exception& e) {
-            // A malformed pattern is normally rejected and cached by
-            // compile_format_marker_regex_uncached(), so reaching this point is
-            // unexpected.  Do not silently change formatter control behavior:
-            // emit a small stderr breadcrumb and fall through to the historical
-            // literal-substring fallback below.  Non-std exceptions are not
-            // caught here; letting them propagate is safer than hiding a
-            // formatter/runtime invariant violation.
-            std::cerr << "[lazyverilog] formatter marker regex failed: " << e.what() << "\n";
-        }
+inline bool is_format_marker(std::string_view comment, const FormatMarkerRegex& regex,
+                             const std::string& pattern) {
+    if (regex) {
+        const auto found = regex->search(comment);
+        if (found != UserPattern::Answer::TooExpensive)
+            return found == UserPattern::Answer::Yes;
     }
-    if (pattern_fallback.empty()) return false;
-    return comment.find(pattern_fallback) != std::string_view::npos;
+    return !pattern.empty() && comment.find(pattern) != std::string_view::npos;
 }
 
 class TokenCollector {
 public:
     TokenCollector(const std::string& source, const FormatOptions& opts)
         : source_(source), opts_(opts),
-          format_off_re_(cached_format_marker_regex(opts.format_off_comment_pattern)),
-          format_on_re_(cached_format_marker_regex(opts.format_on_comment_pattern)) {}
+          format_off_re_(format_marker_regex(opts.format_off_comment_pattern)),
+          format_on_re_(format_marker_regex(opts.format_on_comment_pattern)) {}
 
     TokenStream collect() {
         SourceTextLexer lexer(source_);

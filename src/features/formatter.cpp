@@ -127,8 +127,17 @@ std::string format_source(const std::string& source, const FormatOptions& opts) 
 
     std::vector<svfmt::TokenStream> runs;
     svfmt::format_tokens(tokens, opts, opts.log_path.empty() ? nullptr : &runs);
-    for (size_t k = 0; k < runs.size(); ++k)
-        svfmt::write_log(opts, "02_run" + std::to_string(k) + "_tokens.log", runs[k]);
+    size_t left_out = 0;
+    for (size_t k = 0; k < runs.size(); ++k) {
+        if (runs[k].empty())
+            ++left_out;
+        else
+            svfmt::write_log(opts, "02_run" + std::to_string(k) + "_tokens.log", runs[k]);
+    }
+    if (!runs.empty())
+        svfmt::write_log(opts, "02_runs_left_out.log",
+                         std::to_string(left_out) + " of " + std::to_string(runs.size()) +
+                             " runs are not laid out: every token takes its layout from another run.\n");
 
     svfmt::write_log(opts, "98_token_stream_final.log", tokens);
     std::string out = svfmt::render_tokens(tokens);

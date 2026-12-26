@@ -1191,6 +1191,41 @@ TEST_CASE("project index: a publish after an edit answers like a full rebuild", 
     fs::remove_all(dir);
 }
 
+TEST_CASE("project index: a file closed before its first shard is read again", "[index]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_closed_early";
+    std::filesystem::create_directories(dir);
+    const auto path = (dir / "mid.sv").string();
+    const std::string text = "module mid;\nendmodule\n";
+    std::ofstream(path) << text;
+    const auto uri = uri_from_path(path);
+
+    // Opens the buffer while the first read of the file is running.
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    std::atomic<bool> opened{false};
+    analyzer.set_background_index_hook_for_testing([&](const std::string&, bool) {
+        if (!opened.exchange(true))
+            analyzer.enqueue_parse(uri, text);
+    });
+    analyzer.set_extra_files({path});
+    analyzer.wait_for_background_index_idle();
+    // That read is dropped for the buffer, which has no shard before its parse.
+    REQUIRE_FALSE(analyzer.has_filelist_shard_for_testing(uri));
+
+    analyzer.close(uri);
+    analyzer.wait_for_background_index_idle();
+    CHECK(analyzer.has_filelist_shard_for_testing(uri));
+    CHECK(analyzer.project_index_snapshot()->module_by_name.contains("mid"));
+
+    // A file that is not listed is not read.
+    const auto other = uri_from_path((dir / "other.sv").string());
+    analyzer.enqueue_parse(other, "module other;\nendmodule\n");
+    analyzer.close(other);
+    analyzer.wait_for_background_index_idle();
+    CHECK_FALSE(analyzer.has_filelist_shard_for_testing(other));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("project index: a publish that a clear overtook is dropped", "[index]") {
     // The publish builds with map_mutex_ released.  A clear landing in that
     // window (here: the filelist emptied) moves the epoch, and the finished

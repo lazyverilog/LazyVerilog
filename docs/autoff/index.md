@@ -36,3 +36,7 @@ register_pattern = "^r_"
 | Section | Option | Default | Description |
 |---------|--------|---------|-------------|
 | `autoff` | `register_pattern` | `"^r_"` | Regex. The signal matching it is the register, the other is the source |
+
+The syntax is ECMAScript as [Boost.Regex](https://www.boost.org/doc/libs/release/libs/regex/doc/html/boost_regex/syntax/perl_syntax.html)
+reads it; the pattern may match any part of the name. AutoFF reports an error for a pattern that is not valid or
+takes too long to match a name.

@@ -375,6 +375,10 @@ enable_format_on_save = true
 Regex patterns used to detect line comments that disable and re-enable formatting.
 The regex is matched against the comment token text, for example `// verilog_format: off`.
 
+The syntax is ECMAScript as [Boost.Regex](https://www.boost.org/doc/libs/release/libs/regex/doc/html/boost_regex/syntax/perl_syntax.html)
+reads it, ignoring case. A pattern that is not valid, or that takes too long to match a comment, is
+looked for as plain text.
+
 Default: the two patterns shown below.
 
 ```toml

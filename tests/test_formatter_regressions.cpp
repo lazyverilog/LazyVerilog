@@ -14,6 +14,7 @@
 #include <slang/syntax/SyntaxTree.h>
 #include <sstream>
 #include <string>
+#include <tuple>
 
 namespace {
 
@@ -8566,6 +8567,62 @@ TEST_CASE("formatter: a row of macros in one statement formats in linear time",
         check_format_scales(name, 2.0, statements(line, 80, 200), statements(line, 1, 16000));
 }
 
+TEST_CASE(
+    "formatter: blocks nested in each other's calls format in the time of blocks side by side",
+    "[formatter][scaling]") {
+    // The statement around a broken block is searched without the block's
+    // body, which holds the next statement: what a search costs is its own
+    // tokens, whatever lies between them.  Looked up for each token in a list
+    // of every token of the bodies, 800 blocks took 4 s.  One nest against
+    // the same blocks in nests of 50.
+    auto nests = [](const char* open, const char* close, int count, int depth) {
+        std::string s = "module m;\ninitial begin\n";
+        for (int c = 0; c < count; ++c) {
+            s += "foo(r.randomize() with { ";
+            for (int i = 0; i < depth; ++i)
+                s += open;
+            s += "b < 1;";
+            for (int i = 0; i < depth; ++i)
+                s += close;
+            s += " });\n";
+        }
+        return s + "end\nendmodule\n";
+    };
+    FormatOptions opts;
+    opts.column_limit = 60;
+    check_format_scales("nested constraint blocks", 3.0, nests("if (a) { ", " }", 16, 50),
+                        nests("if (a) { ", " }", 1, 800), opts);
+    check_format_scales("nested calls with blocks", 4.0,
+                        nests("a == foo(r.randomize() with { ", " });", 8, 50),
+                        nests("a == foo(r.randomize() with { ", " });", 1, 400), opts);
+}
+
+TEST_CASE("formatter: a statement of many brackets or directives formats in linear time",
+          "[formatter][scaling]") {
+    // What owns a `{` or a `#(` (an `enum`, a `constraint`, a `class`) is
+    // carried along with the walk; walked back to from each one it cost
+    // O(n^2) in a statement holding many.  So did conditional directives in
+    // a row, walked over again from each of them.
+    auto statements = [](const char* first, const std::string& line, const char* last, int copies,
+                         int lines) {
+        std::string s = "module m;\n";
+        for (int c = 0; c < copies; ++c) {
+            s += first;
+            for (int i = 0; i < lines; ++i)
+                s += line;
+            s += last;
+        }
+        return s + "endmodule\n";
+    };
+    const std::tuple<const char*, const char*, const char*, const char*> shapes[] = {
+        {"concatenations", "initial foo(\n", "{a, b},\n", "c);\n"},
+        {"parameter lists", "", "foo #(3) `I(a)\n", ";\n"},
+        {"directives", "assign x = a\n", "`ifdef A\n+ b\n`endif\n", ";\n"}};
+    for (const auto& [name, first, line, last] : shapes)
+        check_format_scales(name, 2.0, statements(first, line, last, 80, 100),
+                            statements(first, line, last, 1, 8000));
+}
+
 TEST_CASE("formatter: a file of many broken statements formats in linear time", "[formatter][scaling]") {
     // WrapPass collected each searched statement's lists by scanning every
     // list of the file (lists_within()): O(statements x lists), 10.5 s for
@@ -8748,12 +8805,11 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     // alone, on streams SyntaxPass has annotated,
     // shapes whose ratio does not hang on the cache:
     // - depth: brace-less `if (c)` / `else` nested 25 deep (400 copies)
-    //   against 200 deep (50 copies), the same token count, so the cache is
+    //   against one nest 10000 deep, the same token count, so the cache is
     //   the same on both sides.  A body done pops every header above it, and
     //   each looks ahead for an `else`.  A linear parser is 1; a cost per item
-    //   that grows with the depth goes toward 8.  (A step of 2 in depth, 100
-    //   vs 200, let a per-item walk of the stack that tripled the parse pass
-    //   at 1.44.)
+    //   that grows with the depth adds the depth times itself, so the deepest
+    //   nest shows the cheapest one.
     // - length: one file of 40000 `assign`s against 8 files of 5000: linear
     //   is 1, quadratic 8.  Eight files, not one eight times: that one would
     //   stay in the cache while the long file does not fit (3.5 on one CPU).
@@ -8796,9 +8852,9 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
         double limit;
     };
     const Shape shapes[] = {
-        {"nested if/else, depth 25 and 1000", nested(25, 400), nested(1000, 10), 1, 1.5},
-        // A walk of the open blocks per closer measures far above 3.
-        {"stray closers, depth 25 and 1000", stray(25, 400), stray(1000, 10), 1, 3.0},
+        {"nested if/else, depth 25 and 10000", nested(25, 400), nested(10000, 1), 1, 1.5},
+        // A walk of the open blocks per closer measures far above 1.5.
+        {"stray closers, depth 25 and 10000", stray(25, 400), stray(10000, 1), 1, 1.5},
         {"assigns, 5000 and 40000 lines", assigns(5000), assigns(40000), 8, 3.0},
     };
     for (const Shape& shape : shapes) {
@@ -8815,7 +8871,6 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
             };
         };
         scaling::check(shape.name, shape.limit, 1, parsing(small), parsing(large));
-        // The deepest token is 1000 levels in, and every `else` starts an item.
         REQUIRE(large[0].back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
     }
 }
