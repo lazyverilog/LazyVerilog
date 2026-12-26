@@ -63,5 +63,5 @@ the whole element as one field over the direction and signal columns.
     a connection (`.a(b)`) there stay as they are spaced. Expected: as after a comma. The list's elements are split by commas and
     directives only (`top_level_list_items()`); a macro whose line break is kept would have to end one, in every list.
 
-16. **A macro with an escaped name before a `(` is refused** (`` assign x = `\esc+a (a); ``; the file is left unchanged, nothing is
+17. **A macro with an escaped name before a `(` is refused** (`` assign x = `\esc+a (a); ``; the file is left unchanged, nothing is
     lost). Main does it too. Since #359 also in a modport list, where padding had hidden it.

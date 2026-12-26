@@ -405,12 +405,6 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Review of the rename race fix: `Analyzer::stop()` does not wake a request that waits for a parse held back by the debounce; it sits out its limit (main too).
 - Windows has a 1 MB stack: 400 calls with blocks nested in each other end the server there with a column limit (#340 and the nested-blocks PR after #341 fix it).
   Before a PR on recursive code, run its tests with `ulimit -s 1024` on Linux.
-- The nightly memory check builds the whole test program with ASan and runs only `[invariants]`. The existing rename tests fail under it at once,
-  so the bug of #301 would have been found before the merge. Run the whole suite (or all but `[scaling]`) there; measure the time first.
-- Review 18: `//` with thousands of blanks and then text ends the server (5,000 with a 1 MB stack, 40,000 with 8 MB, no column limit needed):
-  the format-off pattern (a user option) runs in `std::regex`, which calls itself once per character. OWNER DECISION (2026-12-26): change the engine to
-  boost::regex, already in the build through slang, for the format markers, lint and AutoFF. The patterns that differ go in the release note. In work.
-- (PRs open) a lost edit behind a background reparse; a file that cannot be read with its macros read again after every edit.
 - Rename through a file that cannot be read with its macros (nested too deeply) is silently incomplete: it must refuse and name the file,
   as it does for names it cannot follow. The result "cannot be read" is stored since the PR above; refuse from it. Main too.
 - A changed include on disk: `refresh_changed_extra_files()` reads the reported file, not the closed files that include it. Main too.
