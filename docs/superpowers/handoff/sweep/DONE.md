@@ -48,3 +48,4 @@
 | the names after an escaped port name are one column short of their minimum | #362 | independent review; macOS checked on main |
 | a macro line above an enum member widens the name column | #363 | independent review; green on every platform; one corpus file changes (ibex riscv_instr_pkg.sv) |
 | a non-ANSI port's default, `{a, b}`, `#(...)` or macro name is cut by the columns | #364 | independent review; darwin-arm64 or x64 had no runner, the other is green |
+| header ports measured differently from how they print (comment over several lines, comment before the name, rows at different indents) | #365 | independent review; one macOS green, the other was still running at the merge |
