@@ -331,3 +331,6 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - local/owner: explain-easy skill upload to claude.ai; fired one-off routines in the routines list.
 - Owner promise not delivered: real examples of default-config list drift and cva6 pattern shapes
   (#295 era); the cloud session can produce them from drift on request.
+- Found in review 13 (main too): `assert property (@(posedge clk) a dist {..})` past the limit keeps an odd indent; `1: assert (a)`
+  stays on its label's line while its `else` goes under it. An inline constraint inside `[..]` prints `a<1`: the operator
+  spacing rule reads `bracket_depth`, not whether the operator is the constraint's own.
