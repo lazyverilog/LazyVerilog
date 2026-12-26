@@ -40,6 +40,8 @@ struct Owner {
     // The owner is the replicated concatenation of a `{n{...}}`, not its
     // multiplier: in `{{N}{a}}` both braces are concatenations under it.
     bool replicated = false;
+    // An initializer's `=`: its declarator is an enum's member.
+    bool enum_member = false;
 };
 
 void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::BufferID buffer,
@@ -60,7 +62,9 @@ void collect(const SyntaxNode& node, const slang::SourceManager& sm, slang::Buff
         const bool replicated =
             gp && gp->kind == SyntaxKind::MultipleConcatenationExpression &&
             gp->as<slang::syntax::MultipleConcatenationExpressionSyntax>().concatenation.get() == owner;
-        out[loc.offset()] = {tok.kind, owner->kind, gp ? gp->kind : SyntaxKind::Unknown, replicated};
+        const bool enum_member = gp && gp->kind == SyntaxKind::Declarator && gp->parent &&
+                                 gp->parent->kind == SyntaxKind::EnumType;
+        out[loc.offset()] = {tok.kind, owner->kind, gp ? gp->kind : SyntaxKind::Unknown, replicated, enum_member};
     }
 }
 
@@ -177,6 +181,11 @@ const std::vector<Fact>& facts() {
                     (o.owner == SyntaxKind::ParameterPortList || o.owner == SyntaxKind::ParameterValueAssignment);
          },
          true},
+        {"enum value assign",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::EnumValueAssign; },
+         [](const Owner& o) {
+             return o.kind == TokenKind::Equals && o.owner == SyntaxKind::EqualsValueClause && o.enum_member;
+         }},
     };
     return table;
 }

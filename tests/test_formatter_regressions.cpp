@@ -12852,3 +12852,20 @@ TEST_CASE("formatter regression: a dist takes a line per row in a block broken f
     const std::string kept = head + " " + row + " });\n  end\nendmodule\n";
     CHECK(format_stable(kept, opts) == kept);
 }
+
+TEST_CASE("align by item: an enum's `=` column takes no `=` of a macro's arguments", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+    opts.enum_declaration.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  typedef enum {\n"
+                              "    `M(x = 1)    ,\n"
+                              "    LONG_NAME = 2,\n"
+                              "    `C(n = 1) = 3\n"
+                              "  } e_t;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
