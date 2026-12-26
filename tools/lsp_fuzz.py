@@ -334,13 +334,18 @@ class Generator:
 
 # -- running a session against the server -------------------------------------
 
+# What may take longer than other requests: lintAll compiles the project, the
+# server starts up behind initialize, and a rename waits up to half a minute for
+# the project to be read (Analyzer::wait_until_read()).
+SLOW = ("workspace/executeCommand", "initialize", "textDocument/rename")
+
+
 class Runner:
     def __init__(self, client: Client, record: list[dict] | SessionFile, reply_timeout: float,
                  command_timeout: float | None = None):
         self.client, self.record, self.reply_timeout = client, record, reply_timeout
-        # workspace/executeCommand (lintAll compiles the project), initialize
-        # (the server starting up, slow on a loaded machine) and everything
-        # queued behind them get this instead of reply_timeout.
+        # The SLOW requests and everything queued behind them get this instead
+        # of reply_timeout.
         self.command_timeout = command_timeout or reply_timeout
         self.pending: dict = {}           # id -> (sent_at, method, behind a command)
         self.answers: dict = {}           # id -> response, for ids in `keep`
@@ -364,8 +369,7 @@ class Runner:
         if "id" in msg and "method" in msg:
             # Decided at send time: the command's answer can be read before the
             # answers queued behind it, which still waited out the whole command.
-            behind = any(m in ("workspace/executeCommand", "initialize")
-                         for m in [msg["method"]] + [p[1] for p in self.pending.values()])
+            behind = any(m in SLOW for m in [msg["method"]] + [p[1] for p in self.pending.values()])
             self.pending[msg["id"]] = (time.monotonic(), msg["method"], behind)
         self.client.send(msg)  # queued; a dead server shows up as EOF in poll()
 
@@ -671,8 +675,8 @@ def main() -> int:
     ap.add_argument("--reply-timeout", type=float, default=10.0,
                     help="seconds a request may stay unanswered (default 10)")
     ap.add_argument("--command-timeout", type=float,
-                    help="the same for workspace/executeCommand and requests queued "
-                         "behind it (default: --reply-timeout)")
+                    help="the same for commands, initialize and rename, and requests "
+                         "queued behind them (default: --reply-timeout)")
     ap.add_argument("--replay", nargs="+", metavar="SESSION", help="replay recorded sessions")
     args = ap.parse_args()
     if args.replay:

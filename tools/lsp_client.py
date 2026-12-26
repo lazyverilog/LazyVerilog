@@ -17,6 +17,17 @@ def frame(obj: dict) -> bytes:
     return b"Content-Length: %d\r\n\r\n" % len(body) + body
 
 
+def poll(ask, timeout: float, every: float = 0.25):
+    """ask() until it returns something truthy or `timeout` seconds have passed;
+    its last answer.  For what the server announces with no message."""
+    deadline = time.monotonic() + timeout
+    while True:
+        answer = ask()
+        if answer or time.monotonic() > deadline:
+            return answer
+        time.sleep(every)
+
+
 class ServerExited(TimeoutError):
     """No reply can come any more: the server's stdout ended or stopped being
     readable.  A TimeoutError, so that callers treating one as "no reply" still do.

@@ -19,11 +19,10 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script dir
-from lsp_client import Client  # noqa: E402
+from lsp_client import Client, poll  # noqa: E402
 
 
 def session(binary: str, root: Path, opened: list[Path]) -> Client:
@@ -57,15 +56,6 @@ def at(path: Path, line: int, character: int, **extra) -> dict:
             "position": {"line": line, "character": character}, **extra}
 
 
-def poll(deadline: float, ask):
-    """ask() until it returns something truthy or the deadline passes."""
-    while True:
-        answer = ask()
-        if answer or time.monotonic() > deadline:
-            return answer
-        time.sleep(0.25)
-
-
 def leaf_outside_toml_dir(binary: str, base: Path, timeout: float) -> list[str]:
     sim, rtl = base / "sim", base / "rtl"
     sim.mkdir(parents=True)
@@ -84,7 +74,7 @@ def leaf_outside_toml_dir(binary: str, base: Path, timeout: float) -> list[str]:
             _, msg = client.request("textDocument/prepareRename", at(tb, 1, 2), timeout=10)
             error = (msg.get("error") or {}).get("message", "")
             return msg if msg.get("result") or (error and "cannot find" not in error) else None
-        msg = poll(time.monotonic() + timeout, prepared)
+        msg = poll(prepared, timeout)
         if not msg or (msg.get("result") or {}).get("placeholder") != "leaf":
             failures.append(f"leaf: prepareRename from sim/tb.sv refused: {msg}")
         try:
@@ -121,7 +111,7 @@ def duplicate_module_refused(binary: str, ws: Path, timeout: float) -> list[str]
                 return True
             state["msg"] = msg
             return msg.get("error")
-        poll(time.monotonic() + timeout, refused)
+        poll(refused, timeout)
         msg = state.get("msg") or {}
         error = msg.get("error") or {}
         if state.get("timeout"):

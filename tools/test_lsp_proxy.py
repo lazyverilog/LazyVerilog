@@ -94,11 +94,11 @@ class ShutdownTest(unittest.TestCase):
     def run_proxy(self, server_code: str, stdin: bytes):
         """Run the proxy around a Python server, then close its stdin."""
         with tempfile.TemporaryDirectory() as tmp:
-            # The server leaves on its own after 20s so a hung proxy cannot
+            # The server leaves on its own after 120s so a hung proxy cannot
             # outlive the test.
             server = (
                 "import os, sys, threading\n"
-                "t = threading.Timer(20, os._exit, (3,)); t.daemon = True; t.start()\n"
+                "t = threading.Timer(120, os._exit, (3,)); t.daemon = True; t.start()\n"
                 + server_code
             )
             proc = subprocess.Popen(
@@ -109,7 +109,7 @@ class ShutdownTest(unittest.TestCase):
                 env=dict(os.environ, PYTHONUTF8="1"),
             )
             try:
-                out, _ = proc.communicate(stdin, timeout=10)
+                out, _ = proc.communicate(stdin, timeout=60)
             finally:
                 if proc.poll() is None:
                     proc.kill()

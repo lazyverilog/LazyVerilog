@@ -10,7 +10,7 @@ cancels for both live and never-issued ids. It needs Python 3 and nothing else.
 | Kind | Meaning |
 |---|---|
 | `crash` | the server exited or closed stdout before `exit`, or exited non-zero after it |
-| `hang` | a request stayed unanswered for `--reply-timeout` seconds (default 10); `--command-timeout` for `workspace/executeCommand` and for any request sent while one was pending, even if the command's answer is read first |
+| `hang` | a request stayed unanswered for `--reply-timeout` seconds (default 10); `--command-timeout` for `workspace/executeCommand`, `initialize` and `textDocument/rename` (it waits up to 30 s for the project to be read) and for any request sent while one was pending, even if the command's answer is read first |
 | `protocol` | the server sent a message that is not UTF-8 JSON |
 | `incremental-mismatch` | after incremental edits, `foldingRange` or `formatting` answered differently than right after a close and reopen with the fuzzer's own copy of the text |
 | `sanitizer` | an ASan/LSan/UBSan report appeared on stderr |

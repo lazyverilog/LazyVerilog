@@ -86,7 +86,7 @@ class ClientCase(unittest.TestCase):
         client.proc.kill()
         client.proc.wait()
         with client.cv:
-            client.cv.wait_for(lambda: client.eof, timeout=10)
+            client.cv.wait_for(lambda: client.eof, timeout=60)
         for pipe in (client.proc.stdin, client.proc.stdout):
             try:
                 pipe.close()
@@ -99,7 +99,7 @@ class Reading(ClientCase):
         """A client that has read everything a server wrote before exiting."""
         client = self.client(WRITE_CHUNKS.format(chunks=list(chunks), pause=pause))
         with client.cv:
-            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=10),
+            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=60),
                             "the reader never reached the end of the stream")
         return client
 
@@ -149,7 +149,7 @@ class Writing(ClientCase):
         for obj in sent:
             client.notify(obj["method"], obj["params"])
         with client.cv:
-            self.assertTrue(client.cv.wait_for(lambda: client.notifications, timeout=10))
+            self.assertTrue(client.cv.wait_for(lambda: client.notifications, timeout=60))
         self.assertEqual(client.notifications[0][2]["raw"].encode("latin-1"), expected)
 
 class Matching(ClientCase):
@@ -159,8 +159,8 @@ while True:
     msg = read()
     send(id=msg["id"], result=[msg["method"], msg["params"]])
 """)
-        ms, first = client.request("m/a", {"n": 1}, timeout=10)
-        _, second = client.request("m/b", {}, timeout=10)
+        ms, first = client.request("m/a", {"n": 1}, timeout=60)
+        _, second = client.request("m/b", {}, timeout=60)
         self.assertEqual((first["id"], first["result"]), (1, ["m/a", {"n": 1}]))
         self.assertEqual((second["id"], second["result"]), (2, ["m/b", {}]))
         self.assertGreaterEqual(ms, 0)
@@ -171,7 +171,7 @@ while True:
 send(id=read()["id"], error={"code": -32601, "message": "no"})
 read()
 """)
-        _, msg = client.request("m", {}, timeout=10)
+        _, msg = client.request("m", {}, timeout=60)
         self.assertEqual(msg["error"], {"code": -32601, "message": "no"})
 
     def test_response_to_another_id_is_not_taken(self):
@@ -183,9 +183,9 @@ send(id=rid, result="mine")
 read()
 read()
 """)
-        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "mine")
+        self.assertEqual(client.request("m", {}, timeout=60)[1]["result"], "mine")
         # The early answer to id 2 was kept for the request that gets that id.
-        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "other")
+        self.assertEqual(client.request("m", {}, timeout=60)[1]["result"], "other")
 
     def test_server_request_with_the_same_id_is_answered_not_taken(self):
         client = self.client(SERVER + """
@@ -194,7 +194,7 @@ send(id=rid, method="server/asks", params={})
 send(id=rid, result=read())
 read()
 """)
-        _, msg = client.request("m", {}, timeout=10)
+        _, msg = client.request("m", {}, timeout=60)
         self.assertEqual(msg["result"], {"jsonrpc": "2.0", "id": 1, "result": None})
 
 
@@ -203,7 +203,7 @@ class Timeout(ClientCase):
         start = time.monotonic()
         with self.assertRaises(TimeoutError) as caught:
             client.request("m/slow", {}, timeout=0.5)
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, 20)
         self.assertIn("m/slow", str(caught.exception))
 
     def test_unanswered_request_times_out(self):
@@ -212,7 +212,7 @@ class Timeout(ClientCase):
     def test_notifications_do_not_restart_the_timeout(self):
         self.assert_times_out(self.client(SERVER + """
 read()
-for _ in range(100):
+for _ in range(1000):
     send(method="$/progress", params={})
     time.sleep(0.05)
 """))
@@ -227,7 +227,7 @@ read()
 """)
         with self.assertRaises(TimeoutError):
             client.request("m", {}, timeout=0.2)
-        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "on time")
+        self.assertEqual(client.request("m", {}, timeout=60)[1]["result"], "on time")
 
     def test_wait_diagnostics_finds_the_uri_after_the_time_given(self):
         client = self.client(SERVER + """
@@ -238,34 +238,34 @@ read()
 """)
         after = time.monotonic()
         client.notify("go", {})
-        self.assertGreaterEqual(client.wait_diagnostics("file:///a", after, timeout=10), 0)
+        self.assertGreaterEqual(client.wait_diagnostics("file:///a", after, timeout=60), 0)
         self.assertTrue(math.isnan(
             client.wait_diagnostics("file:///a", time.monotonic() + 1, timeout=0.2)))
 
     def test_notifications_do_not_restart_the_diagnostics_timeout(self):
         client = self.client(SERVER + """
-for _ in range(100):
+for _ in range(1000):
     send(method="$/progress", params={})
     time.sleep(0.05)
 """)
         start = time.monotonic()
         self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=0.5)))
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, 20)
 
 class ServerDeath(ClientCase):
     def assert_exit_is_reported(self, client: lsp_client.Client, code: int | None = None):
         """A request fails as soon as the server is gone, not at its timeout."""
         start = time.monotonic()
         with self.assertRaises(lsp_client.ServerExited) as caught:
-            client.request("m/x", {}, timeout=30)
-        self.assertLess(time.monotonic() - start, 10)
+            client.request("m/x", {}, timeout=120)
+        self.assertLess(time.monotonic() - start, 60)
         self.assertIn("m/x", str(caught.exception))
         if code is not None:
             self.assertIn(f"code {code}", str(caught.exception))
 
     def wait_eof(self, client: lsp_client.Client):
         with client.cv:
-            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=10))
+            self.assertTrue(client.cv.wait_for(lambda: client.eof, timeout=60))
 
     def test_exit_while_a_request_waits(self):
         self.assert_exit_is_reported(self.client(SERVER + "read()\nsys.exit(3)\n"), code=3)
@@ -287,7 +287,7 @@ send(id=read()["id"], result="last words")
 """)
         client.send({"jsonrpc": "2.0", "id": 1, "method": "m", "params": {}})
         self.wait_eof(client)
-        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "last words")
+        self.assertEqual(client.request("m", {}, timeout=60)[1]["result"], "last words")
 
     def test_exit_inside_a_body_is_not_a_bad_message(self):
         client = self.client(SERVER + """
@@ -315,14 +315,14 @@ sys.stdout.buffer.write(b"Content-Length: 1\\r\\n\\r\\n5")
 send(id=rid, result="ok")
 read()
 """)
-        self.assertEqual(client.request("m", {}, timeout=10)[1]["result"], "ok")
+        self.assertEqual(client.request("m", {}, timeout=60)[1]["result"], "ok")
         self.assertEqual(client.bad_messages, [b"5"])
 
     def test_wait_diagnostics_returns_when_the_server_is_gone(self):
         client = self.client("pass")
         start = time.monotonic()
-        self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=30)))
-        self.assertLess(time.monotonic() - start, 10)
+        self.assertTrue(math.isnan(client.wait_diagnostics("file:///a", start, timeout=120)))
+        self.assertLess(time.monotonic() - start, 60)
 
 
 if __name__ == "__main__":

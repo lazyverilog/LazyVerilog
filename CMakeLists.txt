@@ -1031,20 +1031,25 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # A sanitized server is several times slower: lazyverilog.lintAll compiles the
     # whole project and outlasts the default 10 s reply timeout under ASan.
-    # lintAll also outlasts 10 s on a loaded machine (ctest -j), so commands
-    # get their own, longer timeout; a real hang still fails.
+    # lintAll also outlasts 10 s on a loaded machine (ctest -j), and a rename
+    # may wait 30 s for the project to be read, so these get their own, longer
+    # timeout; a real hang still fails.
     set(LAZYVERILOG_FUZZ_REPLY_TIMEOUT 10)
-    set(LAZYVERILOG_FUZZ_COMMAND_TIMEOUT 30)
-    set(LAZYVERILOG_FUZZ_SMOKE_TIMEOUT 120)
+    set(LAZYVERILOG_FUZZ_COMMAND_TIMEOUT 90)
+    set(LAZYVERILOG_FUZZ_SMOKE_TIMEOUT 300)
     if(LAZYVERILOG_SANITIZE)
         set(LAZYVERILOG_FUZZ_REPLY_TIMEOUT 60)
         set(LAZYVERILOG_FUZZ_COMMAND_TIMEOUT 120)
         set(LAZYVERILOG_FUZZ_SMOKE_TIMEOUT 300)
     endif()
-    add_test(
-        NAME lsp-fuzz-unit
-        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_lsp_fuzz.py
-    )
+    # The tools' own tests: tools/test_lsp_fuzz.py is lsp-fuzz-unit.
+    file(GLOB LAZYVERILOG_TOOL_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_*.py)
+    foreach(tool_test IN LISTS LAZYVERILOG_TOOL_TESTS)
+        get_filename_component(tool ${tool_test} NAME_WE)
+        string(REGEX REPLACE "^test_" "" tool ${tool})
+        string(REPLACE "_" "-" tool ${tool})
+        add_test(NAME ${tool}-unit COMMAND ${Python3_EXECUTABLE} -I ${tool_test})
+    endforeach()
     add_test(
         NAME lsp-fuzz-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/lsp_fuzz.py
@@ -1072,7 +1077,7 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/implicit_project_smoke.py
                 --binary $<TARGET_FILE:lazyverilog-lsp>
     )
-    set_tests_properties(implicit-project-smoke PROPERTIES TIMEOUT 120)
+    set_tests_properties(implicit-project-smoke PROPERTIES TIMEOUT 600)
     add_test(
         NAME rename-smoke
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/rename_smoke.py

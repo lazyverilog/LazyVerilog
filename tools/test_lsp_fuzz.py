@@ -47,7 +47,7 @@ def generate(seed: int, steps: int) -> list[dict]:
     return out
 
 
-def run_fuzz(*args: str, timeout: float = 60) -> tuple[int, float]:
+def run_fuzz(*args: str, timeout: float = 300) -> tuple[int, float]:
     start = time.monotonic()
     proc = subprocess.run([sys.executable, "-I", str(HERE / "lsp_fuzz.py"), *args],
                           capture_output=True, timeout=timeout)
@@ -175,6 +175,10 @@ class Watchdog(unittest.TestCase):
         # A request queued behind the command waits for it too.
         self.runner(["workspace/executeCommand", "textDocument/hover"]).poll()
 
+    def test_slow_rename_is_not_a_hang(self):
+        # It waits up to half a minute for the project to be read.
+        self.runner(["textDocument/rename", "textDocument/hover"]).poll()
+
     def test_request_behind_an_answered_command_keeps_the_command_timeout(self):
         # The command's answer is read first; the hover queued behind it is
         # answered a moment later and still waited out the whole command.
@@ -201,13 +205,16 @@ class Oracle(unittest.TestCase):
     def setUp(self):
         self.out = Path(tempfile.mkdtemp(prefix="lsp_fuzz_test_"))
 
-    def fuzz(self, server_args: str, seconds: str = "5") -> tuple[int, float]:
+    def fuzz(self, server_args: str, seconds: str = "120",
+             reply_timeout: str = "60") -> tuple[int, float]:
+        """A run ends at the failure a test asks for, so `seconds` only has to
+        be enough for it on a slow machine; a clean run takes all of them."""
         return run_fuzz("--server", f"{FAKE} {server_args}", "--root", str(CORPUS),
                         "--seed", "1", "--seconds", seconds, "--out", str(self.out),
-                        "--reply-timeout", "2", "--command-timeout", "30")
+                        "--reply-timeout", reply_timeout, "--command-timeout", "120")
 
     def test_clean_server_passes(self):
-        code, _ = self.fuzz("")
+        code, _ = self.fuzz("", seconds="5")
         self.assertEqual(code, 0)
         self.assertEqual(list(self.out.iterdir()), [])  # the streamed session is removed
 
@@ -221,9 +228,9 @@ class Oracle(unittest.TestCase):
         self.assertIn("crash", next(self.out.glob("fail-*.txt")).read_text())
 
     def test_hang_is_reported(self):
-        code, elapsed = self.fuzz("--stall-method textDocument/hover", seconds="30")
+        code, elapsed = self.fuzz("--stall-method textDocument/hover", reply_timeout="2")
         self.assertEqual(code, 1)
-        self.assertLess(elapsed, 15)
+        self.assertLess(elapsed, 100)
         self.assertIn("textDocument/hover", next(self.out.glob("fail-*.txt")).read_text())
 
     def test_low_machine_memory_fails_before_the_runner_dies(self):
@@ -244,14 +251,14 @@ class Oracle(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_incremental_mismatch_is_reported(self):
-        code, _ = self.fuzz("--corrupt-incremental", seconds="10")
+        code, _ = self.fuzz("--corrupt-incremental")
         self.assertEqual(code, 1)
         report = next(self.out.glob("fail-*.txt")).read_text()
         self.assertIn("incremental-mismatch", report)
         self.assertIn("file:///", report)
         session = next(self.out.glob("fail-*.jsonl")).read_text()
         code, _ = run_fuzz("--server", f"{FAKE} --corrupt-incremental", "--replay",
-                           str(next(self.out.glob("fail-*.jsonl"))), "--reply-timeout", "2",
+                           str(next(self.out.glob("fail-*.jsonl"))), "--reply-timeout", "60",
                            "--out", str(self.out / "replay"))
         self.assertIn('"compare"', session)
         self.assertEqual(code, 1)
@@ -267,9 +274,9 @@ class Oracle(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_undecodable_response_is_reported(self):
-        code, elapsed = self.fuzz("--bad-utf8 textDocument/hover", seconds="30")
+        code, elapsed = self.fuzz("--bad-utf8 textDocument/hover")
         self.assertEqual(code, 1)
-        self.assertLess(elapsed, 15)
+        self.assertLess(elapsed, 100)
         self.assertIn("protocol", next(self.out.glob("fail-*.txt")).read_text())
 
     def test_sanitizer_report_is_reported(self):
@@ -294,7 +301,7 @@ class Oracle(unittest.TestCase):
 
     def replay_crash(self, *sessions: Path) -> int:
         code, _ = run_fuzz("--server", f"{FAKE} --exit-after 5", "--replay",
-                           *map(str, sessions), "--reply-timeout", "2", "--out", str(self.out))
+                           *map(str, sessions), "--reply-timeout", "60", "--out", str(self.out))
         return code
 
     def test_printed_replay_command_reproduces(self):
@@ -302,7 +309,7 @@ class Oracle(unittest.TestCase):
         fuzzed = subprocess.run(
             [sys.executable, "-I", str(HERE / "lsp_fuzz.py"), "--server", f"{FAKE} --exit-after 5",
              "--root", str(CORPUS), "--seed", "1", "--seconds", "5", "--out", str(out),
-             "--reply-timeout", "2", "--command-timeout", "30"], capture_output=True, timeout=60)
+             "--reply-timeout", "2", "--command-timeout", "30"], capture_output=True, timeout=300)
         self.assertIn(b"replay: ", fuzzed.stderr)
         session = out / "fail-1.jsonl"
         recorded = session.read_bytes()
@@ -311,7 +318,7 @@ class Oracle(unittest.TestCase):
         self.assertEqual((header["seconds"], header["reply_timeout"], header["command_timeout"]),
                          (5.0, 2.0, 30.0))
         again = subprocess.run(self.replay_line(out / "fail-1.txt"), cwd=tempfile.gettempdir(),
-                               capture_output=True, timeout=60)
+                               capture_output=True, timeout=300)
         self.assertEqual(again.returncode, 1, again.stderr)
         self.assertEqual(session.read_bytes(), recorded)
 

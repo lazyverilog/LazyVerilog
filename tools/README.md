@@ -299,7 +299,8 @@ python3 -I tools/test_lsp_fuzz.py
 
 ### `test_lsp_client.py`, `test_lsp_proxy.py`
 
-The tests of `lsp_client.py` and `lsp_proxy.py`. They need no server build and are not CTest tests.
+The tests of `lsp_client.py` and `lsp_proxy.py` (CTest `lsp-client-unit`, `lsp-proxy-unit`). They need
+no server build.
 
 ```bash
 python3 tools/test_lsp_client.py
@@ -312,7 +313,7 @@ python3 tools/test_lsp_proxy.py
 python3 -I -m unittest discover -s tools
 ```
 
-Runs every `tools/test_*.py`; no server build is needed. Use `python` on Windows.
+Runs every `tools/test_*.py`, as CTest does (`ctest -R -unit`); no server build is needed. Use `python` on Windows.
 The end-to-end smoke tests below are not part of it.
 
 ### `lsp_proxy.py`
