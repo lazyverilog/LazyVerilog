@@ -251,6 +251,8 @@ inline void write_token_stream_log(std::ostream& out, const TokenStream& tokens)
         out << "  immutable.syntax.matching_token: " << npos_or_index(imm.syntax.matching_token) << "\n";
         out << "  immutable.syntax.depths: paren=" << imm.syntax.paren_depth
             << " bracket=" << imm.syntax.bracket_depth << " brace=" << imm.syntax.brace_depth << "\n";
+        out << "  immutable.syntax.in_expression_bracket: "
+            << bool01(imm.syntax.in_expression_bracket) << "\n";
         out << "  immutable.syntax.in_covergroup: " << bool01(imm.syntax.in_covergroup) << "\n";
         out << "  immutable.syntax.in_modport: " << bool01(imm.syntax.in_modport) << "\n";
         out << "  immutable.syntax.bracket: " << bracket_kind_name(imm.syntax.bracket) << "\n";

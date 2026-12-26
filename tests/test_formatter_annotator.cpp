@@ -456,6 +456,7 @@ void check_same_facts(const svfmt::TokenStream& a, const svfmt::TokenStream& b) 
         CHECK(x.syntax.paren_depth == y.syntax.paren_depth);
         CHECK(x.syntax.bracket_depth == y.syntax.bracket_depth);
         CHECK(x.syntax.brace_depth == y.syntax.brace_depth);
+        CHECK(x.syntax.in_expression_bracket == y.syntax.in_expression_bracket);
         CHECK(x.syntax.in_covergroup == y.syntax.in_covergroup);
         CHECK(x.syntax.in_modport == y.syntax.in_modport);
         CHECK(x.syntax.in_clocking_block == y.syntax.in_clocking_block);
