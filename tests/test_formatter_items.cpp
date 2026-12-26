@@ -903,10 +903,24 @@ TEST_CASE("items: a module header's import is a HeaderImport", "[formatter][item
                          "interface i;\nmodport mp (import task t());\nendinterface\n");
     CHECK(tok(v, "import").role == TokenRole::HeaderImport);
     CHECK(tok(v, "import", 1).role == TokenRole::HeaderImport);
-    for (int n = 2; n < 6; ++n) {
+    for (int n = 2; n < 5; ++n) {
         INFO(n);
         CHECK(tok(v, "import", n).role == TokenRole::None);
     }
+    CHECK(tok(v, "import", 5).role == TokenRole::ModportDirection);
+}
+
+TEST_CASE("items: a modport's directions", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items("interface i;\nmodport m (input a, b, .c(d), (* k *) output e, `P(1), clocking cb, export f),\n"
+                         "n (inout g);\nendinterface\nmodule t(input h);\nendmodule\n");
+    for (const char* direction : {"input", "output", "clocking", "export", "inout"})
+        CHECK(tok(v, direction).role == TokenRole::ModportDirection);
+    // What goes on with the direction before it has none; a port's is its own.
+    CHECK(tok(v, "b").role == TokenRole::None);
+    CHECK(tok(v, ".").role == TokenRole::NamedItemDot);
+    CHECK(tok(v, "`P").role == TokenRole::None);
+    CHECK(tok(v, "input", 1).role == TokenRole::None);
 }
 
 TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {

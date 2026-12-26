@@ -473,6 +473,9 @@ enum class TokenRole : uint8_t {
     PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
     EnumValueAssign,     // the `=` before an enum member's value: `enum {A = 1, B}` -- not one in a
                          // macro's arguments, `` `MEMBER(n = 1) ``
+    ModportDirection,    // what a modport's list element starts with, past attributes: `input a`,
+                         // `import f`, `clocking cb` -- not the `.b(x)` or `c` that goes on with
+                         // the direction before it
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

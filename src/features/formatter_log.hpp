@@ -145,6 +145,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::HeaderImport: return "HeaderImport";
     case TokenRole::PackedDimensionOpen: return "PackedDimensionOpen";
     case TokenRole::EnumValueAssign: return "EnumValueAssign";
+    case TokenRole::ModportDirection: return "ModportDirection";
     }
     return "<unknown-token-role>";
 }

@@ -914,8 +914,9 @@ private:
         // Attributes belong to the item after them.
         while (next != npos && t_[next].lex.in_attribute_instance)
             next = next_code(next + 1);
-        return next != npos && (declares(next) ||
-                                (kind(next) == TK::Identifier && macro_ends_line(past_type(next))));
+        return next != npos &&
+               (declares(next) || (kind(next) == TK::Identifier &&
+                                   macro_ends_line(next_code(type_name_end(next, size()) + 1))));
     }
     // Does the line that starts with `after` carry on the macro at `macro`,
     // the line before it?  No item starts with a `(` but an attribute's.
@@ -1062,18 +1063,38 @@ private:
     bool macro_ends_line(size_t i) const {
         return i != npos && kind(i) == TK::MacroUsage && t_[invocation_end(i)].lex.ends_source_line;
     }
-    // The first code token after the type name at `i`: past `::` names and
-    // `#(...)`.
-    size_t past_type(size_t i) const {
-        size_t x = next_code(i + 1);
-        while (x != npos && kind(x) == TK::DoubleColon) {
-            const size_t name = next_code(x + 1);
-            x = name == npos ? npos : next_code(name + 1);
+    // The last token of the type name that starts at `first`, read up to
+    // `end`: `T`, `pkg::cfg_t`, `mailbox #(item_c)`, `base_c
+    // #(int)::this_t`, and `my_if.mp` with a declarator right after it.  The
+    // one place that says how far a type name reaches: what an item is
+    // (classify_named()) and where its declarator can stand
+    // (declares_variable()) both follow from it.
+    size_t type_name_end(size_t first, size_t end) const {
+        size_t last = first;
+        for (;;) {
+            const size_t sep = next_code_before(last + 1, end);
+            if (sep != npos && kind(sep) == TK::Hash) {
+                const size_t open = next_code_before(sep + 1, end);
+                const size_t close = open != npos && kind(open) == TK::OpenParenthesis ? match(open) : npos;
+                if (close == npos || close >= end)
+                    return last;
+                last = close;
+                continue;
+            }
+            if (sep != npos && last == first && kind(sep) == TK::Dot) {
+                const size_t modport = next_code_before(sep + 1, end);
+                const size_t declarator = modport == npos ? npos : next_code_before(modport + 1, end);
+                return declarator != npos && kind(modport) == TK::Identifier && kind(declarator) == TK::Identifier
+                           ? modport
+                           : last;
+            }
+            if (sep == npos || kind(sep) != TK::DoubleColon)
+                return last;
+            const size_t part = next_code_before(sep + 1, end);
+            if (part == npos || !is_identifier_like(t_[part]))
+                return last;
+            last = part;
         }
-        if (x == npos || kind(x) != TK::Hash)
-            return x;
-        const size_t open = next_code(x + 1);
-        return open == npos ? npos : next_code(past_group(open) + 1);
     }
     // Does the word at `word` take `next` as what it introduces, a macro of
     // attributes or the like between them?  A qualifier takes the item after
@@ -1184,6 +1205,7 @@ private:
         nested_body_levels();
         commas();
         enum_values();
+        modport_directions();
         macro_rows();
         declarations();
     }
@@ -1331,6 +1353,28 @@ private:
             const size_t open = t_[x].immutable.syntax.enclosing_open;
             if (open != npos && t_[open].immutable.syntax.bracket == BracketKind::EnumBody)
                 set_role(x, TokenRole::EnumValueAssign);
+        }
+    }
+
+    // ---- modport directions --------------------------------------------------
+
+    // The first token of each element of `modport m (input a, b, import f);`
+    // that is a direction or stands for one: ModportDirection.
+    void modport_directions() {
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]))
+                continue;
+            const SyntaxFacts& s = t_[x].immutable.syntax;
+            const bool after_comma = s.role == TokenRole::ListComma && s.enclosing_open != npos &&
+                                     t_[s.enclosing_open].immutable.syntax.bracket == BracketKind::ModportPorts;
+            if (!after_comma && (s.bracket != BracketKind::ModportPorts || match(x) == npos || match(x) < x))
+                continue;
+            size_t first = next_code(x + 1);
+            while (first != npos && t_[first].lex.in_attribute_instance)
+                first = next_code(first + 1);
+            if (first != npos && (is_port_direction(kind(first)) || kind(first) == TK::ImportKeyword ||
+                                  kind(first) == TK::ExportKeyword || kind(first) == TK::ClockingKeyword))
+                set_role(first, TokenRole::ModportDirection);
         }
     }
 
@@ -1532,37 +1576,10 @@ private:
             const size_t nx = next_code_before(first + 1, semi);
             plausible = nx == npos || kind(nx) != TK::DoubleColon;
         }
-        // The last token of a leading type name: `pkg::cfg_t`, `mailbox
-        // #(item_c)`, `base_c #(int)::this_t`, `my_if.mp` (with a
-        // declarator right after it).
+        // The last token of a leading type name.
         size_t type_last = first;
         if (!plausible && is_identifier_like(t_[first])) {
-            for (;;) {
-                const size_t sep = next_code_before(type_last + 1, semi);
-                if (sep != npos && kind(sep) == TK::Hash) {
-                    const size_t po = next_code_before(sep + 1, semi);
-                    const size_t close = po != npos && kind(po) == TK::OpenParenthesis ? match(po) : npos;
-                    if (close == npos || close >= semi)
-                        break;
-                    type_last = close;
-                    continue;
-                }
-                if (sep != npos && type_last == first && kind(sep) == TK::Dot) {
-                    const size_t modport = next_code_before(sep + 1, semi);
-                    const size_t declarator = modport == npos ? npos : next_code_before(modport + 1, semi);
-                    if (modport == npos || declarator == npos || kind(modport) != TK::Identifier ||
-                        kind(declarator) != TK::Identifier)
-                        break;
-                    type_last = modport;
-                    break;
-                }
-                if (sep == npos || kind(sep) != TK::DoubleColon)
-                    break;
-                const size_t part = next_code_before(sep + 1, semi);
-                if (part == npos || !is_identifier_like(t_[part]))
-                    break;
-                type_last = part;
-            }
+            type_last = type_name_end(first, semi);
             const size_t nx = next_code_before(type_last + 1, semi);
             plausible = nx != npos && (is_identifier_like(t_[nx]) || kind(nx) == TK::OpenBracket);
         }
@@ -2938,27 +2955,14 @@ private:
         default: return ItemKind::Statement;
         }
     }
-    // `T x;`, `p::T [3:0] x;` declare; `sub u (...);`, `sub #(8) u (...);`
-    // instantiate; anything else after a name is a statement.
+    // `T x;`, `p::T [3:0] x;`, `my_if.mp x;` declare; `sub u (...);`, `sub
+    // #(8) u (...);` instantiate; anything else after a name is a statement.
     ItemKind classify_named(size_t k, size_t last) const {
         auto next = [&](size_t x) {
             const size_t n = next_code(x + 1);
             return n != npos && n <= last ? n : npos;
         };
-        size_t x = k;
-        for (size_t c = next(x); c != npos && kind(c) == TK::DoubleColon; c = next(x)) {
-            const size_t name = next(c);
-            if (name == npos || kind(name) != TK::Identifier)
-                return ItemKind::Statement;
-            x = name;
-        }
-        size_t y = next(x);
-        if (y != npos && kind(y) == TK::Hash) {
-            const size_t open = next(y);
-            if (open == npos || kind(open) != TK::OpenParenthesis)
-                return ItemKind::Statement;
-            y = next(past_group(open));
-        }
+        size_t y = next(type_name_end(k, last + 1));
         while (y != npos && kind(y) == TK::OpenBracket)
             y = next(past_group(y));
         if (y == npos || kind(y) != TK::Identifier)
