@@ -19,3 +19,5 @@
 | `##` as a timing control; a macro after an assignment ends the statement | #328 | slang as judge on 17,800 pairs; corpus unchanged; smallfix reviews 3 and 4 |
 | a macro name after a struct, union or enum body goes to its own line | #329 | corpus unchanged; smallfix review 3 |
 | a case item's statement on its own line continues from the label's column | #330 | clang-format 23.1.8 at 40; corpus unchanged; review 13 |
+| a `dist` in a block broken for its width | #331 | 2 corpus files at 60; 0 of 4818 random cases differ from the two-statement block; review 13 |
+| a struct body in parentheses is not searched | #332 | 4 corpus files at the default, all read; reviews 12 and 13 |
