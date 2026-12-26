@@ -637,6 +637,45 @@ TEST_CASE("a request waiting for a parse goes on when the parser gives up", "[sy
     CHECK(late.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
 }
 
+// A reparse and an edit come from two threads, and the text is installed under
+// another lock than the queue has.
+TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
+    const std::string uri = "file:///tmp/lost_edit/a.sv";
+    Analyzer analyzer;
+    analyzer.open(uri, "module m;\nendmodule\n");
+    analyzer.set_parse_paused(true);
+    int enqueued = 0;
+    analyzer.set_parse_enqueue_hook_for_testing([&] {
+        if (enqueued++ == 0)
+            analyzer.enqueue_parse(uri, "module edited;\nendmodule\n");
+    });
+    analyzer.reparse_open_documents_under("/tmp/lost_edit");
+    REQUIRE(enqueued == 2);
+    analyzer.set_parse_paused(false);
+
+    const auto state = analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+    REQUIRE(state);
+    CHECK(state->tree);
+    CHECK(state->text == "module edited;\nendmodule\n");
+}
+
+// What is queued is the buffer, not a text of it.
+TEST_CASE("a queued parse does not bring back a text that open() replaced", "[sync]") {
+    const std::string uri = "file:///tmp/lost_edit/b.sv";
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    std::atomic<int> parsed{0};
+    analyzer.set_parse_complete_callback([&](const std::string&) { ++parsed; });
+    analyzer.enqueue_parse(uri, "module old;\nendmodule\n");
+    analyzer.open(uri, "module opened;\nendmodule\n");
+    const std::string last = "file:///tmp/lost_edit/c.sv";
+    analyzer.set_parse_paused(false);
+    analyzer.enqueue_parse(last, "module c;\nendmodule\n");
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(10)));
+    CHECK(parsed == 1);
+    CHECK(analyzer.get_state(uri)->text == "module opened;\nendmodule\n");
+}
+
 // stop() closes every way to start a thread, also one no thread has used yet:
 // a worker started behind it is still joinable when the destructor runs, and
 // std::terminate() ends the process.

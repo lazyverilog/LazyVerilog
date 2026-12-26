@@ -885,6 +885,10 @@ class Analyzer {
     /// any indexing starts; production never sets it.
     void set_background_index_hook_for_testing(
         std::function<void(const std::string& path, bool headers_built)> hook);
+    /// Test seam.  Runs in enqueue_parse() after the text not yet parsed was
+    /// installed and before its parse is queued -- the window another thread's
+    /// enqueue can land in.  Set it while nothing is parsed.
+    void set_parse_enqueue_hook_for_testing(std::function<void()> hook);
     /// Test seam.  Runs on the publishing worker after it gathered the shards
     /// and released map_mutex_, before it builds the snapshot -- the window a
     /// clear or another publish can move the epoch in.  Same rules as above.
@@ -1541,21 +1545,12 @@ private:
     std::unordered_map<std::string, VersionedSemanticDiags> semantic_diagnostics_;
 
     // Async parse worker state.
-    struct ParseJob {
-        std::string uri;
-        // The placeholder snapshot enqueue_parse() installed, not a second copy
-        // of its text.  The worker parses pending->text, and docs_ holds the
-        // same snapshot until the reparse lands, so the buffer exists once
-        // instead of once per queue it passes through.
-        std::shared_ptr<const DocumentState> pending;
-        uint64_t version{0};
-    };
-
     std::function<void(const std::string&)> parse_complete_cb_;
     std::function<void()> parse_idle_cb_;
     /// See request_parse_idle_notification().  Set and read under parse_mutex_.
     std::atomic<bool> parse_idle_wanted_{false};
     std::function<void(const std::string&, bool)> background_index_hook_;
+    std::function<void()> parse_enqueue_hook_;
     std::function<void()> project_index_build_hook_;
     std::function<void()> project_index_install_hook_;
 
@@ -1564,8 +1559,10 @@ private:
     std::unordered_map<std::string, uint64_t> failed_version_; ///< its parse threw
     std::atomic<uint64_t> version_counter_{0};
 
-    // Parse job queue — coalesced per URI
-    std::unordered_map<std::string, ParseJob> parse_pending_;
+    /// The buffers to parse.  Only which ones: the text, and whether it is still
+    /// to be parsed, is what docs_ says when the worker takes one.  The queue has
+    /// another lock, so a text kept here could be older than the buffer's.
+    std::unordered_set<std::string> parse_queue_;
     mutable std::mutex parse_mutex_;
     mutable std::condition_variable parse_cv_;
     /// Notified under map_mutex_ whenever a parse commits a snapshot into

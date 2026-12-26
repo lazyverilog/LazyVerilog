@@ -2208,14 +2208,16 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
             if (!it->second->tree && it->second->enqueued_at != Clock::time_point{})
                 state->enqueued_at = it->second->enqueued_at;
         }
-        docs_[uri] = state;
+        docs_[uri] = std::move(state);
         latest_version_[uri] = version;
         semantic_diagnostics_.erase(uri);
         invalidate_open_file_snapshot_locked(uri);
     }
+    if (parse_enqueue_hook_)
+        parse_enqueue_hook_();
     {
         std::lock_guard<std::mutex> lock(parse_mutex_);
-        parse_pending_[uri] = ParseJob{uri, std::move(state), version};
+        parse_queue_.insert(uri);
         // Not once stop() began: nothing would join it.
         if (!parse_worker_.joinable() && !parse_stop_.load())
             parse_worker_ = std::thread([this] { parse_worker_loop(); });
@@ -2239,6 +2241,10 @@ void Analyzer::request_parse_idle_notification() {
         parse_idle_wanted_.store(true);
     }
     parse_cv_.notify_all();
+}
+
+void Analyzer::set_parse_enqueue_hook_for_testing(std::function<void()> hook) {
+    parse_enqueue_hook_ = std::move(hook);
 }
 
 void Analyzer::set_parse_paused(bool paused) {
@@ -2274,14 +2280,14 @@ void Analyzer::parse_worker_loop() {
         // mid-edit.  RequestPool and BackgroundCompiler already treat their own
         // work this way.
         try {
-        ParseJob job;
+        std::string uri;
         bool have_job = false;
         bool notify_idle = false;
         {
             std::unique_lock<std::mutex> lock(parse_mutex_);
             const auto takeable = [&] {
                 return parse_stop_.load() ||
-                       (!parse_paused_.load() && !parse_pending_.empty());
+                       (!parse_paused_.load() && !parse_queue_.empty());
             };
             const bool deferred = !deferred_shards.empty() || !deferred_dependents.empty();
             if (!deferred && !parse_idle_wanted_.load()) {
@@ -2298,12 +2304,10 @@ void Analyzer::parse_worker_loop() {
             }
             if (parse_stop_.load())
                 break;
-            if (!parse_paused_.load() && !parse_pending_.empty()) {
-                auto it = parse_pending_.begin();
-                job = std::move(it->second);
-                parse_pending_.erase(it);
+            if (!parse_paused_.load() && !parse_queue_.empty()) {
+                uri = std::move(parse_queue_.extract(parse_queue_.begin()).value());
                 have_job = true;
-            } else if (parse_pending_.empty() && !deferred) {
+            } else if (parse_queue_.empty() && !deferred) {
                 notify_idle = parse_idle_wanted_.exchange(false);
             }
         }
@@ -2371,20 +2375,31 @@ void Analyzer::parse_worker_loop() {
             continue;
         }
 
+        // The placeholder enqueue_parse() installed.  docs_ holds the same
+        // snapshot until the reparse lands, so the text exists once.
+        std::shared_ptr<const DocumentState> pending;
+        {
+            std::lock_guard<std::mutex> lock(map_mutex_);
+            const auto it = docs_.find(uri);
+            if (it == docs_.end() || !parse_pending_locked(uri, it->second.get()))
+                continue; // closed, or parsed since it was queued
+            pending = it->second;
+        }
+
         std::shared_ptr<DocumentState> state;
         try {
-            state = make_state(job.uri, job.pending->text); // outside all locks
+            state = make_state(uri, pending->text); // outside all locks
         } catch (...) {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            if (latest_version_.contains(job.uri))
-                failed_version_[job.uri] = job.version;
+            if (latest_version_.contains(uri))
+                failed_version_[uri] = pending->doc_version;
             parse_committed_cv_.notify_all();
             throw;
         }
-        state->doc_version = job.version;
+        state->doc_version = pending->doc_version;
         // What a request waiting on this edit would have waited: queueing and
         // the worker's other jobs included, not just make_state().
-        state->parse_time = Clock::now() - job.pending->enqueued_at;
+        state->parse_time = Clock::now() - pending->enqueued_at;
 
         // One keystroke produces two snapshots of the same text: the text-only
         // placeholder enqueue_parse() installed, and this one.  Folds are
@@ -2402,20 +2417,20 @@ void Analyzer::parse_worker_loop() {
         // lets whichever finishes first answer for both.
         //
         // The text check is not defensive about `make_state()`, which is handed
-        // exactly `job.pending->text`; it states the invariant the share relies
+        // exactly `pending->text`; it states the invariant the share relies
         // on.  Nothing has published this state yet, so the assignment needs no
         // synchronization of its own.
-        if (state->text == job.pending->text)
-            state->share_folding_cache_with(*job.pending);
+        if (state->text == pending->text)
+            state->share_folding_cache_with(*pending);
 
         bool committed = false;
         bool listed_extra = false;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            auto it = latest_version_.find(job.uri);
-            if (it != latest_version_.end() && it->second == job.version) {
-                docs_[job.uri] = state;
-                invalidate_open_file_snapshot_locked(job.uri);
+            const auto it = docs_.find(uri);
+            if (it != docs_.end() && it->second == pending) {
+                it->second = state;
+                invalidate_open_file_snapshot_locked(uri);
                 listed_extra = extra_file_set_.contains(state->normalized_path);
 
                 committed = true;
@@ -2442,10 +2457,10 @@ void Analyzer::parse_worker_loop() {
             // instead of one per character.  The cost of that is a shard which
             // trails the buffer by up to one delay after the last keystroke;
             // nothing that answers for the current file reads it.
-            deferred_shards[job.uri] = {state, listed_extra};
-            deferred_dependents.insert(job.uri);
+            deferred_shards[uri] = {state, listed_extra};
+            deferred_dependents.insert(uri);
             if (parse_complete_cb_)
-                parse_complete_cb_(job.uri);
+                parse_complete_cb_(uri);
             // This parse may be the includer of a header opened before it.
             reparse_open_headers_missing_includer();
         }
@@ -2483,10 +2498,6 @@ void Analyzer::close(const std::string& uri) {
             start_background_indexer_locked();
             background_cv_.notify_all();
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(parse_mutex_);
-        parse_pending_.erase(uri);
     }
 }
 
