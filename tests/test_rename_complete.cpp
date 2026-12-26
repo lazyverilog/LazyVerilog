@@ -2492,7 +2492,9 @@ TEST_CASE("rename complete: the file asked from is parsed again meanwhile",
     std::thread parses([&] {
         while (!stop) {
             analyzer.enqueue_parse(uri, text);
-            analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+            // Not only its parse: the rename waits for a moment with nothing
+            // left to read, and without a pause there need not be one.
+            analyzer.wait_until_read();
         }
     });
     const auto at = Project::position(text, project.files.front().marks.front());
@@ -2525,4 +2527,19 @@ TEST_CASE("rename: a name is not looked for in the text before an edit", "[renam
     const auto found = analyzer.identifier_at(uri, 2, 9);
     REQUIRE(found);
     CHECK(found->name == "aaa");
+}
+
+TEST_CASE("rename complete: a dot being written after a module's name connects nothing",
+          "[rename][rename-complete]") {
+    const std::string top = "module top;\n  logic clk;\n  sub u(.clk(clk));\n"
+                            "  initial begin\n    sub.\n  end\nendmodule\n";
+    const std::string sub = "module sub(input logic clk);\n  always @(posedge clk) begin end\n"
+                            "endmodule\n";
+    const Project project("clk", {{"top.sv", top}, {"sub.sv", sub}});
+    Analyzer analyzer;
+    project.load(analyzer, "sub.sv", true);
+    std::string refusal;
+    const auto found = analyzer.rename_locations(project.uri("sub.sv"), 0, 23, "ck", refusal);
+    CHECK(refusal == "");
+    CHECK(found.size() == 3);
 }

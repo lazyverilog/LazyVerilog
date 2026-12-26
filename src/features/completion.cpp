@@ -1,4 +1,5 @@
 #include "completion.hpp"
+#include "../name_resolver.hpp"
 #include "../dynamic_file_index.hpp"
 #include "../syntax_index.hpp"
 #include "../syntax_index_shared.hpp"
@@ -396,9 +397,10 @@ static std::optional<size_t> completion_original_offset(const slang::SourceManag
 }
 
 static slang::BufferID completion_document_buffer(const slang::syntax::SyntaxTree& tree) {
-    const auto start = tree.root().sourceRange().start();
+    auto start = tree.root().sourceRange().start();
     if (!start.valid())
         return slang::BufferID{};
+    start = tree.sourceManager().getFullyExpandedLoc(start); // a macro may write it
 
     // The first token of the tree belongs to an `include`d header whenever the
     // file opens with an include that carries declarations.  The document the
@@ -887,40 +889,93 @@ static bool range_contains_offset(const slang::SourceRange& range, size_t offset
     return range.start().offset() <= offset && offset <= range.end().offset();
 }
 
+/// Whether @p range, which stands in @p buffer or not at all, contains @p offset:
+/// not one of a file that is `include`d, whose offsets are its own.
+static bool range_contains_offset(const slang::SourceManager& sm, slang::BufferID buffer,
+                                  const slang::SourceRange& range, size_t offset) {
+    if (!range.start().valid() || !range.end().valid())
+        return false;
+    const auto start = sm.getFullyExpandedLoc(range.start());
+    const auto end = sm.getFullyExpandedLoc(range.end());
+    return start.buffer() == buffer && end.buffer() == buffer && start.offset() <= offset &&
+           offset <= end.offset();
+}
+
+/// A 0-based line and UTF-16 column.
+static std::pair<int, int> place_in(const std::string& text, size_t offset) {
+    offset = std::min(offset, text.size());
+    const auto line = std::count(text.begin(), text.begin() + long(offset), '\n');
+    const auto start = line == 0 ? 0 : text.rfind('\n', offset - 1) + 1;
+    return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
+}
+
+/// Where the class around @p node is, as Analyzer::members_of_class() takes it.
+static std::vector<std::string> class_path(const slang::syntax::SyntaxNode* node) {
+    using namespace slang::syntax;
+    std::vector<std::string> path;
+    for (; node; node = node->parent) {
+        if (const auto* cls = node->as_if<ClassDeclarationSyntax>())
+            path.emplace_back(cls->name.valueText());
+        else if (const auto* module = node->as_if<ModuleDeclarationSyntax>())
+            path.emplace_back(module->header->name.valueText());
+        else if (const auto* block = node->as_if<GenerateBlockSyntax>()) {
+            const std::string name(block->beginName ? block->beginName->name.valueText()
+                                   : block->label   ? block->label->name.valueText()
+                                                    : std::string_view{});
+            if (!name.empty() && !name.starts_with('#'))
+                path.push_back(name);
+        } else if (const auto* body = node->as_if<FunctionDeclarationSyntax>())
+            if (const auto* name = body->prototype->name->as_if<ScopedNameSyntax>())
+                path.push_back(std::string(name->left->getLastToken().valueText()) +
+                               "::" + std::string(name->right->getLastToken().valueText()));
+    }
+    std::ranges::reverse(path);
+    return path;
+}
+
+/// @p in_class receives the class_path() of the scope when it is a class.
 static std::string infer_current_scope(const DocumentState& state, const SyntaxIndex& index,
-                                       size_t offset, int line) {
+                                       size_t offset, int line,
+                                       std::vector<std::string>* in_class = nullptr) {
     if (!state.tree)
         return infer_current_scope_from_index(index, line);
 
     using namespace slang::syntax;
 
     struct Visitor : public SyntaxVisitor<Visitor> {
+        const slang::SourceManager& sm;
+        slang::BufferID buffer;
         size_t offset;
         std::string result;
         size_t best_width{SIZE_MAX};
+        const SyntaxNode* cls{nullptr};
 
-        explicit Visitor(size_t offset) : offset(offset) {}
+        Visitor(const slang::SourceManager& sm, slang::BufferID buffer, size_t offset)
+            : sm(sm), buffer(buffer), offset(offset) {}
 
-        void consider(const SyntaxNode& node, std::string name) {
+        void consider(const SyntaxNode& node, const slang::parsing::Token& token, bool is_class) {
+            std::string name(token.valueText());
             if (name.empty())
                 return;
             const auto range = node.sourceRange();
-            if (!range_contains_offset(range, offset))
+            if (!range_contains_offset(sm, buffer, range, offset))
                 return;
-            const size_t width = range.end().offset() - range.start().offset();
+            const size_t width = sm.getFullyExpandedLoc(range.end()).offset() -
+                                 sm.getFullyExpandedLoc(range.start()).offset();
             if (width <= best_width) {
                 best_width = width;
                 result = std::move(name);
+                cls = is_class ? &node : nullptr;
             }
         }
 
         void handle(const ModuleDeclarationSyntax& node) {
-            consider(node, std::string(node.header->name.valueText()));
+            consider(node, node.header->name, false);
             visitDefault(node);
         }
 
         void handle(const ClassDeclarationSyntax& node) {
-            consider(node, std::string(node.name.valueText()));
+            consider(node, node.name, true);
             visitDefault(node);
         }
 
@@ -930,12 +985,14 @@ static std::string infer_current_scope(const DocumentState& state, const SyntaxI
                                      ? node.prototype->name->as_if<ScopedNameSyntax>()
                                      : nullptr;
             if (scoped && scoped->left && scoped->left->getLastToken())
-                consider(node, std::string(scoped->left->getLastToken().valueText()));
+                consider(node, scoped->left->getLastToken(), true);
         }
     };
 
-    Visitor visitor(offset);
+    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), offset);
     state.tree->root().visit(visitor);
+    if (in_class)
+        *in_class = class_path(visitor.cls);
     if (!visitor.result.empty())
         return visitor.result;
     return infer_current_scope_from_index(index, line);
@@ -1252,6 +1309,7 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
     using namespace slang::syntax;
     struct Visitor : SyntaxVisitor<Visitor> {
         const slang::SourceManager& sm;
+        slang::BufferID buffer;
         const CompletionContext& ctx;
         size_t offset;
         std::vector<lsCompletionItem>& items;
@@ -1261,14 +1319,13 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
         int package_depth{0};
         std::vector<bool> block_contains_cursor;
 
-        Visitor(const slang::SourceManager& sm, const CompletionContext& ctx, size_t offset,
-                std::vector<lsCompletionItem>& items, std::unordered_set<std::string>& seen)
-            : sm(sm), ctx(ctx), offset(offset), items(items), seen(seen) {}
+        Visitor(const slang::SourceManager& sm, slang::BufferID buffer,
+                const CompletionContext& ctx, size_t offset, std::vector<lsCompletionItem>& items,
+                std::unordered_set<std::string>& seen)
+            : sm(sm), buffer(buffer), ctx(ctx), offset(offset), items(items), seen(seen) {}
 
         bool contains(const SyntaxNode& node) const {
-            const auto r = node.sourceRange();
-            return r.start().valid() && r.end().valid() &&
-                   r.start().offset() <= offset && offset <= r.end().offset();
+            return range_contains_offset(sm, buffer, node.sourceRange(), offset);
         }
 
         bool before_cursor(const slang::parsing::Token& token) const {
@@ -1395,17 +1452,14 @@ current_file_identifier_items_from_ast(const DocumentState& state, const Complet
         }
     };
 
-    Visitor visitor(state.tree->sourceManager(), ctx, offset, items, seen);
+    Visitor visitor(state.tree->sourceManager(), completion_document_buffer(*state.tree), ctx, offset,
+                    items, seen);
     state.tree->root().visit(visitor);
     return items;
 }
 
 static std::string current_ast_decl_text(const slang::syntax::SyntaxNode& node) {
     return trim_copy(node.toString());
-}
-
-static bool current_ast_token_before(const slang::parsing::Token& token, size_t offset) {
-    return token && token.location().valid() && token.location().offset() <= offset;
 }
 
 static void current_ast_add_port_item(std::vector<lsCompletionItem>& items,
@@ -1602,104 +1656,6 @@ static void current_ast_emit_package_member(const slang::syntax::MemberSyntax& m
     }
 }
 
-static std::vector<lsCompletionItem>
-current_file_package_scope_items_from_ast(const DocumentState& state, std::string_view scope) {
-    std::vector<lsCompletionItem> items;
-    if (!state.tree || scope.empty())
-        return items;
-    std::unordered_set<std::string> seen;
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        std::string_view scope;
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string>& seen;
-        Visitor(std::string_view scope, std::vector<lsCompletionItem>& items,
-                std::unordered_set<std::string>& seen)
-            : scope(scope), items(items), seen(seen) {}
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (node.kind == SyntaxKind::PackageDeclaration &&
-                std::string_view(node.header->name.valueText()) == scope) {
-                for (const auto* member : node.members) {
-                    if (member)
-                        current_ast_emit_package_member(*member, items, seen);
-                }
-                return;
-            }
-            visitDefault(node);
-        }
-        void handle(const ClassDeclarationSyntax& node) {
-            if (std::string_view(node.name.valueText()) != scope)
-                return;
-            for (const auto* item : node.items) {
-                if (!item)
-                    continue;
-                if (const auto* method = item->as_if<ClassMethodDeclarationSyntax>()) {
-                    push_unique_item(
-                        items, seen, completion_ast_text(*method->declaration->prototype->name),
-                        method->declaration->kind == SyntaxKind::TaskDeclaration
-                            ? lsCompletionItemKind::Method
-                            : lsCompletionItemKind::Function);
-                    continue;
-                }
-                // A typedef in a class body is reached through `::` just like a
-                // static method.  `uvm_object_utils(T)` declares `type_id` this
-                // way, and `T::type_id::create(...)` is the most-typed line in
-                // a UVM testbench, so omitting nested types hides it.
-                const auto* prop = item->as_if<ClassPropertyDeclarationSyntax>();
-                const auto* td = prop ? prop->declaration->as_if<TypedefDeclarationSyntax>()
-                                      : item->as_if<TypedefDeclarationSyntax>();
-                if (td)
-                    push_unique_item(items, seen, std::string(td->name.valueText()),
-                                     td->type->kind == SyntaxKind::EnumType
-                                         ? lsCompletionItemKind::Enum
-                                         : lsCompletionItemKind::TypeParameter);
-            }
-        }
-    } visitor(scope, items, seen);
-    state.tree->root().visit(visitor);
-    return items;
-}
-
-// Type a typedef declared anywhere in the current file names, or empty.
-//
-// This deliberately looks inside class bodies and through macro expansions:
-// `uvm_object_utils(T)` expands to `typedef uvm_object_registry #(T, "T")
-// type_id;`, and `T::type_id::create(...)` is the most-typed line in a UVM
-// testbench.  Without resolving the typedef, that scope has no members at all.
-///
-/// `named_only` admits only a typedef of a named type (a class handle alias),
-/// so a `typedef struct {...} t;` keeps `t` as the scope its fields live in.
-static std::string current_file_typedef_target_from_ast(const DocumentState& state,
-                                                        std::string_view name,
-                                                        bool named_only = false) {
-    if (!state.tree || name.empty())
-        return {};
-    // One walk per snapshot: a member-access request asks several times.
-    std::call_once(state.typedef_targets_once_, [&] {
-        using namespace slang::syntax;
-        struct Visitor : SyntaxVisitor<Visitor> {
-            std::unordered_map<std::string, std::pair<std::string, std::string>>& out;
-            explicit Visitor(decltype(out) out) : out(out) {}
-            void handle(const TypedefDeclarationSyntax& node) {
-                auto target = completion_base_type_name(current_ast_decl_text(*node.type));
-                if (!target.empty()) {
-                    auto& [any, named] = out[std::string(node.name.valueText())];
-                    if (named.empty() && node.type->kind == SyntaxKind::NamedType)
-                        named = target;
-                    if (any.empty())
-                        any = std::move(target);
-                }
-                visitDefault(node);
-            }
-        } visitor(state.typedef_targets_cache_);
-        state.tree->root().visit(visitor);
-    });
-    const auto it = state.typedef_targets_cache_.find(std::string(name));
-    if (it == state.typedef_targets_cache_.end())
-        return {};
-    return named_only ? it->second.second : it->second.first;
-}
-
 /// Every class this buffer declares, for the contexts that admit only a class
 /// name: `new` and an `extends`/`implements` base.
 static std::vector<lsCompletionItem>
@@ -1727,178 +1683,6 @@ static std::optional<std::string> field_type_in_shard_hierarchy(const SyntaxInde
                                                                 std::string class_name,
                                                                 const std::string& field_name,
                                                                 std::string* declarer = nullptr);
-
-// Type of `field_name` inside `type_name`, as declared in the buffer being
-// edited.  The current file contributes to completion only through its AST --
-// completion_index is deliberately empty -- so a type declared here is
-// invisible to the shard lookup used for everything else.
-//
-// Both aggregate forms are accepted: a `a.b.c` chain does not care whether a
-// hop lands on a struct field or a class property.
-static std::optional<std::string>
-current_file_field_type_from_ast(const DocumentState& state, const std::string& type_name,
-                                 const std::string& field_name) {
-    if (!state.tree || type_name.empty() || field_name.empty())
-        return std::nullopt;
-    using namespace slang::syntax;
-    std::optional<std::string> result;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        const std::string& type_name;
-        const std::string& field_name;
-        std::optional<std::string>& result;
-        Visitor(const std::string& type_name, const std::string& field_name,
-                std::optional<std::string>& result)
-            : type_name(type_name), field_name(field_name), result(result) {}
-        void handle(const TypedefDeclarationSyntax& node) {
-            if (result || std::string(node.name.valueText()) != type_name)
-                return;
-            const auto* st = node.type->as_if<StructUnionTypeSyntax>();
-            if (!st)
-                return;
-            for (const auto* member : st->members) {
-                if (!member)
-                    continue;
-                for (const auto* decl : member->declarators) {
-                    if (decl && std::string(decl->name.valueText()) == field_name) {
-                        result = current_ast_decl_text(*member->type);
-                        return;
-                    }
-                }
-            }
-        }
-        void handle(const ClassDeclarationSyntax& node) {
-            if (result || std::string(node.name.valueText()) != type_name) {
-                visitDefault(node);
-                return;
-            }
-            for (const auto* item : node.items) {
-                const auto* prop = item ? item->as_if<ClassPropertyDeclarationSyntax>() : nullptr;
-                const auto* data =
-                    prop ? prop->declaration->as_if<DataDeclarationSyntax>() : nullptr;
-                if (!data)
-                    continue;
-                for (const auto* decl : data->declarators) {
-                    if (decl && std::string(decl->name.valueText()) == field_name) {
-                        result = current_ast_decl_text(*data->type);
-                        return;
-                    }
-                }
-            }
-        }
-    } visitor(type_name, field_name, result);
-    state.tree->root().visit(visitor);
-    return result;
-}
-
-// Same lookup against one shard.  Struct typedefs first, then classes, which
-// also walks the base-class chain.
-static std::optional<std::string> field_type_in_shard(const SyntaxIndex& index,
-                                                      const std::string& type_name,
-                                                      const std::string& field_name) {
-    if (const auto it = index.typedef_by_name.find(type_name);
-        it != index.typedef_by_name.end() && it->second < index.typedefs.size()) {
-        for (const auto& field : index.typedefs[it->second].fields) {
-            if (field.name == field_name && !field.type.empty())
-                return field.type;
-        }
-    }
-    return field_type_in_shard_hierarchy(index, type_name, field_name);
-}
-
-static std::string current_file_type_of_name_from_ast(const DocumentState& state,
-                                                      const CompletionContext& ctx,
-                                                      std::string* declared_text = nullptr) {
-    if (!state.tree || ctx.scope_name.empty())
-        return ctx.scope_name;
-    const size_t offset = position_to_offset(state.text, ctx.line, ctx.col);
-    std::string result;
-    std::string text; // as declared, `drv_base #(item_c)` with its arguments
-    using namespace slang::syntax;
-    struct Visitor : SyntaxVisitor<Visitor> {
-        const CompletionContext& ctx;
-        size_t offset;
-        std::string& result;
-        std::string& text;
-        Visitor(const CompletionContext& ctx, size_t offset, std::string& result,
-                std::string& text)
-            : ctx(ctx), offset(offset), result(result), text(text) {}
-        bool before(const slang::parsing::Token& t) const {
-            return current_ast_token_before(t, offset);
-        }
-        void handle(const DataDeclarationSyntax& node) {
-            if (!result.empty())
-                return;
-            for (const auto* decl : node.declarators) {
-                if (decl && before(decl->name) && decl->name.valueText() == ctx.scope_name) {
-                    text = current_ast_decl_text(*node.type);
-                    result = completion_base_type_name(text);
-                    return;
-                }
-            }
-            visitDefault(node);
-        }
-        void handle(const LocalVariableDeclarationSyntax& node) {
-            if (!result.empty())
-                return;
-            for (const auto* decl : node.declarators) {
-                if (decl && before(decl->name) && decl->name.valueText() == ctx.scope_name) {
-                    text = current_ast_decl_text(*node.type);
-                    result = completion_base_type_name(text);
-                    return;
-                }
-            }
-            visitDefault(node);
-        }
-        void handle(const HierarchyInstantiationSyntax& node) {
-            if (!result.empty())
-                return;
-            for (const auto* inst : node.instances) {
-                if (inst && inst->decl && inst->decl->name.valueText() == ctx.scope_name) {
-                    result = std::string(node.type.valueText());
-                    return;
-                }
-            }
-        }
-        // ANSI module port, e.g. `input uart_reg_pkg::uart_reg2hw_t reg2hw`.
-        // Without this, a receiver that is one of the current module's own
-        // ports resolves to nothing here, and the caller falls back to a
-        // same-name lookup across every other file's index instead.
-        void handle(const ImplicitAnsiPortSyntax& node) {
-            if (!result.empty() || !node.header || !node.declarator)
-                return;
-            if (before(node.declarator->name) &&
-                node.declarator->name.valueText() == ctx.scope_name)
-                result = completion_base_type_name(current_ast_port_type(*node.header));
-        }
-        // Non-ANSI port declaration, e.g. `input uart_reg_pkg::uart_reg2hw_t reg2hw;`
-        // inside the module body (paired with a bare name in the port list).
-        void handle(const PortDeclarationSyntax& node) {
-            if (!result.empty() || !node.header)
-                return;
-            for (const auto* decl : node.declarators) {
-                if (decl && before(decl->name) && decl->name.valueText() == ctx.scope_name) {
-                    result = completion_base_type_name(current_ast_port_type(*node.header));
-                    return;
-                }
-            }
-        }
-        // `task run_phase(uvm_phase phase);` — the receiver is a subroutine
-        // argument, which is neither a data declaration nor an instance.
-        void handle(const FunctionPortSyntax& node) {
-            if (!result.empty() || !node.dataType || !node.declarator)
-                return;
-            if (before(node.declarator->name) &&
-                node.declarator->name.valueText() == ctx.scope_name) {
-                text = current_ast_decl_text(*node.dataType);
-                result = completion_base_type_name(text);
-            }
-        }
-    } visitor(ctx, offset, result, text);
-    state.tree->root().visit(visitor);
-    if (declared_text)
-        *declared_text = std::move(text);
-    return result.empty() ? ctx.scope_name : result;
-}
 
 struct CurrentFileClassBase {
     bool declared_here{false}; // the class itself is declared in this file
@@ -1948,36 +1732,6 @@ static CurrentFileClassBase current_file_class_base(const DocumentState& state,
 
     state.tree->root().visit(visitor);
     return info;
-}
-
-// Walk the current file's `extends` chain and return the first base class the
-// file does not declare itself.
-//
-// Member access is layered the same way the index is: the receiver's class can
-// be an open-buffer class while its base lives in a closed project shard.  The
-// AST walk above can only emit members it can see, so the caller needs the name
-// to continue the climb with in the shard layer.
-//
-// Note this deliberately answers only for bases the shard layer must resolve.
-// A `super.` receiver wants the immediate base whether or not this file
-// declares it, and so calls current_file_class_base() directly.
-static std::string current_file_unresolved_base_class(const DocumentState& state,
-                                                      std::string_view class_name) {
-    if (!state.tree || class_name.empty())
-        return {};
-
-    std::string current(class_name);
-    std::unordered_set<std::string> visited;
-    while (visited.insert(current).second) {
-        const auto info = current_file_class_base(state, current);
-        if (!info.declared_here || info.base.empty())
-            return {};
-        current = info.base;
-
-        if (!current_file_class_base(state, current).declared_here)
-            return current; // declared elsewhere — the shard layer takes over
-    }
-    return {};
 }
 
 /// A base class this file does not declare, and where its name is written.
@@ -2177,132 +1931,6 @@ struct CurrentFileReceiver {
     bool is_class{false};                    // this file declares the receiver's class
     std::vector<ClassWrittenHere> elsewhere; // bases it does not declare
 };
-
-static std::vector<lsCompletionItem>
-current_file_member_access_items_from_ast(const DocumentState& state, const CompletionContext& ctx,
-                                          CurrentFileReceiver& receiver) {
-    std::vector<lsCompletionItem> items;
-    if (!state.tree || ctx.scope_name.empty())
-        return items;
-    std::unordered_set<std::string> seen;
-    std::string target = ctx.receiver_type.empty() ? current_file_type_of_name_from_ast(state, ctx)
-                                                   : completion_base_type_name(ctx.receiver_type);
-    // Follow `a.b.c.` one hop at a time: each hop is a field of the type
-    // resolved so far.  A hop this file cannot explain clears the target, and
-    // the shard layer is asked instead.
-    for (const auto& hop : ctx.member_chain) {
-        auto next = current_file_field_type_from_ast(
-            state, completion_base_type_name(target), hop);
-        if (!next) {
-            target.clear();
-            break;
-        }
-        target = completion_base_type_name(*next);
-    }
-    if (auto aliased = current_file_typedef_target_from_ast(state, target, true);
-        !aliased.empty())
-        target = std::move(aliased);
-    if (target.empty())
-        return items;
-    using namespace slang::syntax;
-
-    const CurrentFileClasses classes(*state.tree);
-    std::vector<const ClassDeclarationSyntax*> receivers;
-    if (ctx.receiver_is_super && ctx.member_chain.empty()) {
-        // The base its `extends` means, which may have the class's own name.
-        if (const auto* own = classes.enclosing(
-                ctx.current_scope_name, position_to_offset(state.text, ctx.line, ctx.col)))
-            receivers = classes.bases_of(*own, receiver.elsewhere);
-        receiver.is_class = !receivers.empty();
-    } else {
-        receivers = classes.named(target);
-        receiver.is_class = !receivers.empty();
-    }
-    for (const auto* cls : classes.with_bases(std::move(receivers), receiver.elsewhere)) {
-        for (const auto* item : cls->items) {
-            if (const auto* prop = item ? item->as_if<ClassPropertyDeclarationSyntax>() : nullptr) {
-                if (const auto* data = prop->declaration->as_if<DataDeclarationSyntax>()) {
-                    const auto type = current_ast_decl_text(*data->type);
-                    for (const auto* decl : data->declarators) {
-                        if (decl)
-                            push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                             lsCompletionItemKind::Field, type);
-                    }
-                }
-            } else if (const auto* method =
-                           item ? item->as_if<ClassMethodDeclarationSyntax>() : nullptr) {
-                push_unique_item(items, seen,
-                                 completion_ast_text(*method->declaration->prototype->name),
-                                 lsCompletionItemKind::Method);
-            } else if (const auto* proto =
-                           item ? item->as_if<ClassMethodPrototypeSyntax>() : nullptr) {
-                // `extern` methods: the body lives outside the class.
-                if (proto->prototype && proto->prototype->name)
-                    push_unique_item(items, seen,
-                                     completion_ast_text(*proto->prototype->name),
-                                     lsCompletionItemKind::Method);
-            }
-        }
-    }
-
-    struct OtherVisitor : SyntaxVisitor<OtherVisitor> {
-        std::string_view target;
-        std::vector<lsCompletionItem>& items;
-        std::unordered_set<std::string>& seen;
-        OtherVisitor(std::string_view target, std::vector<lsCompletionItem>& items,
-                     std::unordered_set<std::string>& seen)
-            : target(target), items(items), seen(seen) {}
-        void handle(const TypedefDeclarationSyntax& node) {
-            if (std::string_view(node.name.valueText()) != target)
-                return;
-            if (const auto* st = node.type->as_if<StructUnionTypeSyntax>()) {
-                for (const auto* member : st->members) {
-                    if (!member)
-                        continue;
-                    const auto type = current_ast_decl_text(*member->type);
-                    for (const auto* decl : member->declarators) {
-                        if (decl)
-                            push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                             lsCompletionItemKind::Field, type);
-                    }
-                }
-            }
-        }
-        void handle(const ModuleDeclarationSyntax& node) {
-            if (std::string_view(node.header->name.valueText()) != target)
-                return;
-            for (const auto* member : node.members) {
-                if (const auto* data = member ? member->as_if<DataDeclarationSyntax>() : nullptr) {
-                    const auto type = current_ast_decl_text(*data->type);
-                    for (const auto* decl : data->declarators) {
-                        if (decl)
-                            push_unique_item(items, seen, std::string(decl->name.valueText()),
-                                             lsCompletionItemKind::Field, type);
-                    }
-                } else if (const auto* modport =
-                               member ? member->as_if<ModportDeclarationSyntax>() : nullptr) {
-                    for (const auto* item : modport->items) {
-                        if (item)
-                            push_unique_item(items, seen, std::string(item->name.valueText()),
-                                             lsCompletionItemKind::Interface, "modport");
-                    }
-                }
-            }
-            if (node.header->ports) {
-                if (const auto* ansi = node.header->ports->as_if<AnsiPortListSyntax>()) {
-                    for (const auto* p : ansi->ports) {
-                        if (const auto* implicit = p ? p->as_if<ImplicitAnsiPortSyntax>() : nullptr)
-                            push_unique_item(items, seen,
-                                             std::string(implicit->declarator->name.valueText()),
-                                             lsCompletionItemKind::Field);
-                    }
-                }
-            }
-        }
-    } other(target, items, seen);
-    state.tree->root().visit(other);
-    return items;
-}
 
 static void append_current_file_imported_package_items(const DocumentState& state,
                                                        const CompletionContext& ctx,
@@ -2569,219 +2197,6 @@ class IdentifierProvider : public CompletionProvider {
     }
 };
 
-// Type of `field_name` as declared on `class_name` or any of its ancestors
-// within one shard.  Used when the receiver itself is an inherited field, e.g.
-// `seq_item_port` declared by `uvm_driver` and used from a subclass.
-static std::optional<std::string> field_type_in_shard_hierarchy(const SyntaxIndex& index,
-                                                                std::string class_name,
-                                                                const std::string& field_name,
-                                                                std::string* declarer) {
-    std::unordered_set<std::string> visited;
-    while (!class_name.empty() && visited.insert(class_name).second) {
-        const auto it = index.class_by_name.find(class_name);
-        if (it == index.class_by_name.end() || it->second >= index.classes.size())
-            return std::nullopt;
-        const auto& cls = index.classes[it->second];
-        for (const auto& f : cls.fields) {
-            if (f.name == field_name && !f.type.empty()) {
-                if (declarer)
-                    *declarer = cls.name;
-                return f.type;
-            }
-        }
-        class_name = base_class_lookup_name(cls.base_class);
-    }
-    return std::nullopt;
-}
-
-// Type that the typedef `name` aliases, read from one shard.  A class-scoped
-// typedef such as `my_item::type_id` lives in a file the editor may never open,
-// so the current-file AST pass cannot see it and only the shard knows what it
-// names.
-static std::string typedef_target_in_shard(const SyntaxIndex& index, const std::string& name) {
-    const auto it = index.typedef_by_name.find(name);
-    if (it == index.typedef_by_name.end() || it->second >= index.typedefs.size())
-        return {};
-    return completion_base_type_name(index.typedefs[it->second].resolved);
-}
-
-// Same, but for `owner::name`.  `typedef_by_name` holds one entry per bare
-// name, so a typedef every class declares — `type_id` above all — resolves
-// there to whichever class happened to be indexed first.  The owner-scoped
-// table is the only one that can tell them apart.
-static std::string scoped_typedef_target_in_shard(const SyntaxIndex& index,
-                                                  const std::string& owner,
-                                                  const std::string& name) {
-    const auto it = index.package_type_by_scoped_name.find(package_scoped_key(owner, name));
-    if (it == index.package_type_by_scoped_name.end() || it->second >= index.typedefs.size())
-        return {};
-    return completion_base_type_name(index.typedefs[it->second].resolved);
-}
-
-/// The fields and methods @p cls declares itself; a repeated name is left to
-/// dedupe_completion_items().
-static void append_class_items(const ClassEntry& cls, std::vector<lsCompletionItem>& items) {
-    for (const auto& f : cls.fields) {
-        auto item = make_item(f.name, lsCompletionItemKind::Field);
-        if (!f.type.empty())
-            item.detail = optional<std::string>(f.type);
-        items.push_back(std::move(item));
-    }
-    for (const auto& m : cls.methods) {
-        auto item = make_item(m.name, lsCompletionItemKind::Method);
-        if (!m.return_type.empty())
-            item.detail = optional<std::string>(m.return_type);
-        items.push_back(std::move(item));
-    }
-}
-
-// MemberProvider: fields/methods for class, ports for module/interface.
-class MemberProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::MemberAccess && !ctx.scope_name.empty();
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& /*tok*/) const override {
-        std::vector<lsCompletionItem> items;
-        std::string name = ctx.scope_name;
-
-        // `<interface>.<clocking block>`, set by the member-chain walk.
-        if (name.find('.') != std::string::npos) {
-            for (const auto& v : index.values) {
-                if (v.kind != "clockvar" || v.parent_scope != name)
-                    continue;
-                auto item = make_item(v.name, lsCompletionItemKind::Field);
-                item.detail = optional<std::string>(v.type);
-                items.push_back(std::move(item));
-            }
-            return items;
-        }
-
-        // Resolve "variable." through the visible variable's declared type.
-        // Without this, member access only works for "ClassName." or
-        // "ModuleName.", which is rarely what users type in real code.
-        if (auto value_type = type_of_value(index, ctx.current_scope_name, name)) {
-            const std::string base = completion_base_type_name(*value_type);
-            if (!base.empty())
-                name = base;
-        }
-
-        // Class → fields + methods
-        if (const auto it = index.class_by_name.find(name);
-            it != index.class_by_name.end()) {
-            std::unordered_set<std::string> seen;
-            std::unordered_set<std::string> visited_classes;
-            std::function<void(const ClassEntry&)> add_class_members = [&](const ClassEntry& cls) {
-                if (!visited_classes.insert(cls.name).second)
-                    return; // cycle or diamond — stop
-                if (!cls.base_class.empty()) {
-                    // The clause is stored verbatim, so `extends pkg::base #(8)`
-                    // has to be reduced to `base` before it can be looked up.
-                    if (const auto base_it =
-                            index.class_by_name.find(base_class_lookup_name(cls.base_class));
-                        base_it != index.class_by_name.end())
-                        add_class_members(index.classes[base_it->second]);
-                }
-                for (const auto& f : cls.fields) {
-                    if (!seen.insert(f.name).second)
-                        continue;
-                    auto item = make_item(f.name, lsCompletionItemKind::Field);
-                    if (!f.type.empty())
-                        item.detail = optional<std::string>(f.type);
-                    items.push_back(std::move(item));
-                }
-                for (const auto& m : cls.methods) {
-                    if (!seen.insert(m.name).second)
-                        continue;
-                    auto item = make_item(m.name, lsCompletionItemKind::Method);
-                    if (!m.return_type.empty())
-                        item.detail = optional<std::string>(m.return_type);
-                    items.push_back(std::move(item));
-                }
-            };
-            add_class_members(index.classes[it->second]);
-            return items;
-        }
-
-        // Module or interface → ports / signals
-        if (const auto it = index.module_by_name.find(name);
-            it != index.module_by_name.end()) {
-            const auto& mod = index.modules[it->second];
-            std::unordered_set<std::string> seen;
-            for (const auto& p : mod.ports) {
-                if (!seen.insert(p.name).second)
-                    continue;
-                auto item = make_item(p.name, lsCompletionItemKind::Field);
-                if (!p.direction.empty() || !p.type.empty())
-                    item.detail = optional<std::string>(p.direction + " " + p.type);
-                items.push_back(std::move(item));
-            }
-            for (const auto& v : index.values) {
-                if (v.parent_scope != mod.name)
-                    continue;
-                if (!seen.insert(v.name).second)
-                    continue;
-                auto item = make_item(v.name, lsCompletionItemKind::Field);
-                if (!v.type.empty())
-                    item.detail = optional<std::string>(v.type);
-                items.push_back(std::move(item));
-            }
-            for (const auto& mp : mod.modports) {
-                if (!seen.insert(mp.name).second)
-                    continue;
-                auto item = make_item(mp.name, lsCompletionItemKind::Interface);
-                item.detail = optional<std::string>("modport");
-                items.push_back(std::move(item));
-            }
-            return items;
-        }
-
-        // Typedef resolution:
-        //   * typedef struct packed { ... } packet_t;  -> packet_var.<fields>
-        //   * typedef some_class alias_t;              -> alias_var.<class members>
-        if (const auto it = index.typedef_by_name.find(name);
-            it != index.typedef_by_name.end()) {
-            const auto& td = index.typedefs[it->second];
-            if (td.is_struct) {
-                for (const auto& f : td.fields) {
-                    auto item = make_item(f.name, lsCompletionItemKind::Field);
-                    if (!f.type.empty())
-                        item.detail = optional<std::string>(f.type);
-                    items.push_back(std::move(item));
-                }
-                return items;
-            }
-            if (!td.resolved.empty() && td.resolved != name) {
-                CompletionContext inner = ctx;
-                // `typedef scoreboard #(item, 8) sb_t;` names class `scoreboard`.
-                inner.scope_name = completion_base_type_name(td.resolved);
-                // Depth-limit prevents infinite recursion on mutually-aliased typedefs.
-                // Keep the counter exception-safe even though completion providers
-                // normally return errors as empty lists: a future throwing provider
-                // must not leave this thread permanently closer to the recursion
-                // limit.  That would make later, unrelated completions silently
-                // stop resolving typedef aliases.
-                static thread_local int typedef_depth = 0;
-                struct TypedefDepthGuard {
-                    int& depth;
-                    explicit TypedefDepthGuard(int& d) : depth(d) { ++depth; }
-                    ~TypedefDepthGuard() { --depth; }
-                    TypedefDepthGuard(const TypedefDepthGuard&) = delete;
-                    TypedefDepthGuard& operator=(const TypedefDepthGuard&) = delete;
-                };
-                if (typedef_depth >= 8) return items;
-                TypedefDepthGuard guard(typedef_depth);
-                return provide(inner, index, CancellationToken{});
-            }
-        }
-
-        return items; // unresolved — return empty, don't pollute
-    }
-};
-
 // NamedPortProvider: .portname( ) connections inside module instantiations.
 class NamedPortProvider : public CompletionProvider {
   public:
@@ -2888,129 +2303,6 @@ class ParameterProvider : public CompletionProvider {
     }
 };
 
-// PackageScopeProvider: symbols visible via pkg:: and static class scope.
-class PackageScopeProvider : public CompletionProvider {
-  public:
-    bool accepts(const CompletionContext& ctx) const override {
-        return ctx.kind == CompletionContextKind::PackageScope && !ctx.scope_name.empty();
-    }
-
-    std::vector<lsCompletionItem> provide(const CompletionContext& ctx,
-                                           const SyntaxIndex& index,
-                                           const CancellationToken& /*tok*/) const override {
-        std::vector<lsCompletionItem> items;
-        std::unordered_set<std::string> seen;
-
-        auto add_item = [&](std::string_view label, lsCompletionItemKind kind) {
-            if (label.empty())
-                return;
-            std::string key(label);
-            if (!seen.insert(key).second)
-                return;
-            items.push_back(make_item(key, kind));
-        };
-
-        // Package scope: uvm_pkg::, my_pkg::, ...
-        //
-        // Package symbols are collected while building SyntaxIndex.  Their
-        // detailed kind can be recovered from the global class/typedef/value
-        // tables, but returning Value is still safe when the detailed table
-        // does not have a match (for example for declarations represented
-        // differently by slang).
-        if (const auto it = index.package_symbols.find(ctx.scope_name);
-            it != index.package_symbols.end()) {
-            for (const auto& sym : it->second) {
-                lsCompletionItemKind kind = lsCompletionItemKind::Value;
-                if (index.class_by_name.count(sym))
-                    kind = lsCompletionItemKind::Class;
-                else if (index.typedef_by_name.count(sym))
-                    kind = lsCompletionItemKind::TypeParameter;
-                else {
-                    for (const auto& v : index.values) {
-                        if (v.name == sym && v.parent_scope == ctx.scope_name) {
-                            kind = (v.kind == "function") ? lsCompletionItemKind::Function
-                                                           : lsCompletionItemKind::Variable;
-                            break;
-                        }
-                    }
-                }
-                add_item(sym, kind);
-            }
-        }
-
-        // Package-membership recovery for include-heavy packages.
-        //
-        // Libraries such as UVM build package bodies by `include`-ing many
-        // files. SyntaxIndex records package membership while walking the
-        // package SyntaxTree, so this recovery remains package-filtered instead
-        // of falling back to every global class/typedef in the design.
-        if (index.package_names.count(ctx.scope_name)) {
-            for (const auto& c : index.classes) {
-                if (c.parent_scope == ctx.scope_name)
-                    add_item(c.name, lsCompletionItemKind::Class);
-            }
-            for (const auto& t : index.typedefs) {
-                if (t.parent_scope != ctx.scope_name)
-                    continue;
-                add_item(t.name, t.is_enum ? lsCompletionItemKind::Enum
-                                            : lsCompletionItemKind::TypeParameter);
-                if (t.is_enum) {
-                    for (const auto& em : t.enum_members)
-                        add_item(em.name, lsCompletionItemKind::EnumMember);
-                }
-            }
-            for (const auto& v : index.values) {
-                if (v.parent_scope != ctx.scope_name)
-                    continue;
-                const auto kind = (v.kind == "function") ? lsCompletionItemKind::Function
-                                                          : lsCompletionItemKind::Variable;
-                add_item(v.name, kind);
-            }
-            if (!items.empty())
-                return items;
-        }
-
-        // Static class scope: uvm_config_db#(uvm_object)::, my_class::, ...
-        //
-        // Completion context detection normalizes parameterized class names to
-        // their base declaration name, so `uvm_config_db#(T)::` and
-        // `uvm_config_db::` both look up ClassEntry("uvm_config_db").  We offer
-        // methods first because the main use case is static API calls such as
-        // get/set; fields are also included for completeness and for ordinary
-        // user-defined classes.
-        if (const auto cit = index.class_by_name.find(ctx.scope_name);
-            cit != index.class_by_name.end()) {
-            const auto& cls = index.classes[cit->second];
-            for (const auto& method : cls.methods) {
-                auto item = make_item(method.name, method.is_task ? lsCompletionItemKind::Method
-                                                                  : lsCompletionItemKind::Function);
-                if (!method.return_type.empty())
-                    item.detail = optional<std::string>(method.return_type);
-                items.push_back(std::move(item));
-            }
-            for (const auto& field : cls.fields) {
-                auto item = make_item(field.name, lsCompletionItemKind::Field);
-                if (!field.type.empty())
-                    item.detail = optional<std::string>(field.type);
-                items.push_back(std::move(item));
-            }
-            // A typedef declared in a class body is reached through `::` just
-            // like a static method.  UVM's factory macros make `type_id` the
-            // most-typed member of the lot, so omitting nested types drops it
-            // from every registered class.
-            for (const auto& td : index.typedefs) {
-                if (td.parent_scope != cls.name)
-                    continue;
-                auto item = make_item(td.name, td.is_enum ? lsCompletionItemKind::Enum
-                                                          : lsCompletionItemKind::TypeParameter);
-                if (!td.resolved.empty())
-                    item.detail = optional<std::string>(td.resolved);
-                items.push_back(std::move(item));
-            }
-        }
-        return items;
-    }
-};
 
 static lsCompletionItem macro_item(const MacroEntry& mac) {
     auto item = make_item(mac.name, mac.is_function_like ? lsCompletionItemKind::Function
@@ -3586,293 +2878,6 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
 /// many with `isIncomplete`, and the client asks again as the prefix grows.
 static constexpr size_t kMaxCompletionItems = 200;
 
-/// Class @p name as a request sees it: the live buffer first (newer than any
-/// shard), then the published snapshot ranked by proximity, then the open
-/// buffers the snapshot has not caught up with.
-static const ClassEntry* find_class_for_request(const std::string& name, const SyntaxIndex& here,
-                                                const ProjectIndexSnapshot* snapshot,
-                                                std::string_view from_path,
-                                                const std::vector<OpenIndexShard>& opened) {
-    // A package_scoped_key() name (`pa\nbase_c`) reads the package's table.
-    const auto table_of = [&](const SyntaxIndex& index) -> const auto& {
-        return name.find('\n') != std::string::npos ? index.package_class_by_scoped_name
-                                                    : index.class_by_name;
-    };
-    const auto in = [&](const SyntaxIndex& index) -> const ClassEntry* {
-        const auto& table = table_of(index);
-        const auto it = table.find(name);
-        return it != table.end() && it->second < index.classes.size()
-                   ? &index.classes[it->second]
-                   : nullptr;
-    };
-    if (name.empty())
-        return nullptr;
-    if (const auto* cls = in(here))
-        return cls;
-    if (const auto* cls = snapshot ? snapshot->find_class(name, from_path) : nullptr)
-        return cls;
-    for (const auto& shard : opened)
-        if (const auto* cls = shard.index ? in(*shard.index) : nullptr)
-            return cls;
-    return nullptr;
-}
-
-/// Specialization typedef @p name as a request sees it, in the order
-/// find_class_for_request() asks.
-static const TypedefEntry* find_specialization_for_request(
-    const std::string& name, const SyntaxIndex& here, const ProjectIndexSnapshot* snapshot,
-    std::string_view from_path, const std::vector<OpenIndexShard>& opened) {
-    const auto in = [&](const SyntaxIndex& index) -> const TypedefEntry* {
-        const auto& table = name.find('\n') != std::string::npos
-                                ? index.package_type_by_scoped_name
-                                : index.typedef_by_name;
-        const auto it = table.find(name);
-        return it != table.end() && it->second < index.typedefs.size() &&
-                       is_specialization_typedef(index, index.typedefs[it->second])
-                   ? &index.typedefs[it->second]
-                   : nullptr;
-    };
-    if (name.empty())
-        return nullptr;
-    if (const auto* td = in(here))
-        return td;
-    if (const auto* td = snapshot ? snapshot->find_specialization(name, from_path) : nullptr)
-        return td;
-    for (const auto& shard : opened)
-        if (const auto* td = shard.index ? in(*shard.index) : nullptr)
-            return td;
-    return nullptr;
-}
-
-/// The arguments of the `#(...)` in type text @p text (`drv_base #(item_c)`,
-/// `X #(.REQ(a), .RSP(b))`), in order.  An empty positional argument keeps its
-/// place with an empty value.
-static std::vector<ClassParamEntry> type_arguments_of(std::string_view text) {
-    std::vector<ClassParamEntry> args;
-    const size_t open = text.find("#(");
-    if (open == std::string_view::npos)
-        return args;
-    const auto push = [&](std::string_view arg) {
-        std::string value = trim_copy(std::string(arg));
-        std::string name;
-        if (!value.empty() && value.front() == '.') {
-            const size_t paren = value.find('(');
-            const size_t close = value.rfind(')');
-            if (paren == std::string::npos || close == std::string::npos || close < paren)
-                return;
-            name = trim_copy(value.substr(1, paren - 1));
-            value = trim_copy(value.substr(paren + 1, close - paren - 1));
-        }
-        args.push_back({std::move(name), std::move(value)});
-    };
-    int depth = 0;
-    size_t start = open + 2;
-    for (size_t i = open + 1; i < text.size(); ++i) {
-        const char c = text[i];
-        if (c == '(' || c == '[' || c == '{') {
-            ++depth;
-        } else if (c == ')' || c == ']' || c == '}') {
-            if (--depth == 0) {
-                push(text.substr(start, i - start));
-                break;
-            }
-        } else if (c == ',' && depth == 1) {
-            push(text.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    if (args.size() == 1 && args.front().name.empty() && args.front().value.empty())
-        args.clear(); // `#()`
-    return args;
-}
-
-/// Type parameter name -> the type it stands for, in one class.
-using TypeBindings = std::vector<ClassParamEntry>;
-
-/// @p text with a parameter @p bindings knows replaced by what it stands for;
-/// its bare type name otherwise.
-static std::string substitute_type(const TypeBindings& bindings, const std::string& text) {
-    std::string name = completion_base_type_name(text);
-    for (const auto& b : bindings)
-        if (b.name == name)
-            return b.value;
-    return name;
-}
-
-/// @p cls's parameters given the arguments @p args, which are written where
-/// @p outer binds names.  A parameter no argument sets takes its default,
-/// which is written in @p cls and may name an earlier parameter
-/// (`type RSP = REQ`).
-static TypeBindings bind_class_parameters(const ClassEntry& cls,
-                                          const std::vector<ClassParamEntry>& args,
-                                          const TypeBindings& outer) {
-    TypeBindings bound;
-    bound.reserve(cls.params.size());
-    for (size_t i = 0; i < cls.params.size(); ++i) {
-        const auto& param = cls.params[i];
-        const ClassParamEntry* arg = nullptr;
-        for (size_t a = 0; a < args.size() && !arg; ++a)
-            if (args[a].name.empty() ? a == i : args[a].name == param.name)
-                arg = &args[a];
-        std::string value = arg && !arg->value.empty() ? substitute_type(outer, arg->value)
-                                                       : substitute_type(bound, param.value);
-        if (!value.empty())
-            bound.push_back({param.name, std::move(value)});
-    }
-    return bound;
-}
-
-/// How a request finds a class, or a specialization typedef, by name.
-struct TypeLookup {
-    std::function<const ClassEntry*(const std::string&)> class_named;
-    std::function<const TypedefEntry*(const std::string&)> specialization_named;
-};
-
-/// The class type text @p written (`drv_base #(x)`, `pa::base_t`) names --
-/// through a specialization typedef if it is one, whose arguments then land in
-/// @p args and @p through_typedef is set.  A package-qualified name is looked
-/// up in that package first; only when it finds nothing there is the bare name
-/// ranked by proximity.
-static const ClassEntry* class_or_specialization(const std::string& written,
-                                                 const TypeLookup& lookup,
-                                                 std::vector<ClassParamEntry>* args,
-                                                 bool* through_typedef = nullptr) {
-    const auto class_written = [&](const std::string& text) -> const ClassEntry* {
-        if (const std::string scoped = package_scoped_name(text); !scoped.empty())
-            if (const auto* cls = lookup.class_named(scoped))
-                return cls;
-        return lookup.class_named(base_class_lookup_name(text));
-    };
-    for (const std::string& key : {package_scoped_name(written), base_class_lookup_name(written)}) {
-        if (key.empty())
-            continue;
-        if (const auto* cls = lookup.class_named(key))
-            return cls;
-        if (const auto* td = lookup.specialization_named(key)) {
-            if (args)
-                *args = type_arguments_of(td->resolved);
-            if (through_typedef)
-                *through_typedef = true;
-            return class_written(td->resolved);
-        }
-    }
-    return nullptr;
-}
-
-/// A bare identifier in a method of @p class_name: what the class declares and
-/// inherits, filtered by the typed prefix.  @p depth receives each offered
-/// name's distance from the class (0 = its own); a name already in it is
-/// declared nearer and is skipped.  An `extends` may name a specialization
-/// typedef (`typedef drv_base #(item_c) base_t;`), package-qualified or not.
-///
-/// Levels the live buffer declares are read from it on every keystroke; from
-/// the first level it does not, the published snapshot answers the rest of the
-/// chain from its per-snapshot cache.
-static void append_class_member_items(const std::string& class_name, const CompletionContext& ctx,
-                                      const SyntaxIndex& here, const ProjectIndexSnapshot* snapshot,
-                                      std::string_view from_path,
-                                      const std::vector<OpenIndexShard>& opened,
-                                      std::vector<lsCompletionItem>& items,
-                                      std::unordered_map<std::string, int>& depth) {
-    const auto add = [&](const std::string& name, const std::string& detail, bool is_method,
-                         int level) {
-        if (!ctx.prefix.empty() && prefix_score(name, ctx.prefix) == 0)
-            return;
-        if (!depth.try_emplace(name, level).second)
-            return;
-        auto item = make_item(name, is_method ? lsCompletionItemKind::Method
-                                              : lsCompletionItemKind::Field);
-        if (!detail.empty())
-            item.detail = optional<std::string>(detail);
-        items.push_back(std::move(item));
-    };
-    const auto lookup_in = [&](const ProjectIndexSnapshot* snap,
-                               const std::vector<OpenIndexShard>& shards) {
-        return TypeLookup{[&, snap](const std::string& name) {
-                              return find_class_for_request(name, here, snap, from_path, shards);
-                          },
-                          [&, snap](const std::string& name) {
-                              return find_specialization_for_request(name, here, snap, from_path,
-                                                                     shards);
-                          }};
-    };
-    const std::vector<OpenIndexShard> no_shards;
-    const TypeLookup here_only = lookup_in(nullptr, no_shards);
-    const TypeLookup everywhere = lookup_in(snapshot, opened);
-    constexpr int kMaxLevels = 16; // the member-access climb's limit
-    std::unordered_set<const ClassEntry*> visited;
-    std::string name = class_name;
-    for (int level = 0; level <= kMaxLevels && !name.empty(); ++level) {
-        const ClassEntry* cls = class_or_specialization(name, here_only, nullptr);
-        if (!cls && level > 0 && snapshot && snapshot->find_class_written(name, from_path)) {
-            for (const auto& m : *snapshot->inherited_members(name, from_path))
-                add(m.name, m.detail, m.is_method, level - 1 + m.depth);
-            return;
-        }
-        if (!cls)
-            cls = class_or_specialization(name, everywhere, nullptr);
-        if (!cls || !visited.insert(cls).second)
-            return;
-        for (const auto& f : cls->fields)
-            add(f.name, f.type, false, level);
-        for (const auto& m : cls->methods)
-            add(m.name, m.return_type, true, level);
-        name = cls->base_class;
-    }
-}
-
-/// What the type parameter @p type of class @p declarer stands for in an
-/// object of class @p start specialized by @p start_args (a handle's
-/// `drv_base #(item_c) h;`, or none).
-///
-/// `class bus_driver extends dv_base_driver #(bus_item)` with
-/// `class dv_base_driver #(type ITEM_T) extends uvm_driver #(ITEM_T)` inherits
-/// uvm_driver's `REQ req;`, and REQ is bus_item there.  Each `extends X #(...)`
-/// step maps its arguments, by position or name and written in the subclass's
-/// scope, to X's parameters; a parameter no argument sets takes its default.
-/// An `extends` may name a specialization typedef.  At most kMaxSteps steps,
-/// each one lookup.  @p type itself when it is no parameter.
-///
-/// A chain cut before @p declarer answers empty: an argument in it may have set
-/// the parameter, and the default would offer the wrong members.  A base no
-/// lookup finds (a class-scoped typedef) counts as such an argument.  Only a
-/// chain cut for depth with no argument at all falls back to @p declarer's
-/// default.
-static std::string resolve_type_parameter(const std::string& type, const ClassEntry* start,
-                                          const std::vector<ClassParamEntry>& start_args,
-                                          const std::string& declarer, const TypeLookup& lookup) {
-    constexpr int kMaxSteps = 8;
-    if (!start || type.empty())
-        return type;
-    bool any_argument = !start_args.empty();
-    TypeBindings bindings = bind_class_parameters(*start, start_args, {});
-    const ClassEntry* cls = start;
-    for (int step = 0; cls && cls->name != declarer; ++step) {
-        std::vector<ClassParamEntry> args = cls->base_args;
-        bool through_typedef = false;
-        const ClassEntry* base =
-            step < kMaxSteps && !cls->base_class.empty()
-                ? class_or_specialization(cls->base_class, lookup, &args, &through_typedef)
-                : nullptr;
-        // A base no lookup finds may hide arguments (a class-scoped typedef).
-        any_argument = any_argument || !args.empty() || (!base && step < kMaxSteps);
-        if (!base) {
-            cls = nullptr;
-            break;
-        }
-        // A typedef's arguments are written where it is declared.
-        bindings = bind_class_parameters(*base, args, through_typedef ? TypeBindings{} : bindings);
-        cls = base;
-    }
-    if (!cls) {
-        if (any_argument)
-            return {};
-        const auto* own = lookup.class_named(declarer);
-        return own ? substitute_type(bind_class_parameters(*own, {}, {}), type) : type;
-    }
-    return substitute_type(bindings, type);
-}
-
 /// Every macro the asking file's project defines, in any of its files.  A file
 /// in no project gets none: it keeps only what its own includes reach, which
 /// the AST pass already offers.
@@ -3984,10 +2989,8 @@ static bool append_project_macro_items(const DocumentState& state, const Complet
 CompletionEngine::CompletionEngine() {
     // Semantic providers first (they have narrower accepts() and higher
     // relevance); structural providers last.
-    providers_.push_back(std::make_unique<MemberProvider>());
     providers_.push_back(std::make_unique<NamedPortProvider>());
     providers_.push_back(std::make_unique<ParameterProvider>());
-    providers_.push_back(std::make_unique<PackageScopeProvider>());
     providers_.push_back(std::make_unique<MacroProvider>());
     providers_.push_back(std::make_unique<NewExpressionProvider>());
     providers_.push_back(std::make_unique<BaseClassProvider>());
@@ -4035,6 +3038,94 @@ static bool completion_context_needs_project_index(CompletionContextKind kind) {
         return false;
     }
     return false;
+}
+
+/// What stands behind the `.` or `::` the word at @p pos follows, when a value or a
+/// scope does.
+static std::optional<Analyzer::Members> members_before(const std::shared_ptr<const DocumentState>& state,
+                                                       const Analyzer& analyzer, size_t offset) {
+    const std::string& text = state->text;
+    size_t behind = offset;
+    backward_read_word(text, behind);
+    backward_skip_ws(text, behind);
+    if (behind == 0 || (text[behind - 1] != '.' &&
+                        (behind < 2 || text.compare(behind - 2, 2, "::") != 0)))
+        return std::nullopt;
+    return analyzer.members_after(state, place_in(text, behind));
+}
+
+static lsCompletionItem member_item(const Analyzer::Members::Member& member, bool scope) {
+    using enum names::DeclKind;
+    auto kind = lsCompletionItemKind::Field;
+    switch (member.kind) {
+    case Class:
+        kind = lsCompletionItemKind::Class;
+        break;
+    case Typedef:
+    case ForwardTypedef:
+    case TypeParameter:
+        kind = lsCompletionItemKind::TypeParameter;
+        break;
+    case Subroutine:
+    case Prototype:
+        kind = scope ? lsCompletionItemKind::Function : lsCompletionItemKind::Method;
+        break;
+    case EnumMember:
+        kind = lsCompletionItemKind::EnumMember;
+        break;
+    case Interface:
+    case Modport:
+        kind = lsCompletionItemKind::Interface;
+        break;
+    case Module:
+    case Instance:
+        kind = lsCompletionItemKind::Module;
+        break;
+    case Variable:
+    case Parameter:
+        if (scope)
+            kind = lsCompletionItemKind::Variable;
+        break;
+    default:
+        break;
+    }
+    auto item = make_item(member.name, kind);
+    if (!member.detail.empty())
+        item.detail = optional<std::string>(member.detail);
+    else if (member.kind == Modport)
+        item.detail = optional<std::string>("modport");
+    return item;
+}
+
+/// Whether @p member can stand after the dot or `::`.
+static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::Members& after) {
+    using enum names::DeclKind;
+    if (member.name == "new")
+        return after.super;
+    switch (member.kind) {
+    case Formal:
+        return false;
+    case Class:
+    case Typedef:
+    case ForwardTypedef:
+    case TypeParameter:
+    case EnumMember:
+        return after.scope;
+    default:
+        return true;
+    }
+}
+
+/// Whether @p member of the class around can be named with nothing before it.
+static bool can_stand_alone(const Analyzer::Members::Member& member) {
+    return member.name != "new" && member.kind != names::DeclKind::Formal &&
+           member.kind != names::DeclKind::Constraint;
+}
+
+/// The methods of arrays and queues (LRM 7.9, 7.10, 7.12).
+static void append_array_methods(std::vector<lsCompletionItem>& items) {
+    for (const auto name : names::array_methods())
+        items.push_back(make_item(std::string(name), lsCompletionItemKind::Method));
 }
 
 CompletionContext CompletionEngine::detect_context(const DocumentState& state, int line, int col,
@@ -4284,10 +3375,11 @@ void CompletionEngine::rank_and_sort(std::vector<lsCompletionItem>& items,
 }
 
 CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& params,
-                                           const DocumentState& state,
+                                           const std::shared_ptr<const DocumentState>& snapshot,
                                            const Analyzer& analyzer,
                                            const CancellationToken& tok,
                                            const DesignConfig& design) const {
+    const DocumentState& state = *snapshot;
     CompletionList result;
     result.isIncomplete = false;
 
@@ -4296,6 +3388,7 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
     SyntaxIndex context_index;
 
     CompletionContext ctx;
+    std::optional<Analyzer::Members> members;
     try {
         // Context detection should stay cheap for ordinary typing.  The current
         // buffer index has enough information to decide whether the cursor is
@@ -4309,7 +3402,11 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         // ~18ms -> ~37ms per member-access completion on a UVM buffer for no
         // change in results; the AST-based detection below already answers the
         // questions detection actually asks.
+        members = members_before(snapshot, analyzer, position_to_offset(state.text, line, col));
         ctx = detect_context(state, line, col, context_index);
+        if (members)
+            ctx.kind = members->scope ? CompletionContextKind::PackageScope
+                                      : CompletionContextKind::MemberAccess;
     } catch (...) {
         ctx.kind = CompletionContextKind::Identifier;
     }
@@ -4384,12 +3481,8 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
             add_local_names(*shard.index);
 
     std::vector<lsCompletionItem> all_items;
-    // A second name the shard layer should also be asked about, when the typed
-    // scope only aliases the type that actually owns the members.
-    std::string aliased_scope_name;
     // Inside a class method: each offered name's distance from that class.
     std::unordered_map<std::string, int> member_depth;
-    CurrentFileReceiver receiver;
 
     switch (ctx.kind) {
     case CompletionContextKind::Identifier:
@@ -4407,29 +3500,22 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
                     state.previous_parsed->parse_time <= kPreviousParseWalkBudget
                 ? *state.previous_parsed
                 : state;
-        if (&parsed != &state)
-            ctx.current_scope_name = infer_current_scope(
-                parsed, context_index, position_to_offset(parsed.text, line, col), line);
+        std::vector<std::string> in_class;
+        ctx.current_scope_name =
+            infer_current_scope(parsed, context_index,
+                                position_to_offset(parsed.text, line, col), line, &in_class);
         auto items = current_file_identifier_items_from_ast(parsed, ctx);
         auto macros = current_file_macro_items_from_ast(state, true);
-        if (!ctx.current_scope_name.empty()) {
-            const auto snapshot = analyzer.project_index_snapshot();
-            // The previous parse's own index is built once per parse, a full
-            // pass over the file: ask the published shards first, which carry
-            // this file's classes as of its last publish when it is listed.
-            const SyntaxIndex* here = &current_file_index;
-            if (&parsed != &state &&
-                !find_class_for_request(ctx.current_scope_name, *here, snapshot.get(),
-                                        state.normalized_path, *opened_shards))
-                here = &get_dynamic_index(parsed);
-            if (find_class_for_request(ctx.current_scope_name, *here, snapshot.get(),
-                                       state.normalized_path, *opened_shards)) {
-                for (const auto& item : items)
-                    member_depth.emplace(item.label, 0);
-                append_class_member_items(ctx.current_scope_name, ctx, *here, snapshot.get(),
-                                          state.normalized_path, *opened_shards, items,
-                                          member_depth);
-            }
+        if (!in_class.empty()) {
+            const auto of_class = analyzer.members_of_class(
+                &parsed == &state ? snapshot : state.previous_parsed, in_class);
+            for (const auto& item : items)
+                member_depth.emplace(item.label, 0);
+            for (const auto& member : of_class.members)
+                if ((ctx.prefix.empty() || prefix_score(member.name, ctx.prefix) != 0) &&
+                    can_stand_alone(member) &&
+                    member_depth.try_emplace(member.name, member.level).second)
+                    items.push_back(member_item(member, false));
         }
         all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
                          std::make_move_iterator(items.end()));
@@ -4438,12 +3524,16 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
         append_current_file_imported_package_items(state, ctx, all_items);
         break;
     }
-    case CompletionContextKind::MemberAccess: {
-        auto items = current_file_member_access_items_from_ast(state, ctx, receiver);
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
+    case CompletionContextKind::MemberAccess:
+    case CompletionContextKind::PackageScope:
+        if (members) {
+            for (const auto& member : members->members)
+                if (can_follow(member, *members))
+                    all_items.push_back(member_item(member, members->scope));
+            if (members->array)
+                append_array_methods(all_items);
+        }
         break;
-    }
     case CompletionContextKind::NamedPort:
     case CompletionContextKind::Parameter: {
         auto items = current_file_named_argument_items_from_ast(state, ctx);
@@ -4459,56 +3549,6 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
             result.isIncomplete = true;
         break;
     }
-    case CompletionContextKind::PackageScope: {
-        auto items = current_file_package_scope_items_from_ast(state, ctx.scope_name);
-        if (items.empty()) {
-            // `my_item::type_id::` — the scope is a typedef, so the members
-            // being asked for belong to the type it names.
-            const auto target = current_file_typedef_target_from_ast(state, ctx.scope_name);
-            if (!target.empty() && target != ctx.scope_name) {
-                aliased_scope_name = target;
-                items = current_file_package_scope_items_from_ast(state, target);
-            }
-        }
-        if (aliased_scope_name.empty()) {
-            // The typedef itself may be declared in a file that is never
-            // opened, leaving the shard as the only place that knows the type
-            // it names.  Try the qualifier-scoped table across every shard
-            // first; the bare-name table cannot distinguish two classes that
-            // declare the same typedef name, so it is only a last resort.
-            auto scan_shards = [&](auto&& lookup) {
-                for (const auto& shard : *opened_shards) {
-                    if (!shard.index)
-                        continue;
-                    aliased_scope_name = lookup(*shard.index);
-                    if (!aliased_scope_name.empty())
-                        return;
-                }
-                for (const auto* shard : project_shards) {
-                    if (!shard)
-                        continue;
-                    aliased_scope_name = lookup(*shard);
-                    if (!aliased_scope_name.empty())
-                        return;
-                }
-            };
-
-            if (!ctx.scope_qualifier.empty())
-                scan_shards([&](const SyntaxIndex& index) {
-                    return scoped_typedef_target_in_shard(index, ctx.scope_qualifier,
-                                                          ctx.scope_name);
-                });
-            if (aliased_scope_name.empty())
-                scan_shards([&](const SyntaxIndex& index) {
-                    return typedef_target_in_shard(index, ctx.scope_name);
-                });
-            if (aliased_scope_name == ctx.scope_name)
-                aliased_scope_name.clear();
-        }
-        all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
-                         std::make_move_iterator(items.end()));
-        break;
-    }
     case CompletionContextKind::NewExpression:
     case CompletionContextKind::BaseClass: {
         auto items = current_file_class_name_items_from_ast(state);
@@ -4521,401 +3561,22 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
     }
 
     try {
-        CompletionContext indexed_ctx = ctx;
-        std::vector<std::string> inherited_scopes;
-        // The receiver's class and its bases as far as another file declares
-        // them, each the declaration meant.
-        std::vector<const ClassEntry*> followed;
-        bool all_bases_found = true;
-        std::optional<ClassFinder> classes; // owns what `followed` points into
-        if (ctx.kind == CompletionContextKind::MemberAccess && !ctx.scope_name.empty()) {
-            // Member access is inherently layered:
-            //
-            //   current/open layer:  my_handle is declared as some_pkg::my_class
-            //   open/project shard:  my_class members are indexed in another file
-            //
-            // A flat merged index used to make type_of_value(current variable)
-            // and class_by_name(other-file class) visible to the same provider
-            // invocation.  Now that open/project shards remain separate,
-            // resolve the receiver's type once from the current/open layer and
-            // ask each shard for members of that type.  This keeps the
-            // no-flat-merge rule without losing the common
-            // "variable_of_other_file_class." completion case.
-            // A `this` / `super` receiver already carries its type: there is no
-            // variable of that name to look up, and asking for one would search
-            // for a declaration named after the class itself.
-            std::optional<std::string> value_type;
-            std::string declared_text; // the receiver's, with its `#(...)`
-            std::vector<ClassParamEntry> value_args; // value_type's `#(...)`
-            if (!ctx.receiver_type.empty()) {
-                value_type = ctx.receiver_type;
-            } else {
-                // didChange no longer stores current-file declarations in the
-                // index, so a receiver declared in the buffer being edited is
-                // only visible in its AST — check that first.  Asking the
-                // merged index before the AST let its unscoped fallback match
-                // a same-named symbol declared in an unrelated file (e.g. two
-                // modules that both happen to have a port named `reg2hw`) win
-                // over the receiver's real type in this file.
-                const std::string ast_type =
-                    current_file_type_of_name_from_ast(state, ctx, &declared_text);
-                if (!ast_type.empty() && ast_type != ctx.scope_name)
-                    value_type = ast_type;
-            }
-            if (!value_type)
-                value_type = type_of_value(completion_index, ctx.current_scope_name,
-                                           ctx.scope_name);
-            if (!value_type) {
-                for (const auto& shard : *opened_shards) {
-                    if (!shard.index)
-                        continue;
-                    value_type = type_of_value(*shard.index, ctx.current_scope_name,
-                                               ctx.scope_name);
-                    if (value_type)
-                        break;
-                }
-            }
-            if (value_type)
-                value_args =
-                    type_arguments_of(declared_text.empty() ? *value_type : declared_text);
-            classes.emplace(state, project_index, opened_shards);
-            // The scopes around the cursor, for a type name written there.
-            std::vector<std::string> scopes;
-            if (!ctx.current_scope_name.empty()) {
-                scopes.push_back(ctx.current_scope_name);
-                if (state.tree)
-                    if (const auto* own = CurrentFileClasses(*state.tree)
-                                              .enclosing(ctx.current_scope_name,
-                                                         position_to_offset(state.text, line, col)))
-                        for (auto& name : CurrentFileClasses::scopes_around(*own))
-                            scopes.push_back(std::move(name));
-            }
-            // The class whose body the type in hand is written in, null for the
-            // cursor's own scope.
-            const ClassEntry* written_in = nullptr;
-            const auto class_of = [&](const std::string& type) {
-                return written_in ? classes->in_class(type, *written_in)
-                                  : classes->at(type, scopes, line + 1, col);
-            };
-            // Field @p field of @p cls or of a class it inherits.
-            const auto field_of = [&](const ClassEntry* cls, const std::string& field)
-                -> std::pair<const ClassEntry*, const FieldEntry*> {
-                if (cls)
-                    for (const auto* level : classes->with_bases(*cls))
-                        for (const auto& f : level->fields)
-                            if (f.name == field && !f.type.empty())
-                                return {level, &f};
-                return {};
-            };
-            // `class bus_driver extends uvm_driver #(bus_item)`: an inherited
-            // `REQ req;` is a bus_item here (resolve_type_parameter()).
-            const TypeLookup lookup{
-                [&](const std::string& name) {
-                    return find_class_for_request(name, current_file_index, project_index.get(),
-                                                  state.normalized_path, *opened_shards);
-                },
-                [&](const std::string& name) {
-                    return find_specialization_for_request(name, current_file_index,
-                                                           project_index.get(),
-                                                           state.normalized_path, *opened_shards);
-                }};
-            // Field @p field of the class @p name names (as written, so `pa::`
-            // picks the package) or of a class it inherits, across files, one
-            // lookup per level; @p declarer receives the class declaring it.
-            const auto inherited_field = [&](std::string name, const std::string& field,
-                                             std::string& declarer) -> std::optional<std::string> {
-                std::unordered_set<std::string> visited;
-                for (int level = 0; level < 16 && !name.empty() && visited.insert(name).second;
-                     ++level) {
-                    const auto* cls = class_or_specialization(name, lookup, nullptr);
-                    if (!cls)
-                        break;
-                    for (const auto& f : cls->fields)
-                        if (f.name == field && !f.type.empty()) {
-                            declarer = cls->name;
-                            return f.type;
-                        }
-                    name = cls->base_class;
-                }
-                return std::nullopt;
-            };
-            // @p type, declared by @p declarer, as a member of the enclosing
-            // class; value_args follow when it is no parameter.
-            const auto bind_parameter = [&](const std::string& type, const std::string& declarer) {
-                const auto* owner = lookup.class_named(ctx.current_scope_name);
-                const std::string name = completion_base_type_name(type);
-                value_args.clear();
-                if (!owner || name.empty() || lookup.class_named(name)) {
-                    value_args = type_arguments_of(type);
-                    return type;
-                }
-                return resolve_type_parameter(name, owner, {},
-                                              declarer.empty() ? owner->name : declarer, lookup);
-            };
-            if (!value_type && !ctx.current_scope_name.empty()) {
-                // The receiver can also be a field the enclosing class only
-                // inherits, so its declaration is in whichever shard holds the
-                // base class.
-                const std::string base =
-                    current_file_unresolved_base_class(state, ctx.current_scope_name);
-                std::string declarer;
-                const auto [level, inherited] =
-                    field_of(class_of(ctx.current_scope_name), ctx.scope_name);
-                if (inherited) {
-                    value_type = inherited->type;
-                    declarer = level->name;
-                } else if (!base.empty()) {
-                    // From the enclosing class's `extends` as written: a
-                    // package qualifier there picks the base.
-                    const auto* own = lookup.class_named(ctx.current_scope_name);
-                    value_type = own ? inherited_field(own->base_class, ctx.scope_name, declarer)
-                                     : inherited_field(base, ctx.scope_name, declarer);
-                    for (const auto& shard : *opened_shards) {
-                        if (value_type)
-                            break;
-                        if (shard.index)
-                            value_type = field_type_in_shard_hierarchy(*shard.index, base,
-                                                                       ctx.scope_name, &declarer);
-                    }
-                    for (const auto* shard : project_shards) {
-                        if (value_type)
-                            break;
-                        if (shard)
-                            value_type = field_type_in_shard_hierarchy(*shard, base,
-                                                                       ctx.scope_name, &declarer);
-                    }
-                }
-                if (value_type) {
-                    auto bound = bind_parameter(*value_type, declarer);
-                    if (completion_base_type_name(bound) == completion_base_type_name(*value_type))
-                        written_in = level;
-                    value_type = std::move(bound);
-                }
-            } else if (value_type && ctx.receiver_type.empty() && !ctx.current_scope_name.empty()) {
-                // `T item;` in this class: T's default.
-                value_type = bind_parameter(declared_text.empty() ? *value_type : declared_text,
-                                            {});
-            }
-            // `mine::agent h;` keeps the package that picks the class.
-            if (value_type && !declared_text.empty() &&
-                *value_type == completion_base_type_name(declared_text))
-                value_type = declared_text;
-            // A type parameter whose chain was cut: no answer beats a wrong one.
-            if (value_type && value_type->empty()) {
-                value_type.reset();
-            }
-            // `a.b.c.` — the steps above resolved the receiver `a`.  Each
-            // remaining hop is a field of the type resolved so far, and
-            // FieldEntry already carries the field's syntactic type, so a hop
-            // costs one map lookup per shard rather than another tree walk.
-            // A hop nothing can explain leaves value_type empty, which is the
-            // same state as an unresolvable receiver.
-            std::string clocking_scope;
-            for (const auto& hop : ctx.member_chain) {
-                if (!value_type)
-                    break;
-                std::string owner = completion_base_type_name(*value_type);
-                const ClassEntry* owner_class = class_of(*value_type);
-                const auto [level, field] = field_of(owner_class, hop);
-                // `base_t h;` names drv_base #(item_c) through a typedef.
-                if (!field)
-                    owner_class = class_or_specialization(owner, lookup, &value_args);
-                if (owner_class)
-                    owner = owner_class->name;
-                std::string declarer = field ? level->name : owner;
-                written_in = level;
-                value_type = field ? std::optional(field->type)
-                                   : current_file_field_type_from_ast(state, owner, hop);
-                if (!value_type && owner_class)
-                    value_type = inherited_field(owner, hop, declarer);
-                if (!value_type)
-                    value_type = field_type_in_shard(completion_index, owner, hop);
-                for (const auto& shard : *opened_shards) {
-                    if (value_type)
-                        break;
-                    if (shard.index)
-                        value_type = field_type_in_shard(*shard.index, owner, hop);
-                }
-                for (const auto* shard : project_shards) {
-                    if (value_type)
-                        break;
-                    if (shard)
-                        value_type = field_type_in_shard(*shard, owner, hop);
-                }
-                // A field typed by a type parameter: what the receiver's
-                // specialization (`drv_base #(item_c) h;`) makes it.
-                std::vector<ClassParamEntry> next_args;
-                if (value_type) {
-                    const std::string declared = completion_base_type_name(*value_type);
-                    const std::string bound =
-                        owner_class && !lookup.class_named(declared)
-                            ? resolve_type_parameter(declared, owner_class, value_args, declarer,
-                                                     lookup)
-                            : declared;
-                    if (bound == declared)
-                        next_args = type_arguments_of(*value_type);
-                    else if (bound.empty())
-                        value_type.reset(); // chain cut: no answer beats a wrong one
-                    else
-                        value_type = bound;
-                    if (bound != declared)
-                        written_in = nullptr;
-                }
-                value_args = std::move(next_args);
-                // `vif.drv_cb.`: a last hop that is no field may name a clocking
-                // block of the interface; its clockvars are filed under
-                // `<interface>.<block>` (index_clocking_block()).
-                if (!value_type && &hop == &ctx.member_chain.back()) {
-                    const auto names_clocking = [&](const SyntaxIndex* index) {
-                        return index &&
-                               std::any_of(index->values.begin(), index->values.end(),
-                                           [&](const ValueEntry& v) {
-                                               return v.kind == "clocking" && v.name == hop &&
-                                                      v.parent_scope == owner;
-                                           });
-                    };
-                    bool found = names_clocking(&completion_index);
-                    for (const auto& shard : *opened_shards)
-                        found = found || names_clocking(shard.index);
-                    for (const auto* shard : project_shards)
-                        found = found || names_clocking(shard);
-                    if (found)
-                        clocking_scope = owner + "." + hop;
-                }
-            }
-            // From here on by declaration, the levels this file declares apart:
-            // those came from its tree.
-            const auto follow = [&](const ClassEntry* cls) {
-                if (cls)
-                    for (const auto* level : classes->with_bases(*cls))
-                        followed.push_back(level);
-            };
-            for (const auto& base : receiver.elsewhere) {
-                const auto* cls = classes->at(base.written, base.scopes, base.line, base.col);
-                all_bases_found = all_bases_found && cls;
-                follow(cls);
-            }
-            if (value_type && !receiver.is_class && receiver.elsewhere.empty())
-                follow(class_of(*value_type));
-            // `this.k.`: scope_name is the class itself, whose members are no
-            // answer when `k` is a constraint, a method or misspelt.
-            if (!ctx.receiver_type.empty() && !ctx.member_chain.empty())
-                indexed_ctx.scope_name.clear();
-            if (value_type) {
-                std::string base = completion_base_type_name(*value_type);
-                // `bus_sb_t sb;` -- the handle's type is a typedef in this
-                // buffer, which no shard layer below can see.
-                if (auto target = current_file_typedef_target_from_ast(state, base, true);
-                    !target.empty())
-                    base = std::move(target);
-                if (!base.empty())
-                    indexed_ctx.scope_name = base;
-            } else if (!clocking_scope.empty()) {
-                indexed_ctx.scope_name = clocking_scope;
-            }
-            // Each shard's MemberProvider climbs only the bases that shard
-            // declares, and UVM puts every level of a hierarchy in its own file
-            // (`bus_item` -> `uvm_sequence_item` -> ... -> `uvm_object`), so
-            // climb across the layers here and ask the shards for every level.
-            // The AST pass already emitted the levels this buffer declares.
-            // Two projects may each declare a class of the same name with a
-            // different base: take the one nearest this file (rank, don't
-            // filter); the ranked list carries header shards and unlisted
-            // buffers too.  Opened shards cover a buffer not yet published.
-            std::shared_ptr<const std::vector<const ExtraFileInfo*>> ranked;
-            const auto shard_base_of = [&](const std::string& cls) -> std::optional<std::string> {
-                const auto lookup = [&](const SyntaxIndex& index) -> std::optional<std::string> {
-                    const auto it = index.class_by_name.find(cls);
-                    if (it == index.class_by_name.end() || it->second >= index.classes.size())
-                        return std::nullopt;
-                    return base_class_lookup_name(index.classes[it->second].base_class);
-                };
-                if (!ranked)
-                    ranked = analyzer.ranked_extra_files(state);
-                if (ranked)
-                    for (const auto* extra : *ranked)
-                        if (extra && extra->index)
-                            if (auto base = lookup(*extra->index))
-                                return base;
-                for (const auto& shard : *opened_shards)
-                    if (shard.index)
-                        if (auto base = lookup(*shard.index))
-                            return base;
-                return std::nullopt;
-            };
-            constexpr size_t kMaxInheritedScopes = 16;
-            std::unordered_set<std::string> visited{indexed_ctx.scope_name};
-            std::string cls = indexed_ctx.scope_name;
-            bool in_this_file = true;
-            while (!cls.empty() && inherited_scopes.size() < kMaxInheritedScopes) {
-                std::string base;
-                if (in_this_file) {
-                    const auto here = current_file_class_base(state, cls);
-                    in_this_file = here.declared_here;
-                    base = here.base;
-                }
-                if (!in_this_file)
-                    base = shard_base_of(cls).value_or(std::string{});
-                if (base.empty() || !visited.insert(base).second)
-                    break;
-                inherited_scopes.push_back(base);
-                cls = std::move(base);
-            }
-        }
-
-        std::vector<CompletionContext> shard_contexts;
-        if (ctx.kind != CompletionContextKind::MemberAccess || !indexed_ctx.scope_name.empty())
-            shard_contexts.push_back(indexed_ctx);
-        inherited_scopes.push_back(aliased_scope_name);
-        for (const auto& alias : inherited_scopes) {
-            if (alias.empty())
-                continue;
-            CompletionContext alias_ctx = indexed_ctx;
-            alias_ctx.scope_name = alias;
-            shard_contexts.push_back(std::move(alias_ctx));
-        }
-
-        // `super.` in `class agent extends vend::agent`: by name the shards would
-        // answer with the class's own members, so the declarations alone do.
-        const bool declarations_only =
-            ctx.receiver_is_super && ctx.member_chain.empty() &&
-            ctx.scope_name == ctx.current_scope_name && (receiver.is_class || !followed.empty());
-        // The tree answered for this file's classes; its own shard would only
-        // add others of the same names.  One of those may be the base nothing
-        // above could place (`p2::base`, which p2 only exports).
-        if (receiver.is_class && all_bases_found && project_index)
-            for (const auto& shard : project_index->shards)
-                if (shard.uri == state.uri)
-                    std::erase(project_shards, shard.index.get());
-
         for (const auto& provider : providers_) {
             if (tok.cancelled) throw CompletionCancelled{};
-            if (declarations_only || !provider->accepts(ctx)) continue;
-            auto items = provider->provide(ctx, completion_index, tok);
-            all_items.insert(all_items.end(),
-                             std::make_move_iterator(items.begin()),
-                             std::make_move_iterator(items.end()));
-            for (const auto& shard_ctx : shard_contexts) {
-                for (const auto& shard : *opened_shards) {
-                    if (!shard.index)
-                        continue;
-                    auto open_items = provider->provide(shard_ctx, *shard.index, tok);
-                    all_items.insert(all_items.end(),
-                                     std::make_move_iterator(open_items.begin()),
-                                     std::make_move_iterator(open_items.end()));
-                }
-                for (const auto* shard : project_shards) {
-                    if (!shard)
-                        continue;
-                    auto project_items = provider->provide(shard_ctx, *shard, tok);
-                    all_items.insert(all_items.end(),
-                                     std::make_move_iterator(project_items.begin()),
-                                     std::make_move_iterator(project_items.end()));
-                }
-            }
+            if (!provider->accepts(ctx)) continue;
+            const auto add = [&](const SyntaxIndex& index) {
+                auto items = provider->provide(ctx, index, tok);
+                all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
+                                 std::make_move_iterator(items.end()));
+            };
+            add(completion_index);
+            for (const auto& shard : *opened_shards)
+                if (shard.index)
+                    add(*shard.index);
+            for (const auto* shard : project_shards)
+                if (shard)
+                    add(*shard);
         }
-        for (const auto* cls : followed)
-            append_class_items(*cls, all_items);
     } catch (const CompletionCancelled&) {
         return result; // return empty on cancellation
     }

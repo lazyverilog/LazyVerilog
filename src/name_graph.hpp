@@ -166,6 +166,10 @@ enum class Role : uint8_t {
     Foreign, ///< a name of C: `import "DPI-C" name = function int f();`
     /// Skipped by the parser after a syntax error: what it means is a guess.
     Skipped,
+    /// Nothing is written right behind `a.` or `a::`: what the parser took for the
+    /// name, if anything, stands apart.  `name` is empty, `qualifier` a Member or
+    /// Scoped of an empty name, and the position right after the dot.
+    Unwritten,
     Unhandled, ///< a place the builder has no rule for
 };
 

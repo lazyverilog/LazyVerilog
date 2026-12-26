@@ -781,6 +781,7 @@ add_library(lazyverilog-core STATIC
     src/unread_names.cpp
     src/find_references.cpp
     src/callees.cpp
+    src/members.cpp
     src/port_order.cpp
     src/formal_arguments.cpp
     src/module_facts.cpp
