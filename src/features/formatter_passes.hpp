@@ -2788,7 +2788,7 @@ public:
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
-        // DeclarationStart, PackedDimensionOpen, TrailingDimensionOpen, a
+        // DeclarationStart, PackedDimensionOpen, ModportDirection, TrailingDimensionOpen, a
         // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
         // and a brace-body member's member_kind.
@@ -6148,9 +6148,14 @@ public:
                 struct M { size_t dir, sig, comma; int dirw, sigw; bool column; };
                 std::vector<M> ms;
                 for (const auto& item : items) {
-                    size_t sig = layout_next(tokens, item.first + 1, item.last + 1);
+                    // `.b(x),` / `c,` on a line of its own goes on with the
+                    // direction before it: it has neither column.
+                    size_t dir = item.first;
+                    while (dir <= item.last && tokens[dir].immutable.syntax.role != TokenRole::ModportDirection)
+                        ++dir;
+                    size_t sig = layout_next(tokens, dir + 1, item.last + 1);
                     if (sig == npos) continue;
-                    int dw = token_width(tokens[item.first]);
+                    int dw = token_width(tokens[dir]);
                     int sw = rendered_width(tokens, sig, item.last + 1);
                     // `import task send(` ... `),` -- a prototype WrapPass
                     // broke over several lines has no width to put in the
@@ -6164,10 +6169,10 @@ public:
                     // are no column either; their commas stay with them.
                     const size_t n = static_cast<size_t>(&item - items.data());
                     if (multi_line || (n + 1 < items.size() && shares_row(item, items[n + 1]))) {
-                        ms.push_back({item.first, sig, npos, dw, 0, false});
+                        ms.push_back({dir, sig, npos, dw, 0, false});
                         continue;
                     }
-                    ms.push_back({item.first, sig, item.comma, dw, sw, true});
+                    ms.push_back({dir, sig, item.comma, dw, sw, true});
                 }
                 int base = tokens[items.front().first].mutable_.indent.base_indent;
                 align_runs(ms, [&](const M& m) { return yields(m.dir); }, [&](const std::vector<M>& ms) {
