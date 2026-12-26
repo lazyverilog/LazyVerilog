@@ -4838,232 +4838,8 @@ public:
             if (!run.empty())
                 align(run);
         };
-        struct Line {
-            size_t first{npos};
-            size_t end{npos};
-            size_t assign_idx{npos};
-            size_t lhs_first{npos};
-            int    lhs_width{0};
-            int    lhs_prefix_width{0};
-            int    indent{0};
-            bool   disabled{false};
-            bool   yields{false};
-        };
-
-        std::vector<Line> lines;
-        size_t cur_first = npos;
-        size_t cur_start = 0;
-
-        // Assignment alignment is intentionally disabled inside single-stmt
-        // control blocks such as `for (...) begin ... end` because generated
-        // loop bodies often contain repeated assignments where local vertical
-        // alignment is noisier than useful.  Older code rediscovered this fact
-        // by scanning backward from every rendered line to find a controlling
-        // `begin`, which made large generated register files quadratic.
-        //
-        // Compute the same lexical containment once with a lightweight
-        // begin/end stack.  This is approximate in the same direction as the
-        // previous heuristic: it only tracks procedural `begin`/`end`, and it
-        // only treats a begin as control-owned when it follows a parenthesized
-        // for/foreach/while/repeat header.
-        std::vector<bool> inside_control_begin(tokens.size(), false);
-        std::vector<bool> begin_stack;
-        int control_begin_depth = 0;
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (is_passthrough(tokens[i]))
-                continue;
-            inside_control_begin[i] = control_begin_depth > 0;
-            if (kind_is(tokens[i], TK::BeginKeyword)) {
-                bool control_owned = false;
-                size_t close_paren = layout_prev(tokens, i);
-                size_t open_paren = close_paren == npos ? npos : tokens[close_paren].immutable.syntax.matching_token;
-                if (open_paren != npos && opens_loop_header(tokens[open_paren].immutable.syntax.role))
-                    control_owned = true;
-                begin_stack.push_back(control_owned);
-                if (control_owned)
-                    ++control_begin_depth;
-            } else if (kind_is(tokens[i], TK::EndKeyword) && !begin_stack.empty()) {
-                if (begin_stack.back())
-                    control_begin_depth = std::max(0, control_begin_depth - 1);
-                begin_stack.pop_back();
-            }
-        }
-        auto push_line = [&](size_t end_idx) {
-            Line ln;
-            ln.first = cur_first;
-            ln.end = end_idx;
-            if (cur_first != npos)
-                ln.indent = tokens[cur_first].mutable_.indent.base_indent;
-            if (cur_first != npos && yields(cur_first))
-                ln.yields = ln.disabled = true;
-            // A declaration's columns belong to var_declaration.align, its
-            // qualified forms (`const int c = 1;`, `automatic int e = 1;`,
-            // `rand`, `static`, `var`, `local`, `protected`) included --
-            // but not `local::x = 1;`, which assigns.  The item parser
-            // says where one starts (DeclarationStart).
-            const size_t decl_first = cur_first == npos ? npos : skip_attribute_instances(tokens, cur_first, end_idx);
-            if (cur_first != npos &&
-                ((decl_first != npos && tokens[decl_first].immutable.syntax.role == TokenRole::DeclarationStart) ||
-                 is_port_direction(tokens[cur_first].lex.kind) ||
-                 ((kind_is(tokens[cur_first], TK::ParameterKeyword) ||
-                   kind_is(tokens[cur_first], TK::LocalParamKeyword) ||
-                   kind_is(tokens[cur_first], TK::TypeKeyword)) &&
-                  tokens[cur_first].immutable.syntax.paren_depth > 0)))
-                ln.disabled = true;
-            if (cur_first != npos && cur_first < inside_control_begin.size() &&
-                inside_control_begin[cur_first])
-                ln.disabled = true;
-            // A line continuing an expression is part of the statement above.
-            if (cur_first != npos && tokens[cur_first].mutable_.wrap.continuation)
-                ln.disabled = true;
-            // `import "DPI-C" c_name = function void f();` -- the `=` names
-            // the C linkage; nothing is assigned.
-            if (cur_first != npos && (kind_is(tokens[cur_first], TK::ImportKeyword) ||
-                                      kind_is(tokens[cur_first], TK::ExportKeyword)))
-                ln.disabled = true;
-            // `parameter W = 8,` / `D = 4,` -- a later line of a wrapped
-            // parameter or argument list is placed by the list's own layout;
-            // its `=` is a default value, not a statement's assignment.
-            // (A `)` closing the list carries its own depth and starts
-            // whatever follows the list.)
-            if (cur_first != npos && tokens[cur_first].immutable.syntax.paren_depth > 0 &&
-                !kind_is(tokens[cur_first], TK::CloseParenthesis))
-                ln.disabled = true;
-            // `IDLE = 3'd0,` -- an enum member's `=` gives it a value.  Its
-            // columns belong to `enum_declaration.align`.
-            if (cur_first != npos) {
-                const size_t list = tokens[cur_first].mutable_.wrap.list_open;
-                if (list != npos && list < tokens.size() &&
-                    tokens[list].mutable_.wrap.list_kind == WrapListKind::EnumBody)
-                    ln.disabled = true;
-            }
-            // The line's prefix is no part of the LHS field, which starts
-            // after it: labels, a case item's and a statement's (`4'h12: y =
-            // 5;`, `l1: y = 5;`), then `assign`.  So the target takes the
-            // same lhs_min_width everywhere:
-            //
-            //   lhs_min_width = 10, spacing = both
-            //   assign d          = a;
-            //          ^^^^^^^^^^^ 10-column LHS field + one pre-operator space
-            const size_t line_start = cur_first != npos ? cur_first : cur_start;
-            size_t scan_start = line_start;
-            const auto end_prefix = [&](size_t last) {
-                const size_t after = layout_next(tokens, last + 1, end_idx);
-                if (after == npos)
-                    return;
-                ln.lhs_prefix_width = rendered_width(tokens, line_start, after) + 1;
-                scan_start = after;
-            };
-            for (size_t k = scan_start; k < end_idx; ++k) {
-                if (!is_code_token(tokens[k]))
-                    continue;
-                if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon ||
-                    tokens[k].immutable.syntax.role == TokenRole::LabelColon)
-                    end_prefix(k);
-                if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
-                    break;
-            }
-            if (scan_start < end_idx && kind_is(tokens[scan_start], TK::AssignKeyword))
-                end_prefix(scan_start);
-            ln.lhs_first = scan_start;
-            // Find assignment op at depth 0
-            for (size_t k = scan_start; k < end_idx; ++k) {
-                auto& tok = tokens[k];
-                if (is_passthrough(tok) || is_comment(tok)) continue;
-                if (kind_is(tok, TK::OpenParenthesis) || kind_is(tok, TK::OpenBracket) ||
-                    kind_is(tok, TK::OpenBrace)) {
-                    k = group_close_before(tokens, k, end_idx);
-                    if (k == npos)
-                        break;
-                    continue;
-                }
-                // A constraint's `size <= 8` compares: SpacingPass spaces it
-                // as the binary operator it is, so it is no `=` column.
-                if (!tok.mutable_.macro.suppress_alignment &&
-                    is_assignment_op(tok.lex.kind) && tok.immutable.syntax.role != TokenRole::RelationalLessEqual) {
-                    ln.assign_idx = k;
-                    break;
-                }
-            }
-            // Verbatim text before the operator (or on the line) keeps it out.
-            for (size_t k = scan_start; k < (ln.assign_idx == npos ? end_idx : ln.assign_idx); ++k)
-                if (is_passthrough(tokens[k]))
-                    ln.disabled = true;
-            // Compute LHS width
-            if (ln.assign_idx != npos) {
-                ln.lhs_width = rendered_width(tokens, scan_start, ln.assign_idx);
-                // A comment or an escaped name keeps a blank before the
-                // operator whatever assignment_operator_spacing says; the
-                // blank is part of the field, as in escaped_name_gap().  Not
-                // after a comment spanning lines, which the field leaves out.
-                if (ln.assign_idx > scan_start && prints_inline(tokens[ln.assign_idx - 1]))
-                    ln.lhs_width += tokens[ln.assign_idx].mutable_.space.spaces_before -
-                                    (wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0);
-            }
-            lines.push_back(ln);
-            cur_first = npos;
-            cur_start = end_idx;
-        };
-
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            auto& tok = tokens[i];
-            if (is_passthrough(tok)) continue;
-            if (i > 0 && starts_line(tokens, i))
-                push_line(i);
-            if (cur_first == npos) cur_first = i;
-        }
-        if (cur_first != npos) push_line(tokens.size());
-
-        if (opts_.statement.align) {
-            // Group consecutive alignable lines and align
-            const bool space_before = wants_before(opts_.spacing.assignment_operator_spacing);
-            const int op_gap = space_before ? 1 : 0;
-
-            size_t li = 0;
-            while (li < lines.size()) {
-                if (lines[li].disabled || lines[li].assign_idx == npos) { ++li; continue; }
-                int base_indent = lines[li].indent;
-                // Collect group of consecutive lines with same indent that have assign ops
-                size_t j = li;
-                while (j < lines.size() && !lines[j].disabled && lines[j].assign_idx != npos && lines[j].indent == base_indent)
-                    ++j;
-                if (j - li >= 2) {
-                    // The column a line needs is its own prefix plus its own
-                    // field.  The group takes the widest of those -- not the
-                    // widest prefix plus the widest field, which belong to
-                    // different lines: `assign a = 1;` beside
-                    // `defparam u.P = 1;` put every `=` a whole `assign `
-                    // right of the longest line.
-                    auto line_extent = [&](const Line& ln) {
-                        return ln.lhs_prefix_width + std::max(opts_.statement.lhs_min_width, ln.lhs_width);
-                    };
-                    int group_extent = 0;
-                    for (size_t k = li; k < j; ++k)
-                        group_extent = std::max(group_extent, line_extent(lines[k]));
-                    for (size_t k = li; k < j; ++k) {
-                        // Adaptive keeps each line's own prefix and field;
-                        // otherwise every operator in the group shares one
-                        // column, whatever case label stands in front of it.
-                        const int extent = opts_.statement.align_adaptive ? line_extent(lines[k]) : group_extent;
-                        const int target = opts_.tab_align
-                            ? snap_to_grid(extent + op_gap, opts_.indent_size)
-                            : extent + op_gap;
-                        tokens[lines[k].assign_idx].mutable_.align.enabled = true;
-                        tokens[lines[k].assign_idx].mutable_.align.target_column =
-                            lines[k].indent + target;
-                    }
-                } else if (j - li == 1 && opts_.statement.lhs_min_width > 0) {
-                    const int lhs_field = std::max(opts_.statement.lhs_min_width, lines[li].lhs_width);
-                    int target = opts_.tab_align
-                        ? snap_to_grid(lines[li].lhs_prefix_width + lhs_field + op_gap, opts_.indent_size)
-                        : lines[li].lhs_prefix_width + lhs_field + op_gap;
-                    tokens[lines[li].assign_idx].mutable_.align.enabled = true;
-                    tokens[lines[li].assign_idx].mutable_.align.target_column =
-                        lines[li].indent + target;
-                }
-                li = j;
-            }
-        }
+        const std::vector<RenderedLine> lines = rendered_lines(tokens);
+        align_statements(tokens, lines);
 
         // The gap SpacingPass put before `=`; its column follows from it.
         auto gap_before = [&](size_t k) {
@@ -5076,8 +4852,10 @@ public:
             items.reserve(lines.size());
             // A line that gives way is neither a declaration of the group
             // nor a comment it continues past.
-            for (const Line& ln : lines)
-                items.push_back(ln.yields ? VarDeclItem{} : read_var_decl_line(tokens, ln.first, ln.end, ln.indent));
+            for (const RenderedLine& ln : lines)
+                items.push_back(yields(ln.first) ? VarDeclItem{}
+                                                 : read_var_decl_line(tokens, ln.first, ln.end,
+                                                                      tokens[ln.first].mutable_.indent.base_indent));
 
             auto rendered = [&](size_t a, size_t b) { return rendered_width(tokens, a, b); };
 
@@ -5232,7 +5010,7 @@ public:
                 NonAnsiPortDecl out;
                 const auto& ln = lines[line_index];
                 // A clocking block's `input v;` is a clocking signal, not a port.
-                if (ln.first == npos || ln.yields || !is_port_direction(tokens[ln.first].lex.kind) ||
+                if (yields(ln.first) || !is_port_direction(tokens[ln.first].lex.kind) ||
                     tokens[ln.first].immutable.syntax.paren_depth != 0 ||
                     tokens[ln.first].immutable.syntax.in_clocking_block)
                     return out;
@@ -5482,7 +5260,7 @@ public:
             // A second writer of the ANSI port columns, which
             // align_declaration_items() overwrites; it goes in a later change.
             for (const auto& ln : lines) {
-                if (ln.first == npos || ln.yields || !is_port_direction(tokens[ln.first].lex.kind) ||
+                if (yields(ln.first) || !is_port_direction(tokens[ln.first].lex.kind) ||
                     tokens[ln.first].immutable.syntax.paren_depth == 0)
                     continue;
                 // Module ports only: a hanging function or task argument list
@@ -5887,6 +5665,193 @@ private:
     // True when `k`'s line gives way (yield_line()).
     bool yields(size_t k) const {
         return k < starts_.size() && starts_[k] < yielded_.size() && yielded_[starts_[k]];
+    }
+
+    // ---- one row per line ----------------------------------------------------
+
+    // Its first token, and the one after its last.
+    struct RenderedLine {
+        size_t first;
+        size_t end;
+    };
+    static std::vector<RenderedLine> rendered_lines(const TokenStream& tokens) {
+        std::vector<RenderedLine> lines;
+        size_t first = npos;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (is_passthrough(tokens[i]))
+                continue;
+            // A format-off region -- its body through the `verilog_format: on`
+            // line -- ends its line, but carries no break.
+            if (first != npos && (starts_line(tokens, i) || tokens[i - 1].lex.is_disabled_region_body)) {
+                lines.push_back({first, i});
+                first = npos;
+            }
+            if (first == npos)
+                first = i;
+        }
+        if (first != npos)
+            lines.push_back({first, tokens.size()});
+        return lines;
+    }
+    // Aligns the lines that `read(line, row)` makes a row of.  It returns the
+    // last token of what the row is a line of, or npos for a line that is no
+    // row.
+    template <class Read>
+    void align_lines(TokenStream& tokens, const AlignerSpec& spec, const std::vector<RenderedLine>& lines,
+                     Read read) const {
+        std::vector<AlignRow> rows;
+        uint8_t before = 0;
+        size_t covered = 0;
+        for (const RenderedLine& line : lines) {
+            AlignRow row;
+            const bool gives_way = yields(line.first);
+            const size_t last = gives_way ? npos : read(line, row);
+            if (last == npos) {
+                before |= gives_way                                ? BreakForeign
+                          : line.first <= covered && !rows.empty() ? BreakContinuation
+                          : is_comment(tokens[line.first])         ? BreakComment
+                          : tokens[line.first].lex.is_directive    ? BreakDirective
+                                                                   : BreakForeign;
+                continue;
+            }
+            row.indent = tokens[line.first].mutable_.indent.base_indent;
+            row.before = before;
+            rows.push_back(std::move(row));
+            before = 0;
+            covered = last;
+        }
+        place_columns(tokens, spec, rows);
+    }
+
+    // `assign y = a;` -- the target | `=`
+    void align_statements(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
+        const auto& options = opts_.statement;
+        if (!options.align)
+            return;
+        const int op_gap = wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
+        AlignerSpec spec;
+        // The target takes the same lhs_min_width after a label or `assign`:
+        // the prefix is no part of the field, but of its row's extent.
+        spec.cells = {{.min_width = options.lhs_min_width + op_gap,
+                       .gap = op_gap,
+                       .adaptive = options.align_adaptive,
+                       .snap = GridSnap::Own}};
+        spec.ends_at = BreakComment | BreakDirective | BreakContinuation | BreakForeign | BreakIndent;
+        spec.lead = RowLead::Counts;
+        spec.grid = grid();
+        spec.min_rows = options.lhs_min_width > 0 ? 1 : 2;
+        const std::vector<bool> in_loop = loop_bodies(tokens);
+        align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
+            return in_loop[line.first] || !can_hold_assignment(tokens, line) ? npos
+                                                                             : assignment_row(tokens, line, op_gap, row);
+        });
+    }
+    // The tokens inside a loop's `begin`: generated loop bodies often repeat
+    // assignments where columns are noise.
+    static std::vector<bool> loop_bodies(const TokenStream& tokens) {
+        std::vector<bool> inside(tokens.size(), false);
+        std::vector<bool> of_loop; // the open `begin`s
+        int depth = 0;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (is_passthrough(tokens[i]))
+                continue;
+            inside[i] = depth > 0;
+            if (kind_is(tokens[i], TK::BeginKeyword)) {
+                const size_t close = layout_prev(tokens, i);
+                const size_t open = close == npos ? npos : tokens[close].immutable.syntax.matching_token;
+                of_loop.push_back(open != npos && opens_loop_header(tokens[open].immutable.syntax.role));
+                depth += of_loop.back();
+            } else if (kind_is(tokens[i], TK::EndKeyword) && !of_loop.empty()) {
+                depth -= of_loop.back();
+                of_loop.pop_back();
+            }
+        }
+        return inside;
+    }
+    // Is an `=` on the line, if any, a statement's?
+    static bool can_hold_assignment(const TokenStream& tokens, const RenderedLine& line) {
+        const Tok& first = tokens[line.first];
+        // A declaration's columns belong to var_declaration.align, its
+        // qualified forms (`const int c = 1;`, `automatic int e = 1;`, `rand`,
+        // `static`, `var`, `local`, `protected`) included -- but not
+        // `local::x = 1;`, which assigns.
+        const size_t declaration = skip_attribute_instances(tokens, line.first, line.end);
+        if ((declaration != npos && tokens[declaration].immutable.syntax.role == TokenRole::DeclarationStart) ||
+            is_port_direction(first.lex.kind))
+            return false;
+        // A line continuing an expression is part of the statement above.
+        if (first.mutable_.wrap.continuation)
+            return false;
+        // `import "DPI-C" c_name = function void f();` -- the `=` names the C
+        // linkage; nothing is assigned.
+        if (kind_is(first, TK::ImportKeyword) || kind_is(first, TK::ExportKeyword))
+            return false;
+        // `parameter W = 8,` / `D = 4,` -- a later line of a wrapped parameter
+        // or argument list is placed by the list's own layout; its `=` is a
+        // default value.  (A `)` closing the list carries its own depth and
+        // starts whatever follows the list.)
+        if (first.immutable.syntax.paren_depth > 0 && !kind_is(first, TK::CloseParenthesis))
+            return false;
+        // `IDLE = 3'd0,` -- an enum member's columns belong to
+        // enum_declaration.align.
+        const size_t list = first.mutable_.wrap.list_open;
+        return list == npos || list >= tokens.size() ||
+               tokens[list].mutable_.wrap.list_kind != WrapListKind::EnumBody;
+    }
+    // The row of the line's first top-level assignment.
+    size_t assignment_row(const TokenStream& tokens, const RenderedLine& line, int op_gap, AlignRow& row) const {
+        // The line's prefix is no part of the target: labels, a case item's
+        // and a statement's (`4'h12: y = 5;`, `l1: y = 5;`), then `assign`.
+        size_t target = line.first;
+        const auto end_prefix = [&](size_t last) {
+            const size_t after = layout_next(tokens, last + 1, line.end);
+            if (after == npos)
+                return;
+            row.lead = rendered_width(tokens, line.first, after) + 1;
+            target = after;
+        };
+        for (size_t k = line.first; k < line.end; ++k) {
+            if (!is_code_token(tokens[k]))
+                continue;
+            if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon ||
+                tokens[k].immutable.syntax.role == TokenRole::LabelColon)
+                end_prefix(k);
+            if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
+                break;
+        }
+        if (kind_is(tokens[target], TK::AssignKeyword))
+            end_prefix(target);
+        size_t op = npos;
+        for (size_t k = target; k < line.end && op == npos; ++k) {
+            const Tok& t = tokens[k];
+            // Verbatim text before the operator keeps the line out.
+            if (is_passthrough(t))
+                return npos;
+            if (is_comment(t))
+                continue;
+            if (opens_group(t)) {
+                const size_t close = group_close_before(tokens, k, line.end);
+                if (close == npos)
+                    return npos;
+                for (; k < close; ++k)
+                    if (is_passthrough(tokens[k]))
+                        return npos;
+            } else if (!t.mutable_.macro.suppress_alignment && is_assignment_op(t.lex.kind) &&
+                       // A constraint's `size <= 8` compares.
+                       t.immutable.syntax.role != TokenRole::RelationalLessEqual) {
+                op = k;
+            }
+        }
+        if (op == npos)
+            return npos;
+        row.cells = {{.width = rendered_width(tokens, target, op), .anchor = op, .gap = op_gap}};
+        // A comment or an escaped name keeps a blank before the operator
+        // whatever assignment_operator_spacing says; the blank is part of the
+        // field, as in escaped_name_gap().  Not after a comment spanning
+        // lines, which the field leaves out.
+        if (op > target && prints_inline(tokens[op - 1]))
+            row.cells[0].width += tokens[op].mutable_.space.spaces_before - op_gap;
+        return line.end - 1;
     }
 
     // ---- one row per element of a broken list --------------------------------
