@@ -197,6 +197,8 @@ beside this file (`items1..5.md`, with sources and quotes): if a line here is un
 
 ## 6. Rename / references (#301) (already in owner-decisions + STATUS; listed so nothing drops)
 
+**#301 is merged (f5f7122, 2026-12-26).** What it leaves is in its PR text under "Left" and in section 7.
+
 - Owner decisions 1-4 (size fine; fix all slowness; fix all lost renames incl. "still being read";
   fresh independent review; merge only with owner OK, squash).
 - WIP on `kjoonha/rename-complete-wip`: 837f223 and a later 5b34d95 (17:50 UTC, not in STATUS) —
