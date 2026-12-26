@@ -111,21 +111,23 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
     std::set<std::vector<bool>> seen;
     // Mixed radix over the levels, level 0 most significant.
     std::vector<size_t> idx(count.size(), 0);
+    // A chain open at the token a run is at.
+    struct RunChain {
+        size_t branch;   // the branch the token is in
+        size_t selected; // the branch the run takes
+        bool present;    // the chain is in the run
+        bool dead() const { return !present || branch != selected; }
+    };
+    std::vector<RunChain> open;
     for (bool more = true; more;) {
         size_t used = 0; // levels below this held a present chain
         // reach[l]: the most branches a present chain at level l has.
         std::vector<size_t> reach(count.size(), 0);
         std::vector<bool> mask(tokens.size(), false);
-        std::vector<size_t> branch;     // current branch of each open chain
-        std::vector<size_t> selected;   // the branch the run takes in it
-        std::vector<bool> chain_present; // each open chain is present
-        // The open chains that are not present or not in their selected
-        // branch, kept as a count since every token asks: it is present if
-        // there is none.
+        open.clear();
+        // The open chains that are dead, kept as a count since every token
+        // asks: it is present if there is none.
         size_t dead = 0;
-        auto innermost_dead = [&] {
-            return !chain_present.back() || branch.back() != selected.back();
-        };
         auto inside_live = [&] { return dead == 0; };
         // One directive event: its token's mask if it is the token's first.
         size_t event = 0;
@@ -133,28 +135,24 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
             const size_t id = event++;
             if (opens_chain(dk)) {
                 const bool present = inside_live();
-                const size_t level = branch.size();
-                branch.push_back(0);
-                selected.push_back(std::min(idx[level], branches_of[id] - 1));
-                chain_present.push_back(present);
-                dead += innermost_dead();
+                const size_t level = open.size();
+                open.push_back({0, std::min(idx[level], branches_of[id] - 1), present});
+                dead += open.back().dead();
                 if (present) {
                     used = std::max(used, level + 1);
                     reach[level] = std::max(reach[level], branches_of[id]);
                 }
                 return present;
             }
-            if (branch.empty()) // stray: a plain line, present wherever its code is
+            if (open.empty()) // stray: a plain line, present wherever its code is
                 return inside_live();
-            const bool present = chain_present.back();
-            dead -= innermost_dead();
+            const bool present = open.back().present;
+            dead -= open.back().dead();
             if (next_branch(dk)) {
-                ++branch.back();
-                dead += innermost_dead();
+                ++open.back().branch;
+                dead += open.back().dead();
             } else {
-                branch.pop_back();
-                selected.pop_back();
-                chain_present.pop_back();
+                open.pop_back();
             }
             return present;
         };
