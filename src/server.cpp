@@ -156,6 +156,12 @@ struct StdOutStream : lsp::base_ostream<std::ostream> {
 struct StdInStream : lsp::base_istream<std::istream> {
     explicit StdInStream() : base_istream<std::istream>(std::cin) {}
     std::string what() override { return {}; }
+    int get() override { return ended_ ? EOF : base_istream::get(); }
+    /// Nothing after the message being read is read.  On the reader thread only.
+    void end() { ended_ = true; }
+
+private:
+    bool ended_{false};
 };
 
 // ── Incremental-sync helpers ──────────────────────────────────────────────────
@@ -452,6 +458,20 @@ struct StderrLog : public lsp::Log {
 };
 
 
+/// Whether @p raw is the `exit` notification.  In a document's text the quotes
+/// are escaped, so hardly any other message is parsed here.
+static bool is_exit(const std::string& raw) {
+    if (raw.find("\"exit\"") == std::string::npos)
+        return false;
+    rapidjson::Document message;
+    message.Parse(raw.c_str(), raw.size());
+    if (message.HasParseError() || !message.IsObject())
+        return false;
+    const auto method = message.FindMember("method");
+    return method != message.MemberEnd() && method->value.IsString() &&
+           std::string_view(method->value.GetString()) == "exit";
+}
+
 /// How long a save or a command, which the user waits for, waits for the parse of
 /// its file.  See the willSaveWaitUntil handler for the bounds.
 static constexpr std::chrono::milliseconds kUserParseWait{800};
@@ -477,10 +497,9 @@ struct LazyVerilogServer::Impl {
     RequestPool request_pool{available_cpu_count() > 1 ? 2u : 1u};
     std::shared_ptr<StdOutStream> output = std::make_shared<StdOutStream>();
     std::shared_ptr<StdInStream> input = std::make_shared<StdInStream>();
-    enum class End { Exit, InputEnded };
-    /// Why run() returns.  Shared with the thread that reads the input, which
-    /// may see its end after this object is gone.
-    std::shared_ptr<Condition<End>> end = std::make_shared<Condition<End>>();
+    /// Makes run() return.  Shared with the thread that reads the input, which
+    /// may still be in notify() when this object is gone.
+    std::shared_ptr<Condition<bool>> input_ended = std::make_shared<Condition<bool>>();
     /// The last textDocument/selectionRange answer; see that handler.  Only
     /// the dispatch thread touches it (max_workers=1 above).
     SelectionRanges last_selection_answer;
@@ -573,6 +592,8 @@ LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
     // arrived but not yet been applied is visible; see EditWatermark.  It must
     // stay cheap -- whatever it does, the server is not reading input meanwhile.
     impl_->remote_endpoint.setIncomingMessagePreview([this](const std::string& raw) {
+        if (is_exit(raw))
+            impl_->input->end();
         edit_watermark_.observe(raw);
         cancelled_requests_.observe(raw);
         // Read here rather than from the parsed request, for two reasons.
@@ -590,17 +611,15 @@ LazyVerilogServer::LazyVerilogServer(ImplicitProjectMode implicit_mode)
         }
     });
     impl_->remote_endpoint.setInputEnded(
-        [end = impl_->end] { end->notify(std::make_unique<Impl::End>(Impl::End::InputEnded)); });
+        [ended = impl_->input_ended] { ended->notify(std::make_unique<bool>(true)); });
     impl_->remote_endpoint.startProcessingMessages(impl_->input, impl_->output);
 }
 
 LazyVerilogServer::~LazyVerilogServer() {
     // Before anything below runs.  A worker answering a deferred request reads
     // analyzer_ and the background compiler, and this destructor is reached as
-    // soon as run() returns -- which the exit notification can do while such a
-    // worker is still mid-request.  The exit path drains the pool itself, but a
-    // server torn down any other way (a test harness, stdin closing under a
-    // client that never sends exit) gets the same guarantee from here.
+    // soon as run() returns.  run() drains the pool itself; a server that never
+    // ran gets the same guarantee from here.
     impl_->request_pool.shutdown();
     // Implicit scans apply their result through the analyzer and the endpoint.
     // Each reads `stopping_` as its cancel flag (an unbounded one has no time
@@ -637,12 +656,12 @@ LazyVerilogServer::~LazyVerilogServer() {
 }
 
 void LazyVerilogServer::run() {
-    // A client that went away without `exit` still sent what is queued: that is
-    // handled first, `exit` included when both came at once.
-    if (*impl_->end->wait() == Impl::End::InputEnded) {
-        impl_->remote_endpoint.finishMessages();
-        impl_->request_pool.shutdown();
-    }
+    // The input ended, with `exit` or because the client went away.  What was
+    // sent before is answered first; the reader queues nothing more, so nothing
+    // runs while this object is taken down.
+    impl_->input_ended->wait();
+    impl_->remote_endpoint.finishMessages();
+    impl_->request_pool.shutdown();
 
     // Stopped here, on the thread that started it, and never from a handler.
     //
@@ -1696,27 +1715,8 @@ void LazyVerilogServer::register_handlers() {
         return rsp;
     });
 
-    // ── exit ──────────────────────────────────────────────────────────────────
-    ep.registerHandler([&](const Notify_Exit::notify&) {
-        try {
-            // Deferred requests are still in flight.  `exit` arrives on the
-            // dispatch thread while a worker may be halfway through the fold
-            // request that came in just before it, so drain before waking
-            // run(): every request that was accepted is answered before the
-            // transport that answers it is taken down.  Both deferred methods
-            // are pure computations over an immutable snapshot, so this waits
-            // on work that is already finishing, never on anything this thread
-            // still owes them.
-            impl_->request_pool.shutdown();
-        } catch (const std::exception& e) {
-            std::cerr << "[lazyverilog] request drain during exit failed: " << e.what() << "\n";
-        } catch (...) {
-            std::cerr << "[lazyverilog] request drain during exit failed\n";
-        }
-        // Stopping the transport is deliberately NOT done here; run() does it.
-        // See the comment there.
-        impl_->end->notify(std::make_unique<Impl::End>(Impl::End::Exit));
-    });
+    // `exit` has no handler: it ends the input (StdInStream::end()), and run()
+    // returns once everything sent before it is answered.
 
     // ── workspace/didChangeConfiguration ─────────────────────────────────────
     ep.registerHandler(
@@ -2400,6 +2400,9 @@ void LazyVerilogServer::register_handlers() {
             // -- and with no rootUri, on whatever sat above the working
             // directory.
             const auto& uri = req.params.textDocument.uri.raw_uri_;
+            // Most actions read the tree.  An edit is made for the text as it is
+            // now, so provide_code_actions() takes no older one.
+            analyzer_.get_parsed_state(uri);
             // The publish's lint, if it was computed from the current state.
             std::shared_ptr<const std::vector<ParseDiagInfo>> published;
             if (auto state = analyzer_.get_state(uri)) {

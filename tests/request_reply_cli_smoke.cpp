@@ -324,6 +324,32 @@ void input_end_ends_the_server(const fs::path& server_bin, const fs::path& work)
     }
 }
 
+/// Nothing sent after `exit` is handled, however much it is: the server used to
+/// go down under those requests, and crashed.
+void nothing_is_handled_after_exit(const fs::path& server_bin, const fs::path& work) {
+    const std::string doc_uri = "file://" + (work / "m.sv").generic_string();
+    const auto folding = [&](int id) {
+        return frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
+                     R"(,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":")" +
+                     doc_uri + R"("}}})");
+    };
+    std::string session =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,)"
+              R"("text":"module m;\n  string s = \"exit\";\nendmodule\n"}}})") +
+        folding(120) + frame(R"({"jsonrpc":"2.0","method":"exit"})");
+    for (int i = 0; i < 300; ++i)
+        session += folding(121);
+    for (int run = 0; run < 5; ++run) {
+        const auto result = run_command(server_bin, "", &session);
+        expect(result.exit_code == 0, "the server ends well with requests behind exit");
+        expect(!reply_for(result.stdout_text, 120).empty(), "a request before exit is answered");
+        expect(reply_for(result.stdout_text, 121).empty(), "a request after exit is not");
+    }
+}
+
 /// A command sent right behind the didOpen, or an edit, of the file it is about
 /// waits for the parse: the user asks once, and "nothing found" is wrong.
 void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& work) {
@@ -333,11 +359,18 @@ void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& wor
     std::string body = R"(module top;\n  logic d, q;\n  sub u_sub ();\n)";
     for (int i = 0; i < 4000; ++i)
         body += R"(  always_comb begin\n    x = )" + std::to_string(i) + R"(;\n  end\n)";
-    body += R"(endmodule\nmodule sub;\nendmodule\n)";
+    body += R"(endmodule\nmodule sub(input logic a);\nendmodule\n)";
     const auto command = [&](int id, const std::string& name) {
         return frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(id) +
                      R"(,"method":"workspace/executeCommand","params":{"command":"lazyverilog.)" +
                      name + R"(","arguments":[")" + doc_uri + R"("]}})");
+    };
+    const auto change = [&](int version) {
+        return frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{)"
+                     R"("textDocument":{"uri":")" + doc_uri + R"(","version":)" +
+                     std::to_string(version) +
+                     R"(},"contentChanges":[{"range":{"start":{"line":0,"character":0},)"
+                     R"("end":{"line":0,"character":0}},"text":"// edit\n"}]}})");
     };
     const std::string session =
         frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
@@ -347,17 +380,26 @@ void commands_wait_for_the_parse(const fs::path& server_bin, const fs::path& wor
               R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,"text":")" +
               body + R"("}}})") +
         command(100, "rtlTree") +
-        frame(R"({"jsonrpc":"2.0","method":"textDocument/didChange","params":{)"
-              R"("textDocument":{"uri":")" + doc_uri + R"(","version":2},)"
-              R"("contentChanges":[{"range":{"start":{"line":0,"character":0},)"
-              R"("end":{"line":0,"character":0}},"text":"// edit\n"}]}})") +
+        change(2) +
         command(101, "rtlTreeReverse") +
+        change(3) +
+        frame(R"({"jsonrpc":"2.0","id":102,"method":"textDocument/documentSymbol",)"
+              R"("params":{"textDocument":{"uri":")" + doc_uri + R"("}}})") +
+        change(4) +
+        // On `sub u_sub ();`: three lines were put above it.
+        frame(R"({"jsonrpc":"2.0","id":103,"method":"textDocument/codeAction","params":{)"
+              R"("textDocument":{"uri":")" + doc_uri + R"("},"range":{"start":{"line":5,)"
+              R"("character":4},"end":{"line":5,"character":4}},"context":{"diagnostics":[]}}})") +
         frame(R"({"jsonrpc":"2.0","method":"exit","params":{}})");
     const auto result = run_command(server_bin, "", &session);
     expect(contains(reply_for(result.stdout_text, 100), "u_sub"),
            "rtlTree right behind didOpen shows the hierarchy");
     expect(contains(reply_for(result.stdout_text, 101), "top"),
            "rtlTreeReverse right behind an edit shows the hierarchy");
+    expect(contains(reply_for(result.stdout_text, 102), "u_sub"),
+           "documentSymbol right behind an edit shows the outline");
+    expect(contains(reply_for(result.stdout_text, 103), "AutoInst"),
+           "codeAction right behind an edit offers what the tree gives");
 }
 
 /// While the project loads, the tree is answered at once as far as it is known.
@@ -573,6 +615,7 @@ int main(int argc, char** argv) {
 
     commands_wait_for_the_parse(server_bin, work);
     a_tree_of_a_loading_project_is_answered(server_bin, work);
+    nothing_is_handled_after_exit(server_bin, work);
     unreadable_requests_are_answered(server_bin, work);
 
     input_end_ends_the_server(server_bin, work);
