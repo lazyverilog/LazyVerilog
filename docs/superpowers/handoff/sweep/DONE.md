@@ -11,3 +11,6 @@
 | #293 warm start or open/close without an edit loses references; uvm_report_object 5->720; rename does nothing there | #301 (f5f7122) | references of 60 names each in riscv-dv, core-v-verif and UVM: cold, warm and after open/close give the same places; OpenTitan not checked |
 | #293 warm start slower | #301 (f5f7122) | core-v-verif 33 -> 22 ms, riscv-dv 27 -> 21 ms (measured for #301) |
 | GitHub issue #18 | closed on GitHub | covered by `column_limit` |
+| indexing one file with many modules takes quadratic time | #334 (f0f9a8a) | 10,000 modules: 2.2 -> 0.09 s; its scaling test |
+| #289 diagram: `case` generate gives a false "may be one element" | not reproduced on main f0f9a8a | small example |
+| #290 diagram: stack overflow on a deep expression | not reproduced on main f0f9a8a | 100,000 terms |
