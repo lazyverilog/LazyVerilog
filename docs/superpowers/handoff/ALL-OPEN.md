@@ -339,3 +339,5 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   "holds only macros" body check asks `paren_depth > 0` for "is this `{` an operand": `` coverpoint q[{`A}] { `` lays `` {`A} ``
   out as a body. It runs before the bracket kinds are final, so it cannot read `in_expression_bracket`. (c) A broken body in the
   first item of a `{` list stands from the line's column; clang-format indents it from the item. A test pins today's layout.
+- Go to definition on a plain name that nothing declares scans the values of every closed file: 20 lookups take 0.3 ms with 800
+  values and 2.0 ms with 25,600 (found while converting the timing guards).
