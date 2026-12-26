@@ -5578,8 +5578,8 @@ public:
                     bool directed;  // false: `bus_if.master m`, `my_t x` -- no direction
                 };
                 // Width of the row from `first` (its first code token) through
-                // `last`, a leading `/* c */` included -- rendered_width()
-                // skips comments.
+                // `last`, a leading `/* c */` included, of which only the last
+                // line is on the row.
                 auto row_width_through = [&](size_t first, size_t last) {
                     size_t row = first;
                     while (row > 0 && !tokens[row].mutable_.wrap.must_break_before &&
@@ -5590,7 +5590,10 @@ public:
                     for (size_t k = row; k <= last; ++k) {
                         if (k != row)
                             w += tokens[k].mutable_.space.spaces_before;
-                        w += token_width(tokens[k]);
+                        const std::string_view text = tokens[k].lex.text;
+                        w = last_newline_offset(text) == std::string_view::npos
+                                ? w + token_width(tokens[k])
+                                : last_line_columns(text) - tokens[first].mutable_.indent.base_indent;
                     }
                     return w;
                 };
@@ -5708,7 +5711,7 @@ public:
                         decls.push_back({item.first, npos, npos, name, has_run ? npos : unpacked_dim, row_comma,
                                          name_field_through_end ? rendered_width(tokens, name, row_last + 1)
                                                                 : token_width(tokens[name]),
-                                         0, row_width_through(item.first, layout_prev(tokens, name)), false});
+                                         0, row_width_through(item.first, name - 1), false});
                         continue;
                     }
                     size_t type_first = layout_next(tokens, item.first + 1, name);
