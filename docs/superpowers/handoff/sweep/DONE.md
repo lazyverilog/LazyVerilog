@@ -47,3 +47,4 @@
 | an enum's `=` column takes the `=` of a macro's arguments | #360 | independent review; macOS x64 checked on main. The commit's body on main describes #359 by mistake (stacked branch) |
 | the names after an escaped port name are one column short of their minimum | #362 | independent review; macOS checked on main |
 | a macro line above an enum member widens the name column | #363 | independent review; green on every platform; one corpus file changes (ibex riscv_instr_pkg.sv) |
+| a non-ANSI port's default, `{a, b}`, `#(...)` or macro name is cut by the columns | #364 | independent review; darwin-arm64 or x64 had no runner, the other is green |
