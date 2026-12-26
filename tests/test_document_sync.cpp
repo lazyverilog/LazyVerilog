@@ -659,6 +659,26 @@ TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
     CHECK(state->text == "module edited;\nendmodule\n");
 }
 
+// The buffers to parse again are listed first and queued after: a parse that
+// ends in between was of the same text, with the inputs from before.
+TEST_CASE("a parse that ends while a reparse is asked for does not cancel it", "[sync]") {
+    const std::string text = "module m;\nendmodule\n";
+    const std::string uris[] = {"file:///tmp/reparse_twice/a.sv", "file:///tmp/reparse_twice/b.sv"};
+    Analyzer analyzer;
+    for (const auto& uri : uris)
+        analyzer.open(uri, text);
+    analyzer.set_parse_paused(true);
+    int enqueued = 0;
+    analyzer.set_parse_enqueue_hook_for_testing([&] {
+        if (enqueued++ == 0) // the one not queued yet
+            analyzer.open(analyzer.parse_pending(uris[0]) ? uris[1] : uris[0], text);
+    });
+    analyzer.reparse_open_documents_under("/tmp/reparse_twice");
+    CHECK(enqueued == 2);
+    for (const auto& uri : uris)
+        CHECK(analyzer.parse_pending(uri));
+}
+
 // What is queued is the buffer, not a text of it.
 TEST_CASE("a queued parse does not bring back a text that open() replaced", "[sync]") {
     const std::string uri = "file:///tmp/lost_edit/b.sv";

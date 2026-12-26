@@ -2169,10 +2169,13 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         // A reparse of the text a buffer already has must not overwrite an edit
-        // that landed since that text was read.
+        // that landed since that text was read.  By the text, not by the
+        // snapshot: a parse that ended since then started before whatever this
+        // one is asked for changed.
         if (expected) {
             const auto it = docs_.find(uri);
-            if (it == docs_.end() || it->second.get() != expected)
+            if (it == docs_.end() || !it->second ||
+                (it->second.get() != expected && it->second->text != expected->text))
                 return 0;
         }
         // This placeholder replaces the parsed snapshot before the worker has

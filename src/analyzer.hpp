@@ -997,7 +997,7 @@ class Analyzer {
     /// edit-driven refreshes want.
     void queue_background_file_locked(std::string path, bool front) const;
     /// enqueue_parse(), skipped (returning 0) unless @p expected is null or
-    /// still the buffer's current snapshot.
+    /// the buffer still has its text.
     uint64_t enqueue_parse_if_current(const std::string& uri, std::string text,
                                       const DocumentState* expected);
     void start_background_indexer_locked() const;
