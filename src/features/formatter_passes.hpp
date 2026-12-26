@@ -3276,22 +3276,8 @@ public:
                  (kind_is(t, TK::OpenBrace) && t.immutable.syntax.role == TokenRole::ScopeOpen &&
                   !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
                 t.mutable_.wrap.must_break_before = true;
-            // A `dist` list inside an inline constraint stays with it;
-            // expanding the list alone tore the condition apart.
-            if (kind_is(t, TK::OpenBrace) && t.immutable.syntax.bracket == BracketKind::ConstraintBrace &&
-                !is_in_inline_brace_block(tokens, i)) {
-                const bool empty = is_empty_brace_pair(tokens, i);
-                if (opts_.statement.begin_newline && !empty)
-                    t.mutable_.wrap.must_break_before = true;
-                t.mutable_.wrap.must_break_after = !empty;
-                if (t.immutable.syntax.matching_token != npos) {
-                    size_t close = t.immutable.syntax.matching_token;
-                    tokens[close].mutable_.wrap.must_break_before = !empty;
-                    size_t after_close = layout_next(tokens, close + 1, tokens.size());
-                    tokens[close].mutable_.wrap.must_break_after =
-                        !(after_close != npos && kind_is(tokens[after_close], TK::Semicolon));
-                }
-            }
+            if (breaks_constraint_brace(tokens, i))
+                break_constraint_brace(tokens, i);
             if (kind_is(t, TK::OpenBrace)) {
                 // A statement block's `}` already starts a line; its `{` ends
                 // one, as `begin` does (`first : { a = 1; };` in randsequence).
@@ -3559,7 +3545,7 @@ public:
                 const BracketKind brace = tokens[open].immutable.syntax.bracket;
                 if (brace == BracketKind::EnumBody)
                     apply_list(open, WrapListKind::EnumBody, true, true, true);
-                else if (brace == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open))
+                else if (breaks_constraint_brace(tokens, open))
                     apply_list(open, WrapListKind::BraceBlock, true, true, true);
                 return;
             }
@@ -3756,7 +3742,7 @@ private:
                 // A statement block kept on a line still past the limit
                 // breaks; the statement is searched again.
                 for (const size_t open : overflow)
-                    break_block(tokens, open);
+                    break_block(tokens, open, list_of, apply_list);
                 geo.invalidate(first, lines.back().second);
                 continue;
             }
@@ -4007,15 +3993,15 @@ private:
         return true;
     }
 
-    // The lists wholly inside [first, last]: `lists` is in opener order
+    // The candidates wholly inside [first, last]: `lists` is in opener order
     // (decide_list() runs over the stream), so only those opened in the
-    // range are read.
+    // range are read.  break_block() takes a `dist` out through `list_of`.
     static std::vector<ListCandidate> lists_within(const Search& s, size_t first, size_t last) {
         std::vector<ListCandidate> out;
         auto list = std::lower_bound(s.lists.begin(), s.lists.end(), first,
                                      [](const ListCandidate& l, size_t k) { return l.open < k; });
         for (; list != s.lists.end() && list->open <= last; ++list)
-            if (list->close <= last)
+            if (list->close <= last && s.list_of[list->open] >= 0)
                 out.push_back(*list);
         return out;
     }
@@ -4101,17 +4087,48 @@ private:
         finish();
     }
 
+    // `open` opens a constraint's body or a `dist` list that takes a line
+    // per row: any but one in a statement block kept on its line, which the
+    // search lays out as a list of the condition around it.
+    static bool breaks_constraint_brace(const TokenStream& tokens, size_t open) {
+        return kind_is(tokens[open], TK::OpenBrace) &&
+               tokens[open].immutable.syntax.bracket == BracketKind::ConstraintBrace &&
+               !is_in_inline_brace_block(tokens, open);
+    }
+    // The breaks around such a brace; its rows are apply_list()'s.
+    void break_constraint_brace(TokenStream& tokens, size_t open) const {
+        const bool empty = is_empty_brace_pair(tokens, open);
+        if (opts_.statement.begin_newline && !empty)
+            tokens[open].mutable_.wrap.must_break_before = true;
+        tokens[open].mutable_.wrap.must_break_after = !empty;
+        const size_t close = tokens[open].immutable.syntax.matching_token;
+        if (close == npos)
+            return;
+        tokens[close].mutable_.wrap.must_break_before = !empty;
+        const size_t after_close = layout_next(tokens, close + 1, tokens.size());
+        tokens[close].mutable_.wrap.must_break_after =
+            !(after_close != npos && kind_is(tokens[after_close], TK::Semicolon));
+    }
+
     // Lays the kept statement block `open` out broken, as
-    // mark_broken_blocks() does: one statement per line, the `}` too.
-    static void break_block(TokenStream& tokens, size_t open) {
+    // mark_broken_blocks() does: one statement per line, the `}` too, and a
+    // `dist` in it as in any broken block, so no candidate of the search.
+    template <class ApplyList>
+    void break_block(TokenStream& tokens, size_t open, std::vector<int>& list_of, ApplyList& apply_list) const {
         const size_t close = tokens[open].immutable.syntax.matching_token;
         tokens[open].mutable_.wrap.breaks_block = true;
         request_break_after(tokens, open);
         tokens[close].mutable_.wrap.must_break_before = true;
-        for (size_t k = open + 1; k < close; ++k)
+        for (size_t k = open + 1; k < close; ++k) {
             if (tokens[k].immutable.syntax.enclosing_open == open &&
                 tokens[k].immutable.syntax.role == TokenRole::BlockItemSemicolon)
                 request_break_after(tokens, k);
+            if (breaks_constraint_brace(tokens, k)) {
+                break_constraint_brace(tokens, k);
+                apply_list(k, WrapListKind::BraceBlock, true, true, true);
+                list_of[k] = -1;
+            }
+        }
     }
 
     // The line [first, last], if it runs past the limit.
@@ -4209,8 +4226,7 @@ private:
             candidate = true;
         else if (kind_is(o, TK::OpenBrace))
             candidate = bracket != BracketKind::EnumBody &&
-                        !(bracket == BracketKind::ConstraintBrace && !is_in_inline_brace_block(tokens, open)) &&
-                        !opens_brace_body(o);
+                        !breaks_constraint_brace(tokens, open) && !opens_brace_body(o);
         else if (kind_is(o, TK::OpenParenthesis))
             candidate = is_parameter_list(bracket) || opens_delay(tokens, open) ||
                         o.immutable.topology.after_subroutine_keyword || bracket == BracketKind::SubroutineFormals ||
