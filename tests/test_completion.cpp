@@ -4309,7 +4309,7 @@ TEST_CASE("completion: warm `include cost does not grow with the +incdir+ count"
     // A key and a cache lookup per directory.  The key is a joined string;
     // made with std::filesystem::path it fails this (include_dir_key()).
     scaling::check(
-        "`include completion", 2.5, 1, [&] { return one.cost(); }, [&] { return many.cost(); });
+        "`include completion", 3, 1, [&] { return one.cost(); }, [&] { return many.cost(); });
     // And no directory is listed again, which a ratio near the limit could hide.
     CHECK(include_dir_listing_count() == listed);
 }

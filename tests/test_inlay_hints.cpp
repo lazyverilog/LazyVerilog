@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "features/inlay_hints.hpp"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
@@ -393,24 +394,20 @@ TEST_CASE("inlay hints: an edit in flight is answered without waiting for its pa
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, kInlaySource + "\n// edit\n");
 
-    CHECK(provide_inlay_hints(analyzer, uri, 0, 20, &stale).size() == 4);
-    CHECK(stale);
-    analyzer.set_parse_paused(false);
-    REQUIRE(analyzer.wait_until_read(uri));
-
-    // A wait with a limit answers like that too, once it is over.  But asked
-    // for right as the parse starts, it would end with the parse, and the
-    // answer is from before.  One try in ten, should this thread be stopped.
-    std::string longer = kInlaySource;
-    for (int i = 0; i < 2000; ++i)
-        longer += "module pad" + std::to_string(i) + "(input logic a);\nendmodule\n";
-    bool before_the_parse = false;
-    for (int i = 0; i < 10 && !before_the_parse; ++i) {
-        analyzer.enqueue_parse(uri, longer + "// edit " + std::to_string(i) + "\n");
-        CHECK(provide_inlay_hints(analyzer, uri, 0, 20, &before_the_parse).size() == 4);
-        REQUIRE(analyzer.wait_until_read(uri));
+    // The parse is held and never lands, so a wait of any length runs out in
+    // full on every try.  The shortest of ten is then at least that wait,
+    // however busy the machine; without one it is far below a millisecond.
+    auto shortest = std::chrono::steady_clock::duration::max();
+    for (int i = 0; i < 10; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto hints = provide_inlay_hints(analyzer, uri, 0, 20, &stale);
+        shortest = std::min(shortest, std::chrono::steady_clock::now() - start);
+        CHECK(hints.size() == 4);
+        CHECK(stale);
     }
-    CHECK(before_the_parse);
+    CHECK(shortest < std::chrono::milliseconds(10));
+
+    analyzer.set_parse_paused(false);
 }
 
 TEST_CASE("inlay hints: a burst of edits keeps the chain exactly one deep", "[inlay]") {
