@@ -616,10 +616,10 @@ TEST_CASE("line breaker: an enum item after a macro line keeps its comment colum
                               "endpackage\n";
     const std::string expected = "package p;\n"
                                  "  typedef enum {\n"
-                                 "    LOAD            , // l\n"
-                                 "    STORE_LONGER    , // s\n"
+                                 "    LOAD        , // l\n"
+                                 "    STORE_LONGER, // s\n"
                                  "    `INC(\"x.sv\")\n"
-                                 "    AMO               // last\n"
+                                 "    AMO           // last\n"
                                  "  } e_t;\n"
                                  "endpackage\n";
     CHECK(format_source(input, opts) == expected);

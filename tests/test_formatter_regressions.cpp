@@ -12932,3 +12932,28 @@ TEST_CASE("align by item: the names after an escaped one keep their minimum widt
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
 }
+
+TEST_CASE("align by item: a macro on a line of its own is no part of the enum member below it",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+    opts.enum_declaration.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  enum {\n"
+                              "    AA   = 1,\n"
+                              "    `MEMBERS(1, 2)\n"
+                              "    CCCC = 3,\n"
+                              "    B    = 4\n"
+                              "  } e;\n"
+                              "  enum {\n"
+                              "    AA  ,\n"
+                              "    `MEMBERS(1, 2)\n"
+                              "    CCCC,\n"
+                              "    B\n"
+                              "  } f;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
