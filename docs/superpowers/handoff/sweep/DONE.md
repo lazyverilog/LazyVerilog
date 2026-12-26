@@ -16,3 +16,4 @@
 | a macro in a `for` header starts an item | #325 | corpus unchanged; smallfix reviews 3 and 4 |
 | trailing blanks of a `//` comment count in the width | #323 | corpus unchanged; 13 of 14,000 generated statements unsettled before, 0 after; review 12 |
 | the `;` after a property's nested `case` | #326 | corpus unchanged; smallfix review 3 |
+| `##` as a timing control; a macro after an assignment ends the statement | #328 | slang as judge on 17,800 pairs; corpus unchanged; smallfix reviews 3 and 4 |
