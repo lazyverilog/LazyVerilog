@@ -12825,6 +12825,22 @@ TEST_CASE("align by item: a statement label does not split the group", "[formatt
           first + "    case (s)\n      1: a       = 1;\n      22: l: bbb = 2;\n    endcase\n" + last);
 }
 
+TEST_CASE("formatter regression: a closer ends what is still open inside its pair", "[formatter][regression]") {
+    // A half-typed `q[i` or `(a` must not change the lines after its own pair.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string rest = "  constraint k2 {\n    if (a) {\n      b < 1;\n    }\n  }\nendclass\nmodule m;\n"
+                             "  assign z = a + b;\nendmodule\n";
+    for (const std::string broken : {"foreach (q[i) {\n      q[i] > 1;\n    }", "a[(i] < 2;", "{a[i, b} < 2;"}) {
+        const std::string text = "class k;\n  constraint k1 {\n    " + broken + "\n  }\n" + rest;
+        INFO(text);
+        CHECK(format_stable(text, opts) == text);
+    }
+    // What a macro takes may hold anything; its own `)` ends it.
+    CHECK(format_source("module m;\nassign w = `M([a, b))+c;\nassign v = a[(i)] + c;\nendmodule\n", opts) ==
+          "module m;\n  assign w = `M([a, b)) + c;\n  assign v = a[(i)] + c;\nendmodule\n");
+}
+
 TEST_CASE("align by item: a statement after a timing control and label joins the group", "[formatter][regression][align]") {
     // `@e l3: x = 3;` -- one group with the statements around it (the
     // owner's decision).

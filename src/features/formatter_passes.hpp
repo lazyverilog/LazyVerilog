@@ -2354,6 +2354,29 @@ public:
             pd = static_cast<int>(parens.size());
             bd = static_cast<int>(brackets.size());
         };
+        // The closer `i` closes the innermost bracket of its kind.  A `(` or
+        // `[` opened after that one was never closed (`foreach (q[i) {`,
+        // `{ if (a { b; } }`): it ends here too.  A brace opened after it
+        // stays open: it may hold statements, so an extra `)` in one must
+        // not end the block.
+        auto close_innermost = [&](std::vector<size_t>& opened, size_t i) {
+            if (opened.empty())
+                return npos;
+            const size_t open = opened.back();
+            opened.pop_back();
+            if (!in_macro_arguments()) {
+                while (!parens.empty() && parens.back() > open) parens.pop_back();
+                while (!brackets.empty() && brackets.back() > open) brackets.pop_back();
+            }
+            pd = static_cast<int>(parens.size());
+            bd = static_cast<int>(brackets.size());
+            // A closer's depth counts its own pair, as its opener's inside does.
+            tokens[i].immutable.syntax.paren_depth = pd + (&opened == &parens);
+            tokens[i].immutable.syntax.bracket_depth = bd + (&opened == &brackets);
+            tokens[open].immutable.syntax.matching_token = i;
+            tokens[i].immutable.syntax.matching_token = open;
+            return open;
+        };
         auto recover = [&](size_t i) {
             const Tok& t = tokens[i];
             if (!is_code_token(t) || (parens.empty() && brackets.empty() && braces.empty()))
@@ -2536,9 +2559,9 @@ public:
             if (declares_clocking_block(tokens, i))
                 in_clocking_block = true;
             if (kind_is(t, TK::OpenParenthesis)) { parens.push_back(i); ++pd; }
-            else if (kind_is(t, TK::CloseParenthesis)) { if (!parens.empty()) { auto j = parens.back(); parens.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } pd = std::max(0, pd - 1); }
+            else if (kind_is(t, TK::CloseParenthesis)) close_innermost(parens, i);
             else if (kind_is(t, TK::OpenBracket)) { brackets.push_back(i); ++bd; }
-            else if (kind_is(t, TK::CloseBracket)) { if (!brackets.empty()) { auto j = brackets.back(); brackets.pop_back(); tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j; } bd = std::max(0, bd - 1); }
+            else if (kind_is(t, TK::CloseBracket)) close_innermost(brackets, i);
             // ApostropheOpenBrace (`'{`) is a single token but it opens a brace
             // exactly like OpenBrace does.  Leaving it off the stack made every
             // assignment pattern's `}` pop the wrong entry -- or nothing at all,
@@ -2560,9 +2583,8 @@ public:
                 braces.push_back(i); brace_ctx.emplace_back(pd, bd); ++brd;
             }
             else if (kind_is(t, TK::CloseBrace)) {
-                if (!braces.empty()) {
-                    auto j = braces.back(); braces.pop_back(); brace_ctx.pop_back();
-                    tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j;
+                if (const size_t j = close_innermost(braces, i); j != npos) {
+                    brace_ctx.pop_back();
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
                     // `;` of its own, and no expression brace holds a block.
