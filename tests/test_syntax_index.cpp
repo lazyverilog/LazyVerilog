@@ -1388,29 +1388,18 @@ TEST_CASE("project index: indexing a file is linear in its modules", "[index][sc
     Analyzer few, many;
     const auto small = parsed(few, 250), large = parsed(many, 4000);
     REQUIRE((small && small->tree && large && large->tree));
-    const auto ms = [](auto&& body) {
-        const auto start = std::chrono::steady_clock::now();
-        body();
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
+    const auto check = [&](const std::string& what, auto&& build) {
+        const auto indexing = [&](const DocumentState& state, size_t modules) {
+            return [&, modules] {
+                return scaling::cost([&] { CHECK(build(state).instances.size() == modules); });
+            };
+        };
+        scaling::check(what, 2.5, 16, indexing(*small, 250), indexing(*large, 4000));
     };
-    const auto check = [&](const char* what, auto&& build) {
-        auto small_ms = std::numeric_limits<double>::max(), large_ms = small_ms;
-        for (int round = 0; round < 7; ++round) {
-            small_ms = std::min(small_ms, ms([&] {
-                                    for (int i = 0; i < 16; ++i)
-                                        CHECK(build(*small).instances.size() == 250);
-                                }));
-            large_ms = std::min(large_ms, ms([&] { CHECK(build(*large).instances.size() == 4000); }));
-        }
-        std::cerr << "[scaling] " << what << ": 16 x 250 modules " << small_ms << " ms, 4000 "
-                  << large_ms << " ms, ratio " << large_ms / small_ms << "\n";
-        CHECK(large_ms / small_ms < 2.5);
-    };
-    check("shard", [](const DocumentState& state) {
-        return SyntaxIndex::build(*state.tree, state.text);
-    });
-    check("open buffer", [](const DocumentState& state) { return build_dynamic_file_index(state); });
+    check("one file's shard",
+          [](const DocumentState& state) { return SyntaxIndex::build(*state.tree, state.text); });
+    check("one file's open buffer",
+          [](const DocumentState& state) { return build_dynamic_file_index(state); });
 }
 
 TEST_CASE("project index: an unrelated edit does not rebuild the project snapshots",

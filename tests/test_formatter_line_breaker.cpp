@@ -1524,37 +1524,20 @@ TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-bre
     // The levels a state is nested in are shared between the states, not
     // copied into each: 1.7 to 2.2 here (the indentation alone is
     // quadratic), 7.7 to 9.4 with the copies.
-    auto parentheses = [](int depth) {
-        std::string s = std::string(static_cast<size_t>(depth), '(') + "seed";
+    //
+    // Not nested calls too: with the copies put back they reach 5.0, less than
+    // the parentheses, and 2.0 without.
+    const auto formatting = [](int depth) {
+        std::string x = std::string(static_cast<size_t>(depth), '(') + "seed";
         for (int i = 0; i < depth; ++i)
-            s += " + op_" + std::to_string(i) + ")";
-        return "module m;\n  assign x = " + s + ";\nendmodule\n";
-    };
-    auto calls = [](int depth) {
-        std::string s;
-        for (int i = 0; i < depth; ++i)
-            s += "f(";
-        s += "a";
-        for (int i = 0; i < depth; ++i)
-            s += ", b)";
-        return "module m;\n  assign x = " + s + ";\nendmodule\n";
-    };
-    FormatOptions opts;
-    opts.column_limit = 40;
-    struct Shape {
-        const char* name;
-        std::string small;
-        std::string large;
-    };
-    const auto formatting = [&opts](const std::string& src) {
-        return [&opts, src] {
+            x += " + op_" + std::to_string(i) + ")";
+        return [src = "module m;\n  assign x = " + x + ";\nendmodule\n"] {
+            FormatOptions opts;
+            opts.column_limit = 40;
             return scaling::cost([&] { CHECK(!format_source(src, opts).empty()); });
         };
     };
-    for (const Shape& shape : {Shape{"parentheses", parentheses(50), parentheses(500)},
-                               Shape{"calls", calls(50), calls(500)}})
-        scaling::check(std::string("line breaker, nested ") + shape.name, 5.0, 10,
-                       formatting(shape.small), formatting(shape.large));
+    scaling::check("line breaker, nested parentheses", 5.0, 10, formatting(50), formatting(500));
 }
 
 TEST_CASE("line breaker: a list with a body before its last item breaks after its bracket",
