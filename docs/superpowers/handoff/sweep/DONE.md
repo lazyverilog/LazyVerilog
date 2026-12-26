@@ -46,3 +46,4 @@
 | an edit is lost, or a rename waits out its limit, when the buffer is parsed in the background at that moment | #350 | independent review; rename smoke 800 of 800 under load; macOS checked on main |
 | an enum's `=` column takes the `=` of a macro's arguments | #360 | independent review; macOS x64 checked on main. The commit's body on main describes #359 by mistake (stacked branch) |
 | the names after an escaped port name are one column short of their minimum | #362 | independent review; macOS checked on main |
+| a macro line above an enum member widens the name column | #363 | independent review; green on every platform; one corpus file changes (ibex riscv_instr_pkg.sv) |
