@@ -1715,7 +1715,7 @@ private:
         std::vector<const Scope*> scopes{}; ///< where it is used
     };
 
-    /// `arr[i] in 2 loops, arr[j] and arr[0]`.
+    /// `arr[i] in 2 generate blocks, arr[j] and arr[0]`.
     static std::string group_text(const std::vector<Element>& elements,
                                   const std::vector<size_t>& group) {
         std::vector<std::pair<std::string, int>> names;
@@ -1733,7 +1733,7 @@ private:
             out += i == 0 ? "" : i + 1 == names.size() ? " and " : ", ";
             out += names[i].first;
             if (names[i].second > 1)
-                out += " in " + std::to_string(names[i].second) + " loops";
+                out += " in " + std::to_string(names[i].second) + " generate blocks";
         }
         return out;
     }
@@ -1763,8 +1763,7 @@ private:
     /// Lines that may stand for one thing: `arr[i]` of one loop and `arr[j]` of
     /// the next.  Each group has only what may be the same as all others in it.
     void note_shared_elements() {
-        constexpr size_t kMost = 32;     // each is compared with each
-        constexpr size_t kLongest = 120; // a longer line helps nobody
+        constexpr size_t kMost = 32; // each is compared with each
         int budget = 200'000;
         for (const auto& [block, elements] : elements_) {
             const size_t count = elements.size();
@@ -1805,12 +1804,10 @@ private:
                     if (std::find(groups.begin(), groups.end(), words) == groups.end())
                         groups.push_back(words);
                 }
-            auto text = std::string("these lines may be one ") +
-                        (elements[0].member.empty() ? "element: " : "signal: ");
-            for (size_t i = 0; i < groups.size(); ++i)
-                text += (i ? "; " : "") + groups[i];
-            if (!groups.empty() && text.size() <= kLongest)
-                out_.notes.push_back(std::move(text));
+            if (!groups.empty())
+                out_.notes.push_back(std::string("these lines may be one ") +
+                                     (elements[0].member.empty() ? "element: " : "signal: ") +
+                                     join(groups, "; "));
         }
     }
 
@@ -3347,7 +3344,8 @@ private:
             out_.notes.push_back(std::string(what) + " is not drawn: " + line_list(lines));
     }
 
-    template <typename Names> static std::string join(const Names& names) {
+    template <typename Names>
+    static std::string join(const Names& names, const char* between = ", ") {
         std::string out;
         size_t count = 0;
         for (const auto& name : names) {
@@ -3355,7 +3353,7 @@ private:
                 out += " and " + std::to_string(names.size() - count) + " more";
                 break;
             }
-            out += (count++ ? ", " : "") + name;
+            out += (count++ ? between : "") + name;
         }
         return out;
     }

@@ -1165,6 +1165,46 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
     }
 };
 
+/// What @p expr says as a number: written as one, `'0`, `'1`, or a parameter
+/// that the module, or a generate block around @p expr, gives such a value.
+std::optional<int64_t> known_value(const ExpressionSyntax& written, int depth = 0) {
+    const auto* expr = strip_parens(&written);
+    if (!expr || depth > 8)
+        return std::nullopt;
+    if (const auto value = number_value(*expr))
+        return value;
+    if (const auto text = compact_text(*expr); text == "'0" || text == "'1")
+        return text == "'1";
+    const auto name = plain_identifier(expr);
+    if (name.empty())
+        return std::nullopt;
+    const DeclaratorSyntax* found = nullptr;
+    const auto look = [&](const ParameterDeclarationBaseSyntax& node) {
+        if (const auto* parameter = node.as_if<ParameterDeclarationSyntax>())
+            for (const auto* each : parameter->declarators)
+                if (each->name.valueText() == name)
+                    found = each;
+    };
+    const auto look_in = [&](const auto& members) {
+        for (const auto* member : members)
+            if (const auto* node = member->template as_if<ParameterDeclarationStatementSyntax>())
+                look(*node->parameter);
+    };
+    for (const SyntaxNode* at = expr->parent; at && !found; at = at->parent) {
+        if (const auto* block = at->as_if<GenerateBlockSyntax>())
+            look_in(block->members);
+        else if (const auto* module = at->as_if<ModuleDeclarationSyntax>()) {
+            look_in(module->members);
+            if (const auto* ports = module->header->parameters; ports && !found)
+                for (const auto* each : ports->declarations)
+                    look(*each);
+            break;
+        }
+    }
+    return found && found->initializer ? known_value(*found->initializer->expr, depth + 1)
+                                       : std::nullopt;
+}
+
 enum class Level { Unknown, High, Low };
 
 /// The level of the signal written @p name at which @p expr holds.
@@ -1204,12 +1244,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             other = binary->left;
         else if (compact_text(*binary->left) != name)
             return Level::Unknown;
-        other = strip_parens(other);
-        const auto value = number_value(*other);
-        const auto text = compact_text(*other);
-        const auto level = value == 0 || text == "'0"   ? Level::Low
-                           : value == 1 || text == "'1" ? Level::High
-                                                        : Level::Unknown;
+        const auto value = known_value(*other);
+        const auto level = value == 0   ? Level::Low
+                           : value == 1 ? Level::High
+                                        : Level::Unknown;
         return differs ? inverted(level) : level;
     }
     return compact_text(*expr) == name ? Level::High : Level::Unknown;

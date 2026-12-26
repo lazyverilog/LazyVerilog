@@ -1450,7 +1450,8 @@ TEST_CASE("diagram: an asynchronous load is not called a reset", "[diagram]") {
 TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     using Rows = std::vector<std::string>;
     const auto of = [](const std::string& edge, const std::string& body) {
-        const auto picture = draw("module m (input clk, r, s, d, e, output reg q);\n"
+        const auto picture = draw("module m #(parameter bit ONE = 1'b1) (input clk, r, s, d, e, output reg q);\n"
+                                  "  localparam ZERO = LOW, LOW = 1'b0;\n"
                                   "  always @(posedge clk or " + edge + ") " + body + "\nendmodule\n");
         auto rows = clock_rows(picture);
         REQUIRE_FALSE(rows.empty());
@@ -1471,6 +1472,15 @@ TEST_CASE("diagram: the reset branch may be the else", "[diagram]") {
     CHECK(of("posedge r", "if (!r) q <= d; else q <= 0;") == high);
     CHECK(of("posedge r", "begin if (~r) begin q <= d; end else begin q <= 0; end end") == high);
     CHECK(of("posedge r", "if (r == 1'b0) q <= d; else q <= 0;") == high);
+    // Against a parameter: its value tells, and without one nothing does.
+    const Rows load{"async reset or load, active low -> regs"};
+    CHECK(of("negedge r", "if (r == ON) q <= 0; else q <= d;") == low);
+    CHECK(of("negedge r", "if (r != ON) q <= d; else q <= 0;") == load);
+    CHECK(of("negedge r", "if (r != ZERO) q <= d; else q <= 0;") == low);
+    CHECK(of("posedge r", "if (r != ONE) q <= d; else q <= 0;") == high);
+    CHECK(of("posedge r", "if (r == ONE) q <= d; else q <= 0;") ==
+          Rows{"async reset or load, active high -> regs"});
+    CHECK(of("negedge r", "if (r == ZERO) q <= d; else q <= 0;") == load);
     // Several statements, each with a reset of its own.
     CHECK(of("negedge r", "begin if (r) q <= d; else q <= 0; if (!r) q <= 1; else q <= e; end") == low);
     // The next reset is in the branch that runs.
@@ -1527,13 +1537,19 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
     CHECK(of(loop("i", "N", drive("i")) + loop("j", "N", drive("j")) + drive("0")) ==
           "arr[i], arr[j] and arr[0]");
     // One name in several loops is said once.
-    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 loops");
+    CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i"))) == "arr[i] in 2 generate blocks");
     CHECK(of(loop("i", "4", drive("i")) + loop("i", "4", drive("i")) + loop("i", "2", drive("i")) +
-             loop("k", "4", drive("k"))) == "arr[i] in 3 loops and arr[k]");
+             loop("k", "4", drive("k"))) == "arr[i] in 3 generate blocks and arr[k]");
     // A chain, from its first element to its last.
     CHECK(of(drive("0") + loop("i", "N-1", drive("i") + drive("i+1")) + drive("N-1")) ==
           "arr[0] and arr[i]; arr[i] and arr[i+1]; arr[i+1] and arr[N-1]");
     CHECK(of(drive("0") + drive("1-1")) == "arr[0] and arr[1-1]");
+
+    // Two blocks without a loop.
+    const auto block = [&](const std::string& body) {
+        return "  if (N > 1) begin : g" + std::to_string(++count) + " localparam P = 1; " + body + "end\n";
+    };
+    CHECK(of(block(drive("P")) + block(drive("P"))) == "arr[P] in 2 generate blocks");
 
     // Two that cannot be the same are never in one group.
     CHECK(of(drive("0") + drive("1") + loop("p", "2", drive("p"))) ==
@@ -1607,10 +1623,11 @@ TEST_CASE("diagram: elements of an array that may be the same are named", "[diag
         sum += "+Z";
     CHECK(of(drive("0" + sum) + drive("1" + sum) + loop("i", "N" + sum, drive("i")) + "if (N" + sum +
              ") begin " + drive("2") + "end\n") == "arr[i] and arr[2]");
-    // Too long to help.
+    // However long it gets: it goes on in the next line.
     const std::string longer = "a_rather_long_name_of_an_offset_that_goes_on";
     CHECK(of("  localparam " + longer + " = 0;\n" + loop("i", "4", drive("i+" + longer)) +
-             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) == "");
+             loop("j", "4", drive("j+" + longer)) + loop("k", "4", drive("k+" + longer))) ==
+          "arr[i+" + longer + "],");
 
     // Two signals of one element are two signals.
     const std::string pair = "module pair (output y, q);\n  assign y = 1; assign q = 0;\nendmodule\n"
