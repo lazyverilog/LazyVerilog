@@ -1038,7 +1038,7 @@ std::vector<Location> Analyzer::rename_locations(const std::string& uri, int lin
         if (!wait_until_read(uri))
             break;
     }
-    refusal = "the project is still being read; try the rename again in a moment";
+    refusal = kStillReading;
     return {};
 }
 
