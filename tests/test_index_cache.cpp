@@ -2812,6 +2812,90 @@ TEST_CASE("index cache: files changed on disk leave the index a fresh start has"
     }
 }
 
+TEST_CASE("index cache: what a header's change means to other headers is read again",
+          "[index-cache][cold-warm]") {
+    // part.svh has its macro from macros.svh, through the package that includes
+    // both or by itself; whole.svh is a whole file with or without it.
+    for (const bool listed : {false, true}) {
+        for (const bool by_itself : {false, true}) {
+            CAPTURE(listed, by_itself);
+            CacheProject project("header-of-header-" + std::to_string(listed) +
+                                 std::to_string(by_itself));
+            const std::string take = by_itself ? "`include \"macros.svh\"\n" : "";
+            const auto macros = [](const std::string& type) {
+                return "`ifndef MACROS\n`define MACROS\n`define DECL(n) " + type + "\n`endif\n";
+            };
+            project.write("macros.svh", macros("int n;"));
+            project.write("part.svh", take + "`DECL(part_v)\n");
+            project.write("whole.svh", take + "`ifdef DECL\nclass whole; `DECL(f) endclass\n`endif\n");
+            project.write("pkg.sv", "`include \"macros.svh\"\npackage p;\n`include \"part.svh\"\n"
+                                    "`include \"whole.svh\"\nendpackage\n");
+            for (const bool pkg_first : {true, false}) {
+                CAPTURE(pkg_first);
+                std::vector<std::string> files{"pkg.sv"};
+                if (listed)
+                    files.insert(pkg_first ? files.end() : files.begin(), {"part.svh", "whole.svh"});
+                const auto root_uri = uri_from_path(project.root().string()) + "/";
+                project.write("macros.svh", macros("int n;"));
+                Analyzer analyzer;
+                project.index(analyzer, files);
+                for (const std::string type : {"logic n;", "", "byte n;"}) {
+                    CAPTURE(type);
+                    project.write("macros.svh", macros(type));
+                    analyzer.refresh_changed_extra_files(
+                        {uri_from_path((project.root() / "macros.svh").string())});
+                    analyzer.wait_for_background_index_idle();
+                    analyzer.wait_for_index_cache_writes_idle();
+                    const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+                    std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+                    Analyzer other;
+                    const auto fresh = snapshot_facts(project.index(other, files), root_uri);
+                    INFO(first_difference(fresh, facts));
+                    CHECK(facts == fresh);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("index cache: nothing of an unsaved buffer is left when it is closed",
+          "[index-cache][cold-warm]") {
+    for (const bool listed : {false, true}) {
+        for (const bool saved : {false, true}) {
+            CAPTURE(listed, saved);
+            CacheProject project("closed-unsaved-" + std::to_string(listed) + std::to_string(saved));
+            project.write("part.svh", "class part; endclass\n");
+            project.write("pkg.sv", "package p;\n`include \"part.svh\"\nendpackage\n");
+            std::vector<std::string> files{"pkg.sv"};
+            if (listed)
+                files.push_back("part.svh");
+            const auto root_uri = uri_from_path(project.root().string()) + "/";
+            const auto uri = uri_from_path((project.root() / "part.svh").string());
+            Analyzer analyzer;
+            project.index(analyzer, files);
+            analyzer.open(uri, "class part; endclass\n");
+            const std::string typed = "class part; endclass\nclass typed; endclass\n";
+            analyzer.enqueue_parse(uri, typed);
+            REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(10)));
+            REQUIRE(analyzer.wait_until_read());
+            if (saved) {
+                project.write("part.svh", typed);
+                analyzer.refresh_changed_extra_files({uri});
+                analyzer.wait_for_background_index_idle();
+            }
+            analyzer.close(uri);
+            analyzer.wait_for_background_index_idle();
+            analyzer.wait_for_index_cache_writes_idle();
+            const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+            std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+            Analyzer other;
+            const auto fresh = snapshot_facts(project.index(other, files), root_uri);
+            INFO(first_difference(fresh, facts));
+            CHECK(facts == fresh);
+        }
+    }
+}
+
 TEST_CASE("index cache: a listed file read by two workers at once has one shard",
           "[index-cache][cold-warm]") {
     // part.sv's own parse is held until pkg.sv, on another worker, has made the

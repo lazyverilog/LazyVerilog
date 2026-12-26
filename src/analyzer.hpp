@@ -1023,6 +1023,13 @@ class Analyzer {
     /// background reparse.  Returns whether anything was queued; the caller
     /// bumps the generation and wakes the pool.
     bool queue_include_dependents_locked(const std::string& uri) const;
+    /// Drop the shard of @p uri as a header and its claim: the next file that
+    /// `include`s it builds it again.  Returns whether there was one.
+    bool forget_as_header_locked(const std::string& uri) const;
+    /// The text of @p uri on disk is another now: queue every project file that
+    /// `include`s it, and forget what their trees gave.  Returns whether
+    /// anything was queued; the caller bumps the generation and wakes the pool.
+    bool read_as_header_again_locked(const std::string& uri) const;
     /// Append @p path to the background queue unless it is already waiting.
     /// @p front puts it ahead of the cold-start filelist backlog, which is what
     /// edit-driven refreshes want.
@@ -1604,6 +1611,9 @@ private:
 
     // Version tracking — under map_mutex_
     std::unordered_map<std::string, uint64_t> latest_version_;
+    /// Open buffers whose text has changed since they were opened.  Guarded by
+    /// map_mutex_.
+    std::unordered_set<std::string> edited_buffers_;
     std::unordered_map<std::string, uint64_t> failed_version_; ///< its parse threw
     std::atomic<uint64_t> version_counter_{0};
 

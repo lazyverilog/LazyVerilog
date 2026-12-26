@@ -223,7 +223,11 @@ The guard is `[cold-warm]`: a warm launch publishes exactly the facts of the
 cold one.
 
 A file that changes on disk has every file that `include`s it read again, listed
-or not: their shards hold its declarations too.  A file that is removed does not.
+or not: their shards hold its declarations too.  So are the other headers those
+files read, where they can differ now: a fragment has its macros from them, and
+some take the changed file themselves (`read_as_header_again_locked()`).  Closing
+a buffer that was edited counts as such a change, saved or not: what includes it
+has read the buffer.  A file that is removed does not.
 Often it is back in a moment (a branch switch), and an includer read without it
 would no longer be known to need it.  For the same reason a header that nothing
 includes any more keeps its shard until the next full index.

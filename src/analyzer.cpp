@@ -2047,6 +2047,7 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         docs_[uri] = state;
+        edited_buffers_.insert(uri);
         invalidate_open_file_snapshot_locked(uri);
         listed_extra_file = extra_file_set_.contains(path_string);
         parse_committed_cv_.notify_all();
@@ -2189,6 +2190,8 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
         // buffer includes nothing — which is exactly when its headers should be
         // seeded from cache instead of read again.
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
+            if (it->second->text != state->text)
+                edited_buffers_.insert(uri);
             state->include_dependencies = it->second->include_dependencies;
             state->include_dependency_set = it->second->include_dependency_set;
             // An edit keeps it; a reparse of unchanged text is asked for when
@@ -2483,6 +2486,7 @@ void Analyzer::close(const std::string& uri) {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         docs_.erase(uri);
+        const bool edited = edited_buffers_.erase(uri) > 0;
         latest_version_.erase(uri);
         failed_version_.erase(uri);
         semantic_diagnostics_.erase(uri);
@@ -2495,8 +2499,14 @@ void Analyzer::close(const std::string& uri) {
         // until its live shard is built.  Keeping this asynchronous is important
         // for large buffers: closing a split should not synchronously parse an
         // include-heavy RTL file on the UI path.
-        if (extra_file_set_.contains(path)) {
+        const bool listed = extra_file_set_.contains(path);
+        if (listed)
             queue_background_file_locked(path, /*front=*/false);
+        // What includes it has read the buffer, saved or not.
+        const bool included = edited && read_as_header_again_locked(uri);
+        if (included)
+            ++background_generation_;
+        if (listed || included) {
             start_background_indexer_locked();
             background_cv_.notify_all();
         }
@@ -10057,6 +10067,49 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     schedule_background_project_publish_locked();
 }
 
+bool Analyzer::forget_as_header_locked(const std::string& uri) const {
+    background_header_claims_.erase(uri);
+    standalone_header_uris_.erase(uri);
+    listed_parse_stands_alone_.erase(uri);
+    if (background_header_shards_.erase(uri) == 0)
+        return false;
+    project_index_layout_dirty_ = true;
+    invalidate_extra_snapshots_locked();
+    return true;
+}
+
+bool Analyzer::read_as_header_again_locked(const std::string& uri) const {
+    forget_as_header_locked(uri);
+    const auto includers = extra_cache_includers_.find(uri);
+    if (includers == extra_cache_includers_.end())
+        return false;
+    // By lookup rather than by walking every shard's dependency list, which
+    // cost a full pass over the project per changed header.
+    std::unordered_set<std::string> read_with_it;
+    bool queued = false;
+    for (const auto& includer_uri : includers->second) {
+        const auto entry = extra_cache_.find(includer_uri);
+        if (entry == extra_cache_.end() || !entry->second.index)
+            continue;
+        queue_background_file_locked(entry->second.path, /*front=*/true);
+        queued = true;
+        read_with_it.insert(entry->second.index->include_dependencies.begin(),
+                            entry->second.index->include_dependencies.end());
+    }
+    // What the same trees gave of other headers: a fragment has its macros from
+    // them, and a header that takes this one itself may read differently now.
+    const auto takes_it = [&](const std::string& other) {
+        const auto shard = background_header_shards_.find(other);
+        return includers->second.contains(other) ||
+               (shard != background_header_shards_.end() && shard->second.index &&
+                std::ranges::count(shard->second.index->include_dependencies, uri) > 0);
+    };
+    for (const auto& other : read_with_it)
+        if (!standalone_header_uris_.contains(other) || takes_it(other))
+            forget_as_header_locked(other);
+    return queued;
+}
+
 void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& changed_uris,
                                            const std::vector<std::string>& deleted_uris) {
     auto normalized_project_path = [](std::string uri) -> std::string {
@@ -10093,27 +10146,13 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
     bool removed_deleted_file = false;
     std::unordered_set<std::string> seen_changed_paths;
 
-    // Its shard as a header goes, and the next file that `include`s it claims
-    // it again and builds the shard from fresh text.
-    const auto forget_as_header = [&](const std::string& uri) {
-        background_header_claims_.erase(uri);
-        standalone_header_uris_.erase(uri);
-        listed_parse_stands_alone_.erase(uri);
-        if (background_header_shards_.erase(uri) > 0) {
-            project_index_layout_dirty_ = true;
-            invalidate_extra_snapshots_locked();
-            return true;
-        }
-        return false;
-    };
-
     // The files that `include` a removed one keep what they read of it.  Often
     // it is back in a moment -- a branch switch, a tool that replaces files --
     // and one that was read without it would no longer be known to need it.
     for (const auto& path : deleted_paths) {
         if (path.empty())
             continue;
-        if (forget_as_header(uri_from_path(path)))
+        if (forget_as_header_locked(uri_from_path(path)))
             removed_deleted_file = true;
         if (!extra_file_set_.contains(path))
             continue;
@@ -10144,21 +10183,10 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
             queue_background_file_locked(path, /*front=*/true);
             queued_changed_file = true;
         }
-        // Listed or not, nothing queues it as a header, so the files that
-        // `include` it are queued.  By lookup rather than by walking every
-        // shard's dependency list, which cost a full pass over the project per
-        // changed header.  After the file itself, so ahead of it in the queue:
-        // an includer takes a listed file off it and one parse serves both.
-        const auto changed_uri = uri_from_path(path);
-        forget_as_header(changed_uri);
-        const auto includers = extra_cache_includers_.find(changed_uri);
-        if (includers == extra_cache_includers_.end())
-            continue;
-        for (const auto& includer_uri : includers->second)
-            if (const auto entry = extra_cache_.find(includer_uri); entry != extra_cache_.end()) {
-                queue_background_file_locked(entry->second.path, /*front=*/true);
-                queued_changed_file = true;
-            }
+        // After the file itself, so ahead of it in the queue: an includer takes
+        // a listed file off it and one parse serves both.
+        if (read_as_header_again_locked(uri_from_path(path)))
+            queued_changed_file = true;
     }
 
     if (!queued_changed_file && !removed_deleted_file)
