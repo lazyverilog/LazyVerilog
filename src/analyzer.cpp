@@ -2462,8 +2462,8 @@ void Analyzer::close(const std::string& uri) {
     // A file open as a buffer is excluded from the open-parse header cache, so
     // whatever was cached for it predates the editing session.  Closing it makes
     // it cache-eligible again; drop the pre-session text rather than serve it.
-    open_parse_header_texts_.invalidate(
-        normalize_filesystem_path(path_from_file_uri(uri)).string());
+    const auto path = normalize_filesystem_path(path_from_file_uri(uri)).string();
+    open_parse_header_texts_.invalidate(path);
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         docs_.erase(uri);
@@ -2474,12 +2474,13 @@ void Analyzer::close(const std::string& uri) {
         // A closed document never gets its parse, so release anyone waiting on
         // one instead of making them sit out the timeout.
         parse_committed_cv_.notify_all();
-        // If the closed file is also in the filelist cache, replace its live shard
-        // with a disk-backed parse in the background.  Keeping this asynchronous is
-        // important for large buffers: closing a split should not synchronously
-        // parse an include-heavy RTL file on the UI path.
-        if (const auto it = extra_cache_.find(uri); it != extra_cache_.end()) {
-            queue_background_file_locked(it->second.path, /*front=*/false);
+        // If the closed file is listed, its shard is to come from the disk again
+        // -- or for the first time: one opened during its first read has none
+        // until its live shard is built.  Keeping this asynchronous is important
+        // for large buffers: closing a split should not synchronously parse an
+        // include-heavy RTL file on the UI path.
+        if (extra_file_set_.contains(path)) {
+            queue_background_file_locked(path, /*front=*/false);
             start_background_indexer_locked();
             background_cv_.notify_all();
         }
