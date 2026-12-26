@@ -5876,121 +5876,7 @@ public:
         if (opts_.port_declaration.align)
             align_declaration_items(WrapListKind::ModulePorts);
 
-        // Instance named-port and parameter alignment.  WrapPass owns the decision to expand
-        // the list; AlignPass only assigns target columns for the connection
-        // parens and optional inside padding.
-        for (size_t open = 0; open < tokens.size(); ++open) {
-            if (!opts_.instance.align)
-                break;
-            const WrapListKind list_kind = tokens[open].mutable_.wrap.list_kind;
-            const bool parameters = list_kind == WrapListKind::InstanceParametersBlock ||
-                                    list_kind == WrapListKind::InstanceParametersHanging;
-            if (!(parameters || list_kind == WrapListKind::InstancePorts) ||
-                tokens[open].mutable_.wrap.list_open != open)
-                continue;
-            const int min_name_width = parameters ? opts_.instance.instance_parameter_name_width
-                                                  : opts_.instance.instance_port_name_width;
-            const int min_paren_width = parameters ? opts_.instance.instance_parameter_between_paren_width
-                                                   : opts_.instance.instance_port_between_paren_width;
-            size_t close = tokens[open].immutable.syntax.matching_token;
-            if (close == npos) continue;
-            auto items = top_level_list_items(tokens, open + 1, close);
-            struct Conn { size_t name, op, cl; int namew, sigw, shift; bool multiline; };
-            std::vector<Conn> conns;
-            for (const auto& item : items) {
-                size_t dot = item.first;
-                size_t name = layout_next(tokens, dot + 1, item.last + 1);
-                size_t op = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
-                if (name == npos || op == npos || !kind_is(tokens[dot], TK::Dot) ||
-                    !kind_is(tokens[op], TK::OpenParenthesis))
-                    continue;
-                size_t cl = tokens[op].immutable.syntax.matching_token;
-                if (cl == npos || cl > item.last) continue;
-                int nw = token_width(tokens[name]);
-                // `, .rst_n(rst_n)` -- a comma that had to stay in front of
-                // its connection (after a `//` comment or a directive) shares
-                // the row, so the name field starts that much later.
-                // `/* c */ .A(1)` -- a comment that leads the row shifts that
-                // row's fields and no other's.
-                size_t row = dot;
-                while (row > open + 1 && !starts_line(tokens, row) &&
-                       is_comment(tokens[row - 1]))
-                    --row;
-                const size_t lead = layout_prev(tokens, dot);
-                const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
-                                         !starts_line(tokens, row);
-                // `, /* a */ .P1(1)` -- with the comments after that comma,
-                // measured as they render.
-                // Only the last line of a comment is on the row.
-                if (after_comma) {
-                    int prefix = 1;
-                    for (size_t k = lead + 1; k <= dot; ++k) {
-                        prefix += tokens[k].mutable_.space.spaces_before;
-                        if (k == dot)
-                            break;
-                        const size_t nl = last_newline_offset(tokens[k].lex.text);
-                        prefix = nl == std::string_view::npos
-                            ? prefix + token_width(tokens[k])
-                            : last_line_columns(tokens[k].lex.text) -
-                                  tokens[dot].mutable_.indent.base_indent;
-                    }
-                    nw += prefix;
-                }
-                int shift = 0;
-                for (size_t k = row; k < dot && !after_comma; ++k) {
-                    // Only the last line of a comment is on the row.
-                    const size_t nl = last_newline_offset(tokens[k].lex.text);
-                    shift = nl == std::string_view::npos
-                        ? shift + token_width(tokens[k])
-                        : last_line_columns(tokens[k].lex.text) -
-                              tokens[dot].mutable_.indent.base_indent;
-                    shift += tokens[k + 1].mutable_.space.spaces_before;
-                }
-                // Measured as it will render, from `(` to `)` less the two
-                // parens: a select or a call inside the connection (`a[n]`,
-                // `f(x, y)`) is narrower than a private spacing estimate
-                // makes it, which padded the widest row, and the padding
-                // space_inside_parens puts inside the parens is part of the
-                // field, or the widest row overran the column.
-                int sw = rendered_width(tokens, op, cl + 1) - 2;
-                // `.a({` / `x, // hi` / `y` / `})` -- a connection WrapPass
-                // has broken over lines has no width on this row to align.
-                // Measured as if it were flat, it widened every other row's
-                // field and padded its own `)`, which is on another line.  A
-                // format-off region inside is lines of its own.
-                bool multiline = false;
-                for (size_t k = op + 1; k <= cl && !multiline; ++k)
-                    multiline = starts_line(tokens, k);
-                conns.push_back({name, op, cl, nw, sw, shift, multiline});
-            }
-            align_runs(conns, [&](const Conn& c) { return yields(c.name); }, [&](const std::vector<Conn>& conns) {
-            int max_namew = 0;
-            AlignField sig_field(min_paren_width, opts_.instance.align_adaptive);
-            for (const auto& c : conns) {
-                max_namew = std::max(max_namew, c.namew);
-                if (!c.multiline)
-                    sig_field.add(c.sigw);
-            }
-            for (const auto& c : conns) {
-                int item_indent = tokens[layout_prev(tokens, c.name)].mutable_.indent.base_indent + c.shift;
-                const int sig_width = sig_field.width(c.sigw);
-                tokens[c.op].mutable_.align.enabled = true;
-                // The field runs from `.` to `(`: the dot, the name and at
-                // least one space.  Non-adaptive sizes every row by the
-                // widest name so the `(` share one column.
-                const int configured_port_width = option_width(min_name_width, opts_);
-                const int namew = opts_.instance.align_adaptive ? c.namew : max_namew;
-                tokens[c.op].mutable_.align.target_column =
-                    item_indent + option_width(std::max(configured_port_width, namew + 2), opts_);
-                if (c.multiline)
-                    continue;
-                tokens[c.cl].mutable_.align.enabled = true;
-                tokens[c.cl].mutable_.align.target_column =
-                    tokens[c.op].mutable_.align.target_column + option_width(1 + sig_width, opts_);
-            }
-            });
-        }
-
+        align_instances(tokens);
         align_enums(tokens);
         align_modports(tokens);
         shift_column_anchored_lines(tokens, opts_.blank_lines_between_items);
@@ -6043,6 +5929,19 @@ private:
                 return k;
         return npos;
     }
+    // The columns `first` and what follows it take before `end` on the row.
+    // Only the last line of a comment is on it, so they can be negative.
+    static int lead_width(const TokenStream& tokens, size_t first, size_t end) {
+        int width = 0;
+        for (size_t k = first; k < end; ++k) {
+            const std::string_view text = tokens[k].lex.text;
+            width = last_newline_offset(text) == std::string_view::npos
+                        ? width + token_width(tokens[k])
+                        : last_line_columns(text) - tokens[end].mutable_.indent.base_indent;
+            width += tokens[k + 1].mutable_.space.spaces_before;
+        }
+        return width;
+    }
     // The trailing comment of the list's last element, which has no comma: it
     // stands where it would after one, in line with those above.
     static size_t last_element_comment(const TokenStream& tokens, size_t open, const ListItem& item) {
@@ -6057,7 +5956,7 @@ private:
     // format-off region is lines of its own.
     static bool breaks_within(const TokenStream& tokens, size_t first, size_t last) {
         for (size_t k = first + 1; k <= last; ++k)
-            if (tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after)
+            if (starts_line(tokens, k))
                 return true;
         return false;
     }
@@ -6073,6 +5972,65 @@ private:
             if (tokens[k].lex.is_directive || is_line_comment(tokens[k]))
                 return false;
         return true;
+    }
+
+    // `.name (signal)` -- `.name` | `(` and connection | `)`
+    void align_instances(TokenStream& tokens) const {
+        const auto& options = opts_.instance;
+        if (!options.align)
+            return;
+        auto align = [&](WrapListKind kind, int name_min, int between_paren_min) {
+            AlignerSpec spec;
+            spec.cells = {{.min_width = name_min, .gap = 1, .adaptive = options.align_adaptive, .snap = GridSnap::Own},
+                          {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own}};
+            spec.lead = RowLead::Shifts;
+            spec.grid = grid();
+            for_each_list(tokens, kind, [&](size_t open, const std::vector<ListItem>& items) {
+                std::vector<AlignRow> rows;
+                for (const ListItem& item : items)
+                    if (kind_is(tokens[item.first], TK::Dot))
+                        add_connection(tokens, open, item, rows);
+                place_columns(tokens, spec, rows);
+            });
+        };
+        align(WrapListKind::InstanceParametersBlock, options.instance_parameter_name_width,
+              options.instance_parameter_between_paren_width);
+        align(WrapListKind::InstanceParametersHanging, options.instance_parameter_name_width,
+              options.instance_parameter_between_paren_width);
+        align(WrapListKind::InstancePorts, options.instance_port_name_width, options.instance_port_between_paren_width);
+    }
+    // The row of `.name (signal)`, if the element is one: `.name` alone and
+    // `.*` have no columns.
+    void add_connection(const TokenStream& tokens, size_t open, const ListItem& item, std::vector<AlignRow>& rows) const {
+        const size_t dot = item.first;
+        const size_t name = layout_next(tokens, dot + 1, item.last + 1);
+        const size_t paren = name == npos ? npos : layout_next(tokens, name + 1, item.last + 1);
+        const size_t close = paren == npos ? npos : tokens[paren].immutable.syntax.matching_token;
+        if (close == npos || close > item.last || !kind_is(tokens[paren], TK::OpenParenthesis))
+            return;
+        AlignRow row = element_row(tokens, open, item, name, 2);
+        row.cells[0] = {.width = 1 + token_width(tokens[name]), .anchor = paren};
+        // `, .rst_n(rst_n)` -- a comma that had to stay in front of its
+        // connection (after a `//` comment or a directive) shares the row and
+        // is part of the name field.  `/* c */ .A(1)` -- a comment that leads
+        // the row shifts that row's fields and no other's.
+        size_t first = dot;
+        while (first > open + 1 && !starts_line(tokens, first) && is_comment(tokens[first - 1]))
+            --first;
+        const size_t before = layout_prev(tokens, dot);
+        if (before != npos && before > open && separates(tokens[before].immutable.syntax.role) &&
+            !starts_line(tokens, first))
+            row.cells[0].width += lead_width(tokens, before, dot);
+        else
+            row.lead = lead_width(tokens, first, dot);
+        // Measured as it will render: the padding space_inside_parens puts
+        // inside the parens is part of the field.  A connection broken over
+        // lines has no width on this row, and its `)` is on another.
+        if (breaks_within(tokens, paren, close))
+            row.cells[1].counted = false;
+        else
+            row.cells[1] = {.width = rendered_width(tokens, paren, close + 1) - 1, .anchor = close};
+        rows.push_back(row);
     }
 
     // `NAME = 3'd4,` -- name | `=` and value | `,`
@@ -6121,8 +6079,7 @@ private:
                 // `=`: what stands above it is no part of the name field.
                 size_t first = item.first;
                 for (size_t k = first + 1; k < name_end; ++k)
-                    if (is_code_token(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
-                                                     tokens[k - 1].mutable_.wrap.must_break_after))
+                    if (is_code_token(tokens[k]) && starts_line(tokens, k))
                         first = k;
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0] = {.width = rendered_width(tokens, first, name_end), .anchor = eq};

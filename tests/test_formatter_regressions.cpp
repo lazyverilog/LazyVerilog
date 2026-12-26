@@ -13417,6 +13417,45 @@ TEST_CASE("align by item: an attribute before a modport's direction moves no col
     CHECK(format_stable(input, opts) == input);
 }
 
+TEST_CASE("align by item: a connection after a macro that ends with its own comma is aligned", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 0;
+    opts.instance.instance_port_between_paren_width = 0;
+    opts.instance.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "    .aaaa (a),\n"
+                              "    `PORTS\n"
+                              "`ifdef X\n"
+                              "    .b    (y),\n"
+                              "`endif\n"
+                              "    .ccc  (d)\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align by item: a connection whose `.` stands above its name gives way", "[formatter][regression][align]") {
+    // The line past the limit is the name's, not the `.`'s.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 0;
+    opts.instance.instance_port_between_paren_width = 0;
+    opts.instance.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "    .// first\n"
+                              "        aaaaaaaaaa(bbbbbbbbbbbbbbbbbb),\n"
+                              "    .c (ddddddddddddddddddddddd)\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
     // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.
