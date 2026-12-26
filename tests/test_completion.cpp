@@ -4422,6 +4422,37 @@ class d; item h; function void f(); h.| endfunction endclass endpackage)",
          R"(class it; int el_f; endclass class c; it h; function void f(); h.e| endfunction endclass)",
          {"el_f"},
          {}},
+        {"by itself, a base of the class's own name",
+         {{"p.sv", R"(package p; class drv; int base_f; endclass endpackage
+)"}},
+         R"(package r; class drv extends p::drv; int own_f; function void f(); | endfunction endclass endpackage)",
+         {"own_f", "base_f"},
+         {}},
+        {"by itself, a base that is a nested class",
+         {},
+         R"(class outer; class inner; int in_f; endclass class deep extends inner; int dp_f; function void f(); | endfunction endclass endclass)",
+         {"in_f", "dp_f"},
+         {}},
+        {"by itself, a typedef base named like another class",
+         {{"p.sv", R"(package p; class base; int right_f; endclass endpackage
+)"}, {"q.sv", R"(package q; class base_t; int wrong_f; endclass endpackage
+)"}},
+         R"(package r; typedef p::base base_t; class c extends base_t; function void f(); | endfunction endclass endpackage)",
+         {"right_f"},
+         {"wrong_f"}},
+        {"by itself, in a body outside of the class",
+         {{"p.sv", R"(class base; int base_f; endclass
+)"}},
+         R"(class c extends base; int own_f; extern function void f(); endclass
+function void c::f(); | endfunction)",
+         {"own_f", "base_f"},
+         {}},
+        {"by itself, what is inherited through a base's parameter",
+         {{"p.sv", R"(class act; int a_f; endclass class o #(type T=act); class n extends T; int n_f; endclass endclass
+)"}},
+         R"(class c extends o#(act)::n; function void f(); | endfunction endclass)",
+         {"a_f", "n_f"},
+         {}},
         {"a comment before the next statement",
          {},
          R"(class it; int el_f; endclass class c; it h; int z; function void f(); h.| // z

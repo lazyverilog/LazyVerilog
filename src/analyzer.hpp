@@ -496,6 +496,7 @@ class ClassFinder {
 
 namespace names {
 enum class DeclKind : uint8_t;
+struct DeclRef;
 }
 
 class Analyzer {
@@ -620,6 +621,11 @@ class Analyzer {
     std::optional<Members> members_after(const std::shared_ptr<const DocumentState>& state,
                                          std::pair<int, int> behind,
                                          std::pair<int, int> next) const;
+    /// Of the class whose name, where it is declared or as the `C` of a body
+    /// `C::f`, is at @p place in @p state's tree.  Asked while typing, so of the
+    /// other files it can be what the last publish but one had.
+    Members members_of_class(const std::shared_ptr<const DocumentState>& state,
+                             std::pair<int, int> place) const;
 
     /// What a call calls.
     struct Callee {
@@ -1253,6 +1259,11 @@ class Analyzer {
     project_names(std::vector<std::shared_ptr<const DocumentState>>& states,
                   const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
                   const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
+    /// Makes the last of them current again, off the request path.
+    void refresh_project_names() const;
+    /// Names in @p names as members, the nearest first.
+    void add_members(ProjectNames& names, const std::vector<std::vector<names::DeclRef>>& levels,
+                     Members& result) const;
     /// The buffers that have a tree.
     std::vector<std::shared_ptr<const DocumentState>> parsed_buffers_locked() const;
     /// A file's graph read again with definitions it did not see, by its uri.

@@ -1461,6 +1461,13 @@ void Resolver::add_members(Members& result, const Type& of, std::set<ScopeRef>& 
     }
 }
 
+Resolver::Members Resolver::members(DeclRef cls) {
+    Members result;
+    std::set<ScopeRef> seen;
+    add_members(result, named_type(cls, {}), seen);
+    return result;
+}
+
 Resolver::Members Resolver::members(uint32_t shard, const Use& use) {
     Members result;
     const auto& graph = project_.graph(shard);

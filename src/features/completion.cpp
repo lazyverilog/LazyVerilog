@@ -888,8 +888,18 @@ static bool range_contains_offset(const slang::SourceRange& range, size_t offset
     return range.start().offset() <= offset && offset <= range.end().offset();
 }
 
+/// A 0-based line and UTF-16 column.
+static std::pair<int, int> place_in(const std::string& text, size_t offset) {
+    offset = std::min(offset, text.size());
+    const auto line = std::count(text.begin(), text.begin() + long(offset), '\n');
+    const auto start = line == 0 ? 0 : text.rfind('\n', offset - 1) + 1;
+    return {int(line), lsp_column_width(std::string_view(text).substr(start, offset - start))};
+}
+
+/// @p class_name receives where the name of the class is written, when it is one.
 static std::string infer_current_scope(const DocumentState& state, const SyntaxIndex& index,
-                                       size_t offset, int line) {
+                                       size_t offset, int line,
+                                       std::optional<std::pair<int, int>>* class_name = nullptr) {
     if (!state.tree)
         return infer_current_scope_from_index(index, line);
 
@@ -899,10 +909,12 @@ static std::string infer_current_scope(const DocumentState& state, const SyntaxI
         size_t offset;
         std::string result;
         size_t best_width{SIZE_MAX};
+        slang::SourceLocation class_name;
 
         explicit Visitor(size_t offset) : offset(offset) {}
 
-        void consider(const SyntaxNode& node, std::string name) {
+        void consider(const SyntaxNode& node, const slang::parsing::Token& token, bool is_class) {
+            std::string name(token.valueText());
             if (name.empty())
                 return;
             const auto range = node.sourceRange();
@@ -912,16 +924,17 @@ static std::string infer_current_scope(const DocumentState& state, const SyntaxI
             if (width <= best_width) {
                 best_width = width;
                 result = std::move(name);
+                class_name = is_class ? token.location() : slang::SourceLocation{};
             }
         }
 
         void handle(const ModuleDeclarationSyntax& node) {
-            consider(node, std::string(node.header->name.valueText()));
+            consider(node, node.header->name, false);
             visitDefault(node);
         }
 
         void handle(const ClassDeclarationSyntax& node) {
-            consider(node, std::string(node.name.valueText()));
+            consider(node, node.name, true);
             visitDefault(node);
         }
 
@@ -931,12 +944,17 @@ static std::string infer_current_scope(const DocumentState& state, const SyntaxI
                                      ? node.prototype->name->as_if<ScopedNameSyntax>()
                                      : nullptr;
             if (scoped && scoped->left && scoped->left->getLastToken())
-                consider(node, std::string(scoped->left->getLastToken().valueText()));
+                consider(node, scoped->left->getLastToken(), true);
         }
     };
 
     Visitor visitor(offset);
     state.tree->root().visit(visitor);
+    if (class_name)
+        if (const auto at = completion_original_offset(state.tree->sourceManager(),
+                                                       completion_document_buffer(*state.tree),
+                                                       visitor.class_name))
+            *class_name = place_in(state.text, *at);
     if (!visitor.result.empty())
         return visitor.result;
     return infer_current_scope_from_index(index, line);
@@ -2821,209 +2839,6 @@ completion_document_state(const Analyzer& analyzer, const lsTextDocumentPosition
 /// many with `isIncomplete`, and the client asks again as the prefix grows.
 static constexpr size_t kMaxCompletionItems = 200;
 
-/// Class @p name as a request sees it: the live buffer first (newer than any
-/// shard), then the published snapshot ranked by proximity, then the open
-/// buffers the snapshot has not caught up with.
-static const ClassEntry* find_class_for_request(const std::string& name, const SyntaxIndex& here,
-                                                const ProjectIndexSnapshot* snapshot,
-                                                std::string_view from_path,
-                                                const std::vector<OpenIndexShard>& opened) {
-    // A package_scoped_key() name (`pa\nbase_c`) reads the package's table.
-    const auto table_of = [&](const SyntaxIndex& index) -> const auto& {
-        return name.find('\n') != std::string::npos ? index.package_class_by_scoped_name
-                                                    : index.class_by_name;
-    };
-    const auto in = [&](const SyntaxIndex& index) -> const ClassEntry* {
-        const auto& table = table_of(index);
-        const auto it = table.find(name);
-        return it != table.end() && it->second < index.classes.size()
-                   ? &index.classes[it->second]
-                   : nullptr;
-    };
-    if (name.empty())
-        return nullptr;
-    if (const auto* cls = in(here))
-        return cls;
-    if (const auto* cls = snapshot ? snapshot->find_class(name, from_path) : nullptr)
-        return cls;
-    for (const auto& shard : opened)
-        if (const auto* cls = shard.index ? in(*shard.index) : nullptr)
-            return cls;
-    return nullptr;
-}
-
-/// Specialization typedef @p name as a request sees it, in the order
-/// find_class_for_request() asks.
-static const TypedefEntry* find_specialization_for_request(
-    const std::string& name, const SyntaxIndex& here, const ProjectIndexSnapshot* snapshot,
-    std::string_view from_path, const std::vector<OpenIndexShard>& opened) {
-    const auto in = [&](const SyntaxIndex& index) -> const TypedefEntry* {
-        const auto& table = name.find('\n') != std::string::npos
-                                ? index.package_type_by_scoped_name
-                                : index.typedef_by_name;
-        const auto it = table.find(name);
-        return it != table.end() && it->second < index.typedefs.size() &&
-                       is_specialization_typedef(index, index.typedefs[it->second])
-                   ? &index.typedefs[it->second]
-                   : nullptr;
-    };
-    if (name.empty())
-        return nullptr;
-    if (const auto* td = in(here))
-        return td;
-    if (const auto* td = snapshot ? snapshot->find_specialization(name, from_path) : nullptr)
-        return td;
-    for (const auto& shard : opened)
-        if (const auto* td = shard.index ? in(*shard.index) : nullptr)
-            return td;
-    return nullptr;
-}
-
-/// The arguments of the `#(...)` in type text @p text (`drv_base #(item_c)`,
-/// `X #(.REQ(a), .RSP(b))`), in order.  An empty positional argument keeps its
-/// place with an empty value.
-static std::vector<ClassParamEntry> type_arguments_of(std::string_view text) {
-    std::vector<ClassParamEntry> args;
-    const size_t open = text.find("#(");
-    if (open == std::string_view::npos)
-        return args;
-    const auto push = [&](std::string_view arg) {
-        std::string value = trim_copy(std::string(arg));
-        std::string name;
-        if (!value.empty() && value.front() == '.') {
-            const size_t paren = value.find('(');
-            const size_t close = value.rfind(')');
-            if (paren == std::string::npos || close == std::string::npos || close < paren)
-                return;
-            name = trim_copy(value.substr(1, paren - 1));
-            value = trim_copy(value.substr(paren + 1, close - paren - 1));
-        }
-        args.push_back({std::move(name), std::move(value)});
-    };
-    int depth = 0;
-    size_t start = open + 2;
-    for (size_t i = open + 1; i < text.size(); ++i) {
-        const char c = text[i];
-        if (c == '(' || c == '[' || c == '{') {
-            ++depth;
-        } else if (c == ')' || c == ']' || c == '}') {
-            if (--depth == 0) {
-                push(text.substr(start, i - start));
-                break;
-            }
-        } else if (c == ',' && depth == 1) {
-            push(text.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    if (args.size() == 1 && args.front().name.empty() && args.front().value.empty())
-        args.clear(); // `#()`
-    return args;
-}
-
-/// Type parameter name -> the type it stands for, in one class.
-using TypeBindings = std::vector<ClassParamEntry>;
-
-/// @p text with a parameter @p bindings knows replaced by what it stands for;
-/// How a request finds a class, or a specialization typedef, by name.
-struct TypeLookup {
-    std::function<const ClassEntry*(const std::string&)> class_named;
-    std::function<const TypedefEntry*(const std::string&)> specialization_named;
-};
-
-/// The class type text @p written (`drv_base #(x)`, `pa::base_t`) names --
-/// through a specialization typedef if it is one, whose arguments then land in
-/// @p args and @p through_typedef is set.  A package-qualified name is looked
-/// up in that package first; only when it finds nothing there is the bare name
-/// ranked by proximity.
-static const ClassEntry* class_or_specialization(const std::string& written,
-                                                 const TypeLookup& lookup,
-                                                 std::vector<ClassParamEntry>* args,
-                                                 bool* through_typedef = nullptr) {
-    const auto class_written = [&](const std::string& text) -> const ClassEntry* {
-        if (const std::string scoped = package_scoped_name(text); !scoped.empty())
-            if (const auto* cls = lookup.class_named(scoped))
-                return cls;
-        return lookup.class_named(base_class_lookup_name(text));
-    };
-    for (const std::string& key : {package_scoped_name(written), base_class_lookup_name(written)}) {
-        if (key.empty())
-            continue;
-        if (const auto* cls = lookup.class_named(key))
-            return cls;
-        if (const auto* td = lookup.specialization_named(key)) {
-            if (args)
-                *args = type_arguments_of(td->resolved);
-            if (through_typedef)
-                *through_typedef = true;
-            return class_written(td->resolved);
-        }
-    }
-    return nullptr;
-}
-
-/// A bare identifier in a method of @p class_name: what the class declares and
-/// inherits, filtered by the typed prefix.  @p depth receives each offered
-/// name's distance from the class (0 = its own); a name already in it is
-/// declared nearer and is skipped.  An `extends` may name a specialization
-/// typedef (`typedef drv_base #(item_c) base_t;`), package-qualified or not.
-///
-/// Levels the live buffer declares are read from it on every keystroke; from
-/// the first level it does not, the published snapshot answers the rest of the
-/// chain from its per-snapshot cache.
-static void append_class_member_items(const std::string& class_name, const CompletionContext& ctx,
-                                      const SyntaxIndex& here, const ProjectIndexSnapshot* snapshot,
-                                      std::string_view from_path,
-                                      const std::vector<OpenIndexShard>& opened,
-                                      std::vector<lsCompletionItem>& items,
-                                      std::unordered_map<std::string, int>& depth) {
-    const auto add = [&](const std::string& name, const std::string& detail, bool is_method,
-                         int level) {
-        if (!ctx.prefix.empty() && prefix_score(name, ctx.prefix) == 0)
-            return;
-        if (!depth.try_emplace(name, level).second)
-            return;
-        auto item = make_item(name, is_method ? lsCompletionItemKind::Method
-                                              : lsCompletionItemKind::Field);
-        if (!detail.empty())
-            item.detail = optional<std::string>(detail);
-        items.push_back(std::move(item));
-    };
-    const auto lookup_in = [&](const ProjectIndexSnapshot* snap,
-                               const std::vector<OpenIndexShard>& shards) {
-        return TypeLookup{[&, snap](const std::string& name) {
-                              return find_class_for_request(name, here, snap, from_path, shards);
-                          },
-                          [&, snap](const std::string& name) {
-                              return find_specialization_for_request(name, here, snap, from_path,
-                                                                     shards);
-                          }};
-    };
-    const std::vector<OpenIndexShard> no_shards;
-    const TypeLookup here_only = lookup_in(nullptr, no_shards);
-    const TypeLookup everywhere = lookup_in(snapshot, opened);
-    constexpr int kMaxLevels = 16; // the member-access climb's limit
-    std::unordered_set<const ClassEntry*> visited;
-    std::string name = class_name;
-    for (int level = 0; level <= kMaxLevels && !name.empty(); ++level) {
-        const ClassEntry* cls = class_or_specialization(name, here_only, nullptr);
-        if (!cls && level > 0 && snapshot && snapshot->find_class_written(name, from_path)) {
-            for (const auto& m : *snapshot->inherited_members(name, from_path))
-                add(m.name, m.detail, m.is_method, level - 1 + m.depth);
-            return;
-        }
-        if (!cls)
-            cls = class_or_specialization(name, everywhere, nullptr);
-        if (!cls || !visited.insert(cls).second)
-            return;
-        for (const auto& f : cls->fields)
-            add(f.name, f.type, false, level);
-        for (const auto& m : cls->methods)
-            add(m.name, m.return_type, true, level);
-        name = cls->base_class;
-    }
-}
-
 /// Every macro the asking file's project defines, in any of its files.  A file
 /// in no project gets none: it keeps only what its own includes reach, which
 /// the AST pass already offers.
@@ -3209,13 +3024,7 @@ static std::optional<Analyzer::Members> members_before(const std::shared_ptr<con
         else
             break;
     }
-    const auto place = [&](size_t at) {
-        const auto line = size_t(std::count(text.begin(), text.begin() + long(at), '\n'));
-        const auto start = line == 0 ? 0 : text.rfind('\n', at - 1) + 1;
-        return std::pair{int(line),
-                         lsp_column_width(std::string_view(text).substr(start, at - start))};
-    };
-    return analyzer.members_after(state, place(behind), place(next));
+    return analyzer.members_after(state, place_in(text, behind), place_in(text, next));
 }
 
 static lsCompletionItem member_item(const Analyzer::Members::Member& member, bool scope) {
@@ -3278,6 +3087,12 @@ static bool can_follow(const Analyzer::Members::Member& member, const Analyzer::
     default:
         return true;
     }
+}
+
+/// Whether @p member of the class around can be named with nothing before it.
+static bool can_stand_alone(const Analyzer::Members::Member& member) {
+    return member.name != "new" && member.kind != names::DeclKind::Formal &&
+           member.kind != names::DeclKind::Constraint;
 }
 
 /// The methods of arrays and queues (LRM 7.9, 7.10, 7.12).
@@ -3658,29 +3473,22 @@ CompletionList CompletionEngine::complete(const lsTextDocumentPositionParams& pa
                     state.previous_parsed->parse_time <= kPreviousParseWalkBudget
                 ? *state.previous_parsed
                 : state;
-        if (&parsed != &state)
-            ctx.current_scope_name = infer_current_scope(
-                parsed, context_index, position_to_offset(parsed.text, line, col), line);
+        std::optional<std::pair<int, int>> class_name;
+        ctx.current_scope_name =
+            infer_current_scope(parsed, context_index,
+                                position_to_offset(parsed.text, line, col), line, &class_name);
         auto items = current_file_identifier_items_from_ast(parsed, ctx);
         auto macros = current_file_macro_items_from_ast(state, true);
-        if (!ctx.current_scope_name.empty()) {
-            const auto snapshot = analyzer.project_index_snapshot();
-            // The previous parse's own index is built once per parse, a full
-            // pass over the file: ask the published shards first, which carry
-            // this file's classes as of its last publish when it is listed.
-            const SyntaxIndex* here = &current_file_index;
-            if (&parsed != &state &&
-                !find_class_for_request(ctx.current_scope_name, *here, snapshot.get(),
-                                        state.normalized_path, *opened_shards))
-                here = &get_dynamic_index(parsed);
-            if (find_class_for_request(ctx.current_scope_name, *here, snapshot.get(),
-                                       state.normalized_path, *opened_shards)) {
-                for (const auto& item : items)
-                    member_depth.emplace(item.label, 0);
-                append_class_member_items(ctx.current_scope_name, ctx, *here, snapshot.get(),
-                                          state.normalized_path, *opened_shards, items,
-                                          member_depth);
-            }
+        if (class_name) {
+            const auto of_class = analyzer.members_of_class(
+                &parsed == &state ? snapshot : state.previous_parsed, *class_name);
+            for (const auto& item : items)
+                member_depth.emplace(item.label, 0);
+            for (const auto& member : of_class.members)
+                if ((ctx.prefix.empty() || prefix_score(member.name, ctx.prefix) != 0) &&
+                    can_stand_alone(member) &&
+                    member_depth.try_emplace(member.name, member.level).second)
+                    items.push_back(member_item(member, false));
         }
         all_items.insert(all_items.end(), std::make_move_iterator(items.begin()),
                          std::make_move_iterator(items.end()));

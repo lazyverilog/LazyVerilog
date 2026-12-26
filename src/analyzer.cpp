@@ -11358,6 +11358,8 @@ void Analyzer::background_index_loop() const {
                 }
                 background_cv_.notify_all();
                 lock.unlock();
+                if (installed)
+                    refresh_project_names();
                 if (project_index_install_hook_)
                     project_index_install_hook_();
                 snapshot.reset();
@@ -12104,17 +12106,10 @@ Analyzer::build_project_index_snapshot(ProjectIndexPublishInput input) {
         const auto& index = *shard.index;
         for (size_t i = 0; i < index.classes.size(); ++i)
             snapshot->class_slots[index.classes[i].name].emplace_back(shard_slot, i);
-        for (size_t i = 0; i < index.typedefs.size(); ++i)
-            if (is_specialization_typedef(index, index.typedefs[i]))
-                snapshot->specialization_slots[index.typedefs[i].name].emplace_back(shard_slot,
-                                                                                    i);
         // `pa::base_t`: the package-scoped spellings, under package_scoped_key().
         for (const auto& [key, i] : index.package_class_by_scoped_name)
             if (i < index.classes.size())
                 snapshot->class_slots[key].emplace_back(shard_slot, i);
-        for (const auto& [key, i] : index.package_type_by_scoped_name)
-            if (i < index.typedefs.size() && is_specialization_typedef(index, index.typedefs[i]))
-                snapshot->specialization_slots[key].emplace_back(shard_slot, i);
         if (!index.macros.empty())
             snapshot->macro_shard_slots.push_back(shard_slot);
 

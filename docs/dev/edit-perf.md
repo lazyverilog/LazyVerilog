@@ -300,14 +300,18 @@ decides whether waiting for the reparse can help:
   for inherited members), never its context, and only when that parse took
   50 ms or less: reading them walks the tree.
 
-Inherited members of a bare identifier and the project's macros after `` ` ``
-come from the published snapshot: `class_slots` and `macro_shard_slots` are
-filled at publish, and `ProjectIndexSnapshot::inherited_members()` /
-`project_macros()` cache their answer for the snapshot's life.  A listed file's
-edit republishes per keystroke, so the first request after each publish rebuilds
-the answer: one `extends` climb by map lookups, or one pass over the macro
-shards with a directory -> project memo kept across snapshots.  Both contexts
-send at most 200 items with `isIncomplete`.
+The project's macros after `` ` `` come from the published snapshot:
+`macro_shard_slots` is filled at publish, and `project_macros()` caches its
+answer for the snapshot's life.  A listed file's edit republishes per keystroke,
+so the first request after each publish makes one pass over the macro shards,
+with a directory -> project memo kept across snapshots.
+
+Inherited members of a bare identifier are the resolver's answer
+(`Analyzer::members_of_class()`) over the project's names as they were last put
+together, whatever was published since: doing that is O(all files), so a publish
+has the background do it (`refresh_project_names()`).  Only a buffer parsed
+since is put in by the request.  Both contexts send at most 200 items with
+`isIncomplete`.
 
 The publish itself holds `map_mutex_` only to gather its input.  When no shard
 came, went or changed path since the installed snapshot was gathered (the
@@ -319,24 +323,13 @@ built (a later publish, or a clear) drops its snapshot.  Anything else, such as
 an indexing burst, gathers and sorts every shard under the lock as before.
 
 Above the 50 ms budget nothing reads `previous_parsed`, so the class the cursor
-is in is unknown and a bare identifier gets no inherited members, even when the
-snapshot has the class.  Within it, the class is looked up in the snapshot
-first; the previous parse's dynamic index (a pass over the file, once per parse)
-is built only for a class the snapshot does not have yet.
+is in is unknown and a bare identifier gets no inherited members.
 
 The directory -> project memo is reset when the root resolver's generation
 moves (`ProjectRootResolver::generation()`: forced/implicit roots, invalidation,
 a re-stat that finds a config appeared or went away).  A `lazyverilog.toml`
 written where nothing re-stats and no watcher event arrives is seen once
 something does.
-
-A type parameter after `.` (`req.` in a UVM driver) is bound by walking the
-`extends X #(...)` chain from the asking class to the declaring one: one
-`find_class()` (or `find_specialization()`, for `extends some_t`) per step, at
-most 8 steps, no file reads.  A package-qualified name (`pa::base_t`) is
-looked up under its package_scoped_key(), which publish also files in
-`class_slots` / `specialization_slots`; the bare name is ranked by proximity
-only when that finds nothing.  A cut chain answers nothing, not the default.
 
 The trade-off: in a file that parses inside the budget, member access after `.`
 costs up to the parse time plus the completion itself on a real tree, where it

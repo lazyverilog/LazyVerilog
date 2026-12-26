@@ -723,6 +723,22 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
     return names;
 }
 
+void Analyzer::refresh_project_names() const {
+    {
+        std::lock_guard<std::mutex> lock(project_names_mutex_);
+        if (!project_names_) // nobody asks
+            return;
+    }
+    std::vector<std::shared_ptr<const DocumentState>> states;
+    std::shared_ptr<const ProjectParseInputs> inputs;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        states = parsed_buffers_locked();
+        inputs = parse_inputs_;
+    }
+    project_names(states, extra_index_snapshot_ptr(), inputs, Expand::Known);
+}
+
 std::vector<std::shared_ptr<const DocumentState>> Analyzer::parsed_buffers_locked() const {
     std::vector<std::shared_ptr<const DocumentState>> states;
     for (const auto& [uri, state] : docs_)
