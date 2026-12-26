@@ -1261,6 +1261,9 @@ class Analyzer {
                   const std::shared_ptr<const ProjectParseInputs>& inputs, Expand expand) const;
     /// Makes the last of them current again, off the request path.
     void refresh_project_names() const;
+    /// Held for all of it: the one that starts last, with the newest files, is
+    /// the one whose names stay.
+    mutable std::mutex refreshing_names_mutex_;
     /// Names in @p names as members, the nearest first.
     void add_members(ProjectNames& names, const std::vector<std::vector<names::DeclRef>>& levels,
                      Members& result) const;

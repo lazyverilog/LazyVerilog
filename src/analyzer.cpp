@@ -2346,30 +2346,33 @@ void Analyzer::parse_worker_loop() {
             // delay after the last keystroke, the same trade already accepted
             // for the live shard above.
             if (deferred_work) {
-                std::lock_guard<std::mutex> lock(map_mutex_);
                 // What is left to do is queued then, so it counts from there on;
                 // if queueing fails, nothing is left that would come.
                 struct Shared {
                     Analyzer& analyzer;
                     ~Shared() {
+                        std::lock_guard<std::mutex> lock(analyzer.map_mutex_);
                         analyzer.open_changes_unshared_ = false;
                         analyzer.background_cv_.notify_all();
                     }
                 } shared{*this};
                 bool queued = false;
-                for (const auto& dependent_uri : std::exchange(deferred_dependents, {})) {
-                    if (queue_include_dependents_locked(dependent_uri))
-                        queued = true;
+                {
+                    std::lock_guard<std::mutex> lock(map_mutex_);
+                    for (const auto& dependent_uri : std::exchange(deferred_dependents, {})) {
+                        if (queue_include_dependents_locked(dependent_uri))
+                            queued = true;
+                    }
+                    if (queued) {
+                        ++background_generation_;
+                        start_background_indexer_locked();
+                    }
                 }
-                if (queued) {
-                    ++background_generation_;
-                    start_background_indexer_locked();
-                }
+                // A publish reads the names of the project again; without one, for
+                // a buffer the project does not list, it is done here.
+                if (unlisted && !queued)
+                    refresh_project_names();
             }
-            // A publish reads the names of the project again; without one, for a
-            // buffer the project does not list, it is done here.
-            if (unlisted)
-                refresh_project_names();
             if (deferred_work)
                 last_work = Clock::now();
             if (notify_idle && parse_idle_cb_)

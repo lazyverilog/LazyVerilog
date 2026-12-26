@@ -727,6 +727,7 @@ Analyzer::project_names(std::vector<std::shared_ptr<const DocumentState>>& state
 }
 
 void Analyzer::refresh_project_names() const {
+    std::lock_guard<std::mutex> refreshing(refreshing_names_mutex_);
     {
         std::lock_guard<std::mutex> lock(project_names_mutex_);
         if (!project_names_) // nobody asks
