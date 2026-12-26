@@ -13,6 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <new>
 #include <set>
 #include <system_error>
 #include <thread>
@@ -560,12 +561,23 @@ bool Analyzer::expand_macros(std::vector<names::File>& files,
             const auto text = state != open.end()
                                   ? std::optional(state->second->text)
                                   : read_file_text_optional(path_from_file_uri(file.uri));
-            const auto parsed =
-                text ? make_state(state != open.end() ? state->second->uri : file.uri,
-                                  before.text + *text)
-                     : nullptr;
-            const auto graphs =
-                parsed && parsed->tree ? read_names(*parsed) : std::vector<names::File>{};
+            std::vector<names::File> graphs;
+            // That it cannot be read with these definitions is a result as well,
+            // kept below like any other: it is not tried again until they change.
+            try {
+                const auto parsed =
+                    text ? make_state(state != open.end() ? state->second->uri : file.uri,
+                                      before.text + *text)
+                         : nullptr;
+                if (parsed && parsed->tree)
+                    graphs = read_names(*parsed);
+            } catch (const std::bad_alloc&) {
+                throw; // says nothing about the file
+            } catch (const std::exception& e) {
+                // The parser's own, for a text nested too deeply, has no message.
+                std::cerr << "[lazyverilog] " << file.uri << " cannot be read with its macros"
+                          << (*e.what() ? ": " : "") << e.what() << "\n";
+            }
             for (const auto& each : graphs)
                 if (each.uri == file.uri) {
                     auto graph = std::make_shared<names::Graph>(*each.graph);
