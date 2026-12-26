@@ -1447,7 +1447,9 @@ How to indent broken port arguments.
 A declaration breaks when it passes [`column_limit`](#column-limit), when a
 comment or a preprocessor directive (`` `ifdef ``) ends a line among its ports,
 or when a port holds a `struct`/`union` body (`input struct packed {...} p`):
-the body's members go one level in from that port. `"hanging"` gives way to
+the body's members go one level in from that port. With `"hanging"`, a body
+before the last port breaks after the `(` first, and every port starts a line
+at a continuation indent. `"hanging"` gives way to
 `"block"` when a comment or a directive stands right after the `(`, or a
 directive right before the `)`: there is no first port to hang from, or no
 last one to close on.
@@ -1511,7 +1513,8 @@ Controls module header formatting.
 - `"block"` — parameters indented one level
 - `"hanging"` — parameters aligned to `#(`; a block when a comment or a
   preprocessor directive (`` `ifdef ``) stands right after the `#(`, or a
-  directive right before the `)`
+  directive right before the `)`. A `struct`/`union` body before the last parameter
+  breaks after the `#(` first, as in a function declaration
 
 Default: `"block"`.
 

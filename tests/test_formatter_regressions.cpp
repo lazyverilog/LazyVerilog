@@ -752,11 +752,11 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
                          "  },\n"
                          "  parameter int W = 1\n") != std::string::npos);
 
-    // Hanging: the body goes one level in from the item's column.
+    // Hanging: a body before the last parameter breaks the list after its
+    // `(`, as clang-format does with a lambda in a call.
     FormatOptions hanging;
     hanging.module.parameter_layout = "hanging";
-    const std::string hung = format_stable("module m #(\n"
-                                           "  parameter type exc_t = struct packed {\n"
+    const std::string hung = format_stable("module m #(parameter type exc_t = struct packed {\n"
                                            "    logic [7:0] cause; // why\n"
                                            "    // own line\n"
                                            "    logic valid;\n"
@@ -766,16 +766,17 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
                                            "endmodule\n",
                                            hanging);
     INFO("formatted:\n" << hung);
-    CHECK(hung.find("module m #(parameter type exc_t = struct packed {\n"
-                    "             logic [7:0] cause; // why\n"
-                    "             // own line\n"
-                    "             logic valid;\n"
-                    "           },\n"
-                    "           parameter int W = 1)") != std::string::npos);
+    CHECK(hung.find("module m #(\n"
+                    "    parameter type exc_t = struct packed {\n"
+                    "      logic [7:0] cause; // why\n"
+                    "      // own line\n"
+                    "      logic valid;\n"
+                    "    },\n"
+                    "    parameter int W = 1)") != std::string::npos);
 
-    // A single parameter hangs the same way.
-    const std::string single = format_stable("module m #(\n"
-                                             "  parameter type t = struct packed {\n"
+    // A single parameter stays on the opener's line, its body one level in
+    // from that line (clang-format's `foo([&] {`).
+    const std::string single = format_stable("module m #(parameter type t = struct packed {\n"
                                              "    logic a; // c\n"
                                              "    logic b;\n"
                                              "  }\n"
@@ -784,9 +785,24 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
                                              hanging);
     INFO("formatted:\n" << single);
     CHECK(single.find("module m #(parameter type t = struct packed {\n"
-                      "             logic a; // c\n"
-                      "             logic b;\n"
-                      "           })();\n") != std::string::npos);
+                      "  logic a; // c\n"
+                      "  logic b;\n"
+                      "})();\n") != std::string::npos);
+
+    // With no column limit the user's break after the `(` stays, as in a
+    // list without a body.
+    const std::string opened = format_stable("module m #(\n"
+                                             "  parameter type t = struct packed {\n"
+                                             "    logic a;\n"
+                                             "  }\n"
+                                             ") ();\n"
+                                             "endmodule\n",
+                                             hanging);
+    INFO("formatted:\n" << opened);
+    CHECK(opened.find("module m #(\n"
+                      "    parameter type t = struct packed {\n"
+                      "      logic a;\n"
+                      "    })();\n") != std::string::npos);
 
     // Its members are declarations: var_declaration.align takes them, as in
     // a typedef.
@@ -830,11 +846,12 @@ TEST_CASE("formatter regression: a struct body inside a parameter list is laid o
     fhanging.function_declaration.layout = "hanging";
     const std::string fhung = format_stable(formal, fhanging);
     INFO("formatted:\n" << fhung);
-    CHECK(fhung.find("function automatic void f(input struct packed {\n"
-                     "                            logic a;\n"
-                     "                            logic b;\n"
-                     "                          } x,\n"
-                     "                          int y);\n") != std::string::npos);
+    CHECK(fhung.find("function automatic void f(\n"
+                     "    input struct packed {\n"
+                     "      logic a;\n"
+                     "      logic b;\n"
+                     "    } x,\n"
+                     "    int y);\n") != std::string::npos);
 
     // A macro last in the body (no `;` of its own) still leaves the `}` its
     // own line, as in a typedef.
@@ -9657,10 +9674,12 @@ TEST_CASE("formatter regression: a call in a struct body in a broken list is mea
     const std::pair<std::string, int> cases[] = {
         // A member breaks at its `=` (`int a =` / the call, at the
         // target + 4) before its call does, where that fits.
-        {"input struct {\n" + member + "} x, int q", 45},
+        // The list breaks after its `(`, so the member starts further left.
+        {"input struct {\n" + member + "} x, int q", 33},
         {"int q, input struct {\nunion {\n" + member + "} y;\n} x", 47},
         {"int q, input struct {\nunion {\nint z;\n} y;\n" + member + "} x", 45},
-        {"int q, input struct {\nint a = // c\n" + call + ";\n} x", 43},
+        // The line after the comment is 4 past the target, as after the `=`.
+        {"int q, input struct {\nint a = // c\n" + call + ";\n} x", 45},
         {"int q, int a = 1 + // c\n" + call, 44},
         // The line after an own-line comment takes the operand's column, as
         // the comment does (clang-format).
