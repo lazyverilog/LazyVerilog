@@ -78,6 +78,9 @@ struct Project {
         fs::remove_all(dir, ec);
     }
 
+    const Source& file(const std::string& name) const {
+        return *std::ranges::find(files, name, &Source::name);
+    }
     std::string uri(const std::string& file) const { return uri_from_path(dir / file); }
 
     static lsPosition position(const std::string& text, size_t offset) {
@@ -685,6 +688,70 @@ TEST_CASE("rename complete: a receiver the project does not declare",
     CHECK_THROWS_WITH(run("env"), Catch::Matchers::ContainsSubstring("b.sv:6"));
 }
 
+TEST_CASE("rename complete: what follows from what was read is waited for too",
+          "[rename][rename-complete]") {
+    const Project project("cfg", {{"a.svh", "class <cfg>; int v; endclass\n"},
+                                  {"b.svh", "class env;\n  <cfg> c;\nendclass\n"},
+                                  {"p.sv", "package p;\n`include \"a.svh\"\n`include \"b.svh\"\n"
+                                           "endpackage\n"}});
+    const auto expected = project.expected("renamed_one");
+    const auto& b = project.files[1];
+    const auto params = rename_params(project.uri("b.svh"), Project::position(b.text, b.marks[0]));
+    // Holds a step of the analyzer until told to go on.
+    std::promise<void> reached, go_on;
+    std::atomic<bool> hold{false};
+    const auto held = [&, go = go_on.get_future().share()] {
+        if (hold.exchange(false)) {
+            reached.set_value();
+            go.wait_for(std::chrono::seconds(30));
+        }
+    };
+    const auto wait_for_it = [&] {
+        REQUIRE(reached.get_future().wait_for(std::chrono::seconds(30)) ==
+                std::future_status::ready);
+    };
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+
+    SECTION("open headers whose includer was just indexed") {
+        analyzer.set_project_index_publish_callback(held);
+        for (const auto* name : {"a.svh", "b.svh"})
+            analyzer.enqueue_parse(project.uri(name), project.file(name).text);
+        REQUIRE(analyzer.wait_until_read());
+        hold = true;
+        analyzer.set_extra_files({(project.dir / "p.sv").string()});
+        wait_for_it(); // the index is published
+        CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(10)));
+        go_on.set_value();
+        CHECK(project.apply(provide_rename(analyzer, params)) == expected);
+    }
+    SECTION("open headers whose includer was just opened") {
+        analyzer.set_parse_complete_callback([&](const std::string&) { held(); });
+        for (const auto* name : {"a.svh", "b.svh"})
+            analyzer.enqueue_parse(project.uri(name), project.file(name).text);
+        REQUIRE(analyzer.wait_until_read());
+        hold = true;
+        analyzer.enqueue_parse(project.uri("p.sv"), project.file("p.sv").text);
+        wait_for_it(); // p.sv has its tree
+        CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(10)));
+        go_on.set_value();
+        CHECK(project.apply(provide_rename(analyzer, params)) == expected);
+    }
+    SECTION("the closed includer of an edited header") {
+        std::atomic<int> indexed{0};
+        analyzer.set_background_index_hook_for_testing(
+            [&](const std::string& path, bool) { indexed += path.ends_with("p.sv"); });
+        analyzer.set_extra_files({(project.dir / "p.sv").string()});
+        analyzer.enqueue_parse(project.uri("a.svh"), project.file("a.svh").text);
+        REQUIRE(analyzer.wait_until_read());
+        indexed = 0;
+        analyzer.enqueue_parse(project.uri("a.svh"), "\n" + project.file("a.svh").text);
+        REQUIRE(analyzer.wait_until_read());
+        CHECK(indexed > 0);
+        CHECK(analyzer.wait_until_read(std::chrono::milliseconds(0)));
+    }
+}
+
 TEST_CASE("rename complete: refused while files are still to be read", "[rename][rename-complete]") {
     Project project("a_sig", {{"m.sv", "module m;\n  logic <a_sig>;\nendmodule\n"}});
     Analyzer analyzer;
@@ -706,7 +773,7 @@ TEST_CASE("rename complete: refused while files are still to be read", "[rename]
     std::ofstream(project.dir / "k.sv") << "module k; endmodule\n";
     analyzer.set_extra_files({(project.dir / "m.sv").string(), (project.dir / "k.sv").string()});
     CHECK(prepare_rename(analyzer, position_params(project.uri("m.sv"), at)));
-    CHECK(analyzer.background_index_busy());
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
     returned.set_value();
 }
 

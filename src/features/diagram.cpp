@@ -48,8 +48,10 @@ std::string provide_diagram(const Analyzer& analyzer, const std::string& uri,
                "\"modules\":[],\"blocks\":[]}";
     }
 
+    // Asked first: an index published in between has what this one says is missing.
+    const bool more_to_come = analyzer.files_unpublished();
     auto modules = read_modules(analyzer, *state);
-    if (analyzer.background_index_busy())
+    if (more_to_come)
         for (auto& module : modules)
             for (const auto& block : module.blocks)
                 if (!block.resolved) {

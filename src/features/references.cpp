@@ -16,7 +16,7 @@ std::vector<lsLocation> provide_references(const Analyzer& analyzer,
         !params.context.includeDeclaration || *params.context.includeDeclaration;
     // Asked right behind an edit or an open.  The user asks once, so wait as long
     // as a command does; then answer from what is read by now.
-    analyzer.wait_until_read(params.textDocument.uri.raw_uri_, std::chrono::milliseconds(800));
+    analyzer.wait_until_read(std::chrono::milliseconds(800));
     auto refs = analyzer.find_references(params.textDocument.uri.raw_uri_, params.position.line,
                                          params.position.character, include_declaration);
 
