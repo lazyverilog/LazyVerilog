@@ -303,16 +303,6 @@ static void extract_port_declarations(const SyntaxList<MemberSyntax>& members,
 }
 
 
-static int find_instance_end_line(const std::vector<std::string_view>& lines, int start_line) {
-    if (start_line < 0)
-        start_line = 0;
-    for (int line = start_line; line < (int)lines.size(); ++line) {
-        if (lines[line].find(';') != std::string_view::npos)
-            return line;
-    }
-    return lines.empty() ? 0 : (int)lines.size() - 1;
-}
-
 namespace {
 
 struct InstanceScan {
@@ -320,8 +310,6 @@ struct InstanceScan {
     SyntaxIndex* index;
     SourceFileIdResolver* resolver;
     const slang::SourceManager* sm;
-    std::string_view source;
-    std::vector<std::string_view> lines;
     std::string_view parent_module;
 
     void members(const SyntaxList<MemberSyntax>& list) {
@@ -383,13 +371,7 @@ struct InstanceScan {
                 entry.line = token_pos_line1_col0(*sm, instance->decl->name).first;
             }
             entry.start_line = entry.line > 0 ? entry.line - 1 : 0;
-            // Use the parsed hierarchy range when available.  A raw ';' search
-            // is a best-effort fallback only: comments and string literals can
-            // legally contain semicolons before the actual instance terminator.
-            const int fallback_end_line = source.empty()
-                                              ? entry.start_line
-                                              : find_instance_end_line(lines, entry.start_line);
-            entry.end_line = syntax_end_line0(*sm, hierarchy, fallback_end_line);
+            entry.end_line = syntax_end_line0(*sm, hierarchy, entry.start_line);
 
             for (const auto* connection : instance->connections) {
                 if (!connection)
@@ -419,15 +401,12 @@ struct InstanceScan {
 static void extract_instances(const SyntaxList<MemberSyntax>& members,
                               std::vector<InstanceEntry>& out, SyntaxIndex& index,
                               SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                              std::string_view source, std::string_view parent_module) {
+                              std::string_view parent_module) {
     InstanceScan scan{
         .out = &out,
         .index = &index,
         .resolver = &resolver,
         .sm = &sm,
-        .source = source,
-        // Split lines once here so find_instance_end_line doesn't re-split per instance.
-        .lines = source.empty() ? std::vector<std::string_view>{} : split_lines_view(source),
         .parent_module = parent_module,
     };
     scan.members(members);
@@ -513,7 +492,7 @@ static void add_package_imports(const PackageImportDeclarationSyntax& node, Synt
 
 static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& index,
                            SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                           std::string_view source, IndexDepth depth = IndexDepth::Full) {
+                           IndexDepth depth = IndexDepth::Full) {
     ModuleEntry entry;
     entry.name = token_value_text(module.header->name);
     entry.file_id = resolver.for_declaration_token(index, sm, module.header->name);
@@ -561,7 +540,7 @@ static void process_module(const ModuleDeclarationSyntax& module, SyntaxIndex& i
             extract_ansi_ports(*ansi, entry.ports, index, resolver, sm);
     }
     extract_port_declarations(module.members, entry.ports, index, resolver, sm);
-    extract_instances(module.members, index.instances, index, resolver, sm, source, entry.name);
+    extract_instances(module.members, index.instances, index, resolver, sm, entry.name);
     for (const auto* member : module.members) {
         if (!member)
             continue;
@@ -1126,13 +1105,13 @@ static void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& ind
 
 static void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& index,
                              SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                             std::string_view source, IndexDepth depth = IndexDepth::Full) {
+                             IndexDepth depth = IndexDepth::Full) {
     const std::string pkg_name = token_value_text(pkg.header->name);
     // Register the package name before walking members: process_module() indexes
     // package parameters, typedefs, and classes, and the package-scoped lookup
     // maps are only filled for parent scopes already known to be packages.
     index.package_names.insert(pkg_name);
-    process_module(pkg, index, resolver, sm, source, depth);
+    process_module(pkg, index, resolver, sm, depth);
 
     // Collect exported symbol names only.
     //
@@ -1188,16 +1167,16 @@ static void process_package(const ModuleDeclarationSyntax& pkg, SyntaxIndex& ind
 
 static void process_member(const MemberSyntax& member, SyntaxIndex& index,
                             SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                            std::string_view source, IndexDepth depth = IndexDepth::Full,
+                            IndexDepth depth = IndexDepth::Full,
                             slang::BufferID file_buffer = {}) {
     if (const auto* mod = member.as_if<ModuleDeclarationSyntax>()) {
         if (member.kind == SyntaxKind::InterfaceDeclaration) {
-            process_module(*mod, index, resolver, sm, source, depth);
+            process_module(*mod, index, resolver, sm, depth);
             index.interface_names.insert(token_value_text(mod->header->name));
         } else if (member.kind == SyntaxKind::PackageDeclaration) {
-            process_package(*mod, index, resolver, sm, source, depth);
+            process_package(*mod, index, resolver, sm, depth);
         } else {
-            process_module(*mod, index, resolver, sm, source, depth);
+            process_module(*mod, index, resolver, sm, depth);
         }
     } else if (const auto* import_decl = member.as_if<PackageImportDeclarationSyntax>()) {
         // Compilation-unit scope: visible to everything parsed after it, so it
@@ -1288,8 +1267,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
     //
     // The text is looked up by path rather than taken from @p source so the
     // filter cannot be wrong about which file it is bounding.  Callers do pass
-    // the scoped file's text today, but @p source is documented only as the
-    // text to resolve instantiation end lines against, and a filter that
+    // the scoped file's text today, but a filter that
     // silently drops names when that assumption stops holding would degrade
     // resolution quietly rather than fail.  getAllBuffers() is documented as
     // not thread safe, which is why this stays behind the restricted-build
@@ -1347,7 +1325,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
         for (const auto* member : compilation_unit->members) {
             if (!member)
                 continue;
-            process_member(*member, index, resolver, sm, source, depth, file_buffer);
+            process_member(*member, index, resolver, sm, depth, file_buffer);
             add_module_facts(*member);
         }
     } else if (const auto* member = root.as_if<MemberSyntax>()) {
@@ -1366,7 +1344,7 @@ SyntaxIndex SyntaxIndex::build(const slang::syntax::SyntaxTree& tree, std::strin
         // identity.  A direct-root member must use the same dispatch path;
         // otherwise live-open standalone files reached by go-to-definition can
         // be indexed differently from their disk extra-file snapshots.
-        process_member(*member, index, resolver, sm, source, depth);
+        process_member(*member, index, resolver, sm, depth);
         add_module_facts(*member);
     }
 

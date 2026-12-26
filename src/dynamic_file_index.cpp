@@ -187,16 +187,8 @@ std::string port_signal_decl_type(const slang::SourceManager& sm, const PortHead
     return {};
 }
 
-int instance_end_line(const std::vector<std::string_view>& lines, int start_line) {
-    for (int i = start_line; i < (int)lines.size(); ++i) {
-        if (lines[(size_t)i].find(';') != std::string_view::npos)
-            return i;
-    }
-    return start_line;
-}
-
 void process_hierarchy(const HierarchyInstantiationSyntax& hierarchy, SyntaxIndex& index,
-                       SourceFileIdResolver& resolver, const slang::SourceManager& sm, const std::vector<std::string_view>& lines,
+                       SourceFileIdResolver& resolver, const slang::SourceManager& sm,
                        const std::string& parent_module) {
     const std::string module_name = token_value_text(hierarchy.type);
     for (const auto* inst : hierarchy.instances) {
@@ -211,13 +203,7 @@ void process_hierarchy(const HierarchyInstantiationSyntax& hierarchy, SyntaxInde
             entry.line = token_pos_line1_col0(sm, inst->decl->name).first;
         }
         entry.start_line = entry.line > 0 ? entry.line - 1 : 0;
-        // Prefer slang's parsed source range over a raw ';' line scan.  The
-        // scanner remains only as a fallback for malformed/incomplete syntax
-        // where the parser cannot provide a valid range; raw text can be
-        // fooled by semicolons inside strings or comments.
-        entry.end_line = syntax_end_line0(
-            sm, hierarchy,
-            lines.empty() ? entry.start_line : instance_end_line(lines, entry.start_line));
+        entry.end_line = syntax_end_line0(sm, hierarchy, entry.start_line);
         for (const auto* conn : inst->connections) {
             if (const auto* named = conn ? conn->as_if<NamedPortConnectionSyntax>() : nullptr) {
                 auto [line, col] = token_pos_line1_col0(sm, named->name);
@@ -351,31 +337,29 @@ void process_generate_declarations(const MemberSyntax& member, SyntaxIndex& inde
 // syntax_index.cpp so open buffers and closed shards agree.
 void process_generate_instances(const MemberSyntax& member, SyntaxIndex& index,
                                 SourceFileIdResolver& resolver,
-                                const slang::SourceManager& sm,
-                                const std::vector<std::string_view>& lines,
-                                const std::string& parent_module) {
+                                const slang::SourceManager& sm, const std::string& parent_module) {
     if (const auto* hierarchy = member.as_if<HierarchyInstantiationSyntax>()) {
-        process_hierarchy(*hierarchy, index, resolver, sm, lines, parent_module);
+        process_hierarchy(*hierarchy, index, resolver, sm, parent_module);
     } else if (const auto* region = member.as_if<GenerateRegionSyntax>()) {
         for (const auto* child : region->members) {
             if (child)
-                process_generate_instances(*child, index, resolver, sm, lines, parent_module);
+                process_generate_instances(*child, index, resolver, sm, parent_module);
         }
     } else if (const auto* block = member.as_if<GenerateBlockSyntax>()) {
         for (const auto* child : block->members) {
             if (child)
-                process_generate_instances(*child, index, resolver, sm, lines, parent_module);
+                process_generate_instances(*child, index, resolver, sm, parent_module);
         }
     } else if (const auto* loop = member.as_if<LoopGenerateSyntax>()) {
-        process_generate_instances(*loop->block, index, resolver, sm, lines, parent_module);
+        process_generate_instances(*loop->block, index, resolver, sm, parent_module);
     } else if (const auto* cond = member.as_if<IfGenerateSyntax>()) {
-        process_generate_instances(*cond->block, index, resolver, sm, lines, parent_module);
+        process_generate_instances(*cond->block, index, resolver, sm, parent_module);
         // `else` arms and case-item bodies are typed as bare SyntaxNode because
         // they can also hold non-member syntax; only member-shaped clauses can
         // contain instantiations.
         if (cond->elseClause) {
             if (const auto* arm = cond->elseClause->clause->as_if<MemberSyntax>())
-                process_generate_instances(*arm, index, resolver, sm, lines, parent_module);
+                process_generate_instances(*arm, index, resolver, sm, parent_module);
         }
     } else if (const auto* sel = member.as_if<CaseGenerateSyntax>()) {
         for (const auto* item : sel->items) {
@@ -385,7 +369,7 @@ void process_generate_instances(const MemberSyntax& member, SyntaxIndex& index,
             else if (const auto* def = item->as_if<DefaultCaseItemSyntax>())
                 body = def->clause;
             if (const auto* arm = body ? body->as_if<MemberSyntax>() : nullptr)
-                process_generate_instances(*arm, index, resolver, sm, lines, parent_module);
+                process_generate_instances(*arm, index, resolver, sm, parent_module);
         }
     }
 }
@@ -559,8 +543,7 @@ void process_typedef(const TypedefDeclarationSyntax& td, SyntaxIndex& index,
 }
 
 void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
-                    SourceFileIdResolver& resolver, const slang::SourceManager& sm,
-                    std::string_view source) {
+                    SourceFileIdResolver& resolver, const slang::SourceManager& sm) {
     ModuleEntry module;
     module.name = token_value_text(node.header->name);
     module.file_id = resolver.for_declaration_token(index, sm, node.header->name);
@@ -624,7 +607,6 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
         }
     }
 
-    const auto lines = split_lines_view(source);
     for (const auto* member : node.members) {
         if (!member)
             continue;
@@ -701,13 +683,13 @@ void process_module(const ModuleDeclarationSyntax& node, SyntaxIndex& index,
             // Without this shard fact, it falls through to generic lookup.
             process_typedef(*td, index, resolver, sm, module.name);
         } else if (const auto* hierarchy = member->as_if<HierarchyInstantiationSyntax>()) {
-            process_hierarchy(*hierarchy, index, resolver, sm, lines, module.name);
+            process_hierarchy(*hierarchy, index, resolver, sm, module.name);
         } else if (const auto* gv = member->as_if<GenvarDeclarationSyntax>()) {
             for (const auto* ident : gv->identifiers)
                 if (ident)
                     add_genvar(index, resolver, sm, ident->identifier, module.name);
         } else if (is_generate_construct(*member)) {
-            process_generate_instances(*member, index, resolver, sm, lines, module.name);
+            process_generate_instances(*member, index, resolver, sm, module.name);
             process_generate_declarations(*member, index, resolver, sm, module.name, {});
         } else if (const auto* modport = member->as_if<ModportDeclarationSyntax>()) {
             for (const auto* item : modport->items) {
@@ -930,14 +912,14 @@ SyntaxIndex build_structural_index(const DocumentState& state, std::string_view 
     auto process_member = [&](const MemberSyntax& member) {
         if (const auto* mod = member.as_if<ModuleDeclarationSyntax>()) {
             if (member.kind == SyntaxKind::InterfaceDeclaration) {
-                process_module(*mod, index, resolver, sm, state.text);
+                process_module(*mod, index, resolver, sm);
                 index.modules.back().port_order = port_orders.read(*mod);
                 index.modules.back().facts = read_module_facts(*mod);
                 index.interface_names.insert(token_value_text(mod->header->name));
             } else if (member.kind == SyntaxKind::PackageDeclaration) {
                 process_package(*mod, index, resolver, sm);
             } else {
-                process_module(*mod, index, resolver, sm, state.text);
+                process_module(*mod, index, resolver, sm);
                 index.modules.back().port_order = port_orders.read(*mod);
                 index.modules.back().facts = read_module_facts(*mod);
             }

@@ -1,4 +1,5 @@
 #include "analyzer.hpp"
+#include "dynamic_file_index.hpp"
 #include "name_resolver.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
@@ -1401,6 +1402,48 @@ TEST_CASE("project index: an edit's include fanout does not scale with the proje
     std::cerr << "[scaling] edit fanout: 200 -> " << small_ms << " ms, 1600 -> " << large_ms
               << " ms, ratio " << ratio << "\n";
     CHECK(ratio < 1.4);
+}
+
+TEST_CASE("project index: indexing a file is linear in its modules", "[index][scaling]") {
+    // A netlist is one file of thousands of modules.  Each of them used to split
+    // the text of the whole file into lines, in the shard's build and in the
+    // open buffer's.  The same number of modules either way, in 16 files or 1.
+    const auto parsed = [](Analyzer& analyzer, int modules) {
+        std::string text;
+        for (int i = 0; i < modules; ++i) {
+            const auto id = std::to_string(i);
+            text += "module m" + id + "(input logic a, output logic b);\n  cell_x u(.a(a), .b(b));\n"
+                    "endmodule\n";
+        }
+        analyzer.open("file:///tmp/lazyverilog_netlist.sv", text);
+        return analyzer.get_state("file:///tmp/lazyverilog_netlist.sv");
+    };
+    Analyzer few, many;
+    const auto small = parsed(few, 250), large = parsed(many, 4000);
+    REQUIRE((small && small->tree && large && large->tree));
+    const auto ms = [](auto&& body) {
+        const auto start = std::chrono::steady_clock::now();
+        body();
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+            .count();
+    };
+    const auto check = [&](const char* what, auto&& build) {
+        auto small_ms = std::numeric_limits<double>::max(), large_ms = small_ms;
+        for (int round = 0; round < 7; ++round) {
+            small_ms = std::min(small_ms, ms([&] {
+                                    for (int i = 0; i < 16; ++i)
+                                        CHECK(build(*small).instances.size() == 250);
+                                }));
+            large_ms = std::min(large_ms, ms([&] { CHECK(build(*large).instances.size() == 4000); }));
+        }
+        std::cerr << "[scaling] " << what << ": 16 x 250 modules " << small_ms << " ms, 4000 "
+                  << large_ms << " ms, ratio " << large_ms / small_ms << "\n";
+        CHECK(large_ms / small_ms < 2.5);
+    };
+    check("shard", [](const DocumentState& state) {
+        return SyntaxIndex::build(*state.tree, state.text);
+    });
+    check("open buffer", [](const DocumentState& state) { return build_dynamic_file_index(state); });
 }
 
 TEST_CASE("project index: an unrelated edit does not rebuild the project snapshots",

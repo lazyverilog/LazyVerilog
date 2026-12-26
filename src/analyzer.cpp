@@ -491,12 +491,8 @@ static void store_header_texts(const slang::SourceManager& sm, const DocumentSta
 
 /// Source text of the buffer @p uri was loaded into.
 ///
-/// SyntaxIndex::build() uses the source text for one thing — finding where a
-/// module instantiation ends — and it splits that text by line.  Handing a
-/// header's build the *including* file's text would resolve those line numbers
-/// against the wrong file, so find the header's own buffer.  getAllBuffers() is
-/// documented as not thread safe; this is safe only because every background
-/// worker owns its SourceManager.
+/// getAllBuffers() is documented as not thread safe; this is safe only because
+/// every background worker owns its SourceManager.
 static std::string_view header_source_text(const slang::SourceManager& sm,
                                            const std::string& uri) {
     for (const auto buffer : sm.getAllBuffers()) {
@@ -1028,10 +1024,7 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
         // the whole includer's — 116 copies of UVM, which is where the start-up
         // memory went.
         //
-        // No source text is passed: it feeds only the ';'-scan fallback for an
-        // instantiation's end line, which one text cannot serve for many files,
-        // and which syntax_end_line0() uses only when the parsed range has no
-        // valid end.
+        // No source text is passed: this build is not restricted to a file.
         auto derived = SyntaxIndex::build(*includer.tree, {}, IndexDepth::Declarations)
                            .split_by_source_file(derived_uris);
         // Both lists were appended to in the loop above, so the nth shard that
