@@ -356,6 +356,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Review of the rename race fix: `Analyzer::stop()` does not wake a request that waits for a parse held back by the debounce; it sits out its limit (main too).
 - Windows has a 1 MB stack: 400 calls with blocks nested in each other end the server there with a column limit (#340 and the nested-blocks PR after #341 fix it).
   Before a PR on recursive code, run its tests with `ulimit -s 1024` on Linux.
+- The nightly memory check builds the whole test program with ASan and runs only `[invariants]`. The existing rename tests fail under it at once,
+  so the bug of #301 would have been found before the merge. Run the whole suite (or all but `[scaling]`) there; measure the time first.
 - Nightly fuzz of 2026-12-26 (main 4d4b67c): references and rename read a value that is gone when a design unit is declared twice
   (`Project::parts()` returns a view of its argument, `add_twins()` gives it a temporary; since #301). In work.
 - Review 17: formatting time grows with the square of the bracket depth or a little worse (`(` 14,000 deep: 3 s, main too).
