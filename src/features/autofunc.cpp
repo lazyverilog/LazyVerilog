@@ -3,8 +3,10 @@
 #include "../string_utils.hpp"
 #include "formatter_token.hpp"
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <optional>
+#include <set>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
@@ -182,7 +184,10 @@ std::pair<size_t, size_t> code_in(std::string_view text) {
         if (text[i] == '"')
             while (next < text.size() && text[next++] != '"')
                 next += text[next - 1] == '\\';
-        next = std::min(next, text.size());
+        // The blank that ends an escaped name is part of it.
+        if (text[i] == '\\')
+            next = text.find_first_of(" \t\r\n", i) + 1;
+        next = next == 0 ? text.size() : std::min(next, text.size());
         begin = std::min(begin, i);
         end = next;
     }
@@ -220,39 +225,61 @@ struct ArgumentTokens : public SyntaxVisitor<ArgumentTokens> {
     }
 };
 
+/// Behind what @p out has already, on the same line unless that ends in one.
+void add_comment(std::string& out, const std::string& comment) {
+    if (!out.empty() && !comment.empty() && out.back() != '\n')
+        out += ' ';
+    out += comment;
+}
+
 struct Arguments {
     std::map<std::string, Argument> by_formal;
     size_t end{0}; ///< of the list in the text
+    std::string refusal; ///< why something in the list would be lost
 };
 
-/// The arguments of @p call, or nothing when one cannot be told or has no
-/// formal: it would be lost.
-std::optional<Arguments> arguments_of(const Call& call, const std::vector<std::string>& formals,
-                                      const Written& written) {
-    Arguments result{{}, written.end(call.name)};
+/// The arguments of @p call; @p formals has one at least.
+Arguments arguments_of(const Call& call, const std::vector<std::string>& formals,
+                       const Written& written) {
+    Arguments result;
+    result.end = written.end(call.name);
     if (!call.arguments)
         return result;
+    const auto refused = [](std::string why) {
+        Arguments none;
+        none.refusal = std::move(why);
+        return none;
+    };
     const auto& list = *call.arguments;
     const bool closed = !list.closeParen.isMissing();
     ArgumentTokens tokens;
     list.visit(tokens);
-    const auto end_of_arguments = tokens.last;
+    const auto last = tokens.last;
+    // Where an open list ends, only the parser says: what is in it may have been
+    // there before the call.  An empty one ends at its `(`.
+    if (!closed && !(last == list.openParen))
+        return refused("its `)` is missing");
     if (!closed && call.next)
-        tokens.visitToken(call.next); // the list ends where the parser gave up
-    if (!tokens.plain || !written.has(list.openParen) || !written.has(end_of_arguments))
-        return std::nullopt;
-    result.end = written.end(end_of_arguments);
+        tokens.visitToken(call.next); // has what the parser skipped behind the `(`
+    if (!tokens.plain)
+        return refused("there is a directive or a syntax error between its arguments");
+    if (!written.has(list.openParen) || !written.has(last))
+        return refused("a macro has some of its parentheses");
+    result.end = written.end(last);
+
+    // Between a name and its `(`; false when that is more than a comment.
+    const auto comment_before = [&](const Token& name, const Token& open, std::string& out) {
+        const auto text = written.between(written.end(name), written.begin(open));
+        add_comment(out, comment_in(text));
+        return code_in(text).first == text.size();
+    };
+    if (!comment_before(call.name, list.openParen, result.by_formal[formals.front()].before))
+        return refused("there is an attribute before its `(`");
 
     // What is between two arguments, without the comma, is comments: those on the
     // line of the first are its own.
-    Argument none;
-    Argument* previous = &none;
-    const auto behind = [&](std::string_view text) {
-        const auto comment = comment_in(text);
-        if (!comment.empty() && !previous->behind.empty() && previous->behind.back() != '\n')
-            previous->behind += ' ';
-        previous->behind += comment;
-    };
+    Argument* previous = nullptr;
+    std::set<std::string> given;
     size_t from = written.end(list.openParen);
     size_t position = 0;
     const size_t children = list.parameters.getChildCount();
@@ -267,48 +294,57 @@ std::optional<Arguments> arguments_of(const Call& call, const std::vector<std::s
         }
         const auto comma = i + 1 < children ? list.parameters.getChild(i + 1).token() : Token{};
         if (comma && !written.has(comma))
-            return std::nullopt;
-        const auto to = comma ? written.begin(comma)
-                              : result.end - (closed ? list.closeParen.rawText().size() : 0);
+            return refused("a macro makes several arguments");
+        const auto to = comma    ? written.begin(comma)
+                        : closed ? written.begin(list.closeParen)
+                                 : result.end;
         const auto text = written.between(from, to);
         const auto [begin, end] = code_in(text);
-        if (begin == end && children <= 1) {
-            behind(text);
-            break;
-        }
         const auto* named = child.node() ? child.node()->as_if<NamedArgumentSyntax>() : nullptr;
-        const auto formal = named                       ? std::string(named->name.valueText())
-                            : position < formals.size() ? formals[position++]
-                                                        : std::string{};
-        if (std::ranges::find(formals, formal) == formals.end() ||
-            result.by_formal.contains(formal))
-            return std::nullopt;
+        if (!named && position == formals.size())
+            return refused("it has more arguments than " + std::to_string(formals.size()));
+        const auto formal = named ? std::string(named->name.valueText()) : formals[position++];
+        if (std::ranges::find(formals, formal) == formals.end())
+            return refused("it has no parameter " + formal);
+        if (!given.insert(formal).second)
+            return refused("it has two arguments for " + formal);
 
         // On the line of the comma before it, a comment is of the argument there.
-        const auto eol = previous == &none ? text.npos : text.substr(0, begin).find('\n');
+        const auto eol = previous ? text.substr(0, begin).find('\n') : text.npos;
         const size_t own = eol == text.npos ? 0 : eol + 1;
-        behind(text.substr(0, own));
+        if (previous)
+            add_comment(previous->behind, comment_in(text.substr(0, own)));
         previous = &result.by_formal[formal];
-        previous->before = comment_in(text.substr(own, begin - own));
+        add_comment(previous->before, comment_in(text.substr(own, begin - own)));
         if (!named) {
             previous->value = text.substr(begin, end - begin);
         } else if (named->openParen && !named->openParen.isMissing()) {
-            const bool ends = !named->closeParen.isMissing();
-            if (!written.has(named->openParen) || (ends && !written.has(named->closeParen)))
-                return std::nullopt;
-            const auto open = written.end(named->openParen);
+            if (!written.has(named->dot) || !written.has(named->name) ||
+                !written.has(named->openParen) || !written.has(named->closeParen))
+                return refused("a macro has some of its parentheses");
+            if (!comment_before(named->dot, named->name, previous->before) ||
+                !comment_before(named->name, named->openParen, previous->before))
+                return refused("there is a syntax error between its arguments");
             const auto value =
-                written.between(open, ends ? written.begin(named->closeParen) : result.end);
+                written.between(written.end(named->openParen), written.begin(named->closeParen));
             const auto [value_begin, value_end] = code_in(value);
-            previous->before += comment_in(value.substr(0, value_begin));
+            add_comment(previous->before, comment_in(value.substr(0, value_begin)));
             previous->value = value.substr(value_begin, value_end - value_begin);
-            behind(value.substr(value_end));
+            add_comment(previous->behind, comment_in(value.substr(value_end)));
         }
-        behind(text.substr(end));
+        add_comment(previous->behind, comment_in(text.substr(end)));
     }
-    if (!none.behind.empty())
-        return std::nullopt; // a comment and no argument
     return result;
+}
+
+/// @p name in the source, from what the parser calls it: with the `\` and the
+/// blank of an escaped one where it needs them.
+std::string spelled(const std::string& name) {
+    const bool simple = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
+                        std::ranges::all_of(name, [](unsigned char c) {
+                            return std::isalnum(c) || c == '_' || c == '$';
+                        });
+    return simple ? name : "\\" + name + " ";
 }
 
 } // namespace
@@ -374,23 +410,25 @@ static std::string generate_func_call(const std::string& name,
                                       const std::string& indent, size_t call_col,
                                       const std::map<std::string, Argument>& arguments,
                                       const AutoFuncOptions& options, const FunctionOptions& call) {
+    const std::string callee = name[0] == '\\' ? name + " " : name;
     const bool hanging = call.layout == "hanging";
     const size_t indent_size = std::max(1, options.indent_size);
     const std::string line_break =
-        "\n" + std::string(hanging ? call_col + name.size() + 1
+        "\n" + std::string(hanging ? call_col + callee.size() + 1
                                    : (indent.size() / indent_size + 1) * indent_size,
                            ' ');
-    std::string out = name + "(";
+    std::string out = callee + "(";
     for (size_t i = 0; i < ports.size(); ++i) {
         if (i > 0 || !hanging)
             out += line_break;
         const auto it = arguments.find(ports[i]);
         const Argument written = it != arguments.end() ? it->second : Argument{};
-        const auto& value = written.value.empty() ? ports[i] : written.value;
+        const auto formal = spelled(ports[i]);
+        const auto& value = written.value.empty() ? formal : written.value;
         out += written.before;
         if (!written.before.empty())
             out += written.before.back() == '\n' ? line_break.substr(1) : " ";
-        out += options.use_named_arguments ? "." + ports[i] + "(" + value + ")" : value;
+        out += options.use_named_arguments ? "." + formal + "(" + value + ")" : value;
         if (i + 1 < ports.size())
             out += ',';
         if (!written.behind.empty())
@@ -419,22 +457,23 @@ std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentSta
     if (!call.node || call.name.kind == TokenKind::NewKeyword)
         return std::nullopt;
 
-    const std::string name(call.name.rawText());
-    const auto formals = find_func_or_task_ports(analyzer, std::string(call.name.valueText()));
+    AutoFuncCall result;
+    result.name = call.name.valueText();
+    const auto formals = find_func_or_task_ports(analyzer, result.name);
     if (!formals || formals->empty())
         return std::nullopt;
     const auto arguments = arguments_of(call, *formals, written);
-    if (!arguments)
-        return std::nullopt;
-
-    AutoFuncCall result;
+    if (!arguments.refusal.empty()) {
+        result.refusal = arguments.refusal;
+        return result;
+    }
     result.begin = written.begin(call.name);
-    result.end = arguments->end;
+    result.end = arguments.end;
     const size_t bol = result.begin == 0 ? 0 : text.rfind('\n', result.begin - 1) + 1;
     const auto indent = text.substr(bol, text.find_first_not_of(" \t", bol) - bol);
-    result.text = generate_func_call(name, *formals, indent,
+    result.text = generate_func_call(std::string(call.name.rawText()), *formals, indent,
                                      svfmt::text_columns(written.between(bol, result.begin)),
-                                     arguments->by_formal, options, call_format);
+                                     arguments.by_formal, options, call_format);
     if (lacks_semicolon(call.node))
         result.text += ';';
 

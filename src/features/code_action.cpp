@@ -117,26 +117,33 @@ static std::string indent_replacement_lines(const std::string& text, const std::
     return out;
 }
 
-/// AutoInst with positional connections: the edit, or an action that only says
-/// why there is none.  Not CodeAction.disabled: VS Code hides those from the
-/// quick fix menu, so nobody would read the reason.
+/// An action that only says why there is none: @p reason, as its title and as a
+/// message when it is taken.  Not CodeAction.disabled: VS Code hides those from
+/// the quick fix menu, so nobody would read the reason.
+static CodeAction refused_action(const std::string& reason) {
+    CodeAction action;
+    action.kind = optional<std::string>(std::string("refactor.rewrite"));
+    action.title = valid_utf8(reason);
+    lsCommandWithAny cmd;
+    cmd.title = action.title;
+    // Named after its first user; the clients know it by this name.
+    cmd.command = "lazyverilog.autoinstRefused";
+    lsp::Any argument;
+    argument.SetJsonString(json_quoted(action.title), lsp::Any::kUnKnown);
+    cmd.arguments = optional<std::vector<lsp::Any>>({argument});
+    action.command = optional<lsCommandWithAny>(cmd);
+    return action;
+}
+
+/// AutoInst with positional connections: the edit, or why there is none.
 static CodeAction positional_autoinst_action(const AutoinstPositional& result,
                                              const std::string& uri, const std::string& text,
                                              const FormatOptions& format) {
+    if (!result.refusal.empty())
+        return refused_action("AutoInst: no positional connections for " + result.module_name +
+                              ": " + result.refusal);
     CodeAction action;
     action.kind = optional<std::string>(std::string("refactor.rewrite"));
-    if (!result.refusal.empty()) {
-        action.title = valid_utf8("AutoInst: no positional connections for " +
-                                  result.module_name + ": " + result.refusal);
-        lsCommandWithAny cmd;
-        cmd.title = action.title;
-        cmd.command = "lazyverilog.autoinstRefused";
-        lsp::Any reason;
-        reason.SetJsonString(json_quoted(action.title), lsp::Any::kUnKnown);
-        cmd.arguments = optional<std::vector<lsp::Any>>({reason});
-        action.command = optional<lsCommandWithAny>(cmd);
-        return action;
-    }
     action.title = "AutoInst: expand " + result.module_name;
     const auto begin = lsp_position_of(text, result.begin);
     const auto end = lsp_position_of(text, result.end);
@@ -185,6 +192,10 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
     int line = params.range.start.line;
     int col = params.range.start.character;
 
+    // Every tree-based action finds nothing without a tree, and the request often
+    // comes with the edit that started the parse.  The state is the current one
+    // even so: an edit is of the text the client has, not of the last that parsed.
+    analyzer.get_parsed_state(uri);
     auto state = analyzer.get_state(uri);
     if (!state)
         return actions;
@@ -280,8 +291,12 @@ std::vector<CodeAction> provide_code_actions(const Analyzer& analyzer, const Con
 
     // ── 3. AutoFunc ──────────────────────────────────────────────────────────
     try {
-        if (const auto call = autofunc(analyzer, *state, line, col, config.autofunc,
-                                       config.format.function_call)) {
+        if (const auto call =
+                autofunc(analyzer, *state, line, col, config.autofunc, config.format.function_call);
+            call && !call->refusal.empty()) {
+            actions.push_back(refused_action("AutoFunc: cannot expand the call of " + call->name +
+                                             ": " + call->refusal));
+        } else if (call) {
             const auto edit = autofunc_edit(state->text, *call, config.format);
             lsWorkspaceEdit we;
             we.changes = std::map<std::string, std::vector<lsTextEdit>>{{uri, {edit}}};

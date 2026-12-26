@@ -8,6 +8,10 @@
 /// The call at a position with an argument for every formal.  Offsets are bytes
 /// of the text.
 struct AutoFuncCall {
+    std::string name; ///< of what it calls
+    /// Why it cannot be written so, as something in it would be lost; the rest
+    /// is not set then.
+    std::string refusal;
     /// What `text` replaces: from the name to the `)`.  What follows the call
     /// stays; `text` ends in a `;` only where the statement lacks one.
     size_t begin{0};
@@ -20,7 +24,7 @@ struct AutoFuncCall {
 };
 
 /// Nothing when no call has its name at (@p line, @p col), an LSP position, or
-/// when an argument it has would be lost.
+/// when nobody knows the function.
 /// @p call: the `[format.function_call]` options of the file; the generated
 /// call breaks where its `layout` does.
 std::optional<AutoFuncCall> autofunc(const Analyzer& analyzer, const DocumentState& state, int line,
