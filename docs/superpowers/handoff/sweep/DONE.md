@@ -18,3 +18,4 @@
 | the `;` after a property's nested `case` | #326 | corpus unchanged; smallfix review 3 |
 | `##` as a timing control; a macro after an assignment ends the statement | #328 | slang as judge on 17,800 pairs; corpus unchanged; smallfix reviews 3 and 4 |
 | a macro name after a struct, union or enum body goes to its own line | #329 | corpus unchanged; smallfix review 3 |
+| a case item's statement on its own line continues from the label's column | #330 | clang-format 23.1.8 at 40; corpus unchanged; review 13 |
