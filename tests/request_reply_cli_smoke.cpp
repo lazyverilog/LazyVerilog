@@ -290,6 +290,40 @@ bool change_without_open_is_ignored(const fs::path& server_bin, const fs::path& 
                      "ghost_buffer");
 }
 
+/// A client that goes away without `exit` -- an editor that crashed -- ends the
+/// server too, after every request it had sent is answered.
+void input_end_ends_the_server(const fs::path& server_bin, const fs::path& work) {
+    const std::string root_uri = "file://" + (work / "").generic_string();
+    const std::string doc_uri  = "file://" + (work / "m.sv").generic_string();
+    const std::string start =
+        frame(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{)"
+              R"("processId":1,"rootUri":")" + root_uri + R"(","capabilities":{}}})") +
+        frame(R"({"jsonrpc":"2.0","method":"initialized","params":{}})") +
+        frame(R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{)"
+              R"("uri":")" + doc_uri + R"(","languageId":"systemverilog","version":1,)"
+              R"("text":"module m;\nendmodule\n"}}})");
+    std::string requests;
+    for (int i = 0; i < 20; ++i)
+        requests += frame(R"({"jsonrpc":"2.0","id":)" + std::to_string(70 + i) +
+                          R"(,"method":"textDocument/)" +
+                          (i % 2 ? "foldingRange" : "documentSymbol") +
+                          R"(","params":{"textDocument":{"uri":")" + doc_uri + R"("}}})");
+
+    // A server that stays makes run_command() wait until CTest's time limit.
+    const std::string nothing;
+    expect(run_command(server_bin, "", &nothing).exit_code == 0,
+           "the server ends when its input ends before the first message");
+    // In the middle of a message as well.
+    for (const std::string& tail : {std::string(), std::string("Content-Length: 500\r\n\r\n{")}) {
+        const std::string session = start + requests + tail;
+        const auto result = run_command(server_bin, "", &session);
+        expect(result.exit_code == 0, "the server ends when its input ends");
+        for (int i = 0; i < 20; ++i)
+            expect(!reply_for(result.stdout_text, 70 + i).empty(),
+                   "request " + std::to_string(70 + i) + " is answered before the server ends");
+    }
+}
+
 struct Case {
     int         id;
     std::string method;
@@ -429,6 +463,8 @@ int main(int argc, char** argv) {
 
     expect(change_without_open_is_ignored(server_bin, work),
            "a didChange for an unopened file does not create a buffer");
+
+    input_end_ends_the_server(server_bin, work);
 
     fs::remove_all(work);
 

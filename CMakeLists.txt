@@ -599,6 +599,48 @@ if(_unk_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: the end of the input, and a response that cannot be read.
+#
+# When the input ends (an editor that crashed sends no `exit`), LspCpp's reader
+# thread returns and tells nobody, so the server stayed for good.  And a response
+# whose result does not have the expected shape was logged and dropped, so its
+# future was never set.  Idempotent; the inserted text is in cmake/lspcpp/.
+# ──────────────────────────────────────────────────────────────────────────────
+set(_end_reader_anchor "        [&]()\n        {\n            d_ptr->message_producer->listen(")
+set(_end_stop_anchor "            );\n        }\n    );\n}\n\nvoid RemoteEndPoint::stop()")
+set(_end_parse_anchor "jsonHandler->parseResponseMessage(msgInfo->method, visitor)")
+file(READ "${_rep_cpp}" _end_cpp)
+file(READ "${_rep_h}" _end_h)
+string(FIND "${_end_cpp}" "input_ended" _end_done)
+if(_end_done EQUAL -1)
+    foreach(_end_anchor _end_reader_anchor _end_stop_anchor _end_parse_anchor _unk_fn_anchor)
+        string(FIND "${_end_cpp}" "${${_end_anchor}}" _end_at)
+        if(_end_at EQUAL -1)
+            message(FATAL_ERROR
+                "Could not patch LspCpp's RemoteEndPoint for the end of the input (${_end_anchor}). "
+                "The pinned LspCpp revision has probably moved and the anchor no longer matches its "
+                "source. Re-derive it before bumping GIT_TAG.")
+        endif()
+    endforeach()
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lspcpp/remote_endpoint_input_end.h.in" _end_h_insert)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lspcpp/remote_endpoint_input_end.cpp.in" _end_cpp_insert)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lspcpp/unreadable_response.cpp.in" _end_parse_insert)
+    string(REPLACE "${_rep_h_anchor}" "${_rep_h_anchor}\n${_end_h_insert}" _end_h "${_end_h}")
+    string(REPLACE "${_end_parse_anchor}"
+           "lazyverilogParseResponse(*jsonHandler, msgInfo->method, visitor, id)" _end_cpp "${_end_cpp}")
+    string(REPLACE "${_unk_fn_anchor}" "${_end_parse_insert}${_unk_fn_anchor}" _end_cpp "${_end_cpp}")
+    # `input_ended` is the reader's own copy: the endpoint may be gone by then.
+    string(REPLACE "${_end_reader_anchor}"
+           "        [this, input_ended = input_ended_]()\n        {\n            d_ptr->message_producer->listen("
+           _end_cpp "${_end_cpp}")
+    string(REPLACE "${_end_stop_anchor}"
+           "            );\n            if (input_ended)\n            {\n                input_ended();\n            }\n        }\n    );\n}\n\n${_end_cpp_insert}void RemoteEndPoint::stop()"
+           _end_cpp "${_end_cpp}")
+    file(WRITE "${_rep_h}" "${_end_h}")
+    file(WRITE "${_rep_cpp}" "${_end_cpp}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: LspCpp's per-thread Context must not be a thread_local with a destructor.
 #
 # MinGW's emulated TLS frees a thread's storage before it runs that thread's
@@ -903,6 +945,7 @@ add_test(
     COMMAND lazyverilog-request-reply-cli-smoke
             $<TARGET_FILE:lazyverilog-lsp>
 )
+set_tests_properties(request-reply-cli-smoke PROPERTIES TIMEOUT 120)
 
 add_executable(lazyverilog-server-info-cli-smoke tests/server_info_cli_smoke.cpp)
 target_include_directories(lazyverilog-server-info-cli-smoke PRIVATE tests)

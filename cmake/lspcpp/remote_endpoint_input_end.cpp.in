@@ -1,0 +1,10 @@
+// ── LazyVerilog patch: the end of the input ───────────────────────────────
+void RemoteEndPoint::finishMessages()
+{
+    if (d_ptr->tp)
+    {
+        d_ptr->tp->join();
+    }
+}
+// ── end LazyVerilog patch ─────────────────────────────────────────────────
+
