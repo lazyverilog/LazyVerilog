@@ -239,3 +239,46 @@ Not blocking: a comment over several lines between type and name of a port with 
   my_t                                           cccc   // main: `my_t cccc`
 ```
 The older second loop writes only for rows the first one skips (one port after a macro line); without it the same 98 of 5000 texts change before and after this PR.
+
+# Whole refactor, tip 4eb5667 against 1df8545
+
+**NOT READY.** Two output changes on valid headers that the PR text does not name. Both come in with d339af6 (f69fb3f prints both like main). The rest is good.
+
+## Blocking
+
+**1. A format-off region inside one header port now makes that port a row.** formatter_passes.hpp:5146 (`add_header_port`) uses `breaks_within()` (5032), which skips passthrough tokens. The old loop looked at the break flags of every token, so it saw the region's lines and left the port alone.
+
+    module m (                                  main                        tip
+      input clk,                                  input clk,                  input            clk,
+      output my_long_t                            output my_long_t            output my_long_t
+    // verilog_format: off                      // verilog_format: off      // verilog_format: off
+    // verilog_format: on                       // verilog_format: on       // verilog_format: on
+      x,                                          x,                          x,
+      input b                                     input b                     input            b
+
+The neighbours are padded to a column that nothing stands at. With minimum widths the `,` moves too. Some lines newly pass the limit: 5 of 8000 and 10 of 12000 random headers, 0 after the fix. Proof of cause: either the old flag test, or "a region marker breaks the row", in `add_header_port` removes the region differences; what is left in the samples I read is 2 or the accepted blank. A region around whole ports is fine.
+Fix: decide it in `breaks_within()` (a region between two tokens is a line break), check its three other callers, add this text as a test.
+
+**2. A header port whose type ends right before a directive.** Realistic code:
+
+    output p::cfg_t                 main:  output p::         cfg_t
+    `ifdef WIDE                     tip:   output p::cfg_t
+      [7:0]
+    `endif
+      cfg,
+
+`input my_bus_t` / `` `ifdef `` / `[7:0]` ... changes the same way (main pads `my_bus_t` to the name column). The element list ends at the directive; main took the type's last word for the name, the role says there is no name there. Tip is right and main is wrong, so I would not restore it. But it is valid code and "zero change except one shape" is not true. Name it in the PR text and add a test, or ask for the old output. Few texts have it (about 33 of 14000 random headers). A trailing comment or a `,` of the same port can move with it.
+
+The PR's "4000 headers, 15 differ, all the one blank" cannot have had regions or directives inside a port. Correct the numbers.
+
+## Answers
+
+1. **Random texts.** Header ports: 8000 with comments, regions and directives and 12000 plainer ones on the tip, 26000 more on the tip with fix 1, 4000 mutated: nothing lost, nothing newly unstable, broken code not worse. Differences on valid text: only 1, 2 and the accepted blank. Body ports 7000, statements/declarations 6000, instances 6000, all aligners 4000, enum 3000, modport 3000: 0 different.
+2. **My two points.** Fixed. Rule "one named makes all named": right on valid code; I found no counter-example, and a list that mixes them is illegal. Against slang the only connections missing or extra are around macros and in branches slang did not take. My earlier texts (exclusive branches, comma in a region) print like main. `;` search: `struct { logic a } s;` x 8000 is 0.10 s on both. 28 long or broken shapes: same speed as main, except an unclosed `'{` repeated in a class: 0.62 -> 0.92 s at 4000 lines, 2.5 -> 3.8 s at 8000. Main is quadratic there too; minor. 1 MB stack: no crash on 7 deep shapes up to 4000 deep.
+3. **`header_ports()`.** Only AlignPass reads the four roles. Against slang the names agree on ordinary ports. Wrong but without effect on output: a non-ANSI `module m ({a, b}, bb)` marks `b` and `bb` as declarators, because `read_port()` accepts `{` as a first token, and that also sets `ansi`. After a macro in the list some names are missing or extra. A first port with no type and a default (`(bb = '{1, 2}`) gets no role. Minor, but docs/dev/formatter-contracts.md calls the role exact for header ports. Fix `{`, or say so.
+4. **Guard.** It catches `x.align.target_column = 3` and the same through `auto& al = ...align`. It passes: `int& c = ...target_column; c = 3`, a pointer, `++`, `align = AlignMetadata{true, 3}`, and `al.enabled = true` through a reference. Whole-struct assignment is the plausible one; add `\balign\s*=(?!=)`. The docs should say it is lexical, not a proof, as the older guard's text does. The exemptions are right: the older loop is main's text unchanged.
+5. **The whole.** The engine reads no token. Dead: `BreakContinuation` (formatter_align.hpp:86) is set at formatter_passes.hpp:4606 and no spec asks for it. No other dead function found. 871 and 398 lines are right. CLAUDE.md says an aligner "classifies no token"; `can_hold_assignment()`, `add_header_port()` and `loop_bodies()` still do (the findings file says so honestly). Write "should" or name them.
+6. **Corpus.** 1376 files at all 14 settings: 0 different. The formatter and align-engine tests pass on the tip (827 cases).
+
+## Not checked
+Windows, macOS, the full 2295 tests, whether the mutation tool's new snippets fail as they should, regions inside generated corpus files.
