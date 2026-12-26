@@ -770,7 +770,7 @@ TEST_CASE(
     CHECK_FALSE(analyzer.rtl_tree(uri).has_value());
     CHECK(analyzer.parse_pending(uri));
     analyzer.set_parse_paused(false);
-    REQUIRE(analyzer.wait_until_read(uri));
+    REQUIRE(analyzer.wait_until_read());
     CHECK_FALSE(analyzer.parse_pending(uri));
     CHECK(analyzer.rtl_tree(uri).has_value());
 
@@ -778,7 +778,7 @@ TEST_CASE(
     analyzer.enqueue_parse(deep, "module deep;\nassign a = " + std::string(20000, '(') +
                                      "b;\nendmodule\n");
     const auto start = std::chrono::steady_clock::now();
-    REQUIRE(analyzer.wait_until_read(deep));
+    REQUIRE(analyzer.wait_until_read());
     // It ends with the failed parse, not at its limit of 30 s.
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
     CHECK_FALSE(analyzer.rtl_tree(deep).has_value());
@@ -845,14 +845,14 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     // After an edit the tree is complete, though the index is not published.
     set(publish_held, true);
     analyzer.change(top_uri, "\n" + top_text);
-    CHECK(analyzer.background_index_busy());
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
     CHECK_FALSE(analyzer.files_unread());
     CHECK(depth() == 5);
 
     // A saved file is read again; until then it is served as it was.
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(mid)});
-    CHECK(analyzer.background_index_busy());
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
     CHECK_FALSE(analyzer.files_unread());
     CHECK(depth() == 5);
     set(file_held, false);
@@ -862,7 +862,7 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     // So are the modules of a saved header: the shard of what includes it has them.
     set(file_held, true);
     analyzer.refresh_changed_extra_files({uri_from_path(leaf)});
-    CHECK(analyzer.background_index_busy());
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(0)));
     CHECK_FALSE(analyzer.files_unread());
     CHECK(depth() == 5);
     set(file_held, false);
@@ -886,7 +886,7 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     CHECK(analyzer.files_unread());
     CHECK(depth() == 2);
     analyzer.set_parse_paused(false);
-    REQUIRE(analyzer.wait_until_read(uri_from_path(mid)));
+    REQUIRE(analyzer.wait_until_read());
     CHECK_FALSE(analyzer.files_unread());
     CHECK(depth() == 5);
 
@@ -894,7 +894,7 @@ TEST_CASE("rtltree: only files never read yet make the tree incomplete", "[rtltr
     analyzer.enqueue_parse(uri_from_path(mid), "module mid;\nassign a = " +
                                                    std::string(20000, '(') + "b;\nendmodule\n");
     analyzer.set_extra_files({top, mid}); // without the shard it had
-    REQUIRE(analyzer.wait_until_read(uri_from_path(mid)));
+    REQUIRE(analyzer.wait_until_read());
     CHECK(analyzer.parse_failed(uri_from_path(mid)));
     CHECK_FALSE(analyzer.files_unread());
     CHECK(depth() == 2);

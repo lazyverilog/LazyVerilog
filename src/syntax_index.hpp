@@ -551,7 +551,17 @@ struct ProjectIndexSnapshot {
         std::shared_ptr<const SyntaxIndex> index;
     };
 
+    /// Header shards, then file shards, each by path.
     std::vector<Shard> shards;
+    /// How many of them are header shards.
+    size_t header_count{0};
+    /// Whether the file at @p path has a shard of either kind.
+    bool has_file(const std::string& path) const {
+        const auto files = shards.begin() + static_cast<std::ptrdiff_t>(header_count);
+        return std::ranges::binary_search(files, shards.end(), path, {}, &Shard::path) ||
+               std::ranges::binary_search(shards.begin(), files, path, {}, &Shard::path);
+    }
+
     std::unordered_map<std::string, ProjectIndexModuleRef> module_by_name;
 
     /// Every declaration of a name that more than one file declares, the one in

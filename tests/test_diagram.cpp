@@ -13,8 +13,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <random>
 
 namespace fs = std::filesystem;
@@ -1718,6 +1720,108 @@ TEST_CASE("diagram: a cut port name fits one port only", "[diagram]") {
     CHECK(names.size() == 2);
     for (const auto& name : names)
         CHECK(name.ends_with("*"));
+}
+
+TEST_CASE("diagram: says that modules are missing only while some can still arrive", "[diagram]") {
+    const auto dir = fs::temp_directory_path() / "lazyverilog_diagram_missing";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto file = [&](const std::string& name, const std::string& text) {
+        std::ofstream(dir / name) << text;
+        return (dir / name).string();
+    };
+    const std::string top_text = "module top;\n  absent u_absent();\n  mid u_mid();\nendmodule\n";
+    const auto top = file("top.sv", top_text);
+    const auto mid = file("mid.sv", "module mid;\nendmodule\n");
+    const auto late = file("late.sv", "module late;\nendmodule\n");
+    const auto uri = uri_from_path(top);
+
+    // Holds the publish before it is installed until told to go on.  A wait ends
+    // by itself, so that a failure is reported and does not hang.
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool held = true;
+    int reached = 0;
+    const auto hold = [&](bool value) {
+        std::lock_guard lock(mutex);
+        held = value;
+        reached = 0;
+        changed.notify_all();
+    };
+    const auto wait_for_publish = [&] {
+        std::unique_lock lock(mutex);
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return reached > 0; }));
+    };
+    Analyzer analyzer;
+    analyzer.set_project_index_publish_debounce_ms(0);
+    analyzer.set_project_index_build_hook_for_testing([&] {
+        std::unique_lock lock(mutex);
+        ++reached;
+        changed.notify_all();
+        changed.wait_for(lock, std::chrono::seconds(30), [&] { return !held; });
+    });
+    const auto note = [&] {
+        return diagram::provide_diagram(analyzer, uri, {}).find("still being indexed") !=
+               std::string::npos;
+    };
+    analyzer.open(uri, top_text);
+
+    // The file is read, but the index that has it is not published.
+    analyzer.set_extra_files({mid});
+    wait_for_publish();
+    CHECK_FALSE(analyzer.files_unread());
+    CHECK(note());
+
+    // That one is dropped: the list changed while it was built.
+    analyzer.set_extra_files({top, mid, late});
+    CHECK(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+    CHECK(analyzer.project_index_snapshot()->shards.size() == 3);
+    CHECK_FALSE(note());
+
+    // After an edit nothing new can arrive, though the publish is still to come:
+    // at once, and once it has begun.
+    hold(true);
+    analyzer.enqueue_parse(uri, "\n" + top_text);
+    REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(30)));
+    CHECK_FALSE(note());
+    wait_for_publish();
+    CHECK_FALSE(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+
+    // Nor from a closed file that is read again.
+    hold(true);
+    analyzer.refresh_changed_extra_files({uri_from_path(mid)});
+    CHECK_FALSE(note());
+    wait_for_publish();
+    CHECK_FALSE(note());
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+
+    // A listed file that is not there ends the load like any other.
+    analyzer.set_extra_files({top, mid, (dir / "missing.sv").string()});
+    REQUIRE(analyzer.wait_until_read());
+    CHECK(analyzer.project_index_snapshot()->shards.size() == 2);
+    CHECK_FALSE(note());
+
+    // A list with nothing in it brings nothing.
+    analyzer.set_extra_files({top, mid});
+    analyzer.set_extra_files({});
+    REQUIRE(analyzer.wait_until_read());
+    CHECK_FALSE(note());
+
+    // Not even when files were read for the list before, and not published.
+    hold(true);
+    analyzer.set_extra_files({mid});
+    wait_for_publish();
+    CHECK(note());
+    analyzer.set_extra_files({});
+    hold(false);
+    REQUIRE(analyzer.wait_until_read());
+    CHECK_FALSE(note());
+    fs::remove_all(dir);
 }
 
 TEST_CASE("diagram: full of one bus on many blocks grows with its size", "[diagram][scaling]") {
