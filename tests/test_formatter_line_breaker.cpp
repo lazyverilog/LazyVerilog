@@ -1220,6 +1220,32 @@ TEST_CASE("line breaker: an event list breaks as an expression does", "[formatte
                               "                   cc);\n");
 }
 
+// The lines of a `verilog_format: off` region stay as written; the statement's
+// other lines are searched as one, as around a directive.
+TEST_CASE("line breaker: a statement around a format-off region is searched as one",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(60);
+    const std::string out = format_source("module m;\n"
+                                          "assign x =\n/* t */\nfoo( a , // verilog_format: off\n"
+                                          " x  ,\n"
+                                          " // verilog_format: on\n"
+                                          "b , c );\n"
+                                          "endmodule\n",
+                                          opts);
+    CHECK(out == "module m;\n"
+                 "  assign x =\n"
+                 "             /* t */\n"
+                 "             foo(\n"
+                 "               a, // verilog_format: off\n"
+                 " x  ,\n"
+                 " // verilog_format: on\n"
+                 "               b,\n"
+                 "               c\n"
+                 "             );\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
           "[formatter][line-breaker]") {
     // An enum body, a comment of several lines or a plain directive in the
