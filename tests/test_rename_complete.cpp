@@ -2492,7 +2492,9 @@ TEST_CASE("rename complete: the file asked from is parsed again meanwhile",
     std::thread parses([&] {
         while (!stop) {
             analyzer.enqueue_parse(uri, text);
-            analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+            // Not only its parse: the rename waits for a moment with nothing
+            // left to read, and without a pause there need not be one.
+            analyzer.wait_until_read();
         }
     });
     const auto at = Project::position(text, project.files.front().marks.front());
