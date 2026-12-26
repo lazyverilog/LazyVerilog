@@ -2665,6 +2665,316 @@ TEST_CASE("index cache: a file its includer's macros have read more of is indexe
     }
 }
 
+TEST_CASE("index cache: what a listed file includes only on its own is indexed and watched",
+          "[index-cache][cold-warm]") {
+    // The package's reading of the listed file skips only.svh; the file's own
+    // reading takes it.  When the package came first, its worker made both
+    // readings, and only.svh had no shard and no one to tell of an edit.
+    for (const bool stands_alone : {true, false}) {
+        for (const bool pkg_first : {true, false}) {
+            CAPTURE(stands_alone, pkg_first);
+            CacheProject project("own-include-" + std::to_string(stands_alone) +
+                                 std::to_string(pkg_first));
+            const std::string pad = "/*" + std::string(4000, 'x') + "*/\n";
+            project.write("pkg.sv", "`define IN_PKG\n`define DECL(n) int n;\npackage p;\n"
+                                    "`include \"part.sv\"\nendpackage\n" +
+                                        (pkg_first ? pad : std::string{}));
+            project.write("part.sv", "`ifndef IN_PKG\n`include \"only.svh\"\n`endif\n" +
+                                         std::string(stands_alone ? "class part; endclass\n"
+                                                                  : "`DECL(part)\n") +
+                                         (pkg_first ? std::string{} : pad));
+            project.write("only.svh", "class only_old; endclass\n");
+            // The first one listed is parsed first.
+            const std::vector<std::string> files{pkg_first ? "pkg.sv" : "part.sv",
+                                                 pkg_first ? "part.sv" : "pkg.sv"};
+            const auto root_uri = uri_from_path(project.root().string()) + "/";
+            const auto only_uri = uri_from_path((project.root() / "only.svh").string());
+
+            // Cold, and then from the shards the first launch wrote.
+            std::vector<std::string> cold;
+            for (int launch = 0; launch < 2; ++launch) {
+                CAPTURE(launch);
+                Analyzer analyzer;
+                const auto snapshot = project.index(analyzer, files);
+                CHECK(shards_for(snapshot, only_uri) == 1);
+                const auto facts = snapshot_facts(snapshot, root_uri);
+                if (launch == 0)
+                    cold = facts;
+                INFO(first_difference(cold, facts));
+                CHECK(facts == cold);
+            }
+            for (int launch = 0; launch < 2; ++launch) {
+                CAPTURE(launch);
+                if (launch == 1)
+                    std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+                project.write("only.svh", "class only_old; endclass\n");
+                Analyzer analyzer;
+                project.index(analyzer, files);
+                project.write("only.svh", "class only_new; endclass\n");
+                analyzer.refresh_changed_extra_files({only_uri});
+                analyzer.wait_for_background_index_idle();
+                const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+                const auto has = [&](std::string_view name) {
+                    return std::ranges::any_of(facts, [&](const auto& fact) {
+                        return fact.find(name) != std::string::npos;
+                    });
+                };
+                CHECK(has("only_new"));
+                CHECK_FALSE(has("only_old"));
+            }
+        }
+    }
+}
+
+TEST_CASE("index cache: a file that becomes listed is in the index as if it always was",
+          "[index-cache][cold-warm]") {
+    for (const bool pkg_first : {true, false}) {
+        CAPTURE(pkg_first);
+        CacheProject project("newly-listed-" + std::to_string(pkg_first));
+        write_listed_include_project(project, pkg_first);
+        const auto root_uri = uri_from_path(project.root().string()) + "/";
+        const auto launch = [&](const std::vector<std::string>& files) {
+            Analyzer analyzer;
+            return snapshot_facts(project.index(analyzer, files), root_uri);
+        };
+        const std::vector<std::string> all{"pkg.sv", "cls.sv", "frag.sv"};
+        const auto cold = launch(all);
+        std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+        launch({"pkg.sv"});
+        for (int warm_launch = 0; warm_launch < 2; ++warm_launch) {
+            CAPTURE(warm_launch);
+            const auto warm = launch(all);
+            INFO(first_difference(cold, warm));
+            CHECK(warm == cold);
+        }
+        launch({"pkg.sv"});
+        const auto unlisted = launch({"pkg.sv"});
+        std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+        const auto cold_unlisted = launch({"pkg.sv"});
+        INFO(first_difference(cold_unlisted, unlisted));
+        CHECK(unlisted == cold_unlisted);
+    }
+}
+
+TEST_CASE("index cache: files changed on disk leave the index a fresh start has",
+          "[index-cache][cold-warm]") {
+    // A listed file that a listed package includes, whole or a fragment.
+    // Neither saving the package nor changing the file may leave what it was in
+    // any shard.
+    for (const bool whole : {true, false}) {
+        for (const bool pkg_first : {true, false}) {
+            CAPTURE(whole, pkg_first);
+            CacheProject project("changed-listed-" + std::to_string(whole) +
+                                 std::to_string(pkg_first));
+            const auto part = [&](const std::string& name) {
+                return whole ? "class " + name + "; endclass\n"
+                             : "`DECL(" + name + "_v)\nclass " + name + "; endclass\n";
+            };
+            const auto pkg = [&](const std::string& more) {
+                return "`define DECL(n) int n;\npackage p;\n`include \"part.sv\"\n" + more +
+                       "endpackage\n";
+            };
+            project.write("pkg.sv", pkg(""));
+            project.write("part.sv", part("first"));
+            const std::vector<std::string> files{pkg_first ? "pkg.sv" : "part.sv",
+                                                 pkg_first ? "part.sv" : "pkg.sv"};
+            const auto root_uri = uri_from_path(project.root().string()) + "/";
+            const auto uri = [&](const std::string& file) {
+                return uri_from_path((project.root() / file).string());
+            };
+            Analyzer analyzer;
+            project.index(analyzer, files);
+            const auto check = [&](const std::string& step) {
+                CAPTURE(step);
+                analyzer.wait_for_background_index_idle();
+                analyzer.wait_for_index_cache_writes_idle();
+                const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+                std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+                Analyzer other;
+                const auto fresh = snapshot_facts(project.index(other, files), root_uri);
+                INFO(first_difference(fresh, facts));
+                CHECK(facts == fresh);
+            };
+            project.write("pkg.sv", pkg("int more;\n"));
+            analyzer.refresh_changed_extra_files({uri("pkg.sv")});
+            check("package saved");
+            project.write("part.sv", part("second"));
+            analyzer.refresh_changed_extra_files({uri("part.sv")});
+            check("file changed");
+            std::filesystem::remove(project.root() / "part.sv");
+            analyzer.refresh_changed_extra_files({}, {uri("part.sv")});
+            analyzer.wait_for_background_index_idle();
+            CHECK(shards_for(analyzer.project_index_snapshot(), uri("part.sv")) == 0);
+            project.write("part.sv", part("third"));
+            analyzer.refresh_changed_extra_files({uri("part.sv")});
+            check("file back");
+        }
+    }
+}
+
+TEST_CASE("index cache: what a header's change means to other headers is read again",
+          "[index-cache][cold-warm]") {
+    // part.svh has its macro from macros.svh, through the package that includes
+    // both or by itself; whole.svh is a whole file with or without it.
+    for (const bool listed : {false, true}) {
+        for (const bool by_itself : {false, true}) {
+            CAPTURE(listed, by_itself);
+            CacheProject project("header-of-header-" + std::to_string(listed) +
+                                 std::to_string(by_itself));
+            const std::string take = by_itself ? "`include \"macros.svh\"\n" : "";
+            const auto macros = [](const std::string& type) {
+                return "`ifndef MACROS\n`define MACROS\n`define DECL(n) " + type + "\n`endif\n";
+            };
+            project.write("macros.svh", macros("int n;"));
+            project.write("part.svh", take + "`DECL(part_v)\n");
+            project.write("whole.svh", take + "`ifdef DECL\nclass whole; `DECL(f) endclass\n`endif\n");
+            project.write("pkg.sv", "`include \"macros.svh\"\npackage p;\n`include \"part.svh\"\n"
+                                    "`include \"whole.svh\"\nendpackage\n");
+            for (const bool pkg_first : {true, false}) {
+                CAPTURE(pkg_first);
+                std::vector<std::string> files{"pkg.sv"};
+                if (listed)
+                    files.insert(pkg_first ? files.end() : files.begin(), {"part.svh", "whole.svh"});
+                const auto root_uri = uri_from_path(project.root().string()) + "/";
+                project.write("macros.svh", macros("int n;"));
+                Analyzer analyzer;
+                project.index(analyzer, files);
+                for (const std::string type : {"logic n;", "", "byte n;"}) {
+                    CAPTURE(type);
+                    project.write("macros.svh", macros(type));
+                    analyzer.refresh_changed_extra_files(
+                        {uri_from_path((project.root() / "macros.svh").string())});
+                    analyzer.wait_for_background_index_idle();
+                    analyzer.wait_for_index_cache_writes_idle();
+                    const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+                    std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+                    Analyzer other;
+                    const auto fresh = snapshot_facts(project.index(other, files), root_uri);
+                    INFO(first_difference(fresh, facts));
+                    CHECK(facts == fresh);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("index cache: nothing of an unsaved buffer is left when it is closed",
+          "[index-cache][cold-warm]") {
+    for (const bool listed : {false, true}) {
+        for (const bool saved : {false, true}) {
+            CAPTURE(listed, saved);
+            CacheProject project("closed-unsaved-" + std::to_string(listed) + std::to_string(saved));
+            project.write("part.svh", "class part; endclass\n");
+            project.write("pkg.sv", "package p;\n`include \"part.svh\"\nendpackage\n");
+            std::vector<std::string> files{"pkg.sv"};
+            if (listed)
+                files.push_back("part.svh");
+            const auto root_uri = uri_from_path(project.root().string()) + "/";
+            const auto uri = uri_from_path((project.root() / "part.svh").string());
+            Analyzer analyzer;
+            project.index(analyzer, files);
+            analyzer.open(uri, "class part; endclass\n");
+            const std::string typed = "class part; endclass\nclass typed; endclass\n";
+            analyzer.enqueue_parse(uri, typed);
+            REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(10)));
+            REQUIRE(analyzer.wait_until_read());
+            if (saved) {
+                project.write("part.svh", typed);
+                analyzer.refresh_changed_extra_files({uri});
+                analyzer.wait_for_background_index_idle();
+            }
+            analyzer.close(uri);
+            analyzer.wait_for_background_index_idle();
+            analyzer.wait_for_index_cache_writes_idle();
+            const auto facts = snapshot_facts(analyzer.project_index_snapshot(), root_uri);
+            std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+            Analyzer other;
+            const auto fresh = snapshot_facts(project.index(other, files), root_uri);
+            INFO(first_difference(fresh, facts));
+            CHECK(facts == fresh);
+        }
+    }
+}
+
+TEST_CASE("index cache: unsaved text goes though no project file includes the buffer",
+          "[index-cache]") {
+    CacheProject project("closed-unsaved-unlisted");
+    project.write("part.svh", "class part; endclass\n");
+    project.write("other.sv", "module other; endmodule\n");
+    project.write("top.sv", "package p;\n`include \"part.svh\"\nendpackage\n");
+    const auto uri = [&](const char* name) {
+        return uri_from_path((project.root() / name).string());
+    };
+    const auto has_typed = [](const Analyzer& analyzer) {
+        const auto snapshot = analyzer.project_index_snapshot();
+        for (const auto& shard : snapshot->shards)
+            for (const auto& each : shard.index->classes)
+                if (each.name == "typed")
+                    return true;
+        return false;
+    };
+    Analyzer analyzer;
+    project.index(analyzer, {"other.sv"});
+    analyzer.enqueue_parse(uri("top.sv"), "package p;\n`include \"part.svh\"\nendpackage\n");
+    REQUIRE(analyzer.get_parsed_state(uri("top.sv"), std::chrono::seconds(10)));
+    analyzer.enqueue_parse(uri("part.svh"), "class part; endclass\n");
+    REQUIRE(analyzer.get_parsed_state(uri("part.svh"), std::chrono::seconds(10)));
+    analyzer.enqueue_parse(uri("part.svh"), "class part; endclass\nclass typed; endclass\n");
+    REQUIRE(analyzer.get_parsed_state(uri("part.svh"), std::chrono::seconds(10)));
+    analyzer.wait_for_background_index_idle();
+    analyzer.close(uri("part.svh"));
+    analyzer.wait_for_background_index_idle();
+    CHECK_FALSE(has_typed(analyzer));
+}
+
+TEST_CASE("index cache: a listed file read by two workers at once has one shard",
+          "[index-cache][cold-warm]") {
+    // part.sv's own parse is held until pkg.sv, on another worker, has made the
+    // header's shard, and the other way round.
+    for (const std::string held : {"part.sv", "pkg.sv"}) {
+        CAPTURE(held);
+        CacheProject project("two-workers-" + held);
+        project.write("pkg.sv", "package p;\n`include \"part.sv\"\nendpackage\n");
+        project.write("part.sv", "class part; endclass\n");
+        project.write("first.sv", "module first; endmodule\n");
+        std::atomic<bool> other_done{false};
+        Analyzer analyzer;
+        analyzer.set_background_index_hook_for_testing([&](const std::string& path, bool built) {
+            if (built && !path.ends_with(held) && !path.ends_with("first.sv"))
+                other_done = true;
+            // Waits in vain, and briefly, where one worker does everything.
+            for (int i = 0; !built && path.ends_with(held) && !other_done && i < 100; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        });
+        const auto snapshot = project.index(analyzer, {"first.sv", "part.sv", "pkg.sv"});
+        CHECK(shards_for(snapshot, uri_from_path((project.root() / "part.sv").string())) == 1);
+    }
+}
+
+TEST_CASE("index cache: a header that now hides one only the file's own reading takes",
+          "[index-cache][cold-warm]") {
+    // The package's reading of part.sv skips the include, but has read h.svh.
+    CacheProject project("own-resolution");
+    std::filesystem::create_directories(project.root() / "sub");
+    project.write("h.svh", "class h_far; endclass\n");
+    project.write("pkg.sv", "`include \"h.svh\"\n`define G\npackage p;\n"
+                            "`include \"sub/part.sv\"\nendpackage\n");
+    project.write("sub/part.sv", "`ifndef G\n`include \"h.svh\"\n`endif\nclass part; endclass\n");
+    const std::vector<std::string> files{"pkg.sv", "sub/part.sv"};
+    const auto root_uri = uri_from_path(project.root().string()) + "/";
+    const auto launch = [&] {
+        Analyzer analyzer;
+        return snapshot_facts(project.index(analyzer, files), root_uri);
+    };
+    launch();
+    project.write("sub/h.svh", "class h_near; endclass\n");
+    const auto warm = launch();
+    std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+    const auto cold = launch();
+    INFO(first_difference(cold, warm));
+    CHECK(warm == cold);
+}
+
 TEST_CASE("index cache: a fragment's shard goes stale when its package's macro header changes",
           "[index-cache][cold-warm]") {
     // Two packages include one fragment, each defining what it uses in a
