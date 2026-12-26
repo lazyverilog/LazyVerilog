@@ -12852,6 +12852,50 @@ TEST_CASE("formatter regression: a dist takes a line per row in a block broken f
     CHECK(format_stable(kept, opts) == kept);
 }
 
+TEST_CASE("align by item: an enum's `=` column takes no `=` of a macro's arguments", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+    opts.enum_declaration.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  typedef enum {\n"
+                              "    `M(x = 1)    ,\n"
+                              "    LONG_NAME = 2,\n"
+                              "    `C(n = 1) = 3\n"
+                              "  } e_t;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align by item: a modport's name without a direction of its own has no direction column",
+          "[formatter][regression][align]") {
+    // `.bb(y)` goes on with the `input` before it, as `c` does.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.modport.align = true;
+    opts.modport.direction_min_width = 0;
+    opts.modport.signal_min_width = 0;
+    for (const bool adaptive : {true, false}) {
+        INFO(adaptive);
+        opts.modport.align_adaptive = adaptive;
+        const std::string input = "interface i;\n"
+                                  "  modport m (\n"
+                                  "    input  a, // x\n"
+                                  "    .bb(y), // y\n"
+                                  "    c,\n"
+                                  "    output d\n"
+                                  "  );\n"
+                                  "  modport n (\n"
+                                  "    `PORTS(a),\n"
+                                  "    output d\n"
+                                  "  );\n"
+                                  "endinterface\n";
+        CHECK(format_stable(input, opts) == input);
+    }
+}
+
 TEST_CASE("formatter regression: a declaration of any type name starts a line of its own after a macro",
           "[formatter][regression]") {
     // The user ended the macro's line and a declaration follows, so the macro

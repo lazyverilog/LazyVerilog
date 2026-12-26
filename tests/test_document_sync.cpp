@@ -637,6 +637,74 @@ TEST_CASE("a request waiting for a parse goes on when the parser gives up", "[sy
     CHECK(late.wait_for(std::chrono::seconds(15)) == std::future_status::ready);
 }
 
+// A directory by the name the server has for it: macOS's temporary directory
+// is behind a symbolic link.
+static std::filesystem::path temp_dir(const char* name) {
+    return normalize_filesystem_path(std::filesystem::temp_directory_path() / name);
+}
+
+// A reparse and an edit come from two threads, and the text is installed under
+// another lock than the queue has.
+TEST_CASE("an edit that lands while a reparse is queued is parsed", "[sync]") {
+    const auto dir = temp_dir("lost_edit");
+    const std::string uri = uri_from_path((dir / "a.sv").string());
+    Analyzer analyzer;
+    analyzer.open(uri, "module m;\nendmodule\n");
+    analyzer.set_parse_paused(true);
+    int enqueued = 0;
+    analyzer.set_parse_enqueue_hook_for_testing([&] {
+        if (enqueued++ == 0)
+            analyzer.enqueue_parse(uri, "module edited;\nendmodule\n");
+    });
+    analyzer.reparse_open_documents_under(dir);
+    REQUIRE(enqueued == 2);
+    analyzer.set_parse_paused(false);
+
+    const auto state = analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+    REQUIRE(state);
+    CHECK(state->tree);
+    CHECK(state->text == "module edited;\nendmodule\n");
+}
+
+// The buffers to parse again are listed first and queued after: a parse that
+// ends in between was of the same text, with the inputs from before.
+TEST_CASE("a parse that ends while a reparse is asked for does not cancel it", "[sync]") {
+    const std::string text = "module m;\nendmodule\n";
+    const auto dir = temp_dir("reparse_twice");
+    const std::string uris[] = {uri_from_path((dir / "a.sv").string()),
+                                uri_from_path((dir / "b.sv").string())};
+    Analyzer analyzer;
+    for (const auto& uri : uris)
+        analyzer.open(uri, text);
+    analyzer.set_parse_paused(true);
+    int enqueued = 0;
+    analyzer.set_parse_enqueue_hook_for_testing([&] {
+        if (enqueued++ == 0) // the one not queued yet
+            analyzer.open(analyzer.parse_pending(uris[0]) ? uris[1] : uris[0], text);
+    });
+    analyzer.reparse_open_documents_under(dir);
+    CHECK(enqueued == 2);
+    for (const auto& uri : uris)
+        CHECK(analyzer.parse_pending(uri));
+}
+
+// What is queued is the buffer, not a text of it.
+TEST_CASE("a queued parse does not bring back a text that open() replaced", "[sync]") {
+    const std::string uri = "file:///tmp/lost_edit/b.sv";
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    std::atomic<int> parsed{0};
+    analyzer.set_parse_complete_callback([&](const std::string&) { ++parsed; });
+    analyzer.enqueue_parse(uri, "module old;\nendmodule\n");
+    analyzer.open(uri, "module opened;\nendmodule\n");
+    const std::string last = "file:///tmp/lost_edit/c.sv";
+    analyzer.set_parse_paused(false);
+    analyzer.enqueue_parse(last, "module c;\nendmodule\n");
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(10)));
+    CHECK(parsed == 1);
+    CHECK(analyzer.get_state(uri)->text == "module opened;\nendmodule\n");
+}
+
 // stop() closes every way to start a thread, also one no thread has used yet:
 // a worker started behind it is still joinable when the destructor runs, and
 // std::terminate() ends the process.
@@ -1004,4 +1072,136 @@ TEST_CASE("the macros an open header is handed are each of the file that defines
         at[macro.name] = {index.source_uri(macro.file_id), macro.line};
     CHECK(at["ONE"] == std::pair{tree.uri("inc/one.svh"), 1});
     CHECK(at["TWO"] == std::pair{tree.uri("inc/two.svh"), 3});
+}
+
+// The background indexer parses an open buffer too, and may be first with the
+// text of an edit.  That edit has its parse then, as from the parse worker.
+TEST_CASE("an edit first parsed by the background indexer is announced", "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_first_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "defs.svh").string(), user = (dir / "user.sv").string();
+    std::ofstream(header) << "`define NAME old_name\n";
+    std::ofstream(user) << "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n";
+    const auto uri = uri_from_path(header), user_uri = uri_from_path(user);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.open(user_uri, "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n");
+    analyzer.open(uri, "`define NAME old_name\n");
+    const auto user_has = [&](const char* name) {
+        const auto state = analyzer.get_state(user_uri);
+        return state->tree && state->tree->root().toString().find(name) != std::string::npos;
+    };
+
+    analyzer.set_parse_paused(true);
+    const std::string edited = "`define NAME new_name\n";
+    analyzer.enqueue_parse(uri, edited);
+    // Somebody waits for the parse before it comes from the other side.
+    std::atomic<bool> waiting{false};
+    std::thread waiter([&] {
+        waiting = true;
+        const auto state = analyzer.get_parsed_state(uri, std::chrono::seconds(60));
+        CHECK((state && state->tree && state->text == edited));
+    });
+    while (!waiting)
+        std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto start = std::chrono::steady_clock::now();
+    analyzer.set_extra_files({header});
+    waiter.join();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(30));
+    CHECK_FALSE(analyzer.parse_pending(uri));
+
+    // The parse worker still holds what follows from it, so nobody is told that
+    // everything is read.
+    CHECK(announced == 0);
+    CHECK_FALSE(analyzer.wait_until_read(std::chrono::milliseconds(20)));
+    analyzer.set_parse_paused(false);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(announced == 1);
+    CHECK(analyzer.get_state(uri)->text == edited);
+    // The file that includes it was parsed again.
+    CHECK(user_has("new_name"));
+    std::filesystem::remove_all(dir);
+}
+
+// Only an edit or a close ends the announcement of an edit, not one more parse
+// of its text.
+TEST_CASE("an edit the background indexer parses twice is announced", "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_second_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "defs.svh").string(), user = (dir / "user.sv").string();
+    std::ofstream(header) << "`define NAME old_name\n";
+    const std::string user_text = "`include \"defs.svh\"\nmodule `NAME;\nendmodule\n";
+    std::ofstream(user) << user_text;
+    const auto uri = uri_from_path(header), user_uri = uri_from_path(user);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.open(user_uri, user_text);
+    analyzer.open(uri, "`define NAME old_name\n");
+
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "`define NAME new_name\n");
+    analyzer.set_extra_files({header});
+    const auto first = analyzer.get_parsed_state(uri, std::chrono::seconds(60));
+    REQUIRE((first && first->tree));
+    analyzer.refresh_changed_extra_files({header});
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (analyzer.get_state(uri) == first && std::chrono::steady_clock::now() < limit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(analyzer.get_state(uri) != first);
+
+    analyzer.set_parse_paused(false);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(announced == 1);
+    const auto state = analyzer.get_state(user_uri);
+    REQUIRE(state->tree);
+    CHECK(state->tree->root().toString().find("new_name") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("closing a buffer the background indexer parsed first leaves nothing to wait for",
+          "[sync]") {
+    const auto file = (temp_dir("first_parse_closed") / "a.sv").string();
+    const std::string uri = uri_from_path(file);
+    Analyzer analyzer;
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "module m;\nendmodule\n");
+    analyzer.set_extra_files({file});
+    REQUIRE(analyzer.get_parsed_state(uri, std::chrono::seconds(60))->tree);
+    analyzer.close(uri);
+    CHECK(analyzer.wait_until_read(std::chrono::seconds(60)));
+}
+
+TEST_CASE("an edit whose parse failed is announced when the background indexer parses it",
+          "[sync]") {
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_failed_parse";
+    std::filesystem::create_directories(dir);
+    const auto header = (dir / "deep.svh").string(), file = (dir / "a.sv").string();
+    std::ofstream(header) << "assign a = " + std::string(20000, '(') + "b;\n";
+    const std::string text = "module m;\n`include \"deep.svh\"\nendmodule\n";
+    std::ofstream(file) << text;
+    const auto uri = uri_from_path(file);
+
+    Analyzer analyzer;
+    std::atomic<int> announced{0};
+    analyzer.set_parse_complete_callback([&](const std::string& of) { announced += of == uri; });
+    analyzer.enqueue_parse(uri, text);
+    REQUIRE(analyzer.wait_until_read(std::chrono::seconds(60)));
+    REQUIRE(analyzer.parse_failed(uri));
+    // One more parse, so that the parse worker is done with the failed one.
+    const auto next = uri_from_path((dir / "next.sv").string());
+    analyzer.enqueue_parse(next, "module next;\nendmodule\n");
+    REQUIRE(analyzer.get_parsed_state(next, std::chrono::seconds(60))->tree);
+    REQUIRE(announced == 0);
+
+    std::ofstream(header) << "assign a = b;\n";
+    analyzer.set_extra_files({file});
+    CHECK(analyzer.wait_until_read(std::chrono::seconds(60)));
+    CHECK(analyzer.get_state(uri)->tree);
+    CHECK(announced == 1);
+    std::filesystem::remove_all(dir);
 }

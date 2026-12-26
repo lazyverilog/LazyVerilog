@@ -841,6 +841,15 @@ TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") 
     CHECK_FALSE(starts(v, "logic"));
 }
 
+TEST_CASE("items: an enum member's value", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("typedef enum { A = 1, `M(n = 2), B = (c == 3) } e_t;\nint d = 4;"));
+    CHECK(tok(v, "=").role == TokenRole::EnumValueAssign);
+    CHECK(tok(v, "=", 1).role == TokenRole::None);
+    CHECK(tok(v, "=", 2).role == TokenRole::EnumValueAssign);
+    CHECK(tok(v, "=", 3).role != TokenRole::EnumValueAssign);
+}
+
 // ---- block_level and in_outer_unit -----------------------------------------
 
 TEST_CASE("items: block_level is the item's level in plain code", "[formatter][items][block-level]") {
@@ -894,10 +903,24 @@ TEST_CASE("items: a module header's import is a HeaderImport", "[formatter][item
                          "interface i;\nmodport mp (import task t());\nendinterface\n");
     CHECK(tok(v, "import").role == TokenRole::HeaderImport);
     CHECK(tok(v, "import", 1).role == TokenRole::HeaderImport);
-    for (int n = 2; n < 6; ++n) {
+    for (int n = 2; n < 5; ++n) {
         INFO(n);
         CHECK(tok(v, "import", n).role == TokenRole::None);
     }
+    CHECK(tok(v, "import", 5).role == TokenRole::ModportDirection);
+}
+
+TEST_CASE("items: a modport's directions", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items("interface i;\nmodport m (input a, b, .c(d), (* k *) output e, `P(1), clocking cb, export f),\n"
+                         "n (inout g);\nendinterface\nmodule t(input h);\nendmodule\n");
+    for (const char* direction : {"input", "output", "clocking", "export", "inout"})
+        CHECK(tok(v, direction).role == TokenRole::ModportDirection);
+    // What goes on with the direction before it has none; a port's is its own.
+    CHECK(tok(v, "b").role == TokenRole::None);
+    CHECK(tok(v, ".").role == TokenRole::NamedItemDot);
+    CHECK(tok(v, "`P").role == TokenRole::None);
+    CHECK(tok(v, "input", 1).role == TokenRole::None);
 }
 
 TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {
