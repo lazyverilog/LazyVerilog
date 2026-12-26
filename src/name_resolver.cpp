@@ -128,9 +128,9 @@ ScopeRef Project::whole(ScopeRef ref) const {
     return ref;
 }
 
-std::span<const ScopeRef> Project::parts(const ScopeRef& scope) const {
+Project::Parts Project::parts(ScopeRef scope) const {
     const auto it = parts_.find(scope);
-    return it == parts_.end() ? std::span(&scope, 1) : std::span(it->second);
+    return {scope, it == parts_.end() ? std::span<const ScopeRef>{} : std::span(it->second)};
 }
 
 Project::Reach Project::reach(DeclRef ref) const {
@@ -721,8 +721,8 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
         found.missing = found.kind != Meaning::Found && !is_object_method(name);
         return found;
     }
-    const std::tuple key{of.scope, of.env, name, type_only};
-    if (const auto it = members_.find(key); it != members_.end())
+    if (const auto it = members_.find(std::tuple{of.scope, of.env, name, type_only});
+        it != members_.end())
         return it->second;
     const auto all = lineage(of);
     Found found;
@@ -740,7 +740,7 @@ Resolver::Found Resolver::member(const Type& of, std::string_view name, bool typ
             found = member(all.end, name, type_only);
     }
     if (asked_again_.empty())
-        members_[key] = found;
+        members_[{of.scope, of.env, std::string(name), type_only}] = found;
     return found;
 }
 
@@ -781,9 +781,10 @@ Resolver::Found Resolver::member_of_any(const std::vector<Type>& types, std::str
 }
 
 Resolver::Found Resolver::open_member(DeclRef parameter, std::string_view name, bool type_only) {
-    const std::tuple key{parameter, name, type_only};
-    if (const auto it = open_members_.find(key); it != open_members_.end())
+    if (const auto it = open_members_.find(std::tuple{parameter, name, type_only});
+        it != open_members_.end())
         return it->second;
+    const std::tuple key{parameter, std::string(name), type_only};
     if (!working_.insert(key).second) {
         asked_again_.insert(key);
         return {};
@@ -1611,7 +1612,7 @@ std::set<DeclRef> Resolver::family(const std::vector<DeclRef>& decls, bool every
 std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     if (const auto it = possible_.find(parameter); it != possible_.end())
         return it->second;
-    const std::tuple key{parameter, std::string_view{}, false};
+    const std::tuple key{parameter, std::string{}, false};
     if (!working_.insert(key).second) {
         asked_again_.insert(key);
         return {};
