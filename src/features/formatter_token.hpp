@@ -470,12 +470,16 @@ enum class TokenRole : uint8_t {
                          // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
     HeaderImport,        // the `import` of a module header's own import, `module m import p::*; (...)`
                          // -- not a module item's, a package's or a DPI one
-    PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
+    PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type,
+                         // and that of a port declared in a body, `input logic [7:0] a;`
     EnumValueAssign,     // the `=` before an enum member's value: `enum {A = 1, B}` -- not one in a
                          // macro's arguments, `` `MEMBER(n = 1) ``
     ModportDirection,    // what a modport's list element starts with, past attributes: `input a`,
                          // `import f`, `clocking cb` -- not the `.b(x)` or `c` that goes on with
                          // the direction before it
+    DeclaratorName,      // the name of each of its declarators: the `a` and `b` of `logic a, b [2];`
+                         // (the macro, when one spells the name: `` logic `CAT(a, _q); ``)
+    InitializerAssign,   // the `=` before a declarator's initializer: `int c = 2;`
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

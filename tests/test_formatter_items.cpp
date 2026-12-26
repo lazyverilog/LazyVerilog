@@ -11,6 +11,7 @@
 #include "features/formatter_passes.hpp"
 #include "features/formatter_token.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -839,6 +840,71 @@ TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") 
     // the statement on).
     v = items(in_module("initial begin\nx = `FOO\nlogic y;\nend"));
     CHECK_FALSE(starts(v, "logic"));
+}
+
+TEST_CASE("items: a declaration's declarators and initializers", "[formatter][items]") {
+    using svfmt::TokenRole;
+    auto roles = [](const std::vector<ItemFacts>& v, TokenRole role) {
+        std::string out;
+        for (const ItemFacts& f : v)
+            if (f.role == role)
+                out += (out.empty() ? "" : " ") + f.text;
+        return out;
+    };
+    auto names = [&](const std::string& body) { return roles(items(in_module(body)), TokenRole::DeclaratorName); };
+    auto assigns = [&](const std::string& body) {
+        return roles(items(in_module(body)), TokenRole::InitializerAssign).size() / 2 + 1; // `= =`
+    };
+    // Every declarator's, not a name in its type, dimensions or initializer.
+    CHECK(names("logic [W-1:0] a, b [D], c = {d, e}, f;") == "a b c f");
+    CHECK(names("pkg::cfg_t #(X, Y) t = '{k: v}, u;") == "t u");
+    CHECK(names("my_if.mp ifp, ifq;") == "ifp ifq");
+    CHECK(names("genvar i, j;\ntri0 #(1, 2) n1, n2;") == "i j n1 n2");
+    CHECK(names("(* keep = 1 *) logic e;") == "e");
+    CHECK(names("logic `CAT(foo, _q), g;") == "`CAT g");
+    CHECK(names("logic a, , b;") == "a b");
+    CHECK(names("typedef struct packed { logic x, y; } s_t;") == "x y");
+    CHECK(assigns("int a = 1, b, c = (d == e) ? f : g;") == 2);
+    // A port declared in a body, not a clocking block's signal.
+    CHECK(names("input my_cls#(int, 3)::t [1:0] a = {x, y}, b;") == "a b");
+    CHECK(names("output (* k = {a, b} *) reg q [2] = '{0, 1};") == "q");
+    CHECK(assigns("output reg a = 1, b, c = f(d, e);") == 2);
+    CHECK(names("clocking cb @(posedge c); input v, w; endclocking").empty());
+    // What declares neither has none.
+    for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));",
+                             "always_comb begin x = 1; y[2] <= z; end", "typedef enum { A = 1, B } e_t;",
+                             "typedef logic [3:0] n_t;", "function int f(int p = 1); return p; endfunction"}) {
+        INFO(body);
+        CHECK(names(body).empty());
+        CHECK(roles(items(in_module(body)), TokenRole::InitializerAssign).empty());
+    }
+}
+
+TEST_CASE("items: an item that declares variables is a Declaration", "[formatter][items]") {
+    using svfmt::TokenRole;
+    // Both follow from how far the type name reaches (type_name_end()).
+    for (const char* body : {"my_if.mp ifp;", "my_if.mp ifp [2];", "base_c #(int)::this_t t;", "a::b::c_t [3:0] d = e;",
+                             "mailbox #(item_c) mb;", "my_t a, b;"}) {
+        INFO(body);
+        const auto v = items(in_module(body));
+        const auto first = std::find_if(v.begin(), v.end(), [](const ItemFacts& f) { return f.level == 1; });
+        REQUIRE(first != v.end());
+        CHECK(first->role == TokenRole::DeclarationStart);
+        CHECK(first->kind == ItemKind::Declaration);
+    }
+    // So a macro the user ended a line with ends its item before either.
+    for (const char* next : {"my_t t;", "my_if.mp ifp;", "base_c #(int)::this_t t;"}) {
+        INFO(next);
+        CHECK(tok(items(in_module("sub `FOO\n" + std::string(next))), "`FOO").role == TokenRole::MacroItemEnd);
+    }
+    for (const char* body : {"my_if.f(x);", "sub u (a);", "sub #(8) u (a);", "a.b = c;", "p::x = c;"}) {
+        INFO(body);
+        const auto v = items(in_module("initial begin\n" + std::string(body) + "\nend"));
+        const auto first = std::find_if(v.begin(), v.end(), [](const ItemFacts& f) { return f.level == 2; });
+        REQUIRE(first != v.end());
+        CHECK_FALSE(first->role == TokenRole::DeclarationStart);
+        CHECK_FALSE(first->kind == ItemKind::Declaration);
+    }
 }
 
 TEST_CASE("items: an enum member's value", "[formatter][items]") {

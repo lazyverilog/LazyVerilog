@@ -1438,7 +1438,9 @@ private:
     // At the first token of every item and brace-body member, past its
     // attributes: does a declaration var_declaration lines up start there?
     // Read up to the next item's or member's start.  Its first token takes
-    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen.
+    // DeclarationStart, its packed dimension's `[` PackedDimensionOpen, and
+    // its declarators their own roles (declarators()).  A port declared in a
+    // body (`output reg q = 1;`) takes them but for DeclarationStart.
     void declarations() {
         std::vector<size_t> units;
         for (size_t x = 0; x < size(); ++x)
@@ -1454,12 +1456,43 @@ private:
                     break;
                 first = n;
             }
-            size_t packed = npos;
-            if (role(first) != TokenRole::None || !declares_variable(first, end, packed))
+            VariableDeclaration d;
+            if (role(first) != TokenRole::None)
                 continue;
-            set_role(first, TokenRole::DeclarationStart);
-            if (packed != npos && role(packed) == TokenRole::None)
-                set_role(packed, TokenRole::PackedDimensionOpen);
+            if (declares_variable(first, end, d))
+                set_role(first, TokenRole::DeclarationStart);
+            else if (!declares_port(first, end, d))
+                continue;
+            if (d.packed != npos && role(d.packed) == TokenRole::None)
+                set_role(d.packed, TokenRole::PackedDimensionOpen);
+            declarators(d.name, d.end);
+        }
+    }
+    // What declares_variable() or declares_port() read: the packed dimension's `[` (npos
+    // without one), the first declarator's name, and the `;`, or where the
+    // read stopped when none came.
+    struct VariableDeclaration {
+        size_t packed = npos;
+        size_t name = npos;
+        size_t end = npos;
+    };
+    // `a, b [2] = '{0, 1}` -- each declarator from the first one's `name` up
+    // to `end`: its name takes DeclaratorName, the `=` before its
+    // initializer InitializerAssign.  What starts with no name (`a, , b`,
+    // while the user types) is no declarator, and ends none after it.
+    void declarators(size_t name, size_t end) {
+        for (size_t begin = name; begin < end;) {
+            const size_t first = next_code_before(begin, end);
+            const size_t comma = first_top_level_comma(begin, end);
+            begin = comma + 1;
+            if (first == npos || !is_identifier_like(t_[first]))
+                continue;
+            if (role(first) == TokenRole::None)
+                set_role(first, TokenRole::DeclaratorName);
+            size_t eq = npos;
+            declaration_semicolon(first, comma, eq);
+            if (eq != npos)
+                set_role(eq, TokenRole::InitializerAssign);
         }
     }
     static bool opens_group(TK k) {
@@ -1530,18 +1563,36 @@ private:
         }
         return npos;
     }
+    // `input my_cls#(int, 3)::t [1:0] a = f(x, y), b;` -- a port declared in a
+    // body, read up to `end`.  A clocking block's `input v;` is a signal.
+    bool declares_port(size_t first, size_t end, VariableDeclaration& out) const {
+        const SyntaxFacts& at = t_[first].immutable.syntax;
+        if (!is_port_direction(kind(first)) || at.paren_depth != 0 || at.in_clocking_block)
+            return false;
+        size_t eq = npos;
+        const size_t semi = declaration_semicolon(first, end, eq);
+        if (semi == npos)
+            return false;
+        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? semi : eq));
+        if (name == npos)
+            return false;
+        size_t packed = npos;
+        for (size_t k = first + 1; k < name && packed == npos; ++k)
+            if (kind(k) == TK::OpenBracket && t_[k].immutable.syntax.enclosing_open == at.enclosing_open)
+                packed = k;
+        out = {packed, name, semi};
+        return true;
+    }
     // Does a variable declaration var_declaration lines up start at `first`
-    // (past attributes), read up to `end`?  `packed` gets its packed
-    // dimension's `[`.  A leading type keyword is not enough: `void'(...)`
-    // and `int'(x)` are casts, `static function base #(T) create();` is a
-    // subroutine header, `int W = 8)` inside parentheses a later line of a
-    // wrapped list, `input` a port's, `virtual class` a class; and a name
-    // before a name is not either: `arr[i] <= d;`, `x[0]: y = 1;`,
-    // `data[0] < data[1];`, `ifs[i].ready = r;` and `memory u_mem();` are no
-    // declarations.  A declaration broken past its `=` is one by what comes
-    // before the `=`.
-    bool declares_variable(size_t first, size_t end, size_t& packed) const {
-        packed = npos;
+    // (past attributes), read up to `end`?  `out` gets what it read.  A
+    // leading type keyword is not enough: `void'(...)` and `int'(x)` are
+    // casts, `static function base #(T) create();` is a subroutine header,
+    // `int W = 8)` inside parentheses a later line of a wrapped list, `input`
+    // a port's, `virtual class` a class; and a name before a name is not
+    // either: `arr[i] <= d;`, `x[0]: y = 1;`, `data[0] < data[1];`,
+    // `ifs[i].ready = r;` and `memory u_mem();` are no declarations.  A
+    // declaration broken past its `=` is one by what comes before the `=`.
+    bool declares_variable(size_t first, size_t end, VariableDeclaration& out) const {
         if (first == npos || end <= first || is_port_direction(kind(first)))
             return false;
         // A struct member is a declaration inside parentheses too:
@@ -1622,6 +1673,7 @@ private:
             after_name = next_code(match(after_name) + 1);
         if (after_name != npos && after_name < semi && kind(after_name) == TK::OpenParenthesis)
             return false;
+        size_t packed = npos;
         for (size_t k = type_last + 1; k < first_name; ++k)
             if (kind(k) == TK::OpenBracket) {
                 packed = k;
@@ -1633,6 +1685,7 @@ private:
             if (close != npos && first_name > packed && first_name < close)
                 return false;
         }
+        out = {packed, first_name, semi};
         return true;
     }
 
