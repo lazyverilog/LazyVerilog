@@ -21,6 +21,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 namespace {
 
@@ -1195,6 +1198,57 @@ endmodule
     }
 }
 
+// clang-format breaks inside `@( )` as inside any parenthesis (its layouts, but
+// for the `begin` line): a line after a comment there stands after the `(`,
+// and the statement around it is searched too.
+TEST_CASE("line breaker: an event list breaks as an expression does", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    auto item = [&](const std::string& src) {
+        const std::string out = format_source("module m;\n" + src + "\nendmodule\n", opts);
+        CHECK(format_source(out, opts) == out);
+        return out.substr(10, out.rfind("endmodule") - 10);
+    };
+    CHECK(item("always @(posedge clk // c\nor negedge rst) x = 1;") ==
+          "  always @(posedge clk // c\n"
+          "           or negedge rst)\n"
+          "    x = 1;\n");
+    CHECK(item("always @(posedge clk && enabledddddddddddddd) x = 1;") ==
+          "  always @(posedge clk &&\n"
+          "           enabledddddddddddddd)\n"
+          "    x = 1;\n");
+    CHECK(item("assert property (@(posedge // z\nclk) disable iff (!rst) aaaaaaaaaaaa && bbbbbbbb "
+               "|-> cc);") == "  assert property (@(posedge // z\n"
+                              "                     clk) disable iff (!rst) aaaaaaaaaaaa &&\n"
+                              "                       bbbbbbbb |->\n"
+                              "                   cc);\n");
+}
+
+// The lines of a `verilog_format: off` region stay as written; the statement's
+// other lines are searched as one, as around a directive.
+TEST_CASE("line breaker: a statement around a format-off region is searched as one",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(60);
+    const std::string out = format_source("module m;\n"
+                                          "assign x =\n/* t */\nfoo( a , // verilog_format: off\n"
+                                          " x  ,\n"
+                                          " // verilog_format: on\n"
+                                          "b , c );\n"
+                                          "endmodule\n",
+                                          opts);
+    CHECK(out == "module m;\n"
+                 "  assign x =\n"
+                 "             /* t */\n"
+                 "             foo(\n"
+                 "               a, // verilog_format: off\n"
+                 " x  ,\n"
+                 " // verilog_format: on\n"
+                 "               b,\n"
+                 "               c\n"
+                 "             );\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
           "[formatter][line-breaker]") {
     // An enum body, a comment of several lines or a plain directive in the
@@ -1504,17 +1558,55 @@ TEST_CASE("line breaker: a large nested expression keeps to the limit", "[format
     CHECK(format_source(out, opts) == out);
 }
 
+static std::string without_blanks(std::string text) {
+    std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
+    return text;
+}
+
 TEST_CASE("line breaker: the depth of an expression has no limit", "[formatter][line-breaker]") {
     // The call stack must not grow with the input: 6000 deep ended the process.
-    const auto without_blanks = [](std::string text) {
-        std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
-        return text;
-    };
     FormatOptions opts;
     opts.column_limit = 60;
     const std::string text = "module m;\nassign x = " + std::string(7000, '(') + "b" +
                              std::string(7000, ')') + ";\nendmodule\n";
     CHECK(without_blanks(format_source(text, opts)) == without_blanks(text));
+}
+
+TEST_CASE("line breaker: the depth of blocks in parentheses has no limit",
+          "[formatter][line-breaker]") {
+    // The same with little stack, since the output grows with the square of
+    // the depth: a thread with 512 KB, as macOS gives one, or on Windows, where
+    // there is no pthread, the main thread and its 1 MB.
+    struct Job {
+        std::string text{"module m;\ninitial begin\n"}, out;
+    } job;
+    constexpr int kDepth = 2000;
+    for (int i = 0; i < kDepth; ++i)
+        job.text += "f(r.randomize() with { a == ";
+    job.text += "1";
+    for (int i = 0; i < kDepth; ++i)
+        job.text += "; })";
+    job.text += ";\nend\nendmodule\n";
+    const auto format = [](void* arg) -> void* {
+        auto& each = *static_cast<Job*>(arg);
+        FormatOptions opts;
+        opts.column_limit = 60;
+        opts.indent_size = 1;
+        each.out = format_source(each.text, opts);
+        return nullptr;
+    };
+#ifndef _WIN32
+    pthread_attr_t small;
+    REQUIRE(pthread_attr_init(&small) == 0);
+    REQUIRE(pthread_attr_setstacksize(&small, 512 * 1024) == 0);
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &small, format, &job) == 0);
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&small);
+#else
+    format(&job);
+#endif
+    CHECK(without_blanks(job.out) == without_blanks(job.text));
 }
 
 TEST_CASE("line breaker: a blank after a // comment has no width", "[formatter][line-breaker]") {
