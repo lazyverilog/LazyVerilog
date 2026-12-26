@@ -2724,6 +2724,36 @@ TEST_CASE("index cache: what a listed file includes only on its own is indexed a
     }
 }
 
+TEST_CASE("index cache: a file that becomes listed is in the index as if it always was",
+          "[index-cache][cold-warm]") {
+    for (const bool pkg_first : {true, false}) {
+        CAPTURE(pkg_first);
+        CacheProject project("newly-listed-" + std::to_string(pkg_first));
+        write_listed_include_project(project, pkg_first);
+        const auto root_uri = uri_from_path(project.root().string()) + "/";
+        const auto launch = [&](const std::vector<std::string>& files) {
+            Analyzer analyzer;
+            return snapshot_facts(project.index(analyzer, files), root_uri);
+        };
+        const std::vector<std::string> all{"pkg.sv", "cls.sv", "frag.sv"};
+        const auto cold = launch(all);
+        std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+        launch({"pkg.sv"});
+        for (int warm_launch = 0; warm_launch < 2; ++warm_launch) {
+            CAPTURE(warm_launch);
+            const auto warm = launch(all);
+            INFO(first_difference(cold, warm));
+            CHECK(warm == cold);
+        }
+        launch({"pkg.sv"});
+        const auto unlisted = launch({"pkg.sv"});
+        std::filesystem::remove_all(IndexCache::directory_for(project.root()));
+        const auto cold_unlisted = launch({"pkg.sv"});
+        INFO(first_difference(cold_unlisted, unlisted));
+        CHECK(unlisted == cold_unlisted);
+    }
+}
+
 TEST_CASE("index cache: a fragment's shard goes stale when its package's macro header changes",
           "[index-cache][cold-warm]") {
     // Two packages include one fragment, each defining what it uses in a

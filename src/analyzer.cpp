@@ -9732,8 +9732,9 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         std::shared_ptr<const SyntaxIndex> index;
         std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>> headers;
         bool stands_alone{false};
-        /// Per entry of `headers`: a filelist entry hit itself, standing alone
-        /// and parsed with this file's inputs, so its own shard is the header's.
+        /// Per entry of `headers`: a filelist entry that stands alone and has
+        /// this file's inputs, so its own shard -- hit, or parsed in this burst
+        /// -- is the header's.
         std::vector<bool> header_is_own_shard;
         /// Headers it pulled in that have no shard for this file's config; see
         /// check_one().
@@ -9996,9 +9997,15 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
             for (size_t i = 0; i < hit.headers.size(); ++i) {
                 const auto& [header_uri, header_index, stands_alone] = hit.headers[i];
                 const auto own = by_uri.find(header_uri);
+                // Without a hit of its own -- it was not listed when the header's
+                // shard was written -- its parse is in this burst's queue and
+                // makes the same shard again.
+                const bool own_shard_serves =
+                    own == by_uri.end()
+                        ? listed_uris.contains(header_uri)
+                        : own->second->stands_alone && own->second->index == header_index;
                 hit.header_is_own_shard[i] =
-                    stands_alone && own != by_uri.end() && own->second->stands_alone &&
-                    own->second->index == header_index &&
+                    stands_alone && own_shard_serves &&
                     parse_inputs->for_uri(header_uri).config_digest ==
                         parse_inputs->for_uri(hit.uri).config_digest;
             }
