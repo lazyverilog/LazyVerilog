@@ -5467,7 +5467,7 @@ public:
                     // The separator returns to its preferred column whenever
                     // this line's text ends before it; an overflow moves only
                     // the boundaries it actually overlaps.
-                    int text_end = name_col + pl.name_width;
+                    int text_end = name_col + pl.name_width + escaped_name_gap(tokens, pl.first_delim);
                     if (pl.unpacked_dim != npos) {
                         const size_t close = tokens[pl.unpacked_dim].immutable.syntax.matching_token;
                         if (close != npos)
@@ -5494,7 +5494,8 @@ public:
                             tokens[next_delim].mutable_.align.enabled = true;
                             tokens[next_delim].mutable_.align.target_column =
                                 std::max(next_name_col + effective_s4 + s5,
-                                         next_name_col + rendered_width(tokens, name, next_delim));
+                                         next_name_col + rendered_width(tokens, name, next_delim) +
+                                             escaped_name_gap(tokens, next_delim));
                         }
                         delim = next_delim;
                         item_begin = delim + 1;
