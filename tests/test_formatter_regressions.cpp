@@ -8719,8 +8719,9 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     //   that grows with the depth goes toward 8.  (A step of 2 in depth, 100
     //   vs 200, let a per-item walk of the stack that tripled the parse pass
     //   at 1.44.)
-    // - length: a file of `assign`s against one 8 times longer: linear is 1,
-    //   quadratic 8; a step out of the cache adds at most about 2.
+    // - length: one file of 40000 `assign`s against 8 files of 5000: linear
+    //   is 1, quadratic 8.  Eight files, not one eight times: that one would
+    //   stay in the cache while the long file does not fit (3.5 on one CPU).
     auto nested = [](int depth, int copies) {
         std::string s = "module m;\ninitial begin\n";
         for (int copy = 0; copy < copies; ++copy) {
@@ -8756,7 +8757,7 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
     struct Shape {
         const char* name;
         std::string small, large;
-        int factor;
+        int copies; // streams of `small`, as many tokens as `large` in all
         double limit;
     };
     const Shape shapes[] = {
@@ -8766,13 +8767,21 @@ TEST_CASE("formatter: item parser is linear", "[formatter][scaling]") {
         {"assigns, 5000 and 40000 lines", assigns(5000), assigns(40000), 8, 3.0},
     };
     for (const Shape& shape : shapes) {
-        svfmt::TokenStream small = annotated(shape.small), large = annotated(shape.large);
-        const auto parsing = [](svfmt::TokenStream& tokens) {
-            return [&] { return scaling::cost([&] { svfmt::StructureParser(tokens).run(); }); };
+        std::vector<svfmt::TokenStream> small, large;
+        for (int copy = 0; copy < shape.copies; ++copy)
+            small.push_back(annotated(shape.small));
+        large.push_back(annotated(shape.large));
+        const auto parsing = [](std::vector<svfmt::TokenStream>& streams) {
+            return [&] {
+                return scaling::cost([&] {
+                    for (svfmt::TokenStream& tokens : streams)
+                        svfmt::StructureParser(tokens).run();
+                });
+            };
         };
-        scaling::check(shape.name, shape.limit, shape.factor, parsing(small), parsing(large));
+        scaling::check(shape.name, shape.limit, 1, parsing(small), parsing(large));
         // The deepest token is 1000 levels in, and every `else` starts an item.
-        REQUIRE(large.back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
+        REQUIRE(large[0].back().immutable.syntax.item_kind == svfmt::ItemKind::BlockFooter);
     }
 }
 

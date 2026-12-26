@@ -394,8 +394,8 @@ TEST_CASE("inlay hints: an edit in flight is answered without waiting for its pa
     analyzer.set_parse_paused(true);
     analyzer.enqueue_parse(uri, kInlaySource + "\n// edit\n");
 
-    // The parse is held and never lands, so a wait of any length runs out in
-    // full on every try.  The shortest of ten is then at least that wait,
+    // The parse is held and never lands, so a wait of 10 ms or more runs out
+    // in full on every try.  The shortest of ten is then at least that wait,
     // however busy the machine; without one it is far below a millisecond.
     auto shortest = std::chrono::steady_clock::duration::max();
     for (int i = 0; i < 10; ++i) {
