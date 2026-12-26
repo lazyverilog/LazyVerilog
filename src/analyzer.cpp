@@ -738,6 +738,9 @@ struct BuiltHeaderShard {
     /// entry this burst adopted (ListedHeader::Adopted): that parse is the one
     /// the filelist queue would have made, so it serves as the file's shard too.
     std::shared_ptr<const SyntaxIndex> own_index;
+    /// How that parse resolved its `include`s: it can take one that the
+    /// includer's reading of the file skips.
+    std::vector<IncludeResolution> own_include_resolutions;
 };
 
 /// How a claimed header that is also a filelist entry, parsed with the same
@@ -1003,11 +1006,15 @@ build_header_shards(const std::vector<std::string>& headers_to_build, const Docu
             // that tree serves all of them (see below).
             derived_uris.push_back(header_uri);
         }
+        std::vector<IncludeResolution> own_resolutions;
+        if (own_index)
+            own_resolutions = std::move(header_state->include_resolutions);
         built.push_back(BuiltHeaderShard{
             .uri = header_uri,
             .index = std::move(header_index),
             .stands_alone = stands_alone,
             .own_index = std::move(own_index),
+            .own_include_resolutions = std::move(own_resolutions),
         });
     }
 
@@ -2095,6 +2102,7 @@ void Analyzer::change(const std::string& uri, const std::string& text) {
     bool listed_extra_file = false;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
+        edited_buffers_.insert(uri);
         set_parsed_locked(uri, state);
         drop_announcement_locked(uri);
         listed_extra_file = extra_file_set_.contains(path_string);
@@ -2240,6 +2248,8 @@ uint64_t Analyzer::enqueue_parse_if_current(const std::string& uri, std::string 
         // buffer includes nothing — which is exactly when its headers should be
         // seeded from cache instead of read again.
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
+            if (it->second->text != state->text)
+                edited_buffers_.insert(uri);
             state->include_dependencies = it->second->include_dependencies;
             state->include_dependency_set = it->second->include_dependency_set;
             // An edit keeps it; a reparse of unchanged text is asked for when
@@ -2521,6 +2531,7 @@ void Analyzer::close(const std::string& uri) {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         docs_.erase(uri);
+        const bool edited = edited_buffers_.erase(uri) > 0;
         latest_version_.erase(uri);
         failed_version_.erase(uri);
         semantic_diagnostics_.erase(uri);
@@ -2534,8 +2545,18 @@ void Analyzer::close(const std::string& uri) {
         // until its live shard is built.  Keeping this asynchronous is important
         // for large buffers: closing a split should not synchronously parse an
         // include-heavy RTL file on the UI path.
-        if (extra_file_set_.contains(path)) {
+        const bool listed = extra_file_set_.contains(path);
+        if (listed)
             queue_background_file_locked(path, /*front=*/false);
+        // What includes it has read the buffer, saved or not; a file that is
+        // being read now may have, too, and nothing says so yet.  What the
+        // buffer gave goes even if no file is there to read again.
+        if (edited) {
+            read_as_header_again_locked(uri);
+            ++background_generation_;
+            schedule_background_project_publish_locked();
+        }
+        if (listed || edited) {
             start_background_indexer_locked();
             background_cv_.notify_all();
         }
@@ -9774,9 +9795,8 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         std::shared_ptr<const SyntaxIndex> index;
         std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>> headers;
         bool stands_alone{false};
-        /// Per entry of `headers`: a filelist entry hit itself, standing alone
-        /// and parsed with this file's inputs, so its own shard is the header's.
-        std::vector<bool> header_is_own_shard;
+        /// Per entry of `headers`: ExtraFileCacheEntry::own_reading.
+        std::vector<bool> header_is_own_reading;
         /// Headers it pulled in that have no shard for this file's config; see
         /// check_one().
         std::vector<std::string> missing_headers;
@@ -10025,27 +10045,12 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     if (hits.empty())
         return;
 
-    // The parse path keeps one shard for a standalone filelist entry that is
-    // also `include`d (see ListedHeader); so does a warm start.  The stored
-    // flag is trusted only when set: a shard written by an older build's
-    // filelist path says "not standalone" either way.
-    {
-        std::unordered_map<std::string_view, const Hit*> by_uri;
-        for (const auto& hit : hits)
-            by_uri.emplace(hit.uri, &hit);
-        for (auto& hit : hits) {
-            hit.header_is_own_shard.assign(hit.headers.size(), false);
-            for (size_t i = 0; i < hit.headers.size(); ++i) {
-                const auto& [header_uri, header_index, stands_alone] = hit.headers[i];
-                const auto own = by_uri.find(header_uri);
-                hit.header_is_own_shard[i] =
-                    stands_alone && own != by_uri.end() && own->second->stands_alone &&
-                    own->second->index == header_index &&
-                    parse_inputs->for_uri(header_uri).config_digest ==
-                        parse_inputs->for_uri(hit.uri).config_digest;
-            }
-        }
-    }
+    // Resolved before locking: finding a file's project stats.
+    for (auto& hit : hits)
+        for (const auto& [header_uri, header_index, stands_alone] : hit.headers)
+            hit.header_is_own_reading.push_back(
+                stands_alone && parse_inputs->for_uri(header_uri).config_digest ==
+                                    parse_inputs->for_uri(hit.uri).config_digest);
 
     std::lock_guard<std::mutex> lock(map_mutex_);
     if (generation != background_generation_)
@@ -10061,15 +10066,12 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
                                              .path = hit.path,
                                              .uri = hit.uri,
                                              .index = hit.index,
+                                             .own_reading = hit.stands_alone,
                                          });
         if (hit.stands_alone)
             listed_parse_stands_alone_[hit.uri] = {generation, true};
         for (size_t i = 0; i < hit.headers.size(); ++i) {
             auto& [header_uri, header_index, stands_alone] = hit.headers[i];
-            if (hit.header_is_own_shard[i] && !docs_.contains(header_uri)) {
-                standalone_header_uris_.insert(header_uri);
-                continue;
-            }
             // Claimed as well as committed.  The claim is what stops a worker
             // that parses some other includer from rebuilding a header this
             // pass already has.
@@ -10083,6 +10085,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
                 .path = path_from_file_uri(header_uri),
                 .uri = header_uri,
                 .index = header_index,
+                .own_reading = hit.header_is_own_reading[i],
             });
         }
         background_pending_set_.erase(hit.path);
@@ -10108,6 +10111,49 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
     // produces no ProjectIndexSnapshot at all -- shards loaded, and nothing
     // able to see them.
     schedule_background_project_publish_locked();
+}
+
+bool Analyzer::forget_as_header_locked(const std::string& uri) const {
+    background_header_claims_.erase(uri);
+    standalone_header_uris_.erase(uri);
+    listed_parse_stands_alone_.erase(uri);
+    if (background_header_shards_.erase(uri) == 0)
+        return false;
+    project_index_layout_dirty_ = true;
+    invalidate_extra_snapshots_locked();
+    return true;
+}
+
+bool Analyzer::read_as_header_again_locked(const std::string& uri) const {
+    forget_as_header_locked(uri);
+    const auto includers = extra_cache_includers_.find(uri);
+    if (includers == extra_cache_includers_.end())
+        return false;
+    // By lookup rather than by walking every shard's dependency list, which
+    // cost a full pass over the project per changed header.
+    std::unordered_set<std::string> read_with_it;
+    bool queued = false;
+    for (const auto& includer_uri : includers->second) {
+        const auto entry = extra_cache_.find(includer_uri);
+        if (entry == extra_cache_.end() || !entry->second.index)
+            continue;
+        queue_background_file_locked(entry->second.path, /*front=*/true);
+        queued = true;
+        read_with_it.insert(entry->second.index->include_dependencies.begin(),
+                            entry->second.index->include_dependencies.end());
+    }
+    // What the same trees gave of other headers: a fragment has its macros from
+    // them, and a header that takes this one itself may read differently now.
+    const auto takes_it = [&](const std::string& other) {
+        const auto shard = background_header_shards_.find(other);
+        return includers->second.contains(other) ||
+               (shard != background_header_shards_.end() && shard->second.index &&
+                std::ranges::count(shard->second.index->include_dependencies, uri) > 0);
+    };
+    for (const auto& other : read_with_it)
+        if (!standalone_header_uris_.contains(other) || takes_it(other))
+            forget_as_header_locked(other);
+    return queued;
 }
 
 void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& changed_uris,
@@ -10146,8 +10192,15 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
     bool removed_deleted_file = false;
     std::unordered_set<std::string> seen_changed_paths;
 
+    // The files that `include` a removed one keep what they read of it.  Often
+    // it is back in a moment -- a branch switch, a tool that replaces files --
+    // and one that was read without it would no longer be known to need it.
     for (const auto& path : deleted_paths) {
-        if (path.empty() || !extra_file_set_.contains(path))
+        if (path.empty())
+            continue;
+        if (forget_as_header_locked(uri_from_path(path)))
+            removed_deleted_file = true;
+        if (!extra_file_set_.contains(path))
             continue;
         erase_extra_cache_locked(uri_from_path(path));
         invalidate_extra_snapshots_locked();
@@ -10175,39 +10228,11 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
             // closed file, or use the live DocumentState if the file is open.
             queue_background_file_locked(path, /*front=*/true);
             queued_changed_file = true;
-            continue;
         }
-
-        // A shared header is usually not a filelist entry, so the branch above
-        // never queues it.  Its declarations reach the project index only
-        // through the shard background_index_loop() builds for it, and that
-        // shard is claimed once per generation: without dropping the claim the
-        // header keeps serving whatever it contained when the claim was taken,
-        // for the rest of the session.
-        const auto header_uri = uri_from_path(path);
-        const bool was_indexed_header = background_header_claims_.erase(header_uri) > 0;
-        if (background_header_shards_.erase(header_uri) > 0)
-            project_index_layout_dirty_ = true;
-        standalone_header_uris_.erase(header_uri);
-        if (!was_indexed_header)
-            continue;
-        invalidate_extra_snapshots_locked();
-
-        // Nothing queues a header directly.  Re-queue the files that `include`
-        // it instead; the first one to commit re-claims the header and rebuilds
-        // its shard from that file's fresh tree.  By lookup rather than by
-        // walking every shard's dependency list, which cost a full pass over
-        // the project per changed header.
-        const auto includers = extra_cache_includers_.find(header_uri);
-        if (includers != extra_cache_includers_.end()) {
-            for (const auto& includer_uri : includers->second) {
-                const auto entry = extra_cache_.find(includer_uri);
-                if (entry == extra_cache_.end())
-                    continue;
-                queue_background_file_locked(entry->second.path, /*front=*/true);
-                queued_changed_file = true;
-            }
-        }
+        // After the file itself, so ahead of it in the queue: an includer takes
+        // a listed file off it and one parse serves both.
+        if (read_as_header_again_locked(uri_from_path(path)))
+            queued_changed_file = true;
     }
 
     if (!queued_changed_file && !removed_deleted_file)
@@ -11694,6 +11719,11 @@ void Analyzer::background_index_loop() const {
                                                      inputs.defines,
                                                      inputs.include_dir_paths, open_overlays,
                                                      background_header_texts_, generation);
+            std::unordered_set<std::string> own_readings;
+            for (const auto& header : built_headers)
+                if (header.stands_alone && !header.from_open_buffer &&
+                    parse_inputs->for_uri(header.uri).config_digest == inputs.config_digest)
+                    own_readings.insert(header.uri);
             {
                 std::lock_guard<std::mutex> lock(map_mutex_);
                 if (generation == background_generation_ && !built_headers.empty()) {
@@ -11704,6 +11734,7 @@ void Analyzer::background_index_loop() const {
                             .path = path_from_file_uri(header.uri),
                             .uri = header.uri,
                             .index = std::move(header.index),
+                            .own_reading = own_readings.contains(header.uri),
                         });
                     }
                     invalidate_extra_snapshots_locked();
@@ -11796,6 +11827,7 @@ void Analyzer::background_index_loop() const {
                                                 .path = path_string,
                                                 .uri = uri,
                                                 .index = committed_index,
+                                                .own_reading = own_stands_alone,
                                             });
                 invalidate_extra_snapshots_locked();
                 shard_to_cache = std::move(committed_index);
@@ -11833,6 +11865,7 @@ void Analyzer::background_index_loop() const {
                         known->second.first == generation) {
                         if (known->second.second) {
                             standalone_header_uris_.insert(dependency);
+                            background_header_claims_.insert(dependency);
                             served_by_own_shard.push_back(dependency);
                             continue;
                         }
@@ -11866,10 +11899,8 @@ void Analyzer::background_index_loop() const {
         if (background_index_hook_)
             background_index_hook_(path_string, /*headers_built=*/true);
 
-        // Adopted filelist entries' own shards, to write once the lock is gone:
-        // uri, index, stands alone.
-        std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>>
-            adopted_to_cache;
+        // Adopted filelist entries' own shards, to write once the lock is gone.
+        std::vector<PendingShardWrite> adopted_to_cache;
         {
             std::lock_guard<std::mutex> lock(map_mutex_);
             if (generation != background_generation_ && !headers_to_build.empty())
@@ -11889,25 +11920,47 @@ void Analyzer::background_index_loop() const {
                         const auto listed = std::find_if(
                             listed_dependencies.begin(), listed_dependencies.end(),
                             [&](const auto& entry) { return entry.first == header.uri; });
-                        const bool committed =
+                        const bool closed =
                             listed != listed_dependencies.end() && !docs_.contains(header.uri);
+                        // Alone it can take an `include` that this file's
+                        // reading of it skips.  Only the parse of a file claims
+                        // what it includes, so this one gets its own turn.
+                        const bool committed =
+                            closed && std::ranges::all_of(
+                                          header.own_index->include_dependencies,
+                                          [&](const std::string& dependency) {
+                                              return state->include_dependency_set.contains(
+                                                  dependency);
+                                          });
+                        // Last: a header both read is better built for this
+                        // one, whose macros and package it may need.
+                        if (closed && !committed)
+                            queue_background_file_locked(listed->second, /*front=*/false);
                         if (committed) {
                             put_extra_cache_locked(header.uri, ExtraFileCacheEntry{
                                                                    .path = listed->second,
                                                                    .uri = header.uri,
                                                                    .index = header.own_index,
+                                                                   .own_reading =
+                                                                       header.stands_alone,
                                                                });
                             // Written whether it stands alone or not: a
                             // fragment's derived header shard below is a file
                             // of its own (ShardRole::Header), and this is what
                             // the file's own entry in the index holds.
-                            adopted_to_cache.emplace_back(header.uri, header.own_index,
-                                                          header.stands_alone);
+                            adopted_to_cache.push_back(PendingShardWrite{
+                                .uri = header.uri,
+                                .index = header.own_index,
+                                .include_resolutions = resolutions_written_in(
+                                    header.own_include_resolutions, header.uri),
+                                .stands_alone = header.stands_alone,
+                                .generation = generation,
+                            });
                         }
                         listed_parse_stands_alone_[header.uri] = {generation, header.stands_alone};
                         // Standing alone, the file's shard *is* the header's
                         // shard; a second copy is what this path exists to drop.
-                        if (committed && header.stands_alone) {
+                        if (closed && header.stands_alone) {
                             invalidate_extra_snapshots_locked();
                             continue;
                         }
@@ -11925,6 +11978,11 @@ void Analyzer::background_index_loop() const {
                         .path = path_from_file_uri(header.uri),
                         .uri = header.uri,
                         .index = std::move(header.index),
+                        .own_reading =
+                            header.stands_alone && !header.from_open_buffer &&
+                            std::ranges::any_of(listed_dependencies, [&](const auto& entry) {
+                                return entry.first == header.uri;
+                            }),
                     });
                 }
                 invalidate_extra_snapshots_locked();
@@ -11966,18 +12024,8 @@ void Analyzer::background_index_loop() const {
                 .generation = generation,
             });
         }
-        for (auto& [adopted_uri, adopted_index, stands_alone] : adopted_to_cache) {
-            // Its own parse ran inside this file's header build, so this file's
-            // tree recorded the resolutions written in it.
-            queue_shard_write(PendingShardWrite{
-                .uri = adopted_uri,
-                .index = std::move(adopted_index),
-                .include_resolutions =
-                    resolutions_written_in(state->include_resolutions, adopted_uri),
-                .stands_alone = stands_alone,
-                .generation = generation,
-            });
-        }
+        for (auto& write : adopted_to_cache)
+            queue_shard_write(std::move(write));
         std::vector<std::string> includer_dependencies;
         if (!headers_to_cache.empty()) {
             includer_dependencies.reserve(state->include_dependencies.size() + 1);
@@ -12044,6 +12092,15 @@ void Analyzer::note_shard_replaced_locked(const std::string& uri,
 
 void Analyzer::put_header_shard_locked(const std::string& uri, ExtraFileCacheEntry entry) const {
     const auto previous = background_header_shards_.find(uri);
+    // The same reading as the file's own shard: one of them is enough.
+    if (const auto own = extra_cache_.find(uri);
+        entry.own_reading && own != extra_cache_.end() && own->second.own_reading) {
+        if (previous != background_header_shards_.end()) {
+            background_header_shards_.erase(previous);
+            project_index_layout_dirty_ = true;
+        }
+        return;
+    }
     note_shard_replaced_locked(
         uri, previous != background_header_shards_.end() ? &previous->second : nullptr, entry,
         /*header=*/true);
@@ -12218,6 +12275,13 @@ void Analyzer::put_extra_cache_locked(const std::string& uri, ExtraFileCacheEntr
             ++include_graph_generation_;
         for (const auto& dependency : entry.index->include_dependencies)
             extra_cache_includers_[dependency].insert(uri);
+    }
+    // As in put_header_shard_locked(), whichever comes last.
+    if (const auto header = background_header_shards_.find(uri);
+        entry.own_reading && header != background_header_shards_.end() &&
+        header->second.own_reading) {
+        background_header_shards_.erase(header);
+        project_index_layout_dirty_ = true;
     }
     extra_cache_[uri] = std::move(entry);
 }

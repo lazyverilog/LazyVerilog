@@ -189,11 +189,16 @@ fragment (it parses alone, without the includer's macros and package, to a
 different index) or the two inputs differ (a file of one project `include`d from
 another).  The published index keeps both, and lookups find either.
 
+When neither holds, both are the same reading, and the index keeps the file's
+own (`ExtraFileCacheEntry::own_reading`).  The two functions that install a
+shard check that, so it does not matter which worker, or which cached file,
+brings the second one.
+
 The shard cache (`IndexCache::ShardRole`) stores them as two files, `name.<hash>.idx`
 and `name.h.<hash>.<config>.idx`; a header shard is keyed on the includer's
 config and named by it, so two projects that include one header with other
 defines each keep their own file.  A warm start reads each role from its own
-file, with the parse path's one exception: a filelist entry with the includer's
+file, with one exception: a filelist entry with the includer's
 inputs that stands alone is its own header shard, and the parse path never
 builds another, so the warm start reads the own file for it too.
 
@@ -216,6 +221,17 @@ start gave: in core-v-verif, enum members of `uvma_isacov_tdefs.sv` (listed by
 the implicit project, `include`d by its package) found nothing after a restart.
 The guard is `[cold-warm]`: a warm launch publishes exactly the facts of the
 cold one.
+
+A file that changes on disk has every file that `include`s it read again, listed
+or not: their shards hold its declarations too.  So are the other headers those
+files read, where they can differ now: a fragment has its macros from them, and
+some take the changed file themselves (`read_as_header_again_locked()`).  Closing
+a buffer that was edited counts as such a change, saved or not: what includes it
+has read the buffer.  So after a save the includers are read a second time.
+A file that is removed does not.
+Often it is back in a moment (a branch switch), and an includer read without it
+would no longer be known to need it.  For the same reason a header that nothing
+includes any more keeps its shard until the next full index.
 
 ## Editing a header: what an unsaved keystroke refreshes
 
