@@ -51,7 +51,8 @@ The nightly workflow (`.github/workflows/fuzz-nightly.yml`, also runnable by
 hand) builds with `-DLAZYVERILOG_SANITIZE=address,undefined`, fuzzes the rtl1k
 corpus (`tools/make_rtl1k.sh`: cva6 + ibex, fetched by
 `scripts/fetch-corpora.sh cva6 ibex`) for an hour, then runs
-`[invariants]` on their RTL. Failing sessions are uploaded as the
+the test suite (without `[scaling]`, which measures time) and `[invariants]` on
+their RTL. Failing sessions are uploaded as the
 `fuzz-out-<run id>` artifact. Any GCC or Clang build takes the same option.
 Every minute the fuzzer prints the step count, the server's RSS and peak RSS,
 the machine's available memory and the free disk, so a run whose runner dies

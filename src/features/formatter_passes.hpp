@@ -8,10 +8,12 @@
 #include <cctype>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace svfmt {
@@ -3658,15 +3660,28 @@ private:
             return last;
         };
         const Search search{tokens, geo, measure, lists, list_of};
-        // The statements of [begin, end) in source order; the body of a
-        // broken statement block inside parentheses after the statement
-        // that holds it (its lines are the body's own statements).
-        std::function<void(size_t, size_t)> statements = [&](size_t begin, size_t end_of_range) {
-        for (size_t first = begin; first < end_of_range;) {
+        // The statements still to be searched, the next range last: in
+        // source order, the body of a broken statement block inside
+        // parentheses after the statement that holds it (its lines are the
+        // body's own statements) and before the one after.  A list, since the
+        // input sets how deep blocks nest.
+        struct Range {
+            size_t first, end;
+            bool body; // of a block, still to be placed
+        };
+        std::vector<Range> ranges{{0, tokens.size(), false}};
+        while (!ranges.empty()) {
+            if (std::exchange(ranges.back().body, false))
+                place_body(tokens, geo, ranges.back().first, ranges.back().end);
+            const size_t first = ranges.back().first;
+            if (first >= ranges.back().end) {
+                ranges.pop_back();
+                continue;
+            }
             place_header_line(tokens, geo, first);
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<TokenRange> skipped;
-            std::vector<TokenRange> directive_lines;
+            std::vector<TokenRange> unplaced;
             // The closers of the broken lists the statement has opened, the
             // innermost last -- a broken statement block's too, whose body
             // the statement's search steps over (`bodies`): its `}` line
@@ -3699,8 +3714,10 @@ private:
                     continue;
                 }
                 const size_t end = line_end(k);
-                if (is_conditional_preprocessor_directive(tokens[k])) {
-                    directive_lines.push_back({k, end + 1});
+                // Lines the search does not place: a directive's, and a
+                // verbatim region's.
+                if (is_conditional_preprocessor_directive(tokens[k]) || is_passthrough(tokens[k])) {
+                    unplaced.push_back({k, end + 1});
                     k = end + 1;
                     continue;
                 }
@@ -3714,22 +3731,23 @@ private:
                 // the user ended the line after (MacroLineBreak) or one a
                 // row of calls broke after (ExpressionMacroEnd -- read
                 // again, the same break is a MacroLineBreak, so the two take
-                // one column), a directive, a blank line BlankLinePass keeps
-                // -- or it is a line of a broken list the statement opened.
+                // one column), a directive or a verbatim region, a blank line
+                // BlankLinePass keeps -- or it is a line of a broken list the statement opened.
                 const Tok& before = tokens[k - 1];
                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
                 const bool blank = opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, k);
-                const bool fixed = !directive_lines.empty() || blank || is_own_line_comment(tokens[k]) ||
+                const bool fixed = !unplaced.empty() || blank || is_own_line_comment(tokens[k]) ||
                                    is_comment(before) || starts_table_line(tokens, k) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
-                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
+                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd ||
+                                   kept;
                 // A kept break is inside its statement by its kind (after an
                 // operator or `=`, before `?`/`:`), whatever line it leaves:
                 // one before a list's opener too.
                 if (open_lists.empty() && !kept && !(fixed && line_continues(tokens, opts_, k)))
                     break;
-                skipped.insert(skipped.end(), directive_lines.begin(), directive_lines.end());
-                directive_lines.clear();
+                skipped.insert(skipped.end(), unplaced.begin(), unplaced.end());
+                unplaced.clear();
                 lines.emplace_back(k, end);
                 note_lists(k, end);
                 k = end + 1;
@@ -3768,28 +3786,28 @@ private:
                 geo.invalidate(first, lines.back().second);
                 continue;
             }
-            // Each broken block's body stands one indent in from its `}`,
-            // wherever that line went: where the search placed it, at the
-            // column of the line the block opens on, or, in a statement the
-            // search refused, where the list around it has it (indent_shift:
-            // the columns from where IndentPass put the body; a conditional
-            // directive's line stays at column 0); then its statements are
-            // searched.
-            for (const auto& [a, close] : bodies) {
-                const int placed = geo.line_indent(close);
-                const int scope = tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
-                if (placed != scope) {
-                    for (size_t j = a; j < close; ++j)
-                        if (!is_conditional_preprocessor_directive(tokens[j]))
-                            tokens[j].mutable_.wrap.indent_shift += placed - scope;
-                    geo.invalidate(a - 1, close);
-                }
-                statements(a, close);
-            }
-            first = k;
+            ranges.back().first = k;
+            for (const auto& [a, close] : bodies | std::views::reverse)
+                ranges.push_back({a, close, true});
         }
-        };
-        statements(0, tokens.size());
+    }
+
+    // The body [first, close) of a broken block stands one indent in from its
+    // `}`, wherever that line went: where the search placed it, at the
+    // column of the line the block opens on, or, in a statement the
+    // search refused, where the list around it has it (indent_shift:
+    // the columns from where IndentPass put the body; a conditional
+    // directive's line stays at column 0).
+    static void place_body(TokenStream& tokens, LineGeometry& geo, size_t first, size_t close) {
+        const int placed = geo.line_indent(close);
+        const int scope =
+            tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
+        if (placed == scope)
+            return;
+        for (size_t j = first; j < close; ++j)
+            if (!is_conditional_preprocessor_directive(tokens[j]))
+                tokens[j].mutable_.wrap.indent_shift += placed - scope;
+        geo.invalidate(first - 1, close);
     }
 
     // The line `first` starts is a module header's own `import`, `#` or port

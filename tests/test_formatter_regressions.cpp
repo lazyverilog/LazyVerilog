@@ -521,7 +521,7 @@ TEST_CASE("formatter regression: a list holding only directives closes at its op
 
 TEST_CASE("formatter regression: an event list split by `ifdef keeps its branches and its block in step",
           "[formatter][regression]") {
-    // Both branches continue from the `or` before the `` `ifdef ``, and the
+    // Both branches stand after the `(` as the list's first edge, and the
     // `begin` after the `)` starts the block the `end` closes.
     const std::string out = format_stable("module m;\n"
                                           "always_ff @(posedge clk or\n"
@@ -538,9 +538,9 @@ TEST_CASE("formatter regression: an event list split by `ifdef keeps its branche
     CHECK(out == "module m;\n"
                  "  always_ff @(posedge clk or\n"
                  "`ifdef ASYNC_HIGH\n"
-                 "    posedge rst)\n"
+                 "              posedge rst)\n"
                  "`else\n"
-                 "    negedge rst_n)\n"
+                 "              negedge rst_n)\n"
                  "`endif\n"
                  "  begin\n"
                  "    q <= d;\n"
@@ -559,9 +559,9 @@ TEST_CASE("formatter regression: an event list split by `ifdef keeps its branche
     CHECK(comma == "module m;\n"
                    "  always @(posedge clk,\n"
                    "`ifdef A\n"
-                   "    posedge rst)\n"
+                   "           posedge rst)\n"
                    "`else\n"
-                   "    negedge rst_n)\n"
+                   "           negedge rst_n)\n"
                    "`endif\n"
                    "    q2 <= d;\n"
                    "endmodule\n");
@@ -2541,7 +2541,7 @@ endmodule
 )SV";
     const std::string expected = R"SV(module m;
     always @(posedge clk or // c
-        negedge rst_n)
+             negedge rst_n)
         q <= d;
     assign w = sel ? f(a) : // c
                    g(b);
@@ -12096,20 +12096,20 @@ TEST_CASE("continuation: the conditional colon still formats the same", "[format
     CHECK(format_stable(expected) == expected);
 }
 
-TEST_CASE("continuation: an event or still formats the same", "[formatter][regression][continuation]") {
-    // The line after an event list's `or` continues it.
-    // Expected: the output before line breaks inside items were continuations.
+TEST_CASE("continuation: a line after an event or stands after the paren",
+          "[formatter][regression][continuation]") {
+    // The line after an event list's `or` stands as the first edge does, as
+    // clang-format puts it.
     const std::string input =
         "module m;\n"
         "always @(posedge a or // c\n"
         "negedge b) x <= 1;\n"
         "endmodule\n";
-    const std::string expected =
-        "module m;\n"
-        "  always @(posedge a or // c\n"
-        "    negedge b)\n"
-        "    x <= 1;\n"
-        "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  always @(posedge a or // c\n"
+                                 "           negedge b)\n"
+                                 "    x <= 1;\n"
+                                 "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
 }
@@ -12187,20 +12187,19 @@ TEST_CASE("continuation: a line led by a binary operator still formats the same"
     CHECK(format_stable(expected) == expected);
 }
 
-TEST_CASE("continuation: a line led by an event or still formats the same", "[formatter][regression][continuation]") {
-    // `or negedge b)` continues the event list.
-    // Expected: the output before line breaks inside items were continuations.
+TEST_CASE("continuation: a line led by an event or stands after the paren",
+          "[formatter][regression][continuation]") {
+    // `or negedge b)` stands as the first edge does, as clang-format puts it.
     const std::string input =
         "module m;\n"
         "always @(posedge a // c\n"
         "or negedge b) x <= 1;\n"
         "endmodule\n";
-    const std::string expected =
-        "module m;\n"
-        "  always @(posedge a // c\n"
-        "    or negedge b)\n"
-        "    x <= 1;\n"
-        "endmodule\n";
+    const std::string expected = "module m;\n"
+                                 "  always @(posedge a // c\n"
+                                 "           or negedge b)\n"
+                                 "    x <= 1;\n"
+                                 "endmodule\n";
     CHECK(format_stable(input) == expected);
     CHECK(format_stable(expected) == expected);
 }
