@@ -111,3 +111,46 @@ function int f()       ,             function int f(),
 
 ## Not checked
 Windows, macOS, full ctest, scaling tests, the corpus sweep at 14 settings (the author's numbers).
+
+# Tasks 3 to 5: modport, enum, instance on the engine (c62e7c7..b9fb60c)
+
+**NOT READY: two differences on valid code, one line each.** With both lines changed in my copy, 5500 random valid texts give the same output as c62e7c7.
+
+## Blocking
+1. **A modport row takes its indent from the direction, not from the element.** After an attribute the direction is in mid-line, where the token's indent is not the line's. As the first row of a group it moves the whole group:
+```systemverilog
+// c62e7c7                        // b9fb60c, all minimums 0
+(* k = 1 *) input a,              (* k = 1 *) input a,
+output bbbb,                      output bbbb,
+inout  ccc                        inout ccc
+```
+   `align_modports()`: `element_row(tokens, open, direction, 2)` -> `item.first`.
+2. **A connection row asks the `.`'s line whether it gives way; the old loop asked the name's.** They differ with a `//` comment after the `.`. The row then never gives way, and all rows keep a column that runs past the limit:
+```systemverilog
+// column_limit = 40, b9fb60c (c62e7c7: `aaaaaaaaaa(...)` and `.c (d` as they are spaced)
+.// first
+    aaaaaaaaaa(bbbbbbbbbbbbbbbbbbb ),
+.c          (d                     ),
+```
+   In `add_connection()`: `row.yields = yields(name)`. Rare text, but valid, and the bar is zero.
+
+A regression test for each is needed; the 14 corpus settings do not reach them.
+
+## Answers
+1. **Other differences: none on valid text.** 11000 valid texts (two seeds; modport, enum, instance and parameter lists with everything asked for) give only the two above. Of 16500 texts broken on purpose, 3 more differ, all not valid (a stray `]` or `)` in an enum, `,` before `interface`). 4 corpus settings on 656 files with such lists: 0. 4000 programs over all aligners: 2, both case 1.
+2. **Refusals:** 0 on valid text. On broken text the base and b9fb60c refuse the same ones (105, 133, 113 of 5500). Against main 418a54f one more of 16500 is refused, from 18f7b35 (modport direction), not from this range: `` `\esc+a (a) ``, a macro with an escaped name. The blank the aligner put before the `(` had hidden a bug main has everywhere: `` assign x = `\esc+a (a); `` is refused on main. The text stays as it is.
+3. **Row builders:** they only measure and read roles, with these exceptions, none blocking:
+   - `add_connection()` finds its `(` and the element's `.` by token kind (`NamedItemDot` exists; the `(` has no role). Task 11's guard would stop at it.
+   - `align_enums()` still decides: `name_gap` 1 with tab_align, the `end_room` formula, `option_width()` before the blank is added, and the escaped name's blank only without values. They keep today's output and are commented; they should go with the owner's decisions.
+   - Nothing of the three old loops is left. `align_runs` stays for the ports. The engine names no aligner.
+4. **Options with a user now:** `min_width`, `gap`, `adaptive`, `grid`, `room` Own and Filled, `snap` Own, Shared and End with `end_room`, `lead` Pushes and Shifts, `scope`, `yields`, `counted`, `trailing`.
+   **Waiting for tasks 6 to 9:** `room` Group, `snap` Minimum, `lead` Counts, `ends_at` with every RowBreak, `fixed_sections`, `pushed_off`, `stretch`, `span`, `tail`, `rest`, `min_rows`, `RowCell::gap`. By the mapping each gets a user, but `BreakBlankLine`: no aligner needs it before A2.
+
+## ca59c8f as new code
+- `reach = text + cell.gap` is right: the row's own blank, not the group's least one. Changing it either way fails the new tests.
+- Dropping "only rows with a lead" for `pushed_off` is right too, but nothing uses it until task 7; check it there against attributes and `rest`.
+- All 16 mutants that passed before fail now (one condition is gone). The assert needs a build without NDEBUG.
+- 773 formatter test cases and the engine tests pass on b9fb60c.
+
+## Not checked
+Windows, macOS, full ctest, scaling, the other 10 corpus settings.

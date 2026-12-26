@@ -54,3 +54,14 @@ a macro's arguments between enum members. The two never had a number here.
 For the owner, after the refactor PR (goes with the questions of partA-decisions): the skill gives every row of a modport group
 one `,` column, but a row without a direction (`c,`, `.b(y),`, since #359 `function int f(),`) has none. The engine could treat
 the whole element as one field over the direction and signal columns.
+
+11 and 13 are fixed on branches of their own (fix/nonansi-escaped-name, fix/enum-member-after-macro).
+
+16. **The first element of a list, after a macro on a line of its own, is indented one level too deep** (any list; seen with
+    finding 13): `` module m2(`M(1) `` / `input logic bbbb, input d);` -> `` `M(1) `` / `    input logic bbbb,` / `input d`. After a
+    comma the same macro leaves the next element at the elements' indent. So the element is not aligned either: a port and
+    a connection (`.a(b)`) there stay as they are spaced. Expected: as after a comma. The list's elements are split by commas and
+    directives only (`top_level_list_items()`); a macro whose line break is kept would have to end one, in every list.
+
+16. **A macro with an escaped name before a `(` is refused** (`` assign x = `\esc+a (a); ``; the file is left unchanged, nothing is
+    lost). Main does it too. Since #359 also in a modport list, where padding had hidden it.
