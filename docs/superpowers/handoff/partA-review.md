@@ -189,3 +189,8 @@ input logic aaaaaaaa, \b+ /* c */ , d;   // 3016c8f
 
 ## Not checked
 Windows, macOS, full ctest, scaling, the other 12 settings.
+
+# adfe782, `escaped_name_gap()` reads the token right before the delimiter: READY
+Against main and 94bb799, 5 kinds of lists (variables, ANSI and non-ANSI ports, instance, enum), escaped names followed by comments, directives, format-off regions.
+#362 (35d1d49) and #363 (7643bcb) change the same formatter code as the reviewed commits.
+Not checked: full ctest, corpus, Windows, macOS.
