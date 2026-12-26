@@ -5850,7 +5850,10 @@ public:
                     const int preferred_comma_col = preferred_trailing_col + effective_s5;
 
                     for (const auto& d : decls) {
-                        int type_target = std::max(preferred_type_col, base + d.leadw + 1);
+                        // The columns are the group's, the row's text starts at
+                        // its own indent.
+                        const int lead_end = tokens[d.first].mutable_.indent.base_indent + d.leadw;
+                        int type_target = std::max(preferred_type_col, lead_end + 1);
                         if (d.type_first != npos) {
                             tokens[d.type_first].mutable_.align.enabled = true;
                             tokens[d.type_first].mutable_.align.target_column = type_target;
@@ -5861,7 +5864,7 @@ public:
                             // With no type the dimension follows the direction.
                             packed_col = std::max(packed_col, d.type_first != npos
                                                                   ? type_target + d.typew + 1
-                                                                  : base + d.leadw + 1);
+                                                                  : lead_end + 1);
                             tokens[d.packed_dim].mutable_.align.enabled = true;
                             tokens[d.packed_dim].mutable_.align.target_column = packed_col;
                         }
@@ -5877,7 +5880,7 @@ public:
                         } else if (d.type_first != npos) {
                             decl_name_target = std::max(decl_name_target, type_target + d.typew + 1);
                         } else {
-                            decl_name_target = std::max(decl_name_target, base + d.leadw + 1);
+                            decl_name_target = std::max(decl_name_target, lead_end + 1);
                         }
                         tokens[d.name].mutable_.align.enabled = true;
                         tokens[d.name].mutable_.align.target_column = decl_name_target;

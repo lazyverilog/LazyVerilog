@@ -13188,3 +13188,98 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
               "module m(\n" + std::string(c.expected) + "endmodule\n");
     }
 }
+
+TEST_CASE("align by item: a header port's text starts at its own indent", "[formatter][regression][align]") {
+    // The first port of the group stands deeper than the others.
+    const char* ports = "`PORTS\n"
+                        "`ifdef X\n"
+                        "input wire a,\n"
+                        "`endif\n"
+                        "output reg [1:0] bb,\n"
+                        "/* a comment */ output wire e,\n"
+                        "my_t c [2],\n"
+                        "my_long_type_t d // last\n";
+    struct Case {
+        const char* ports;
+        bool adaptive;
+        bool minimums;
+        int limit;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {ports, false, false, 0,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input  wire       a,\n"
+         "`endif\n"
+         "  output     reg  [1:0] bb,\n"
+         "  /* a comment */ output wire e,\n"
+         "  my_t                  c [2],\n"
+         "  my_long_type_t        d // last\n"
+         ");\n"},
+        {ports, true, false, 0,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input wire a,\n"
+         "`endif\n"
+         "  output reg [1:0] bb,\n"
+         "  /* a comment */ output wire e,\n"
+         "  my_t c [2],\n"
+         "  my_long_type_t d // last\n"
+         ");\n"},
+        {ports, false, true, 0,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input   wire        a          ,\n"
+         "`endif\n"
+         "  output      reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e      ,\n"
+         "  my_t                    c     [2]  ,\n"
+         "  my_long_type_t          d            // last\n"
+         ");\n"},
+        {ports, true, true, 0,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input   wire        a          ,\n"
+         "`endif\n"
+         "  output      reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e      ,\n"
+         "  my_t                    c     [2]  ,\n"
+         "  my_long_type_t          d            // last\n"
+         ");\n"},
+        {ports, false, true, 36,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input wire a,\n"
+         "`endif\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e,\n"
+         "  my_t                c     [2]  ,\n"
+         "  my_long_type_t      d            // last\n"
+         ");\n"},
+        {ports, true, true, 36,
+         "  `PORTS\n"
+         "`ifdef X\n"
+         "      input wire a,\n"
+         "`endif\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e,\n"
+         "  my_t                c     [2]  ,\n"
+         "  my_long_type_t      d            // last\n"
+         ");\n"},
+    };
+    for (const Case& c : cases) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.column_limit = c.limit;
+        opts.port_declaration.align = true;
+        opts.port_declaration.align_adaptive = c.adaptive;
+        opts.port_declaration.section1_min_width = c.minimums ? 8 : 0;
+        opts.port_declaration.section2_min_width = c.minimums ? 6 : 0;
+        opts.port_declaration.section3_min_width = c.minimums ? 6 : 0;
+        opts.port_declaration.section4_min_width = c.minimums ? 6 : 0;
+        opts.port_declaration.section5_min_width = c.minimums ? 5 : 0;
+        CHECK(format_stable("module m (\n" + std::string(c.ports) + ");\nendmodule\n", opts) ==
+              "module m(\n" + std::string(c.expected) + "endmodule\n");
+    }
+}
