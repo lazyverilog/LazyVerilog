@@ -1084,14 +1084,11 @@ private:
     // lists first, so an inner one sees its parent.  The layouts each list
     // may take (layout_allowed()): kept whole only if no fixed break is at
     // one of its own lines nor before a later item, nor, with a limit,
-    // anywhere inside a list of more than one item -- clang-format's
-    // BreakBeforeParameter, which a break inside an item sets on every
-    // enclosing level, makes each later item start a line (`f(g(a, // c` /
-    // `b), d)` breaks `f` before `d`) and takes no layout from the items
-    // before (`f({a,` / `b})` keeps `f` whole); broken after a hanging list's
-    // opener only where its first item may start a line, packed on that
-    // line only with no other fixed break inside; hanging after the opener
-    // only if its first item does not start a line already.
+    // anywhere inside (`f(g(a, // c` / `b), d)`, `f({a, // c` / `b})`: past
+    // the limit, as a break the search chose there would be); broken after a
+    // hanging list's opener only where its first item may start a line,
+    // packed on that line only with no other fixed break inside; hanging
+    // after the opener only if its first item does not start a line already.
     void read_lists() {
         const size_t n = s_.size();
         list_at_.assign(n, -1);
@@ -1116,14 +1113,10 @@ private:
             std::vector<size_t> starts;
             bool placeable = true;
             size_t last_start = npos; // the last item's line, when broken
-            size_t item_lines = 0;    // its items' lines, when broken (a block list's first among them)
             for (const size_t k : list.line_starts) {
                 const size_t p = s_.position(k);
-                if (p != npos && p > open && p < close) {
-                    ++item_lines;
-                    if (last_start == npos || p > last_start)
-                        last_start = p;
-                }
+                if (p != npos && p > open && p < close && (last_start == npos || p > last_start))
+                    last_start = p;
                 if (p == npos || p <= open || p > close || (must && !s_.fixed_start(p)))
                     continue;
                 starts.push_back(p);
@@ -1135,19 +1128,18 @@ private:
             const bool open_break = first != npos && first > open && first < close &&
                                     brackets_allow_break(first, list.open);
             const bool fixed_first = first != npos && s_.fixed_start(first);
-            // Kept whole, a fixed break must lie inside the last item, past
-            // where it starts -- and, with a limit, the list must have that
-            // one item: clang counts a forced break as a line past the limit
-            // (TotalLength += ColumnLimit), so a list with one inside never
-            // fits and breaks before each later item (BinPackArguments:
-            // false).  With no limit a forced break adds nothing.  Nor does
-            // the `}` of a broken statement block in the last item: a
+            // With a limit, a list with a fixed break inside is not kept
+            // whole, as one with a break of the search inside is not: clang
+            // counts a forced break as a line past the limit (TotalLength +=
+            // ColumnLimit), so such a list never fits.  With no limit a
+            // forced break adds nothing, and the list may be whole when the
+            // break lies inside the last item, past where it starts.  Nor
+            // does the `}` of a broken statement block in the last item: a
             // lambda's lines are no line of the list (clang keeps
             // `foo(a, b, r([&] {` / ... / `}));`).
             const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
             bool fixed_plain = false; // a fixed break inside but a broken block's `}` in the last item
-            const bool later_item = item_lines > (list.block ? 1u : 0u);
             bool whole = !must;
             for (size_t p = open + 1; p <= close; ++p) {
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
@@ -1155,7 +1147,7 @@ private:
                 whole = whole && (!s_.fixed_start(p) || in_last);
                 fixed_plain = fixed_plain || (p < close && s_.fixed_start(p) && !(in_last && closes_broken_block(p)));
             }
-            whole = whole && (!has_limit_ || !fixed_plain || !later_item);
+            whole = whole && (!has_limit_ || !fixed_plain);
             unsigned allowed = 0;
             auto allow = [&](ListLayout layout) { allowed |= 1u << static_cast<unsigned>(layout); };
             if (whole)
@@ -1281,11 +1273,11 @@ private:
     // else the statement starts a line of its own.  So that break is no
     // choice of the search: every layout takes it when the item's first line
     // -- through the segment's first fixed break -- runs past the limit, or
-    // the statement goes on past that line (a fixed break inside it, which
-    // clang counts as past the limit, or a body it owns: `if (c)` /
-    // `x = 1;`), and none does when it fits; it costs nothing (a line
-    // boundary, like clang's 0 after a `;`).  With no limit the line always
-    // fits.
+    // a line of it ends earlier (a fixed break inside the labels or the
+    // statement, which clang counts as past the limit, or a body the
+    // statement owns: `if (c)` / `x = 1;`), and none does when it fits; it
+    // costs nothing (a line boundary, like clang's 0 after a `;`).  With no
+    // limit the line always fits.
     void mark_candidates() {
         const size_t n = s_.size();
         candidate_.assign(n, false);
@@ -1308,8 +1300,7 @@ private:
             if (candidate_[p] && ends_case_labels(prev, p)) {
                 // No choice of the search: taken below or never.
                 candidate_[p] = false;
-                if (case_stmt_ == npos && first_line && in_segment_item(prev) &&
-                    s_.kind(p) != TK::BeginKeyword)
+                if (case_stmt_ == npos && in_segment_item(prev) && s_.kind(p) != TK::BeginKeyword)
                     case_stmt_ = p;
             }
             if (candidate_[p] || structural_[p] >= 0)

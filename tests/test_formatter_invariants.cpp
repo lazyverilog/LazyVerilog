@@ -1978,7 +1978,6 @@ TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants
             {"read_lists", "++c", 1},                // the candidates
             {"read_lists", "open + 1", 2},           // a fixed start inside the list; one besides the first item
             {"read_lists", "++p", 2},
-            {"read_lists", "++item_lines", 1},       // a count of the list's line starts, no position
             {"first_layout", "for (const ListLayout layout : ", 1}, // the layouts in order
             {"solve", "for (const ListLayout layout : ", 1},        // the other layouts of a list
             {"solve", "for (Node& other : ", 1},                    // ... enqueued after the first

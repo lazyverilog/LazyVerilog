@@ -1083,6 +1083,49 @@ TEST_CASE("line breaker: a line end after a macro is read as one after any opera
     CHECK(format_source(kept, opts) == kept);
 }
 
+TEST_CASE("line breaker: a fixed break is laid out as one of the search",
+          "[formatter][line-breaker]") {
+    // The search breaks each statement for its width.  A comment then fixes
+    // one of those breaks, and the names get short: the fixed break alone
+    // keeps the layout.
+    const std::vector<std::string> statements = {
+        // A list with one item: not whole around a broken list, operand or brace.
+        "initial foo(bar(aaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbb));",
+        "initial foo({aaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbb});",
+        "initial foo(bar(aaaaaaaaaaaaaaaaaaa + bbbbbbbbbbbbbbb));",
+        "sub u (.a({aaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbb}));",
+        // A case item: its statement starts a line once its labels broke.
+        "always_comb case (x) {aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbb}: y = 1; endcase",
+        "always_comb case (x) {aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbb}: if (c) y = 1; endcase",
+        "always_comb case (x) {aaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbb}: begin y = 1; end endcase",
+    };
+    FormatOptions opts;
+    opts.column_limit = 40;
+    const auto shortened = [](std::string text) {
+        for (const char* name : {"aaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb"})
+            for (size_t at = 0; (at = text.find(name, at)) != std::string::npos; ++at)
+                text.erase(at + 1, std::string(name).size() - 1);
+        return text;
+    };
+    for (const std::string& statement : statements) {
+        CAPTURE(statement);
+        const std::string broken = format_source("module m;\n" + statement + "\nendmodule\n", opts);
+        std::string fixed = broken;
+        // The line that ends with the first name's operator or comma.
+        const size_t name = fixed.find("aaaaaaaaaaaaaaaaaa");
+        fixed.insert(fixed.find('\n', name), " //");
+        fixed = shortened(fixed);
+        CHECK(format_source(fixed, opts) == fixed);
+        // Nor does it matter where the lines were before.
+        std::string joined = fixed;
+        const size_t comment = joined.find("//");
+        for (size_t at = 0; (at = joined.find('\n', at)) != std::string::npos; ++at)
+            if (at != comment + 2)
+                joined[at] = ' ';
+        CHECK(format_source(joined, opts) == fixed);
+    }
+}
+
 TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling]") {
     // The search is bounded by its state limit, so ten times the operands (or
     // ten times the nesting) costs about ten times the time, not the square or
