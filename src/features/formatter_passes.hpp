@@ -5578,8 +5578,8 @@ public:
                     bool directed;  // false: `bus_if.master m`, `my_t x` -- no direction
                 };
                 // Width of the row from `first` (its first code token) through
-                // `last`, a leading `/* c */` included -- rendered_width()
-                // skips comments.
+                // `last`, a leading `/* c */` included, of which only the last
+                // line is on the row.
                 auto row_width_through = [&](size_t first, size_t last) {
                     size_t row = first;
                     while (row > 0 && !tokens[row].mutable_.wrap.must_break_before &&
@@ -5590,7 +5590,10 @@ public:
                     for (size_t k = row; k <= last; ++k) {
                         if (k != row)
                             w += tokens[k].mutable_.space.spaces_before;
-                        w += token_width(tokens[k]);
+                        const std::string_view text = tokens[k].lex.text;
+                        w = last_newline_offset(text) == std::string_view::npos
+                                ? w + token_width(tokens[k])
+                                : last_line_columns(text) - tokens[first].mutable_.indent.base_indent;
                     }
                     return w;
                 };
@@ -5708,7 +5711,7 @@ public:
                         decls.push_back({item.first, npos, npos, name, has_run ? npos : unpacked_dim, row_comma,
                                          name_field_through_end ? rendered_width(tokens, name, row_last + 1)
                                                                 : token_width(tokens[name]),
-                                         0, row_width_through(item.first, layout_prev(tokens, name)), false});
+                                         0, row_width_through(item.first, name - 1), false});
                         continue;
                     }
                     size_t type_first = layout_next(tokens, item.first + 1, name);
@@ -5847,7 +5850,10 @@ public:
                     const int preferred_comma_col = preferred_trailing_col + effective_s5;
 
                     for (const auto& d : decls) {
-                        int type_target = std::max(preferred_type_col, base + d.leadw + 1);
+                        // The columns are the group's, the row's text starts at
+                        // its own indent.
+                        const int lead_end = tokens[d.first].mutable_.indent.base_indent + d.leadw;
+                        int type_target = std::max(preferred_type_col, lead_end + 1);
                         if (d.type_first != npos) {
                             tokens[d.type_first].mutable_.align.enabled = true;
                             tokens[d.type_first].mutable_.align.target_column = type_target;
@@ -5858,7 +5864,7 @@ public:
                             // With no type the dimension follows the direction.
                             packed_col = std::max(packed_col, d.type_first != npos
                                                                   ? type_target + d.typew + 1
-                                                                  : base + d.leadw + 1);
+                                                                  : lead_end + 1);
                             tokens[d.packed_dim].mutable_.align.enabled = true;
                             tokens[d.packed_dim].mutable_.align.target_column = packed_col;
                         }
@@ -5874,7 +5880,7 @@ public:
                         } else if (d.type_first != npos) {
                             decl_name_target = std::max(decl_name_target, type_target + d.typew + 1);
                         } else {
-                            decl_name_target = std::max(decl_name_target, base + d.leadw + 1);
+                            decl_name_target = std::max(decl_name_target, lead_end + 1);
                         }
                         tokens[d.name].mutable_.align.enabled = true;
                         tokens[d.name].mutable_.align.target_column = decl_name_target;
