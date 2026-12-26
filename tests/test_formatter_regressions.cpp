@@ -13437,6 +13437,27 @@ TEST_CASE("align by item: a connection after a macro that ends with its own comm
     CHECK(format_stable(input, opts) == input);
 }
 
+TEST_CASE("align: declarations after an unclosed call keep their columns", "[formatter][regression][align]") {
+    // While `f(x, y);` is being typed: the initializer without its `)` runs
+    // on, and must not take the columns of the lines below it.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    const std::string out = format_stable("module m;\n"
+                                          "  int h = f(x, // z\n"
+                                          "  initial begin\n"
+                                          "    int a;\n"
+                                          "    longint bbb = 1;\n"
+                                          "  end\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("    int     a      ;\n    longint bbb = 1;\n") != std::string::npos);
+}
+
 TEST_CASE("align by item: a connection whose `.` stands above its name gives way", "[formatter][regression][align]") {
     // The line past the limit is the name's, not the `.`'s.
     FormatOptions opts;
