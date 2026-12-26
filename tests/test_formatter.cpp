@@ -4301,6 +4301,88 @@ TEST_CASE("formatter: the line after a macro starts an item only if nothing else
         "  extern function void g();\n");
 }
 
+TEST_CASE("formatter: a macro ends its assignment before a line no assignment goes on with",
+          "[formatter][macro]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& body) {
+        const std::string text = "module m;\n  initial begin\n" + body + "  end\nendmodule\n";
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // A second assignment.
+    stays("    q <= #1 `V\n    r <= #1 `V\n    s.x[1] <= @(posedge c) `V\n    s = a `V\n    {a, b} "
+          "= `V\n"
+          "    this.x += `V\n    y = 1;\n");
+    // A timing control that is not the assignment's own.
+    stays("    q <= #1 `V\n    #3;\n    q = a `V\n    @(posedge c);\n    q <= #1 `V\n    ->> e;\n");
+    stays("    q = a `OF\n        #(3)::get();\n");
+    stays("    int x = a `V\n    #5;\n    q = a `V\n    #(3) r = 1;\n");
+    stays("    q = c ? a `V\n    #3 r = 1;\n");
+    stays("    type(int) y = my_c `KEEP\n        #(3);\n");
+    CHECK(format_source("module m;\nlocalparam type T = my_c `KEEP\n#(3);\nendmodule\n", opts) ==
+          "module m;\n  localparam type T = my_c `KEEP\n      #(3);\nendmodule\n");
+    // A label, but not the `:` of a `?`.
+    stays("    q <= #1 `V\n    l: r = 1;\n");
+    stays("    case (s)\n      1: x <= #1 `V\n      2'b01: x = a `V\n      A, B: x = a `V\n      "
+          "p::C: x = `V\n"
+          "      default: x = `V\n    endcase\n");
+    CHECK(format_source("module m;\ninitial x = c ? a `V\nb : d;\nendmodule\n", opts) ==
+          "module m;\n  initial\n    x = c ? a `V\n            b\n          : d;\nendmodule\n");
+    // A property is one expression.
+    const std::string text =
+        "module m;\n  property p;\n    @(posedge clk) `REQ `IMPL b;\n  endproperty\n"
+        "  property q;\n    @clk `REQ `IMPL b;\n  endproperty\nendmodule\n";
+    CHECK(format_source(text, opts) == text);
+}
+
+TEST_CASE("formatter: a `name <= x` line after a macro is an assignment where one can stand",
+          "[formatter][macro]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const auto stays = [&](const std::string& body) {
+        const std::string text = "module m;\n" + body + "endmodule\n";
+        INFO(text);
+        CHECK(format_source(text, opts) == text);
+    };
+    // A statement follows: with a delay or without, any target, any block.
+    stays(
+        "  always_ff @(posedge clk) begin\n    irq_q <= irq_i & IRQ_MASK `SEMI\n"
+        "    irq_sec_q <= irq_sec_i;\n    q <= #1 `V\n    r <= d;\n    if (c)\n      q <= a & "
+        "`MASK\n"
+        "    s.x[1] <= d;\n    lbl: @(e) {a, b[1]} <= a `V\n    {c, d} <= e;\n    `REG(q) <= a `V\n"
+        "    p::r <= d;\n    q <= a <= b `V\n    r <= d;\n    q <= c ? a : b `V\n    r <= d;\n  "
+        "end\n");
+    stays("  task t();\n    q <= a `V\n    r <= d;\n    fork\n      q <= a `V\n      r <= d;\n    "
+          "join\n"
+          "  endtask\n");
+    // The accepted cost: this may be one comparison.
+    stays("  initial begin\n    q <= a `AND\n    b <= c;\n  end\n");
+    // No statement follows, so it compares: a continuous assignment, a
+    // process of one statement, a generate block, a case item.
+    stays("  assign x = a `AND\n             b <= c;\n  wire y = a `AND\n           b <= c;\n");
+    stays("  always_comb\n    x = a `AND\n        b <= c;\n"
+          "  always_ff @(posedge clk)\n    if (e)\n      x <= a `AND\n           b <= c;\n");
+    stays("  if (G) begin\n    assign x = a `AND\n               b <= c;\n"
+          "    always_comb\n      x = a `AND\n          b <= c;\n  end\n");
+    stays("  initial\n    case (s)\n      1: x = a `AND\n             b <= c;\n"
+          "      a <= b `AND\n           c <= d: x = 1;\n    endcase\n");
+    // The item is no assignment, or not over.
+    stays("  initial\n    for (int i = 0; i <= N `AND\n                    i <= M;\n         i++)\n"
+          "      x = 1;\n");
+    stays("  function f();\n    return a <= b `AND\n                c <= d;\n  endfunction\n");
+    stays(
+        "  initial begin\n    int x = a `AND\n            b <= c;\n    static `M\n        b <= c;\n"
+        "    if (a <= b `AND\n        c <= d)\n      x = 1;\n    x = (a `AND\n         b <= c);\n  "
+        "end\n");
+    stays("  property p;\n    a <= b `AND\n         c <= d;\n  endproperty\n");
+    stays("  class k;\n    constraint c {\n      e > 1;\n      a <= b `AND\n          c <= d;\n    "
+          "}\n  endclass\n");
+    CHECK(format_source("module m;\ninitial begin\nx = c ? a `AND\nb <= d : e;\nend\nendmodule\n",
+                        opts)
+              .find("`AND\n    b") == std::string::npos);
+}
+
 TEST_CASE("formatter: the formatter places a closer or a timing control's statement after a macro", "[formatter][macro]") {
     // Whatever the macro is, `)` `]` `}` close their bracket and the statement
     // after `@`EV` is the one it controls: those places are the formatter's,

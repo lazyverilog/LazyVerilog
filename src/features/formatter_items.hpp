@@ -119,13 +119,15 @@ public:
     explicit StructureParser(TokenStream& tokens) : t_(tokens) {}
 
     void run() {
-        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false, npos, false, false});
+        frames_.assign(1, Frame{Scope::Top, Follow::None, TK::Unknown, npos, npos, 0, 0, false,
+                                npos, false, false, true});
         open_frames_ = {};
         pending_ = Follow::None;
         last_noncomment_ = npos;
         no_label_ = npos;
         argument_read_ = 0;
         row_ = {};
+        assigned_ = {};
         entered_.assign(t_.size(), 0);
         size_t i = 0;
         delay_.assign(t_.size(), 0);
@@ -173,6 +175,8 @@ private:
         bool case_items;
         // The frame is a design unit or stands in one.
         bool in_unit;
+        // A statement can follow a statement of the frame.
+        bool statements;
     };
     struct Place {
         uint16_t level;
@@ -204,12 +208,19 @@ private:
     // up to `argument_read_`, the arguments' `)`.
     std::vector<size_t> left_open_;
     size_t argument_read_ = 0;
-    // The last answer of first_of_row(): the next walk back stops there.
+    // The last answers of first_of_row() and assignment_before(): the next
+    // walk back stops there.
     struct Row {
         size_t of = npos;
         size_t first = npos;
     };
+    struct Assigned {
+        size_t of = npos;
+        size_t op = npos;
+        int questions = 0; // `?` open between `op` and `of`
+    };
     mutable Row row_;
+    mutable Assigned assigned_;
     // The last token written that is not a comment: a trailing comment
     // belongs to its item.
     size_t last_noncomment_ = npos;
@@ -222,9 +233,8 @@ private:
     // Case frame, or loose_cases() did.
     std::vector<char> entered_;
     // The first token of a body that takes no label, as before items
-    // decided labels: after a process whose timing control admits none
-    // (`always @e l: x = 1;`, see control_admits_label()), after an
-    // assertion (`assert (c) l: x = 1;`) and inside a statement block's `{`.
+    // decided labels: after an assertion (`assert (c) l: x = 1;`) and inside
+    // a statement block's `{`.
     size_t no_label_ = npos;
     // The `#`s the walk crossed as an item's timing control: `#(d) x = 1;`,
     // `always #(5) begin`.
@@ -460,7 +470,7 @@ private:
     // `#(d)`, `##1`, `wait (c)`.
     bool timing_control(size_t i) const {
         const TK k = kind(i);
-        if (k == TK::At || k == TK::Hash || k == TK::DoubleHash)
+        if (has_trait(k, TimingControl))
             return true;
         if (k != TK::WaitKeyword)
             return false;
@@ -493,6 +503,23 @@ private:
             e = name;
         }
         return e;
+    }
+    // The `@`, `#` or `##` of the timing control whose last token is `p`
+    // (control_end() read backwards), or npos.
+    size_t control_before(size_t p) const {
+        size_t x = invocation_of(p);
+        if (x == npos)
+            x = kind(p) == TK::CloseParenthesis || kind(p) == TK::CloseBracket ? match(p) : p;
+        if (x == npos || x > p)
+            return npos;
+        for (size_t dot; (dot = prev_code(x)) != npos && kind(dot) == TK::Dot;) {
+            const size_t name = prev_code(dot);
+            if (name == npos || !is_identifier_like(t_[name]))
+                return npos;
+            x = name;
+        }
+        const size_t c = prev_code(x);
+        return c != npos && has_trait(kind(c), TimingControl) && control_end(c) == p ? c : npos;
     }
 
     // ---- macro item ends -----------------------------------------------------
@@ -565,15 +592,15 @@ private:
         const size_t start = prefixed_item_start(m);
         const bool statement_start = item_can_start(start);
         const size_t before = prev_code(start);
-        const bool item_start = statement_start ||
-                                (before != npos && ((kind(before) == TK::OpenBrace && opens_brace_body(t_[before])) ||
-                                                    kind(before) == TK::Comma)) ||
-                                after_timing_control(start);
+        const bool item_start =
+            statement_start ||
+            (before != npos && ((kind(before) == TK::OpenBrace && opens_brace_body(t_[before])) ||
+                                kind(before) == TK::Comma));
         bool shape = false;
         bool line = false;
         if (t_[e].lex.ends_source_line && next != npos) {
             if (owns_line_break(m, next)) {
-            } else if (starts_next_item(m, next)) {
+            } else if (starts_next_item(m, next, in_case_body)) {
                 // `` st = en `SEMI `` / `if (!rst_n)`, `` x = `FOO `` / `end`,
                 // `` typedef logic `T `` / `wire w;`: nothing carries the item
                 // on, so the line break ends it there.
@@ -583,7 +610,8 @@ private:
             } else {
                 shape = true;
             }
-        } else if (statement_start) {
+        } else if (statement_start && !t_[m].immutable.syntax.in_property_expr) {
+            // (A property is one expression.)
             shape = same_line_end(m, in_case_item, in_case_body);
         }
         const MacroRole r = t_[m].lex.macro_role;
@@ -662,7 +690,11 @@ private:
     // the tokens before it, so a macro that ends its item makes the next
     // macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
     bool item_can_start(size_t idx) {
-        const size_t p = prev_code(idx);
+        size_t p = prev_code(idx);
+        // `#10 stmt`, `@(e) stmt`, `##1 stmt`: a timing control that starts an
+        // item prefixes a statement.
+        for (size_t c; p != npos && (c = control_before(p)) != npos;)
+            p = prev_code(prefixed_item_start(c));
         if (p == npos)
             return true;
         const TK k = kind(p);
@@ -688,13 +720,7 @@ private:
         // whatever the name lexes as.
         if (const size_t colon = prev_code(p); colon != npos && role(colon) == TokenRole::BlockNameColon)
             return true;
-        // `#10 stmt` and `#(T) stmt` -- a delay control prefixes a statement.
-        if (k == TK::IntegerLiteral || k == TK::RealLiteral || k == TK::TimeLiteral || k == TK::Identifier) {
-            const size_t hash = prev_code(p);
-            if (hash != npos && kind(hash) == TK::Hash)
-                return true;
-        }
-        // The `)` closing a control header or an event/delay control.
+        // The `)` closing a control header.
         if (k == TK::CloseParenthesis && match(p) != npos) {
             const size_t owner = prev_code(match(p));
             if (owner == npos || role(owner) == TokenRole::IntraAssignRepeat)
@@ -731,32 +757,6 @@ private:
             return start;
         }
     }
-    // `@ev `M`, `@ev.triggered `M`, `##1 `M`, `` #`DLY `M `` -- an item
-    // after a timing control that itself stands where an item starts.
-    // (`@(...)` and `#5` item_can_start() already reads.)
-    bool after_timing_control(size_t idx) {
-        size_t q = prev_code(idx);
-        if (q == npos)
-            return false;
-        auto operand = [&](size_t k) {
-            const TK kk = kind(k);
-            return kk == TK::Identifier || kk == TK::MacroUsage || kk == TK::IntegerLiteral ||
-                   kk == TK::RealLiteral || kk == TK::TimeLiteral;
-        };
-        if (!operand(q))
-            return false;
-        for (size_t dot; (dot = prev_code(q)) != npos && kind(dot) == TK::Dot;) {
-            const size_t name = prev_code(dot);
-            if (name == npos || !operand(name))
-                return false;
-            q = name;
-        }
-        const size_t control = prev_code(q);
-        if (control == npos ||
-            !(kind(control) == TK::At || kind(control) == TK::Hash || kind(control) == TK::DoubleHash))
-            return false;
-        return item_can_start(prefixed_item_start(control));
-    }
     // `,` `;` `)` `]` `}` and a ternary's `?` and `:`: a token whose place the
     // formatter decides everywhere.
     bool formatter_places(size_t i) const {
@@ -773,8 +773,7 @@ private:
         if (formatter_places(next))
             return true;
         const size_t before = prev_code(macro);
-        return before != npos &&
-               (kind(before) == TK::At || kind(before) == TK::Hash || kind(before) == TK::DoubleHash);
+        return before != npos && has_trait(kind(before), TimingControl);
     }
 
     // A token that can only carry on the operand in front of it.  A macro
@@ -875,8 +874,10 @@ private:
     // answers, one for each side of the break:
     //  - what stands before the macro must not take `next` (takes_next()):
     //    `` static `M `` / `int x;`, `` typedef `ATTR `` / `enum {...} e;`;
-    //  - `next` must only start an item, whatever the item so far.  A closer
-    //    and a keyword that begins a statement or an item do so anywhere.  What
+    //  - `next` must only start an item, whatever the item so far.  A closer,
+    //    a keyword that begins a statement or an item, and a label, an
+    //    assignment or a timing control the item has no place for do so
+    //    anywhere.  What
     //    classify() knows as a declaration or an instance, and a line that
     //    ends with a macro and is one item with it (`` `CHECK(a) ``,
     //    `` sub #(3) `I(b) ``) do so outside an expression: `` x = `FOO `` /
@@ -884,7 +885,7 @@ private:
     // Any other token goes on with the item: an operator, a cast (`int'(b)`),
     // `signed`, a lone name (`` sub `PARAMS `` / `u (...);`, `` wire `T `` /
     // `w1, w2;`).
-    bool starts_next_item(size_t macro, size_t next) const {
+    bool starts_next_item(size_t macro, size_t next, bool in_case_body) {
         if (stops_item(next))
             return true;
         if (in_for_header(next))
@@ -900,7 +901,8 @@ private:
         if (before != npos && takes_next(before, next))
             return false;
         if (starts_controlled_statement(next) || starts_new_statement_keyword(k) ||
-            k == TK::MinusDoubleArrow)
+            k == TK::MinusDoubleArrow || assigns_again(macro, next, in_case_body) ||
+            controls_statement(macro, next, in_case_body) || labels_statement(macro, next))
             return true;
         if (macro_in_expression(macro))
             return false;
@@ -931,6 +933,129 @@ private:
         const ItemKind item = classify(i, size() - 1);
         return item == ItemKind::Declaration || item == ItemKind::Instance ||
                kind(i) == TK::VoidKeyword || (qualifier(i) && !is_cast(i));
+    }
+    // Is the line that starts at `next` an assignment, after a macro in an
+    // item that has had its own?  One statement assigns once.  A `<=` before
+    // a delay, an event or a `repeat` assigns; any other may compare too, and
+    // no token tells which.  It is read as the assignment where one follows
+    // one: `` q <= a & `MASK `` / `r <= d;`.  So a comparison broken right
+    // there (`` q <= a `AND `` / `b <= c;`) splits.
+    bool assigns_again(size_t macro, size_t next, bool in_case_body) {
+        const TK k = kind(next);
+        size_t x = npos;
+        if (k == TK::OpenBrace)
+            x = next_code(past_group(next) + 1);
+        else if (k == TK::Identifier || k == TK::ThisKeyword || k == TK::SuperKeyword)
+            x = next_code(next + 1);
+        while (x != npos &&
+               (kind(x) == TK::Dot || kind(x) == TK::DoubleColon || kind(x) == TK::OpenBracket)) {
+            const size_t name = kind(x) == TK::OpenBracket ? past_group(x) : next_code(x + 1);
+            x = name == npos ? npos : next_code(name + 1);
+        }
+        if (x == npos || !is_assignment_op(kind(x)))
+            return false;
+        const Assigned before = assignment_before(macro);
+        if (before.op == npos)
+            return false;
+        if (kind(x) != TK::LessThanEquals)
+            return true;
+        const size_t value = next_code(x + 1);
+        return value != npos && (has_trait(kind(value), TimingControl) ||
+                                 role(value) == TokenRole::IntraAssignRepeat ||
+                                 (statement_can_follow(in_case_body) && whole_assignment(before)));
+    }
+    // Can a statement start on the line after the item being read?  Only where
+    // the item stands among statements.  Directly in a case body the next
+    // item starts with a label.
+    bool statement_can_follow(bool in_case_body) const {
+        return !in_case_body && frames_.back().statements;
+    }
+    // Is the item that `before` assigns in an assignment that may be over?  It
+    // starts with its target, so is no declaration, `assign` or
+    // `return a <= b`, and no `?` waits for its `:`.  Only after one is a line
+    // that could go on with the item read as a statement.
+    bool whole_assignment(const Assigned& before) {
+        return before.questions <= 0 &&
+               item_can_start(prefixed_item_start(target_start(before.op)));
+    }
+    // The first token of what the assignment operator at `op` assigns to:
+    // `{a, b}`, `s.x[1]`, `` `REG(q) ``.
+    size_t target_start(size_t op) const {
+        size_t start = op;
+        for (size_t p = prev_code(op); p != npos;) {
+            if (kind(p) == TK::CloseBracket && match(p) != npos && match(p) < p) {
+                p = prev_code(match(p));
+                continue;
+            }
+            const size_t macro = invocation_of(p);
+            start = macro != npos                                   ? macro
+                    : kind(p) == TK::CloseBrace && match(p) != npos ? match(p)
+                                                                    : p;
+            const size_t dot = prev_code(start);
+            if (dot == npos || (kind(dot) != TK::Dot && kind(dot) != TK::DoubleColon))
+                break;
+            p = prev_code(dot);
+        }
+        return start;
+    }
+    // Is the timing control at `next` a statement's, after a macro in an
+    // item?  An assignment takes one right after its operator only.  A
+    // `#(...)` may also be the parameters of the type the macro ends
+    // (`` type T = c `M `` / `#(3)`), and is where a `::` follows it.
+    bool controls_statement(size_t macro, size_t next, bool in_case_body) {
+        if (!has_trait(kind(next), TimingControl))
+            return false;
+        const size_t operand = prev_code(first_of_row(macro));
+        const Assigned before = assignment_before(macro);
+        if (operand == npos || is_assignment_op(kind(operand)) || before.op == npos ||
+            !statement_can_follow(in_case_body))
+            return false;
+        const size_t open = next_code(next + 1);
+        if (kind(next) != TK::Hash || open == npos || kind(open) != TK::OpenParenthesis)
+            return true;
+        const size_t after = next_code(past_group(open) + 1);
+        return whole_assignment(before) && (after == npos || kind(after) != TK::DoubleColon);
+    }
+    // Does the line that starts at `next` begin with a label or a case item's
+    // labels, after a macro in an item that has assigned?  Its `:` belongs to
+    // no `?` before the macro.
+    bool labels_statement(size_t macro, size_t next) const {
+        const Assigned& before = assignment_before(macro);
+        if (before.op == npos || before.questions > 0)
+            return false;
+        for (size_t x = next; x != npos; x = next_code(past_group(x) + 1)) {
+            if (kind(x) == TK::Colon)
+                return x != next;
+            if (is_question(x) || is_assignment_op(kind(x)) || kind(x) == TK::Semicolon ||
+                stops_item(x) || macro_ends_line(x))
+                return false;
+        }
+        return false;
+    }
+    // The assignment before `i` in its item, outside the brackets `i` is not
+    // in: the item's first assignment operator (a `<=` after it compares), or
+    // npos.
+    const Assigned& assignment_before(size_t i) const {
+        if (i == assigned_.of)
+            return assigned_;
+        Assigned found{i, npos, 0};
+        int questions = 0;
+        for (size_t p = prev_code(i); p != npos; p = prev_code(p)) {
+            if (kind(p) == TK::Semicolon || stops_item(p) || ends_item(p) ||
+                (match(p) != npos && match(p) > p))
+                break;
+            if (is_assignment_op(kind(p)))
+                found = {i, p, questions};
+            if (p == assigned_.of) {
+                if (assigned_.op != npos)
+                    found = {i, assigned_.op, questions + assigned_.questions};
+                break;
+            }
+            questions += is_question(p) ? 1 : kind(p) == TK::Colon ? -1 : 0;
+            if (match(p) != npos)
+                p = match(p);
+        }
+        return assigned_ = found;
     }
     // Is there a macro at `i` whose invocation ends its source line?
     bool macro_ends_line(size_t i) const {
@@ -1240,7 +1365,7 @@ private:
     // opening delimiter that is no statement body?
     bool row_in_expression(size_t first) const {
         const size_t before = prev_code(first);
-        if (before == npos)
+        if (before == npos || control_before(before) != npos)
             return false;
         const TK k = kind(before);
         if (is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenParenthesis ||
@@ -2131,6 +2256,13 @@ private:
         pending_place_ = place;
         return true;
     }
+    // Does the block `opener` opens hold statements, where its items assign?  A
+    // generate block's do not.  A block macro may stand for any of them.
+    static bool holds_statements(TK opener) {
+        return opener == TK::BeginKeyword || opener == TK::ForkKeyword ||
+               opener == TK::FunctionKeyword || opener == TK::TaskKeyword ||
+               opener == TK::MacroUsage;
+    }
     // Open a frame at the item being written.
     void push(Scope scope, TK opener, Follow follow = Follow::None) {
         const uint16_t items = at_.level == UINT16_MAX ? at_.level : static_cast<uint16_t>(at_.level + 1);
@@ -2143,10 +2275,12 @@ private:
                                                               : npos;
         const bool case_items = scope == Scope::Case || (macros && below.case_items);
         const bool in_unit = below.in_unit || opens_unit(opener);
+        // What follows a brace-less body stands where its header does.
+        const bool statements = scope == Scope::Body ? below.statements : holds_statements(opener);
         if (scope != Scope::Body)
             open_frames_.push(opener, frames_.size());
-        frames_.push_back(
-            Frame{scope, follow, opener, first_, at_.parent, at_.level, items, false, case_at, case_items, in_unit});
+        frames_.push_back(Frame{scope, follow, opener, first_, at_.parent, at_.level, items, false,
+                                case_at, case_items, in_unit, statements});
     }
     // The next item is the one the header being written owns.
     void push_body(Follow follow) {
@@ -2272,17 +2406,6 @@ private:
         const SyntaxFacts& s = t_[colon].immutable.syntax;
         return s.paren_depth == 0 && s.bracket_depth == 0 ? colon : npos;
     }
-    // Does a statement label stand after the timing control from `start` to
-    // `end`?  As before items decided labels: after `@(e)`, `#(d)`,
-    // `wait (c)`, `#5` and `#d`; not after `@e`, `@*`, `##1` or `#a.b`.
-    bool control_admits_label(size_t start, size_t end) const {
-        const TK e = kind(end);
-        if (e == TK::CloseParenthesis)
-            return kind(start) != TK::DoubleHash;
-        return kind(start) == TK::Hash && end == next_code(start + 1) &&
-               (e == TK::IntegerLiteral || e == TK::RealLiteral || e == TK::TimeLiteral || e == TK::Identifier);
-    }
-
     // The item's main part, from `ms` (after its prefixes).
     size_t main_part(size_t ms) {
         size_t k = ms;
@@ -2300,7 +2423,7 @@ private:
                 return finish(x, ItemKind::Statement);
             // `#5 lbl: x = 1;` -- the statement a timing control leads may
             // have a label of its own.
-            const size_t colon = control_admits_label(k, e) ? label_colon(x) : npos;
+            const size_t colon = label_colon(x);
             if (colon != npos)
                 set_role(colon, TokenRole::LabelColon);
             prev = e;
@@ -2336,14 +2459,16 @@ private:
         if (r == TokenRole::Process) {
             size_t h = k;
             const size_t x = next_code(k + 1);
-            if (x != npos && (kind(x) == TK::At || kind(x) == TK::Hash)) {
+            if (x != npos && has_trait(kind(x), TimingControl)) {
                 if (kind(x) == TK::Hash)
                     delay_[x] = 1;
                 h = control_end(x);
-                if (!control_admits_label(x, h))
-                    no_label_ = next_code(h + 1);
             }
-            return header(h, Follow::None, ItemKind::Statement);
+            const size_t next = header(h, Follow::None, ItemKind::Statement);
+            // The one statement of a process: a module's item follows it.
+            if (frames_.back().scope == Scope::Body)
+                frames_.back().statements = false;
+            return next;
         }
         if (is_case_keyword(kk) && r == TokenRole::ScopeOpen) {
             size_t h = k;

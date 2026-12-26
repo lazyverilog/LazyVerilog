@@ -262,20 +262,48 @@ TEST_CASE("items: label rules kept from before items", "[formatter][items]") {
                                    "end\n"
                                    "always @e l9: x = 9;\n"
                                    "always @(e) l10: x = 10;"));
-    CHECK(tok(v, ":", 0).role != TokenRole::LabelColon);  // @e l3:
-    CHECK(tok(v, ":", 1).role != TokenRole::LabelColon);  // @* l4:
-    CHECK(tok(v, ":", 2).role != TokenRole::LabelColon);  // ##1 l5:
+    CHECK(tok(v, ":", 0).role == TokenRole::LabelColon);  // @e l3:
+    CHECK(tok(v, ":", 1).role == TokenRole::LabelColon);  // @* l4:
+    CHECK(tok(v, ":", 2).role == TokenRole::LabelColon);  // ##1 l5:
     CHECK(tok(v, ":", 3).role == TokenRole::LabelColon);  // #5 l6:
     CHECK(tok(v, ":", 4).role != TokenRole::LabelColon);  // assert (c) l7:
     CHECK(tok(v, ":", 5).role == TokenRole::LabelColon);  // main:
     CHECK(tok(v, ":", 6).role == TokenRole::LabelColon);  // first:
     CHECK(tok(v, ":", 7).role != TokenRole::LabelColon);  // { l8:
-    CHECK(tok(v, ":", 8).role != TokenRole::LabelColon);  // always @e l9:
+    CHECK(tok(v, ":", 8).role == TokenRole::LabelColon);  // always @e l9:
     CHECK(tok(v, ":", 9).role == TokenRole::LabelColon);  // always @(e) l10:
     // `4'b1???` holds digits, not conditionals.
     const auto d = items(in_module("always_comb casez (s) 4'b1???: x = 1; default: x = 0; endcase"));
     CHECK(tok(d, ":", 0).role == TokenRole::CaseItemColon);
     CHECK(tok(d, ":", 1).role == TokenRole::CaseItemColon);
+}
+
+TEST_CASE("items: every timing control leads its statement the same way", "[formatter][items]") {
+    // Each source prints as the one with `#1` does.
+    const std::string sources[] = {
+        "module m;\ninitial #1 x = 1;\ninitial #1 begin\nx = 1;\nend\nalways #1 if (a) x = "
+        "1;\nendmodule\n",
+        "module m;\ninitial #1 // c\nx = 1;\ninitial #1 lbl: begin\nx = 1;\nend\nendmodule\n",
+        "module m;\ninitial begin\n#1 lbl: x = 1;\ncase (s)\n1: #1 l: x = 1;\ndefault: #1 y = "
+        "1;\nendcase\nend\nendmodule\n",
+        "module m;\ninitial #1 `M(a)\ninitial begin\n#1 `M(a)\ny = 1;\n#1 #1 `M(a)\ny = "
+        "1;\nend\nendmodule\n",
+        "module m;\n`F(case (s) 1: #1 `M(a)\n2: x = 1; endcase)\nendmodule\n",
+    };
+    for (const std::string& source : sources) {
+        const std::string expected = format_source(source, FormatOptions{});
+        for (const std::string control :
+             {"##1", "#(d)", "##(d)", "@e", "@(e)", "@e.f", "@*", "#`D", "##`D"}) {
+            const auto with = [&](std::string text) {
+                for (size_t at = 0; (at = text.find("#1", at)) != std::string::npos;
+                     at += control.size())
+                    text.replace(at, 2, control);
+                return text;
+            };
+            INFO(with(source));
+            CHECK(format_source(with(source), FormatOptions{}) == with(expected));
+        }
+    }
 }
 
 TEST_CASE("items: a do-while whose body is a macro", "[formatter][items]") {
