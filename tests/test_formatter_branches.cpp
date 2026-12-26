@@ -407,15 +407,15 @@ TEST_CASE("branch runs: stepping only what a run reaches finds every selection",
 
 TEST_CASE("branch runs: a format-off region leaves the rest of the file to its runs", "[formatter][branch-runs]") {
     // The region in `ifdef X stays as written; the event list below is laid
-    // out per branch: both edges one level in, `begin` under `always_ff`.
+    // out per branch: both edges after the `(`, `begin` under `always_ff`.
     const std::string out = format_twice("module m;\n`ifdef X\n// verilog_format: off\nassign   a=1;\n"
                                          "// verilog_format: on\n`endif\nalways_ff @(posedge clk or\n"
                                          "`ifdef ASYNC_HIGH\nposedge rst)\n`else\nnegedge rst_n)\n`endif\n"
                                          "begin\nq <= d;\nend\nendmodule\n");
     INFO(out);
     CHECK(out.find("\nassign   a=1;\n") != std::string::npos);
-    CHECK(out.find("\n    posedge rst)\n") != std::string::npos);
-    CHECK(out.find("\n    negedge rst_n)\n") != std::string::npos);
+    CHECK(out.find("\n              posedge rst)\n") != std::string::npos);
+    CHECK(out.find("\n              negedge rst_n)\n") != std::string::npos);
     CHECK(out.find("\n  begin\n    q <= d;\n  end\n") != std::string::npos);
 }
 

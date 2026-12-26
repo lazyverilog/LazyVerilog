@@ -3681,7 +3681,7 @@ private:
             place_header_line(tokens, geo, first);
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<TokenRange> skipped;
-            std::vector<TokenRange> directive_lines;
+            std::vector<TokenRange> unplaced;
             // The closers of the broken lists the statement has opened, the
             // innermost last -- a broken statement block's too, whose body
             // the statement's search steps over (`bodies`): its `}` line
@@ -3714,8 +3714,10 @@ private:
                     continue;
                 }
                 const size_t end = line_end(k);
-                if (is_conditional_preprocessor_directive(tokens[k])) {
-                    directive_lines.push_back({k, end + 1});
+                // Lines the search does not place: a directive's, and a
+                // verbatim region's.
+                if (is_conditional_preprocessor_directive(tokens[k]) || is_passthrough(tokens[k])) {
+                    unplaced.push_back({k, end + 1});
                     k = end + 1;
                     continue;
                 }
@@ -3729,22 +3731,23 @@ private:
                 // the user ended the line after (MacroLineBreak) or one a
                 // row of calls broke after (ExpressionMacroEnd -- read
                 // again, the same break is a MacroLineBreak, so the two take
-                // one column), a directive, a blank line BlankLinePass keeps
-                // -- or it is a line of a broken list the statement opened.
+                // one column), a directive or a verbatim region, a blank line
+                // BlankLinePass keeps -- or it is a line of a broken list the statement opened.
                 const Tok& before = tokens[k - 1];
                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
                 const bool blank = opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, k);
-                const bool fixed = !directive_lines.empty() || blank || is_own_line_comment(tokens[k]) ||
+                const bool fixed = !unplaced.empty() || blank || is_own_line_comment(tokens[k]) ||
                                    is_comment(before) || starts_table_line(tokens, k) ||
                                    before.immutable.syntax.role == TokenRole::MacroLineBreak ||
-                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd || kept;
+                                   before.immutable.syntax.role == TokenRole::ExpressionMacroEnd ||
+                                   kept;
                 // A kept break is inside its statement by its kind (after an
                 // operator or `=`, before `?`/`:`), whatever line it leaves:
                 // one before a list's opener too.
                 if (open_lists.empty() && !kept && !(fixed && line_continues(tokens, opts_, k)))
                     break;
-                skipped.insert(skipped.end(), directive_lines.begin(), directive_lines.end());
-                directive_lines.clear();
+                skipped.insert(skipped.end(), unplaced.begin(), unplaced.end());
+                unplaced.clear();
                 lines.emplace_back(k, end);
                 note_lists(k, end);
                 k = end + 1;

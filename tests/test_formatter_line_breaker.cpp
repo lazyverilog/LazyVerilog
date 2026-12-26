@@ -1198,6 +1198,57 @@ endmodule
     }
 }
 
+// clang-format breaks inside `@( )` as inside any parenthesis (its layouts, but
+// for the `begin` line): a line after a comment there stands after the `(`,
+// and the statement around it is searched too.
+TEST_CASE("line breaker: an event list breaks as an expression does", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    auto item = [&](const std::string& src) {
+        const std::string out = format_source("module m;\n" + src + "\nendmodule\n", opts);
+        CHECK(format_source(out, opts) == out);
+        return out.substr(10, out.rfind("endmodule") - 10);
+    };
+    CHECK(item("always @(posedge clk // c\nor negedge rst) x = 1;") ==
+          "  always @(posedge clk // c\n"
+          "           or negedge rst)\n"
+          "    x = 1;\n");
+    CHECK(item("always @(posedge clk && enabledddddddddddddd) x = 1;") ==
+          "  always @(posedge clk &&\n"
+          "           enabledddddddddddddd)\n"
+          "    x = 1;\n");
+    CHECK(item("assert property (@(posedge // z\nclk) disable iff (!rst) aaaaaaaaaaaa && bbbbbbbb "
+               "|-> cc);") == "  assert property (@(posedge // z\n"
+                              "                     clk) disable iff (!rst) aaaaaaaaaaaa &&\n"
+                              "                       bbbbbbbb |->\n"
+                              "                   cc);\n");
+}
+
+// The lines of a `verilog_format: off` region stay as written; the statement's
+// other lines are searched as one, as around a directive.
+TEST_CASE("line breaker: a statement around a format-off region is searched as one",
+          "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(60);
+    const std::string out = format_source("module m;\n"
+                                          "assign x =\n/* t */\nfoo( a , // verilog_format: off\n"
+                                          " x  ,\n"
+                                          " // verilog_format: on\n"
+                                          "b , c );\n"
+                                          "endmodule\n",
+                                          opts);
+    CHECK(out == "module m;\n"
+                 "  assign x =\n"
+                 "             /* t */\n"
+                 "             foo(\n"
+                 "               a, // verilog_format: off\n"
+                 " x  ,\n"
+                 " // verilog_format: on\n"
+                 "               b,\n"
+                 "               c\n"
+                 "             );\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
           "[formatter][line-breaker]") {
     // An enum body, a comment of several lines or a plain directive in the
