@@ -344,3 +344,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - RtlTree answers "no hierarchy found" when the parse takes longer than the 800 ms #327 waits, and gives a partial tree without
   saying so while the project still loads (3 and 200 files: every child listed, no file for any). Ruling: answer at once and say
   that the file or project is still being read; do not wait, as requests are serialized.
+- Found in review 15 (main too, valid code): brackets opened and closed in the branches of a chain inside an expression: 21 of
+  10,000 random statements change on a second run. Smallest: `` initial foo(z, b + q[a `ifdef X0 + {cccccccccc, b} & f(cccccccccc
+  `else + b + f(a `endif )]); `` (each directive on its own line): the `` `else `` line moves 5 columns left. Damaged text: an
+  extra `)` inside `with { }` (8 of 3000), and `a == f({b, c); }` glues the next constraint onto one line.
