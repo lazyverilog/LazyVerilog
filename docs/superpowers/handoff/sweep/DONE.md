@@ -14,3 +14,4 @@
 | a hanging list with a body before its last item | #324 | clang's lambda rule; corpus unchanged; review 12 |
 | data race on the publish deadline (background_publish_due_time_) | #301 | fixed on main by a copy before the wait; own PR dropped |
 | a macro in a `for` header starts an item | #325 | corpus unchanged; smallfix reviews 3 and 4 |
+| trailing blanks of a `//` comment count in the width | #323 | corpus unchanged; 13 of 14,000 generated statements unsettled before, 0 after; review 12 |
