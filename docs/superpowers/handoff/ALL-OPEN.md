@@ -334,3 +334,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Found in review 13 (main too): `assert property (@(posedge clk) a dist {..})` past the limit keeps an odd indent; `1: assert (a)`
   stays on its label's line while its `else` goes under it. An inline constraint inside `[..]` prints `a<1`: the operator
   spacing rule reads `bracket_depth`, not whether the operator is the constraint's own.
+- Found in review 14 (main too): (a) `recover()`: a `)` that closes its `(` must also drop a `[` opened after it. `foreach (q[i) {...}`
+  makes the constraints after it operands, and the second run changes them. Own small PR; half-typed `q[i` is common. (b) The
+  "holds only macros" body check asks `paren_depth > 0` for "is this `{` an operand": `` coverpoint q[{`A}] { `` lays `` {`A} ``
+  out as a body. It runs before the bracket kinds are final, so it cannot read `in_expression_bracket`. (c) A broken body in the
+  first item of a `{` list stands from the line's column; clang-format indents it from the item. A test pins today's layout.
