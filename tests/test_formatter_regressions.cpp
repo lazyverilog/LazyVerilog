@@ -8590,10 +8590,10 @@ TEST_CASE(
     };
     FormatOptions opts;
     opts.column_limit = 60;
-    check_format_scales("nested constraint blocks", 3.0, nests("if (a) { ", " }", 16, 50),
+    // Healthy is up to 2.2 and 3.0 on Linux, 2.9 and 4.3 on macOS; the lookup
+    // above is 53 and 19.
+    check_format_scales("nested constraint blocks", 6.0, nests("if (a) { ", " }", 16, 50),
                         nests("if (a) { ", " }", 1, 800), opts);
-    // Healthy is 2.1 to 2.9 on Linux and Windows, 2.9 to 4.3 on macOS; the
-    // lookup above is 19.
     check_format_scales("nested calls with blocks", 6.0,
                         nests("a == foo(r.randomize() with { ", " });", 8, 50),
                         nests("a == foo(r.randomize() with { ", " });", 1, 400), opts);
