@@ -348,3 +348,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   10,000 random statements change on a second run. Smallest: `` initial foo(z, b + q[a `ifdef X0 + {cccccccccc, b} & f(cccccccccc
   `else + b + f(a `endif )]); `` (each directive on its own line): the `` `else `` line moves 5 columns left. Damaged text: an
   extra `)` inside `with { }` (8 of 3000), and `a == f({b, c); }` glues the next constraint onto one line.
+- Found in review 16: (a) with no column limit, nested blocks still cost the square of their depth (main too). (b) The nested-block
+  guards miss two milder faults: reading every token of a skipped body (2.7 of 3) or the lists inside it (2.3 of 3).
+- Deep nesting on main: `ExpressionShape::parse()` and `break_long_lines()`'s `statements` recurse per level and overflow the stack
+  at limit 60 (in work); nested `` `ifdef `` at depth 1000 takes 5 s, with `` `else `` 9 s (cause to find).
