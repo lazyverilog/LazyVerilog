@@ -231,7 +231,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   `cfg.get().active`, `lib::gcfg.active`, `reg_c::inst.active`, `?:` and `` `CFG `` receivers; one header
   layout also edits `cfg.active`; warm-cache enum member lookups empty; two-projects folder loses macro
   constructors; highlight/rename slow with thousands of one field name. (Check which #301 covers.)
-- (fix on hand: the resolver decides, 2198/2198, needs a fresh review, own PR after #336) #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
+- (fix on hand: local/completion 43599bc, 2198/2198, reviewed three times, ready; own PR after #336) #283/#286/#288 completion: interface class base members; typedef base named like a class; wildcard
   import + same-name file class offers both; nested class base; array/queue handle without index offers
   element members; `super.` offers own members after a same-named base; two projects declaring the
   same class (ClassFinder, OverrideClassView, `find_class`, scan order, tie order, `h.` completion) —
@@ -244,10 +244,10 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   handled last; a newly listed file's facts twice; burst header-shard config depends on worker order.
 - #282 AutoInst positional: VS Code command never clicked; Neovim smokes skipped in CI; translate_off
   refusal not run through synthesis; `` `ifdef `` choosing between includes unseen.
-- (fix on hand: local/diagram, in review) #284/#289/#290 diagram: compare-with-parameter reset level
+- (fix on hand: local/diagram b88b7aa, 2195/2195, reviewed except its last commit, which makes flop_chains() linear; own PR) #284/#289/#290 diagram: compare-with-parameter reset level
   unknown; "in 2 loops" wording for generate blocks; lines over 120 characters silently dropped.
   Left as limits: framebuf marked FIFO (not reproduced with a small example); partly undriven bus (documented).
-- (fix on hand: local/server 360ab22, in review) Found 2026-12-26, on main as well: references asked right after an edit or an open, before the parse,
+- (fix on hand: local/server 360ab22, reviewed, ready; conflicts with main in tests/request_reply_cli_smoke.cpp; own PR) Found 2026-12-26, on main as well: references asked right after an edit or an open, before the parse,
   answer from the text on disk or with nothing. Rename waits or refuses.
 - (same fix) Found 2026-12-26: `codeAction` and `documentSymbol` answer without the tree while a file is parsed.
 - (same fix) Found 2026-12-26, on main before #327 as well: a client that keeps sending requests after `exit` can
