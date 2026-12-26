@@ -8,10 +8,12 @@
 #include <cctype>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace svfmt {
@@ -3658,11 +3660,24 @@ private:
             return last;
         };
         const Search search{tokens, geo, measure, lists, list_of};
-        // The statements of [begin, end) in source order; the body of a
-        // broken statement block inside parentheses after the statement
-        // that holds it (its lines are the body's own statements).
-        std::function<void(size_t, size_t)> statements = [&](size_t begin, size_t end_of_range) {
-        for (size_t first = begin; first < end_of_range;) {
+        // The statements still to be searched, the next range last: in
+        // source order, the body of a broken statement block inside
+        // parentheses after the statement that holds it (its lines are the
+        // body's own statements) and before the one after.  A list, since the
+        // input sets how deep blocks nest.
+        struct Range {
+            size_t first, end;
+            bool body; // of a block, still to be placed
+        };
+        std::vector<Range> ranges{{0, tokens.size(), false}};
+        while (!ranges.empty()) {
+            if (std::exchange(ranges.back().body, false))
+                place_body(tokens, geo, ranges.back().first, ranges.back().end);
+            const size_t first = ranges.back().first;
+            if (first >= ranges.back().end) {
+                ranges.pop_back();
+                continue;
+            }
             place_header_line(tokens, geo, first);
             std::vector<std::pair<size_t, size_t>> lines{{first, line_end(first)}};
             std::vector<TokenRange> skipped;
@@ -3768,28 +3783,28 @@ private:
                 geo.invalidate(first, lines.back().second);
                 continue;
             }
-            // Each broken block's body stands one indent in from its `}`,
-            // wherever that line went: where the search placed it, at the
-            // column of the line the block opens on, or, in a statement the
-            // search refused, where the list around it has it (indent_shift:
-            // the columns from where IndentPass put the body; a conditional
-            // directive's line stays at column 0); then its statements are
-            // searched.
-            for (const auto& [a, close] : bodies) {
-                const int placed = geo.line_indent(close);
-                const int scope = tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
-                if (placed != scope) {
-                    for (size_t j = a; j < close; ++j)
-                        if (!is_conditional_preprocessor_directive(tokens[j]))
-                            tokens[j].mutable_.wrap.indent_shift += placed - scope;
-                    geo.invalidate(a - 1, close);
-                }
-                statements(a, close);
-            }
-            first = k;
+            ranges.back().first = k;
+            for (const auto& [a, close] : bodies | std::views::reverse)
+                ranges.push_back({a, close, true});
         }
-        };
-        statements(0, tokens.size());
+    }
+
+    // The body [first, close) of a broken block stands one indent in from its
+    // `}`, wherever that line went: where the search placed it, at the
+    // column of the line the block opens on, or, in a statement the
+    // search refused, where the list around it has it (indent_shift:
+    // the columns from where IndentPass put the body; a conditional
+    // directive's line stays at column 0).
+    static void place_body(TokenStream& tokens, LineGeometry& geo, size_t first, size_t close) {
+        const int placed = geo.line_indent(close);
+        const int scope =
+            tokens[close].mutable_.indent.base_indent + tokens[close].mutable_.wrap.indent_shift;
+        if (placed == scope)
+            return;
+        for (size_t j = first; j < close; ++j)
+            if (!is_conditional_preprocessor_directive(tokens[j]))
+                tokens[j].mutable_.wrap.indent_shift += placed - scope;
+        geo.invalidate(first - 1, close);
     }
 
     // The line `first` starts is a module header's own `import`, `#` or port
