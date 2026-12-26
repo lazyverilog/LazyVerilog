@@ -12801,3 +12801,26 @@ TEST_CASE("align by item: a declaration between statements keeps out of their gr
     CHECK(format_stable(input, opts) == expected);
     CHECK(format_stable(expected, opts) == expected);
 }
+
+TEST_CASE("formatter regression: a dist takes a line per row in a block broken for its width too",
+          "[formatter][regression]") {
+    // The block breaks before the search (two statements) or in it (one, past
+    // the limit): the `dist` is laid out alike, and as in a constraint.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    const std::string dist = "      x dist {\n        1 := 2,\n        bb :/ 3\n      };\n";
+    const std::string head = "module m;\n  initial begin\n    void'(r.randomize() with {";
+    const std::string tail = "    });\n  end\nendmodule\n";
+    const std::string row = "x dist {1 := 2, bb :/ 3};";
+    CHECK(format_stable(head + row + "});\nend\nendmodule\n", opts) == head + "\n" + dist + tail);
+    CHECK(format_stable(head + row + " e == 1;});\nend\nendmodule\n", opts) ==
+          head + "\n" + dist + "      e == 1;\n" + tail);
+    // A comment before the `dist` settled in the second run only.
+    CHECK(format_stable(head + "/* b */ " + row + "});\nend\nendmodule\n", opts) ==
+          head + " /* b */\n" + dist + tail);
+    // On a line that fits it stays, as the block does.
+    opts.column_limit = 80;
+    const std::string kept = head + " " + row + " });\n  end\nendmodule\n";
+    CHECK(format_stable(kept, opts) == kept);
+}
