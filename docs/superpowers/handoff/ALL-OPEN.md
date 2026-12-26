@@ -19,6 +19,11 @@ decision and the one place that owns it, and change it there. If the fix needs a
 place that decides the same thing, the design is wrong: stop and change the design (its own PR), or record it. Reviewers
 reject a patch that only hides the symptom, even when its output is right.
 
+**Order (owner, 2026-12-26, overrides the order below):** "버그들은 기록만 하고 정렬정리 먼저 진행해. 정렬정리까지 진행하고
+버그들로 다시 돌아올지 그때 결정하자". Finish the open PRs, then part A (alignment engine). New bugs are recorded here and not
+fixed; fixed at once is only what crashes or hangs the server, loses code or changes it wrongly. After part A, stop and ask the
+owner whether to go on with the bugs; do not start `case (s) inside` or sections 2-5 before that answer.
+
 ## How to work this list
 
 - Owner rule for all of it: "리뷰에서 나온 작은문제도 전부 포함 전부다 진행해" (release excluded).
