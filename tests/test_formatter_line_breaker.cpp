@@ -1364,6 +1364,23 @@ TEST_CASE("line breaker: a large nested expression keeps to the limit", "[format
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("line breaker: a blank after a // comment has no width", "[formatter][line-breaker]") {
+    // The output has no blank there, so the layout is the one without it.
+    FormatOptions opts;
+    opts.column_limit = 36; // the line's width
+    const std::string text = R"(module m;
+  assign y = foo(aaaa, bb) + x; // c
+endmodule
+)";
+    CHECK(format_source(text, opts) == text);
+    for (const std::string blank : {" ", "   ", "\t"}) {
+        CAPTURE(blank);
+        std::string blanks = text;
+        blanks.insert(blanks.find("// c") + 4, blank);
+        CHECK(format_source(blanks, opts) == text);
+    }
+}
+
 TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-breaker][scaling]") {
     // The levels a state is nested in are shared between the states, not
     // copied into each.  Ten times as deep: a ratio of 14 to 26 here (the

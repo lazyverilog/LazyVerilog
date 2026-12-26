@@ -556,9 +556,14 @@ private:
             // body (collect_disabled_region_body()), so one reaching here
             // closes nothing: it is an ordinary comment, indented like one.
             // As a passthrough it rendered at column 0.
-            add_token(TK::Unknown, marker, marker_pos, false,
-                      !trailing_off && format_off,
-                      comment_kind, format_off && !trailing_off, false);
+            const bool verbatim = !trailing_off && format_off;
+            // Blanks between a `//` comment's text and its line's end are not
+            // part of the comment: the output has none there, so no width may
+            // count them.  A verbatim marker keeps its bytes.
+            if (comment_kind == CommentLexemeKind::Line && !verbatim)
+                marker = marker.substr(0, marker.find_last_not_of(" \t") + 1);
+            add_token(TK::Unknown, marker, marker_pos, false, verbatim, comment_kind,
+                      format_off && !trailing_off, false);
             if (format_off) {
                 disabled_ = true;
                 just_entered_disabled_region_ = true;
