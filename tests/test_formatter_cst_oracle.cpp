@@ -177,6 +177,15 @@ const std::vector<Fact>& facts() {
                     (o.owner == SyntaxKind::ParameterPortList || o.owner == SyntaxKind::ParameterValueAssignment);
          },
          true},
+        // An element's direction, or the `import`/`export`/`clocking` in its
+        // place.
+        {"modport direction",
+         [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::ModportDirection; },
+         [](const Owner& o) {
+             return (o.owner == SyntaxKind::ModportSimplePortList || o.owner == SyntaxKind::ModportSubroutinePortList ||
+                     o.owner == SyntaxKind::ModportClockingPort) &&
+                    o.kind != TokenKind::Comma && o.kind != TokenKind::Identifier;
+         }},
     };
     return table;
 }

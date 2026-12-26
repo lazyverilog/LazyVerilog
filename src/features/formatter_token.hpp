@@ -471,6 +471,9 @@ enum class TokenRole : uint8_t {
     HeaderImport,        // the `import` of a module header's own import, `module m import p::*; (...)`
                          // -- not a module item's, a package's or a DPI one
     PackedDimensionOpen, // the `[` such a declaration's packed dimension starts at, after its type
+    ModportDirection,    // what a modport's list element starts with, past attributes: `input a`,
+                         // `import f`, `clocking cb` -- not the `.b(x)` or `c` that goes on with
+                         // the direction before it
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

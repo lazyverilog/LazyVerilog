@@ -1204,6 +1204,7 @@ private:
         members();
         nested_body_levels();
         commas();
+        modport_directions();
         macro_rows();
         declarations();
     }
@@ -1338,6 +1339,28 @@ private:
             const size_t own = s.item_first == npos ? npos : t_[s.item_first].immutable.syntax.enclosing_open;
             const bool body = e != npos && kind(e) == TK::OpenBrace && opens_brace_body(t_[e]);
             set_role(x, e == own || body ? TokenRole::ItemComma : TokenRole::ListComma);
+        }
+    }
+
+    // ---- modport directions --------------------------------------------------
+
+    // The first token of each element of `modport m (input a, b, import f);`
+    // that is a direction or stands for one: ModportDirection.
+    void modport_directions() {
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]))
+                continue;
+            const SyntaxFacts& s = t_[x].immutable.syntax;
+            const bool after_comma = s.role == TokenRole::ListComma && s.enclosing_open != npos &&
+                                     t_[s.enclosing_open].immutable.syntax.bracket == BracketKind::ModportPorts;
+            if (!after_comma && (s.bracket != BracketKind::ModportPorts || match(x) == npos || match(x) < x))
+                continue;
+            size_t first = next_code(x + 1);
+            while (first != npos && t_[first].lex.in_attribute_instance)
+                first = next_code(first + 1);
+            if (first != npos && (is_port_direction(kind(first)) || kind(first) == TK::ImportKeyword ||
+                                  kind(first) == TK::ExportKeyword || kind(first) == TK::ClockingKeyword))
+                set_role(first, TokenRole::ModportDirection);
         }
     }
 
