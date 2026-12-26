@@ -23,3 +23,4 @@
 | a struct body in parentheses is not searched | #332 | 4 corpus files at the default, all read; reviews 12 and 13 |
 | `nvim-client-smoke` failed at random | #327 (owner) | the command ran before the parse was done; 8 of 40 loaded runs failed without the wait, 0 of 40 with it |
 | a `with` block in any bracket of an expression is an operand | #333 | corpus unchanged; 19 of 10,000 random statements changed on a second run before, none now; review 14 |
+| an unclosed `[` or `(` inside a closed pair spoiled the lines after it | #335 | corpus unchanged; one bracket removed from 3000 texts: 36 better, 0 worse; review 15 |
