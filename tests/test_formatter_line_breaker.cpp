@@ -21,6 +21,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 namespace {
 
@@ -1504,17 +1507,55 @@ TEST_CASE("line breaker: a large nested expression keeps to the limit", "[format
     CHECK(format_source(out, opts) == out);
 }
 
+static std::string without_blanks(std::string text) {
+    std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
+    return text;
+}
+
 TEST_CASE("line breaker: the depth of an expression has no limit", "[formatter][line-breaker]") {
     // The call stack must not grow with the input: 6000 deep ended the process.
-    const auto without_blanks = [](std::string text) {
-        std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
-        return text;
-    };
     FormatOptions opts;
     opts.column_limit = 60;
     const std::string text = "module m;\nassign x = " + std::string(7000, '(') + "b" +
                              std::string(7000, ')') + ";\nendmodule\n";
     CHECK(without_blanks(format_source(text, opts)) == without_blanks(text));
+}
+
+TEST_CASE("line breaker: the depth of blocks in parentheses has no limit",
+          "[formatter][line-breaker]") {
+    // The same with little stack, since the output grows with the square of
+    // the depth: a thread with 512 KB, as macOS gives one, or on Windows, where
+    // there is no pthread, the main thread and its 1 MB.
+    struct Job {
+        std::string text{"module m;\ninitial begin\n"}, out;
+    } job;
+    constexpr int kDepth = 2000;
+    for (int i = 0; i < kDepth; ++i)
+        job.text += "f(r.randomize() with { a == ";
+    job.text += "1";
+    for (int i = 0; i < kDepth; ++i)
+        job.text += "; })";
+    job.text += ";\nend\nendmodule\n";
+    const auto format = [](void* arg) -> void* {
+        auto& each = *static_cast<Job*>(arg);
+        FormatOptions opts;
+        opts.column_limit = 60;
+        opts.indent_size = 1;
+        each.out = format_source(each.text, opts);
+        return nullptr;
+    };
+#ifndef _WIN32
+    pthread_attr_t small;
+    REQUIRE(pthread_attr_init(&small) == 0);
+    REQUIRE(pthread_attr_setstacksize(&small, 512 * 1024) == 0);
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &small, format, &job) == 0);
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&small);
+#else
+    format(&job);
+#endif
+    CHECK(without_blanks(job.out) == without_blanks(job.text));
 }
 
 TEST_CASE("line breaker: a blank after a // comment has no width", "[formatter][line-breaker]") {
