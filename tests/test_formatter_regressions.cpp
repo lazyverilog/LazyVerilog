@@ -12851,3 +12851,20 @@ TEST_CASE("formatter regression: a dist takes a line per row in a block broken f
     const std::string kept = head + " " + row + " });\n  end\nendmodule\n";
     CHECK(format_stable(kept, opts) == kept);
 }
+
+TEST_CASE("formatter regression: a declaration of any type name starts a line of its own after a macro",
+          "[formatter][regression]") {
+    // The user ended the macro's line and a declaration follows, so the macro
+    // is an item: how the type is spelled does not matter.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    for (const char* declaration : {"my_t t;", "p::q::my_t t;", "my_if.mp ifp;", "my_if.mp ifp [2];",
+                                    "base_c #(int)::this_t t;", "p::base_c #(int, 4)::this_t t;"}) {
+        INFO(declaration);
+        const std::string expected = "module m;\n  sub `FOO\n  " + std::string(declaration) + "\nendmodule\n";
+        CHECK(format_stable(expected, opts) == expected);
+    }
+    // What is no declaration still continues the statement.
+    const std::string call = "module m;\n  initial begin\n    x = `FOO\n        my_if.mp;\n  end\nendmodule\n";
+    CHECK(format_stable(call, opts) == call);
+}
