@@ -1139,8 +1139,17 @@ private:
             const size_t last_item = last_start == npos ? first : last_start;
             bool fixed_other = false;
             bool fixed_plain = false; // a fixed break inside but a broken block's `}` in the last item
+            // An item before the last holds a broken body directly.  Such a
+            // list does not hang from its `(`: its first item starts a line
+            // too, so every item is indented alike and the body is not past
+            // the opener (clang's DisallowLineBreaks, "A lambda followed by
+            // another arg", also of a `(` only).
+            bool body_before_last = false;
             bool whole = !must;
             for (size_t p = open + 1; p <= close; ++p) {
+                body_before_last = body_before_last ||
+                                   (s_.kind(open) == TK::OpenParenthesis && last_item != npos &&
+                                    p < last_item && closes_broken_block(p) && encloses(open, p));
                 fixed_other = fixed_other || (p != first && s_.fixed_start(p));
                 const bool in_last = last_item != npos && p > last_item && p < close;
                 whole = whole && (!s_.fixed_start(p) || in_last);
@@ -1151,7 +1160,7 @@ private:
             auto allow = [&](ListLayout layout) { allowed |= 1u << static_cast<unsigned>(layout); };
             if (whole)
                 allow(ListLayout::Whole);
-            if (list.block || !fixed_first)
+            if (list.block || (!fixed_first && !(body_before_last && open_break)))
                 allow(ListLayout::Broken);
             if (open_break) {
                 allow(ListLayout::OpenEach);
@@ -1829,6 +1838,12 @@ private:
         st.stack.push(levels_, next);
         if (next.list >= 0)
             lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
+    }
+
+    // The bracket closed at p stands directly in the one opened at `open`.
+    bool encloses(size_t open, size_t p) const {
+        const size_t o = s_.tok(p).immutable.syntax.matching_token;
+        return o != npos && t_[o].immutable.syntax.enclosing_open == s_.index(open);
     }
 
     // Position p is the `}` of a broken statement block.

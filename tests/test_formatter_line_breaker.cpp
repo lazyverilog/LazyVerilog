@@ -1405,6 +1405,87 @@ TEST_CASE("line breaker: search time scales with nesting", "[formatter][line-bre
     }
 }
 
+TEST_CASE("line breaker: a list with a body before its last item breaks after its bracket",
+          "[formatter][line-breaker]") {
+    // clang-format's layouts, with a lambda for the `with` block.
+    const std::vector<std::string> cases = {
+        R"(module m;
+  initial begin
+    foo(
+        r.randomize() with {
+          a < 1;
+          b < 2;
+        },
+        second);
+    foo(
+        first,
+        r.randomize() with {
+          a < 1;
+          b < 2;
+        },
+        third);
+  end
+endmodule
+)",
+        // In the last item, or the only one, the list hangs.
+        R"(module m;
+  initial begin
+    foo(first, r.randomize() with {
+      a < 1;
+      b < 2;
+    });
+    foo(r.randomize() with {
+      a < 1;
+      b < 2;
+    });
+  end
+endmodule
+)",
+        // Nor does a body one bracket deeper, or one in braces, break it.
+        R"(module m;
+  initial begin
+    foo(bar(r.randomize() with {
+      a < 1;
+      b < 2;
+    }),
+        second);
+    foo('{first,
+          r.randomize() with {
+            a < 1;
+            b < 2;
+          },
+          third});
+  end
+endmodule
+)",
+    };
+    for (const std::string& text : cases) {
+        CAPTURE(text);
+        for (const int limit : {40, 80}) {
+            CAPTURE(limit);
+            FormatOptions opts;
+            opts.column_limit = limit;
+            opts.function_call.layout = "hanging";
+            CHECK(format_source(text, opts) == text);
+        }
+    }
+    // With no limit too, where the user broke the body.
+    FormatOptions opts;
+    opts.function_call.layout = "hanging";
+    CHECK(format_source("module m;\n  initial begin\n    foo(r.randomize() with {\n a < 1; }, "
+                        "second);\n  end\nendmodule\n",
+                        opts) == R"(module m;
+  initial begin
+    foo(
+        r.randomize() with {
+          a < 1;
+        },
+        second);
+  end
+endmodule
+)");
+}
+
 TEST_CASE("line breaker: a line is indented from the line its bracket or `=` stands on", "[formatter][line-breaker]") {
     // clang's LastSpace.  The columns are clang-format's for the same C++.
     FormatOptions opts;
