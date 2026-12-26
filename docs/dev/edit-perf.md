@@ -456,24 +456,13 @@ holds the other worker; on one CPU it always is.
 ## Argument names on class calls (#65)
 
 `append_argument_hints()` walks the tree once for the calls in the requested lines and asks
-`Analyzer::callee_formals()` about all of them together.  That is the inference of
-`definition_of_state()`, once per call, so everything a second call would ask again is kept for
-the request in `DefinitionTreeQueries` (classes by name, what a class extends, the methods it
-inherits).  A name is followed through at most `kMaxTypeNames` others, or classes that extend and
-parameterize each other in circles would never end; a lookup cut short shows nothing.  The answer
-is kept on the `DocumentState` until the buffer, another open buffer or the project snapshot
-changes, because the editor asks again while the parse runs and gets the old tree's answer.  One
-answer is kept, for one set of calls: a request for another range, right after scrolling, is
-worked out again.
+`Analyzer::callees()` about all of them together. Their names are resolved by the name resolver
+([name-resolution.md](name-resolution.md)) over the graphs of the project, which are kept, with
+every answer worked out so far, until a buffer or the project snapshot changes. An edit
+therefore costs a new project of the same graphs and the types that the calls of the file go
+through. While the parse of an edit runs, the old tree and its graph answer.
 
-Server round trip on Windows, whole file, uvm-core indexed, a generated register model:
-
-| file | `argument_names = false`, new tree | new tree | with the edit (old tree) |
-|---|---|---|---|
-| 200 registers, 2809 lines, 5003 names | 12 ms | 60 ms | 12 ms |
-| 800 registers, 11209 lines, 20003 names | 47 ms | 219 ms | 62 ms |
-
-Over the 411 files of OpenTitan's UVM code the slowest first answer was 33 to 56 ms, on a busy machine.
-A class at the end of a chain of 300 base classes takes 0.3 s, of 30 about 40 ms.  Guards:
+Hints of a whole file right after an edit take 4 to 7 ms (median) in riscv-dv and core-v-verif, on
+four cores. Guards:
 "argument hints: a register model costs what its length does" (`[scaling]`) and "argument
 hints: circles across files end".

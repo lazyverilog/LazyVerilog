@@ -121,6 +121,7 @@ enum class DeclKind : uint8_t {
 
 struct Decl {
     DeclKind kind{DeclKind::Variable};
+    bool has_default{false}; ///< of a formal: a call may leave it out
     Id name{kNone};
     Id scope{kNone};
     Id type{kNone};  ///< an Expr; of a subroutine what it returns
@@ -161,6 +162,7 @@ enum class Role : uint8_t {
     /// is not known: `imm` of `RANDOMIZE_WITH(item, imm == 1;) is a member of
     /// `item`.  `qualifier` is a chain of Arg, the arguments that are values.
     Given,
+    New,     ///< the `new` of a call; `qualifier` is the callee
     Foreign, ///< a name of C: `import "DPI-C" name = function int f();`
     /// Skipped by the parser after a syntax error: what it means is a guess.
     Skipped,

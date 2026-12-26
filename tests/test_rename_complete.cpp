@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -519,6 +520,29 @@ TEST_CASE("rename complete: refused when a macro's body writes a signal of the m
                                             "  always_ff @(posedge clk) `STALL;\nendmodule\n"
                                             "module n;\n  logic busy;\nendmodule\n"}}),
                   "STALL");
+}
+
+TEST_CASE("rename complete: refused when a macro's argument has the name as its default",
+          "[rename][rename-complete]") {
+    // The calls that leave the argument out write it, and where it is written is
+    // not in their file.
+    check_refused(Project("root", {{"m.svh", "\n\n`define LOG(X, TO = root()) TO.log(X)\n"},
+                                   {"p.sv", "`include \"m.svh\"\npackage p;\nclass o;\n"
+                                            "  function void log(int n); endfunction\nendclass\n"
+                                            "function o <root>(); return null; endfunction\n"
+                                            "function void f();\n  `LOG(1);\n  `LOG(1, <root>());\n"
+                                            "endfunction\nendpackage\n"}}),
+                  "LOG");
+}
+
+TEST_CASE("rename complete: an argument of a constructor that is returned, or in parentheses",
+          "[rename][rename-complete]") {
+    check_complete(Project("size", {{"p.sv", "package p;\nclass c;\n"
+                                             "  function new(int <size>); endfunction\n"
+                                             "  static function c make(); return new(.<size>(1)); endfunction\n"
+                                             "  extern static function c made();\nendclass\n"
+                                             "function c c::made();\n  c h;\n  h = (new(.<size>(2)));\n"
+                                             "  return (new(.<size>(3)));\nendfunction\nendpackage\n"}}));
 }
 
 TEST_CASE("rename complete: refused when a macro pastes the name together",
@@ -2386,4 +2410,52 @@ TEST_CASE("rename complete: an open package without the name is still being pars
     });
     CHECK(provide_rename(analyzer, rename_params(project.uri("b.svh"), at)).changes->size() == 2);
     later.join();
+}
+
+// A header is parsed again when what `include`s it is indexed.
+TEST_CASE("rename complete: the file asked from is parsed again meanwhile",
+          "[rename][rename-complete]") {
+    const Project project("cfg", {{"p.sv", "package p;\n  class <cfg>; endclass\n"
+                                           "  class env; <cfg> c; endclass\nendpackage\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", true);
+    const auto uri = project.uri("p.sv");
+    const auto& text = project.files.front().text;
+    std::atomic<bool> stop{false};
+    std::thread parses([&] {
+        while (!stop) {
+            analyzer.enqueue_parse(uri, text);
+            analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+        }
+    });
+    const auto at = Project::position(text, project.files.front().marks.front());
+    std::string wrong;
+    for (int i = 0; i < 2000 && wrong.empty(); ++i) {
+        std::string refusal;
+        const auto found = analyzer.rename_locations(uri, at.line, at.character, "other", refusal);
+        if (refusal.empty() && found.size() != 2)
+            wrong = std::to_string(found.size()) + " places in round " + std::to_string(i);
+        if (!analyzer.identifier_at(uri, at.line, at.character))
+            wrong = "no name in round " + std::to_string(i);
+    }
+    stop = true;
+    parses.join();
+    CHECK(wrong == "");
+}
+
+TEST_CASE("rename: a name is not looked for in the text before an edit", "[rename]") {
+    const Project project("cfg", {{"m.sv", "module m;\n  logic aaa;\n  logic <cfg>;\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "m.sv", true);
+    const auto uri = project.uri("m.sv");
+    analyzer.set_parse_paused(true);
+    analyzer.enqueue_parse(uri, "\n" + project.files.front().text);
+    CHECK_FALSE(analyzer.identifier_at(uri, 2, 9)); // `aaa` now, `cfg` before
+    CHECK_THROWS_AS(prepare_rename(analyzer, position_params(uri, lsPosition(2, 9))),
+                    RenameRefused);
+    analyzer.set_parse_paused(false);
+    analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+    const auto found = analyzer.identifier_at(uri, 2, 9);
+    REQUIRE(found);
+    CHECK(found->name == "aaa");
 }

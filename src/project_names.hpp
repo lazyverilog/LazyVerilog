@@ -1,0 +1,43 @@
+#pragma once
+
+#include "analyzer.hpp"
+#include "name_resolver.hpp"
+
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+/// Of the text of @p state and of what it `include`s, as it reads them.
+std::shared_ptr<const std::vector<names::File>> document_names(const DocumentState& state);
+
+/// The name graphs of everything as it is open, and of the index for the rest,
+/// with what was found out about them.
+struct Analyzer::ProjectNames {
+    ProjectNames(std::vector<names::File> files,
+                 const std::vector<std::shared_ptr<const DocumentState>>& states,
+                 const std::shared_ptr<const std::vector<ExtraIndexInfo>>& extra,
+                 std::shared_ptr<const ProjectParseInputs> inputs);
+    /// The same with other files.
+    ProjectNames(std::vector<names::File> files, const ProjectNames& other)
+        : inputs(other.inputs), project(std::move(files)) {}
+
+    bool is_of(const std::vector<std::shared_ptr<const DocumentState>>& states,
+               const std::shared_ptr<const std::vector<ExtraIndexInfo>>& snapshot,
+               const std::shared_ptr<const ProjectParseInputs>& now) const;
+
+    // Not kept alive: a text and its tree are large.
+    std::vector<std::weak_ptr<const DocumentState>> open;
+    std::weak_ptr<const std::vector<ExtraIndexInfo>> extra;
+    /// Of a file by its uri, in `extra`.
+    std::shared_ptr<const std::unordered_map<std::string, size_t>> place;
+    std::shared_ptr<const ProjectParseInputs> inputs; ///< `File::projects` points into it
+    /// Files that call macros another file defines were left as they are.
+    bool lacks_macros{false};
+    const names::Project project;
+    std::mutex mutex; ///< for the resolvers, which remember
+    names::Resolver resolver{project};
+    /// For what is shown at one place; see callees().
+    names::Resolver display{project, names::Resolver::For::Display};
+};

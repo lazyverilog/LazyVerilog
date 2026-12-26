@@ -123,7 +123,13 @@ struct Meaning {
 
 class Resolver {
   public:
-    explicit Resolver(const Project& project) : project_(project) {}
+    enum class For : uint8_t {
+        Rename, ///< a type parameter is each type the project gives it
+        /// What shows one answer: a type parameter is its default, and see packaged().
+        Display,
+    };
+    explicit Resolver(const Project& project, For purpose = For::Rename)
+        : project_(project), purpose_(purpose) {}
 
     /// Of a use of a type parameter's member, the members of every type the
     /// project gives it: `decls` can hold several that are unrelated.
@@ -248,6 +254,9 @@ class Resolver {
     Found in_package(std::string_view package, std::string_view name, bool type_only,
                      const Context& at, std::set<ScopeRef>& seen);
     Found in_unit(const Context& at, std::string_view name, bool type_only) const;
+    /// Display: the one class or type any package has of @p name, for text that
+    /// does not see it: a file no package `include`s yet, or an `import` to come.
+    Found packaged(std::string_view name);
     Found scoped(const Context& at, Id base, std::string_view name, bool type_only);
     Found named(const Context& at, Id expr);
     /// @p name of what the expression @p base stands for.
@@ -312,6 +321,7 @@ class Resolver {
     const std::map<ScopeRef, std::vector<ScopeRef>>& overrides(std::string_view name);
 
     const Project& project_;
+    const For purpose_;
     int depth_{0};
     std::set<Env> envs_;
     std::map<std::pair<Context, Id>, Type> types_;
@@ -321,6 +331,7 @@ class Resolver {
     std::map<std::tuple<ScopeRef, EnvPtr, std::string_view, bool>, Found> members_;
     std::map<std::tuple<DeclRef, std::string_view, bool>, Found> open_members_;
     std::map<DeclRef, std::vector<Type>> possible_;
+    std::map<std::string, Found, std::less<>> packaged_;
     std::map<std::string, Found, std::less<>> upward_;
     std::map<ScopeRef, std::vector<ScopeRef>> twins_;
     std::map<std::string, std::map<ScopeRef, std::vector<ScopeRef>>> overrides_;
