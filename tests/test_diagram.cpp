@@ -15,8 +15,6 @@
 
 #include <condition_variable>
 #include <filesystem>
-#include <iostream>
-#include <limits>
 #include <fstream>
 #include <mutex>
 #include <random>
@@ -1539,35 +1537,40 @@ TEST_CASE("diagram: a reset is compared with the parameter its scope has", "[dia
           "async reset or load, active low -> regs");
 }
 
-TEST_CASE("diagram: resets compared with a parameter are read in linear time",
-          "[diagram][scaling]") {
-    // Each comparison used to look through the whole module.  Against the same
-    // module with the value written out.
-    const auto ms = [](const std::string& value) {
-        std::string text = "module m (input clk, rst_n);\n  localparam A0 = 1'b0";
+TEST_CASE("diagram: the facts of a module are read in linear time", "[diagram][scaling]") {
+    // Each flop used to look through all assignments of the module, and each
+    // reset compared with a parameter through all of its members.
+    const auto indexing = [](const std::string& text) {
+        const auto tree = slang::syntax::SyntaxTree::fromText(text);
+        return [text, tree] {
+            return scaling::cost(
+                [&] { CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1); });
+        };
+    };
+    const auto with = [](std::string text, const std::string& from, const std::string& to) {
+        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size())
+            text.replace(at, from.size(), to);
+        return text;
+    };
+    const auto module = [&](int count, const std::string& item) {
+        std::string text = "module m (input clk, rst_n, d);\n  localparam A0 = 1'b0";
         for (int i = 1; i < 8; ++i)
             text += ", A" + std::to_string(i) + " = A" + std::to_string(i - 1);
         text += ";\n";
-        for (int i = 0; i < 4000; ++i) {
-            const auto n = std::to_string(i);
-            text += "  reg q" + n + ";\n  always @(posedge clk or negedge rst_n) if (rst_n != " +
-                    value + ") q" + n + " <= rst_n; else q" + n + " <= 1'b0;\n";
-        }
-        const auto tree = slang::syntax::SyntaxTree::fromText(text + "endmodule\n");
-        auto best = std::numeric_limits<double>::max();
-        for (int run = 0; run < 5; ++run) {
-            const auto start = std::chrono::steady_clock::now();
-            CHECK(SyntaxIndex::build(*tree, text).modules.size() == 1);
-            best = std::min(best, std::chrono::duration<double, std::milli>(
-                                      std::chrono::steady_clock::now() - start)
-                                      .count());
-        }
-        return best;
+        for (int i = 0; i < count; ++i)
+            text += with(item, "#", std::to_string(i));
+        return text + "endmodule\n";
     };
-    const auto literal = ms("1'b0"), parameter = ms("A7");
-    std::cerr << "[scaling] 4000 resets: literal " << literal << " ms, parameter " << parameter
-              << " ms\n";
-    CHECK(parameter / literal < 2.5);
+    const std::string flop = "  reg q#; always @(posedge clk or negedge rst_n) "
+                             "if (rst_n != 1'b0) q# <= d; else q# <= 1'b0;\n";
+    const std::string shift = "  reg [3:0] r#; wire o#; always @(posedge clk) "
+                              "r# <= {r#[2:0], d};\n  assign o# = r#[3];\n";
+    const auto small = module(500, flop), large = module(8000, flop);
+    scaling::check("flops", 3, 16, indexing(small), indexing(large));
+    scaling::check("shift registers", 3, 16, indexing(module(500, shift)),
+                   indexing(module(8000, shift)));
+    scaling::check("resets against a parameter", 2, 1, indexing(large),
+                   indexing(module(8000, with(flop, "1'b0)", "A7)"))));
 }
 
 TEST_CASE("diagram: elements of an array that may be the same are named", "[diagram]") {

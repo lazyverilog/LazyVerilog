@@ -428,6 +428,13 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
         for (const auto& [name, count] : left.count)
             driven[name] += count;
     }
+    // `assign out = r[N-1];` by `r`: the bit read, and `out`.
+    std::unordered_map<Name, std::vector<std::pair<std::string, Name>>> bit_readers;
+    for (const auto& assignment : scan.assignments)
+        if (assignment.process == -1 && assignment.conditions.empty())
+            if (const auto to = plain_identifier(assignment.left); !to.empty())
+                if (auto [name, bit] = selected(assignment.right); !name.empty())
+                    bit_readers[name].emplace_back(std::move(bit), to);
 
     for (size_t index = 0; index < scan.clocked.size(); ++index) {
         const auto& block = scan.clocked[index];
@@ -518,14 +525,11 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 continue;
             if (other_uses(to, 2) != 1)
                 continue;
-            for (const auto& reader : scan.assignments) {
-                const auto [name, bit] = selected(reader.right);
-                if (reader.process == -1 && name == to && bit == top &&
-                    reader.conditions.empty() && !plain_identifier(reader.left).empty())
-                    out.push_back({std::string(from),
-                                   std::string(plain_identifier(reader.left)), width_of(top),
-                                   std::string(block.clock), std::string(to)});
-            }
+            if (const auto readers = bit_readers.find(to); readers != bit_readers.end())
+                for (const auto& [bit, reader] : readers->second)
+                    if (bit == top)
+                        out.push_back({std::string(from), std::string(reader), width_of(top),
+                                       std::string(block.clock), std::string(to)});
         }
 
         std::unordered_map<Name, Name> next;
@@ -534,6 +538,11 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             next.try_emplace(from, to);
             flops.insert(to);
         }
+        std::unordered_set<Name> registered; // by this clock, on either edge
+        for (const auto& assignment : scan.assignments)
+            if (assignment.process >= 0 &&
+                scan.clocked[size_t(assignment.process)].clock == block.clock)
+                registered.insert(plain_identifier(assignment.left));
         for (const auto& [first, head] : steps) {
             if (flops.contains(head))
                 continue;
@@ -547,12 +556,7 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             }
             // A source this clock already registers is a delay, still flops in
             // a row, but the chain would begin before what is shown.
-            const bool registered = std::any_of(
-                scan.assignments.begin(), scan.assignments.end(), [&](const Assignment& other) {
-                    return other.process >= 0 && plain_identifier(other.left) == head &&
-                           scan.clocked[size_t(other.process)].clock == block.clock;
-                });
-            if (depth >= 2 && !registered)
+            if (depth >= 2 && !registered.contains(head))
                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
                                std::string(block.clock), std::string(last)});
         }
