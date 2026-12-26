@@ -123,7 +123,9 @@ inline std::vector<std::vector<bool>> branch_runs(const TokenStream& tokens, boo
         // branch, kept as a count since every token asks: it is present if
         // there is none.
         size_t dead = 0;
-        auto innermost_dead = [&] { return !chain_present.back() || branch.back() != selected.back(); };
+        auto innermost_dead = [&] {
+            return !chain_present.back() || branch.back() != selected.back();
+        };
         auto inside_live = [&] { return dead == 0; };
         // One directive event: its token's mask if it is the token's first.
         size_t event = 0;
@@ -220,7 +222,10 @@ inline std::vector<size_t> branch_run_owners(const TokenStream& tokens, const st
 // index (roles, bracket kinds, depths, items).  Alignment and blank lines then run
 // once over the merged lines, after SyntaxPass has recomputed the facts that
 // hold indices for the whole stream (the renderer and AlignPass read them).
-// `runs_out`, if given, receives each run's laid-out stream (for --log).
+// A run that owns no token is not laid out: nothing would read it (N nested
+// chains without `else have N such runs).
+// `runs_out`, if given, receives each run's laid-out stream (for --log), an
+// empty one for a run that is not laid out.
 inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
                           std::vector<TokenStream>* runs_out = nullptr) {
     const std::vector<std::vector<bool>> runs = branch_runs(tokens);
@@ -229,6 +234,10 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         return;
     }
     const std::vector<size_t> owner = branch_run_owners(tokens, runs);
+    std::vector<bool> owns_token(runs.size(), false);
+    for (const size_t r : owner)
+        if (r != npos)
+            owns_token[r] = true;
     // For a continuation or list line: the line above it in its owning run,
     // and that line's column there.
     std::vector<size_t> above(tokens.size(), npos);
@@ -252,6 +261,11 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
     for (const Tok& t : tokens)
         input.push_back(t.mutable_);
     for (size_t r = 0; r < runs.size(); ++r) {
+        if (!owns_token[r]) {
+            if (runs_out)
+                runs_out->emplace_back();
+            continue;
+        }
         const std::vector<bool>& present = runs[r];
         TokenStream run;
         std::vector<size_t> full; // run index -> index in `tokens`

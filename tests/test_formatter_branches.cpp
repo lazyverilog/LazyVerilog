@@ -2,6 +2,8 @@
 // (src/features/formatter_branches.hpp).
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <catch2/catch_test_macros.hpp>
@@ -577,4 +579,50 @@ TEST_CASE("branch runs: a token costs the same however deep its chain is", "[for
         return [&] { return scaling::cost([&] { svfmt::branch_runs(tokens); }); };
     };
     scaling::check("branch runs of nested chains", 2.5, 1, runs_of(one), runs_of(deep));
+}
+
+TEST_CASE("branch runs: only a run that owns a token is laid out", "[formatter][branch-runs]") {
+    // Run 0 has every token; each other one leaves out an inner chain.
+    svfmt::TokenStream tokens = collect(nested_chains(5));
+    std::vector<svfmt::TokenStream> laid_out;
+    svfmt::format_tokens(tokens, FormatOptions{}, &laid_out);
+    REQUIRE(laid_out.size() == 5);
+    for (size_t r = 0; r < laid_out.size(); ++r)
+        CHECK(laid_out[r].empty() == (r > 0));
+
+    // The log says how many it leaves out.
+    const auto dir = std::filesystem::temp_directory_path() / "lazyverilog_runs_left_out";
+    std::filesystem::remove_all(dir);
+    FormatOptions opts;
+    opts.log_path = dir.string();
+    format_source(nested_chains(5), opts);
+    std::ifstream log(dir / "02_runs_left_out.log");
+    std::string line;
+    std::getline(log, line);
+    CHECK(line.starts_with("4 of 5 runs are not laid out"));
+    CHECK(std::filesystem::exists(dir / "02_run0_tokens.log"));
+    CHECK_FALSE(std::filesystem::exists(dir / "02_run1_tokens.log"));
+    log.close();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("branch runs: nested chains cost what chains side by side do", "[formatter][branch-runs][scaling]") {
+    // The runs of nested chains without `else, all but the first, own nothing.
+    constexpr int kChains = 100;
+    std::string beside;
+    for (int i = 0; i < kChains; ++i)
+        beside += "`ifdef A" + std::to_string(i) + "\n`endif\n";
+    std::string module = "module m;\n";
+    for (int i = 0; i < 500; ++i)
+        module += "assign y" + std::to_string(i) + " = a & b;\n";
+    module += "endmodule\n";
+    const svfmt::TokenStream flat = collect(beside + module), deep = collect(nested_chains(kChains) + module);
+    REQUIRE(flat.size() == deep.size());
+    const auto formatting = [](const svfmt::TokenStream& input) {
+        return [&] {
+            svfmt::TokenStream tokens = input;
+            return scaling::cost([&] { svfmt::format_tokens(tokens, FormatOptions{}); });
+        };
+    };
+    scaling::check("formatting nested chains", 4.0, 1, formatting(flat), formatting(deep));
 }
