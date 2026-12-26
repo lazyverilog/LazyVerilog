@@ -649,6 +649,15 @@ private:
             c->fresh = false;
     }
 
+    // Is `i` directly in a `for` header?  No item ends there: a `;` parts the
+    // header's clauses, and a macro stands in one.  Every other `;`, in a
+    // macro's arguments and in every `{` that holds one (a constraint, a
+    // production, a struct), ends an item.
+    bool in_for_header(size_t i) const {
+        const size_t open = t_[i].immutable.syntax.enclosing_open;
+        return open != npos && role(open) == TokenRole::ForHeaderOpen;
+    }
+
     // Can an item begin at `idx`?  Read from the facts already decided for
     // the tokens before it, so a macro that ends its item makes the next
     // macro's position a start too (`` `uvm_info(..) `CHECK(..) ``).
@@ -658,8 +667,11 @@ private:
             return true;
         const TK k = kind(p);
         const TokenRole r = role(p);
-        if (k == TK::Semicolon || k == TK::BeginKeyword || k == TK::ElseKeyword || k == TK::DoKeyword ||
-            k == TK::ForeverKeyword || k == TK::GenerateKeyword || has_trait(k, OuterClose) || r == TokenRole::Process)
+        if (k == TK::Semicolon)
+            return !in_for_header(p);
+        if (k == TK::BeginKeyword || k == TK::ElseKeyword || k == TK::DoKeyword ||
+            k == TK::ForeverKeyword || k == TK::GenerateKeyword || has_trait(k, OuterClose) ||
+            r == TokenRole::Process)
             return true;
         if (k == TK::ForkKeyword)
             return r == TokenRole::ForkBlock;
@@ -875,6 +887,8 @@ private:
     bool starts_next_item(size_t macro, size_t next) const {
         if (stops_item(next))
             return true;
+        if (in_for_header(next))
+            return false;
         const TokenRole r = role(next);
         if (t_[next].immutable.syntax.in_property_expr || r == TokenRole::PropertyOperator ||
             r == TokenRole::IntraAssignRepeat)
