@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -132,6 +133,7 @@ struct ClockedBlock {
 /// The declarations and assignments of one module, flat.  A name a generate
 /// block declares again means two things, so nothing is claimed about it.
 struct ModuleScan {
+    ScopeNames scopes;
     std::unordered_map<Name, std::string> dimensions; ///< packed; of ports and variables
     std::unordered_set<Name> ports;
     std::unordered_set<Name> arrays;
@@ -297,7 +299,7 @@ struct ModuleScan {
 
     void add_block(const ProceduralBlockSyntax& block) {
         auto clocking =
-            read_clocking(block, [&](Name name) { return dimensions.contains(name); });
+            read_clocking(block, [&](Name name) { return dimensions.contains(name); }, scopes);
         if (clocking.edges.empty()) {
             if (block.kind == SyntaxKind::AlwaysFFBlock)
                 ++other_items;
@@ -427,37 +429,50 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
         for (const auto& [name, count] : left.count)
             driven[name] += count;
     }
+    // `assign out = r[N-1];` by `r`: the bit read, and `out`.
+    std::unordered_map<Name, std::vector<std::pair<std::string, Name>>> bit_readers;
+    for (const auto& assignment : scan.assignments)
+        if (assignment.process == -1 && assignment.conditions.empty())
+            if (const auto to = plain_identifier(assignment.left); !to.empty())
+                if (auto [name, bit] = selected(assignment.right); !name.empty())
+                    bit_readers[name].emplace_back(std::move(bit), to);
 
-    for (size_t index = 0; index < scan.clocked.size(); ++index) {
-        const auto& block = scan.clocked[index];
-        if (block.clock.empty() || scan.twice.contains(block.clock))
-            continue;
-        // Flops of one clock edge, in however many always blocks.
-        const auto same_clock = [&](int process) {
-            if (process < 0)
-                return false;
-            const auto& other = scan.clocked[size_t(process)];
-            // A flop that is loaded passes on more than its input.
-            if (std::any_of(other.clocking.resets.begin(), other.clocking.resets.end(),
-                            [](const EdgeEvent& reset) { return reset.loads; }))
-                return false;
-            return other.clock == block.clock &&
-                   other.clocking.clock->posedge == block.clocking.clock->posedge &&
-                   other.clocking.clock->negedge == block.clocking.clock->negedge;
-        };
-        const auto first_of_clock = [&] {
-            for (size_t i = 0; i < index; ++i)
-                if (same_clock(int(i)))
-                    return false;
-            return true;
-        };
-        if (!same_clock(int(index)) || !first_of_clock())
-            continue;
+    // Flops of one clock edge, in however many always blocks.
+    struct Edge {
+        Name clock;
         Occurrences in_reset;
-        for (size_t i = index; i < scan.clocked.size(); ++i)
-            if (same_clock(int(i)))
-                for (const auto& [name, count] : scan.clocked[i].in_reset.count)
-                    in_reset.count[name] += count;
+        std::vector<const Assignment*> assignments;
+    };
+    std::vector<Edge> edges;
+    std::vector<int> edge_of(scan.clocked.size(), -1);
+    std::map<std::tuple<Name, bool, bool>, int> known;
+    for (size_t i = 0; i < scan.clocked.size(); ++i) {
+        const auto& block = scan.clocked[i];
+        // A flop that is loaded passes on more than its input.
+        if (block.clock.empty() || scan.twice.contains(block.clock) ||
+            std::ranges::any_of(block.clocking.resets, &EdgeEvent::loads))
+            continue;
+        const auto [it, added] = known.try_emplace(
+            {block.clock, block.clocking.clock->posedge, block.clocking.clock->negedge},
+            int(edges.size()));
+        if (added)
+            edges.push_back({block.clock, {}, {}});
+        edge_of[i] = it->second;
+        for (const auto& [name, count] : block.in_reset.count)
+            edges[size_t(it->second)].in_reset.count[name] += count;
+    }
+    // What each clock registers, on either edge.
+    std::unordered_map<Name, std::unordered_set<Name>> registered;
+    for (const auto& assignment : scan.assignments) {
+        if (assignment.process < 0)
+            continue;
+        registered[scan.clocked[size_t(assignment.process)].clock].insert(
+            plain_identifier(assignment.left));
+        if (const int edge = edge_of[size_t(assignment.process)]; edge >= 0)
+            edges[size_t(edge)].assignments.push_back(&assignment);
+    }
+
+    for (const auto& edge : edges) {
         std::vector<std::pair<Name, Name>> steps; // target, source; in order
         const auto usable = [&](Name name) {
             return !name.empty() && !scan.twice.contains(name) && !scan.arrays.contains(name) &&
@@ -470,12 +485,12 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
         };
         // Reads of @p name other than by the next flop, and by resets.
         const auto other_uses = [&](Name name, int expected) {
-            return all.of(name) - in_reset.of(name) - expected;
+            return all.of(name) - edge.in_reset.of(name) - expected;
         };
 
-        for (const auto& assignment : scan.assignments) {
-            if (!same_clock(assignment.process) || !assignment.nonblocking ||
-                !assignment.conditions.empty())
+        for (const auto* each : edge.assignments) {
+            const auto& assignment = *each;
+            if (!assignment.nonblocking || !assignment.conditions.empty())
                 continue;
             const auto to = plain_identifier(assignment.left);
             if (const auto from = plain_identifier(assignment.right); !from.empty()) {
@@ -517,14 +532,11 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
                 continue;
             if (other_uses(to, 2) != 1)
                 continue;
-            for (const auto& reader : scan.assignments) {
-                const auto [name, bit] = selected(reader.right);
-                if (reader.process == -1 && name == to && bit == top &&
-                    reader.conditions.empty() && !plain_identifier(reader.left).empty())
-                    out.push_back({std::string(from),
-                                   std::string(plain_identifier(reader.left)), width_of(top),
-                                   std::string(block.clock), std::string(to)});
-            }
+            if (const auto readers = bit_readers.find(to); readers != bit_readers.end())
+                for (const auto& [bit, reader] : readers->second)
+                    if (bit == top)
+                        out.push_back({std::string(from), std::string(reader), width_of(top),
+                                       std::string(edge.clock), std::string(to)});
         }
 
         std::unordered_map<Name, Name> next;
@@ -546,14 +558,9 @@ std::vector<FlopChainFact> flop_chains(const ModuleScan& scan, const Occurrences
             }
             // A source this clock already registers is a delay, still flops in
             // a row, but the chain would begin before what is shown.
-            const bool registered = std::any_of(
-                scan.assignments.begin(), scan.assignments.end(), [&](const Assignment& other) {
-                    return other.process >= 0 && plain_identifier(other.left) == head &&
-                           scan.clocked[size_t(other.process)].clock == block.clock;
-                });
-            if (depth >= 2 && !registered)
+            if (depth >= 2 && !registered.at(edge.clock).contains(head))
                 out.push_back({std::string(head), std::string(last), std::to_string(depth),
-                               std::string(block.clock), std::string(last)});
+                               std::string(edge.clock), std::string(last)});
         }
     }
     return out;
@@ -1165,10 +1172,28 @@ struct LoadReader : SyntaxVisitor<LoadReader> {
     }
 };
 
+/// What @p expr says as a number: written as one, `'0`, `'1`, or a parameter
+/// that a scope around @p expr gives such a value.
+std::optional<int64_t> known_value(const ExpressionSyntax& written, ScopeNames& names,
+                                   int depth = 0) {
+    const auto* expr = strip_parens(&written);
+    if (!expr || depth > 64) // `parameter A = B, B = A`
+        return std::nullopt;
+    if (const auto value = number_value(*expr))
+        return value;
+    if (const auto text = compact_text(*expr); text == "'0" || text == "'1")
+        return text == "'1";
+    const auto name = plain_identifier(expr);
+    const auto* found = name.empty() ? nullptr : names.parameter(*expr, name);
+    return found && found->initializer ? known_value(*found->initializer->expr, names, depth + 1)
+                                       : std::nullopt;
+}
+
 enum class Level { Unknown, High, Low };
 
 /// The level of the signal written @p name at which @p expr holds.
-Level tested_level(const ExpressionSyntax* expr, const std::string& name, int depth = 0) {
+Level tested_level(const ExpressionSyntax* expr, const std::string& name, ScopeNames& scopes,
+                   int depth = 0) {
     expr = strip_parens(expr);
     if (!expr || depth > 16)
         return Level::Unknown;
@@ -1178,7 +1203,7 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
     if (expr->kind == SyntaxKind::UnaryLogicalNotExpression ||
         expr->kind == SyntaxKind::UnaryBitwiseNotExpression)
         return inverted(
-            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, depth + 1));
+            tested_level(expr->as<PrefixUnaryExpressionSyntax>().operand, name, scopes, depth + 1));
     if (const auto* binary = expr->as_if<BinaryExpressionSyntax>()) {
         if (expr->kind == SyntaxKind::LogicalOrExpression ||
             expr->kind == SyntaxKind::BinaryOrExpression ||
@@ -1188,10 +1213,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             const ExpressionSyntax* rest = expr;
             for (; rest->kind == expr->kind; rest = rest->as<BinaryExpressionSyntax>().left)
                 if (const auto level = tested_level(rest->as<BinaryExpressionSyntax>().right, name,
-                                                    depth + 1);
+                                                    scopes, depth + 1);
                     level != Level::Unknown)
                     return level;
-            return tested_level(rest, name, depth + 1);
+            return tested_level(rest, name, scopes, depth + 1);
         }
         const bool equal = expr->kind == SyntaxKind::EqualityExpression ||
                            expr->kind == SyntaxKind::CaseEqualityExpression;
@@ -1204,12 +1229,10 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
             other = binary->left;
         else if (compact_text(*binary->left) != name)
             return Level::Unknown;
-        other = strip_parens(other);
-        const auto value = number_value(*other);
-        const auto text = compact_text(*other);
-        const auto level = value == 0 || text == "'0"   ? Level::Low
-                           : value == 1 || text == "'1" ? Level::High
-                                                        : Level::Unknown;
+        const auto value = known_value(*other, scopes);
+        const auto level = value == 0   ? Level::Low
+                           : value == 1 ? Level::High
+                                        : Level::Unknown;
         return differs ? inverted(level) : level;
     }
     return compact_text(*expr) == name ? Level::High : Level::Unknown;
@@ -1217,8 +1240,64 @@ Level tested_level(const ExpressionSyntax* expr, const std::string& name, int de
 
 } // namespace
 
+const DeclaratorSyntax* ScopeNames::parameter(const SyntaxNode& from, std::string_view name) {
+    for (const SyntaxNode* at = from.parent; at; at = at->parent) {
+        if (at->kind != SyntaxKind::GenerateBlock && at->kind != SyntaxKind::LoopGenerate &&
+            at->kind != SyntaxKind::SequentialBlockStatement &&
+            at->kind != SyntaxKind::ParallelBlockStatement && !at->as_if<ModuleDeclarationSyntax>())
+            continue;
+        const auto [it, added] = declared_.try_emplace(at);
+        if (added)
+            it->second = names_in(*at);
+        if (const auto found = it->second.find(name); found != it->second.end())
+            return found->second;
+        if (at->as_if<ModuleDeclarationSyntax>())
+            break;
+    }
+    return nullptr;
+}
+
+ScopeNames::Names ScopeNames::names_in(const SyntaxNode& scope) {
+    Names names;
+    const auto parameters = [&](const ParameterDeclarationBaseSyntax& node) {
+        if (const auto* values = node.as_if<ParameterDeclarationSyntax>())
+            for (const auto* each : values->declarators)
+                names.try_emplace(each->name.valueText(), each);
+    };
+    const auto others = [&](const auto& declarators) {
+        for (const auto* each : declarators)
+            names.try_emplace(each->name.valueText(), nullptr);
+    };
+    const auto read = [&](const auto& self, const auto& items) -> void {
+        for (const SyntaxNode* item : items) {
+            if (const auto* parameter = item->as_if<ParameterDeclarationStatementSyntax>())
+                parameters(*parameter->parameter);
+            else if (const auto* data = item->as_if<DataDeclarationSyntax>())
+                others(data->declarators);
+            else if (const auto* net = item->as_if<NetDeclarationSyntax>())
+                others(net->declarators);
+            else if (const auto* region = item->as_if<GenerateRegionSyntax>())
+                self(self, region->members);
+        }
+    };
+    if (const auto* module = scope.as_if<ModuleDeclarationSyntax>()) {
+        if (module->header->parameters)
+            for (const auto* each : module->header->parameters->declarations)
+                parameters(*each);
+        read(read, module->members);
+    } else if (const auto* block = scope.as_if<GenerateBlockSyntax>()) {
+        read(read, block->members);
+    } else if (const auto* loop = scope.as_if<LoopGenerateSyntax>()) {
+        names.try_emplace(loop->identifier.valueText(), nullptr);
+    } else if (const auto* statements = scope.as_if<BlockStatementSyntax>()) {
+        read(read, statements->items);
+    }
+    return names;
+}
+
 Clocking read_clocking(const ProceduralBlockSyntax& block,
-                       const std::function<bool(std::string_view)>& is_signal) {
+                       const std::function<bool(std::string_view)>& is_signal,
+                       ScopeNames& scopes) {
     Clocking out;
     if (block.kind != SyntaxKind::AlwaysBlock && block.kind != SyntaxKind::AlwaysFFBlock)
         return out;
@@ -1274,7 +1353,7 @@ Clocking read_clocking(const ProceduralBlockSyntax& block,
             tested[i] = true;
             any = true;
             auto& edge = out.edges[i];
-            const auto level = tested_level(condition, names[i]);
+            const auto level = tested_level(condition, names[i], scopes);
             const bool opposite = edge.posedge != edge.negedge && level != Level::Unknown &&
                                   edge.posedge != (level == Level::High);
             const bool first_loads = takes_signal(*statement.statement);
