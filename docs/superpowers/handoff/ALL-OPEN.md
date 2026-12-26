@@ -339,8 +339,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
   "holds only macros" body check asks `paren_depth > 0` for "is this `{` an operand": `` coverpoint q[{`A}] { `` lays `` {`A} ``
   out as a body. It runs before the bracket kinds are final, so it cannot read `in_expression_bracket`. (c) A broken body in the
   first item of a `{` list stands from the line's column; clang-format indents it from the item. A test pins today's layout.
-- Go to definition on a plain name that nothing declares scans the values of every closed file: 20 lookups take 0.3 ms with 800
-  values and 2.0 ms with 25,600 (found while converting the timing guards).
+- DROPPED (measured 2026-12-26): go to definition on a plain name that nothing declares scans every closed file. 0.36 ms per request with
+  1,597 shards, 1.97 ms with 7,985; a name map would add 0.7-1.5 ms and 3.7-7.7 ms to every publish, and miss files not yet published.
 - RtlTree answers "no hierarchy found" when the parse takes longer than the 800 ms #327 waits, and gives a partial tree without
   saying so while the project still loads (3 and 200 files: every child listed, no file for any). Ruling: answer at once and say
   that the file or project is still being read; do not wait, as requests are serialized.
