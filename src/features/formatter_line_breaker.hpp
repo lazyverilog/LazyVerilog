@@ -1580,6 +1580,18 @@ private:
         return {s.indent, s.anchor};
     }
 
+    // The position is in a case item's statement that starts a line of its
+    // own (mark_candidates()): clang-format lays it out as a line apart from
+    // its labels.
+    bool in_broken_case_statement(size_t p) const { return case_overflow_ && p >= case_stmt_; }
+
+    // Where the item the position is in starts its line (clang's
+    // State.FirstIndent), and whether the segment holds that start.
+    int item_column(size_t p) const {
+        return in_broken_case_statement(p) ? seg_.indent + indent_size_ : seg_.indent;
+    }
+    bool starts_item(size_t p) const { return starts_item_ || in_broken_case_statement(p); }
+
     // ContinuationIndenter::getNewLineColumn: where the token after a break
     // starts, and the token that column is measured from.
     std::pair<int, size_t> new_line_column(const LineState& st) const {
@@ -1589,7 +1601,7 @@ private:
         // A case item's statement: under its labels, one indent in; a
         // label at the first one's column.
         if (p == case_stmt_)
-            return {seg_.indent + indent_size_, s_.index(0)};
+            return {item_column(p), s_.index(0)};
         if (label_start_[p])
             return {seg_.indent, s_.index(0)};
         // The `}` of a broken statement block (its body is laid out on its
@@ -1636,7 +1648,7 @@ private:
         // at an operator lines up with the first operand, except where that
         // operand starts the item itself.
         const bool operand_break = s_.binary(p) || (prev != npos && s_.binary(prev)) || s_.conditional(p);
-        if (top.indent == seg_.indent && (starts_item_ || !operand_break))
+        if (top.indent == item_column(p) && (starts_item(p) || !operand_break))
             return {top.indent + step, top.anchor};
         return {top.indent, top.anchor};
     }
@@ -1655,6 +1667,11 @@ private:
         st.line_first = p;
         if (!trailing_comment(p))
             set_last_space(top, column, p);
+        // The statement's own level starts at its line, not at its labels'.
+        if (p == case_stmt_) {
+            top.indent = column;
+            top.anchor = s_.index(p);
+        }
         if (s_.binary(prev))
             top.break_before_parameter = false;
         if (s_.question(p) || s_.question(prev))

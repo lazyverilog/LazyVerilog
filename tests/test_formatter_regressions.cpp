@@ -12712,6 +12712,39 @@ TEST_CASE("align by item: a scoped target joins the statement group", "[formatte
     CHECK(format_stable(expected, opts) == expected);
 }
 
+TEST_CASE(
+    "formatter regression: a case item's statement on its own line continues as one outside a case",
+    "[formatter][regression]") {
+    // clang-format 23.1.8 at 40 lays the two alike: the statement under its
+    // label is a line of its own, and its continuation is 4 from its column.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    const std::string statements[] = {"b // c\n@    = 3;", "foo // c\n@    (xx);",
+                                      "b + // c\n@    c <= d;",
+                                      "x = a // c\n@        ? b\n@        : c;",
+                                      "bbbbbbbbbbbb.ccccccccc =\n@    aaaaaaa + ddddddddddddddd;"};
+    auto at = [](std::string text, const std::string& indent) {
+        for (size_t k = text.find('@'); k != std::string::npos; k = text.find('@'))
+            text.replace(k, 1, indent);
+        return text;
+    };
+    for (const std::string& statement : statements) {
+        const std::string alone =
+            "module m;\n  initial begin\n    " + at(statement, "    ") + "\n  end\nendmodule\n";
+        const std::string item = "module m;\n  initial begin\n    case (a)\n      1:\n        " +
+                                 at(statement, "        ") + "\n    endcase\n  end\nendmodule\n";
+        CHECK(format_stable(alone, opts) == alone);
+        CHECK(format_stable(item, opts) == item);
+    }
+    // With no limit the statement stays after its label, as clang-format's does.
+    opts.column_limit = 0;
+    const std::string kept =
+        "module m;\n  initial begin\n    case (a)\n      1: b // c\n         = 3;\n"
+        "    endcase\n  end\nendmodule\n";
+    CHECK(format_stable(kept, opts) == kept);
+}
+
 TEST_CASE("align by item: a statement label does not split the group", "[formatter][regression][align]") {
     // The owner's decision.  First, in the middle and last.
     FormatOptions opts;
