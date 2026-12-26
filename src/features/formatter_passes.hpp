@@ -2790,8 +2790,8 @@ public:
         // It also writes the roles and kinds that need an item start:
         // CaseItemColon, LabelColon, DoWhileWhile, a macro's MacroItemEnd,
         // MacroBlockBegin, MacroLineBreak and ExpressionMacroEnd, a `<=`'s, PrefixOperator,
-        // DeclarationStart, PackedDimensionOpen, ModportDirection, TrailingDimensionOpen, a
-        // delay's DelayHash and Grouping, InstancePorts, InstanceParams and
+        // DeclarationStart, PackedDimensionOpen, EnumValueAssign, ModportDirection,
+        // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
         // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
         // and a brace-body member's member_kind.
         if (items == Items::Parse)
@@ -6070,12 +6070,14 @@ public:
                 const bool adaptive = opts_.enum_declaration.align_adaptive;
                 const bool has_values = std::any_of(items.begin(), items.end(), [&](const ListItem& item) {
                     return std::any_of(tokens.begin() + item.first, tokens.begin() + item.last + 1,
-                                       [](const Tok& t) { return kind_is(t, TK::Equals); });
+                                       [](const Tok& t) {
+                                           return t.immutable.syntax.role == TokenRole::EnumValueAssign;
+                                       });
                 });
                 for (const auto& item : items) {
                     size_t eq = npos;
                     for (size_t k = item.first; k <= item.last; ++k)
-                        if (kind_is(tokens[k], TK::Equals)) { eq = k; break; }
+                        if (tokens[k].immutable.syntax.role == TokenRole::EnumValueAssign) { eq = k; break; }
                     int nw = eq == npos ? rendered_width(tokens, item.first, item.last + 1)
                                          : rendered_width(tokens, item.first, eq);
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);

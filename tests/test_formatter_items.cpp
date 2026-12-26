@@ -841,6 +841,15 @@ TEST_CASE("items: declarations var_declaration lines up", "[formatter][items]") 
     CHECK_FALSE(starts(v, "logic"));
 }
 
+TEST_CASE("items: an enum member's value", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items(in_module("typedef enum { A = 1, `M(n = 2), B = (c == 3) } e_t;\nint d = 4;"));
+    CHECK(tok(v, "=").role == TokenRole::EnumValueAssign);
+    CHECK(tok(v, "=", 1).role == TokenRole::None);
+    CHECK(tok(v, "=", 2).role == TokenRole::EnumValueAssign);
+    CHECK(tok(v, "=", 3).role != TokenRole::EnumValueAssign);
+}
+
 // ---- block_level and in_outer_unit -----------------------------------------
 
 TEST_CASE("items: block_level is the item's level in plain code", "[formatter][items][block-level]") {

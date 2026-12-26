@@ -1204,6 +1204,7 @@ private:
         members();
         nested_body_levels();
         commas();
+        enum_values();
         modport_directions();
         macro_rows();
         declarations();
@@ -1339,6 +1340,19 @@ private:
             const size_t own = s.item_first == npos ? npos : t_[s.item_first].immutable.syntax.enclosing_open;
             const bool body = e != npos && kind(e) == TK::OpenBrace && opens_brace_body(t_[e]);
             set_role(x, e == own || body ? TokenRole::ItemComma : TokenRole::ListComma);
+        }
+    }
+
+    // ---- enum values ---------------------------------------------------------
+
+    // The `=` directly in an enum's body: EnumValueAssign.
+    void enum_values() {
+        for (size_t x = 0; x < size(); ++x) {
+            if (!code(t_[x]) || kind(x) != TK::Equals)
+                continue;
+            const size_t open = t_[x].immutable.syntax.enclosing_open;
+            if (open != npos && t_[open].immutable.syntax.bracket == BracketKind::EnumBody)
+                set_role(x, TokenRole::EnumValueAssign);
         }
     }
 
