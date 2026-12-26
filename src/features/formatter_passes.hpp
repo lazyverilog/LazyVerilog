@@ -630,12 +630,12 @@ inline bool ends_verbatim_line(const Tok& t) {
     return t.lex.is_format_on_marker || t.lex.is_format_off_marker || t.lex.is_disabled_region_body;
 }
 
-// The blank a delimiter at `delim` cannot do without: 1 after an escaped
-// identifier, which only whitespace ends (`\bus+1 ;`).  A delimiter column
-// counts it as part of the field before it.
+// The blank a delimiter at `delim` cannot do without: 1 right after an escaped
+// identifier, which only whitespace ends (`\bus+1 ;`), 0 after a comment behind
+// one (`\bus+1 /* c */;`).  A delimiter column counts it as part of the field
+// before it.
 inline int escaped_name_gap(const TokenStream& tokens, size_t delim) {
-    const size_t before = delim == npos || delim == 0 ? npos : layout_prev(tokens, delim);
-    return before != npos && tokens[before].lex.is_escaped_identifier ? 1 : 0;
+    return delim != npos && delim > 0 && tokens[delim - 1].lex.is_escaped_identifier ? 1 : 0;
 }
 
 // A line `var_declaration.align` takes, as AlignPass reads it from the lines
@@ -5467,7 +5467,7 @@ public:
                     // The separator returns to its preferred column whenever
                     // this line's text ends before it; an overflow moves only
                     // the boundaries it actually overlaps.
-                    int text_end = name_col + pl.name_width;
+                    int text_end = name_col + pl.name_width + escaped_name_gap(tokens, pl.first_delim);
                     if (pl.unpacked_dim != npos) {
                         const size_t close = tokens[pl.unpacked_dim].immutable.syntax.matching_token;
                         if (close != npos)
@@ -5494,7 +5494,8 @@ public:
                             tokens[next_delim].mutable_.align.enabled = true;
                             tokens[next_delim].mutable_.align.target_column =
                                 std::max(next_name_col + effective_s4 + s5,
-                                         next_name_col + rendered_width(tokens, name, next_delim));
+                                         next_name_col + rendered_width(tokens, name, next_delim) +
+                                             escaped_name_gap(tokens, next_delim));
                         }
                         delim = next_delim;
                         item_begin = delim + 1;
