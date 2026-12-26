@@ -1,0 +1,176 @@
+From 2c6751a33156928b2449cb202c64e889ad2f56db Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 10:16:07 +0000
+Subject: [PATCH] fix(formatter): a block that is an operand continues its
+ statement
+
+The column of `a -> // c` / `{` was decided twice: the search put the `{`
+as any operand after a comment, one continuation in, and continues_item()
+put it as a header's block, at the statement's column.  Which one answered
+could change on the second run.  A block after an operator has no header:
+opens_operand_block() says so to continues_item(), and the body and the `}`
+stand from the `{`'s line, as clang-format puts a lambda (`x = // c` /
+`[&] {`).  A header's block stays at the header's column.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDZk4v3TCQeZh9fkAYA
+---
+ src/features/formatter_line_breaker.hpp |  8 +++--
+ src/features/formatter_passes.hpp       | 39 ++++++++++++++++++++--
+ tests/test_formatter_line_breaker.cpp   | 43 +++++++++++++++++++++++++
+ 3 files changed, 86 insertions(+), 4 deletions(-)
+
+diff --git a/src/features/formatter_line_breaker.hpp b/src/features/formatter_line_breaker.hpp
+index 6e08bfa..0f41174 100644
+--- a/src/features/formatter_line_breaker.hpp
++++ b/src/features/formatter_line_breaker.hpp
+@@ -1871,9 +1871,13 @@ private:
+         // is at least the column after its `(` (the condition is laid out
+         // as a call's second argument).  A block of a broken block's body --
+         // a control's or an `->`'s, no operand of an expression -- stands at
+-        // its statement's, as clang's child blocks do.
++        // its statement's, as clang's child blocks do, unless it starts its
++        // line (`a -> // c` / `{`), whose column it takes.
++        const size_t before = s_.code_before(p);
++        const bool starts = before == npos || before < st.line_first;
+         const size_t around = s_.tok(p).immutable.syntax.enclosing_open;
+-        if (s_.tok(p).mutable_.wrap.breaks_block && around != npos && t_[around].mutable_.wrap.breaks_block) {
++        if (s_.tok(p).mutable_.wrap.breaks_block && !starts && around != npos &&
++            t_[around].mutable_.wrap.breaks_block) {
+             // The `{`'s own scope, which is the statement's: the segment can
+             // start on a later line (`foreach (a[i] // c` / `) {`).
+             const Tok& brace = s_.tok(p);
+diff --git a/src/features/formatter_passes.hpp b/src/features/formatter_passes.hpp
+index 57da567..aa1506a 100644
+--- a/src/features/formatter_passes.hpp
++++ b/src/features/formatter_passes.hpp
+@@ -1100,6 +1100,17 @@ struct ListItem {
+     size_t comma{npos};
+ };
+ 
++// `i` opens a block that is an operator's operand (`a -> {`), as a lambda in
++// C++, and not a header's: on a line of its own it continues the item, and its
++// body goes with it (WrapPass::place_operand_block()).
++inline bool opens_operand_block(const TokenStream& tokens, size_t i) {
++    const size_t prev = layout_prev(tokens, i);
++    return prev != npos && kind_is(tokens[i], TK::OpenBrace) &&
++           (opens_scope(tokens[i]) || opens_brace_body(tokens[i])) &&
++           line_breaker_detail::is_binary_level(
++               tokens[prev], line_breaker_detail::operator_level_at(tokens, prev));
++}
++
+ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts, size_t i);
+ 
+ // Where a list WrapPass broke puts a line: its indent (-1: no list does)
+@@ -1530,7 +1541,9 @@ inline bool line_continues(const TokenStream& tokens, const FormatOptions& opts,
+     // Allman blocks: a block's opener on a line of its own stands at its
+     // header's column (`if (a) // c` / `begin`, `begin_newline`'s
+     // `struct packed` / `{`), as clang-format puts a brace it breaks before.
+-    if (opens_scope(t) || (kind_is(t, TK::OpenBrace) && opens_brace_body(t)))
++    // A brace that is an operator's operand (`a ->` / `{`) has no header.
++    if ((opens_scope(t) || (kind_is(t, TK::OpenBrace) && opens_brace_body(t))) &&
++        !opens_operand_block(tokens, i))
+         return false;
+     const Tok& f = tokens[s.item_first];
+     const size_t depth = f.immutable.syntax.enclosing_open;  // the item's own
+@@ -3739,7 +3752,8 @@ private:
+                 // row of calls broke after (ExpressionMacroEnd -- read
+                 // again, the same break is a MacroLineBreak, so the two take
+                 // one column), a directive or a verbatim region, a blank line
+-                // BlankLinePass keeps -- or it is a line of a broken list the statement opened.
++                // BlankLinePass keeps -- or it is a line of a broken list the
++                // statement opened.
+                 const Tok& before = tokens[k - 1];
+                 const bool kept = kept_breaks[k - 1] && kept_input_break_before(tokens, k);
+                 const bool blank = opts_.blank_lines_between_items > 0 && is_blank_line_boundary(tokens, k);
+@@ -3811,12 +3825,33 @@ private:
+                 }
+                 statements(a, close);
+             }
++            place_operand_block(tokens, geo, first, lines.back().second);
+             first = lines.back().second + 1;
+         }
+         };
+         statements(0, tokens.size());
+     }
+ 
++    // The statement [first, last] ends with a block that is an operand and
++    // starts its line: the block's lines stand from that line, as a lambda's.
++    static void place_operand_block(TokenStream& tokens, LineGeometry& geo, size_t first,
++                                    size_t last) {
++        while (last > first && !is_code_token(tokens[last]))
++            --last;
++        const size_t close = tokens[last].immutable.syntax.matching_token;
++        if (close == npos || close < last || !opens_operand_block(tokens, last))
++            return;
++        const size_t line = geo.line_start(last);
++        if (layout_next(tokens, line, tokens.size()) != last)
++            return;
++        const int shift = geo.line_indent(line) - tokens[close].mutable_.indent.base_indent -
++                          tokens[close].mutable_.wrap.indent_shift;
++        for (size_t j = last + 1; j <= close; ++j)
++            if (!is_conditional_preprocessor_directive(tokens[j]))
++                tokens[j].mutable_.wrap.indent_shift += shift;
++        geo.invalidate(last, close);
++    }
++
+     // The line `first` starts is a module header's own `import`, `#` or port
+     // list `(`, or a comment above one, and the header's keyword stands on a
+     // line that continues the prefix before it (`extern // c` / `module m //
+diff --git a/tests/test_formatter_line_breaker.cpp b/tests/test_formatter_line_breaker.cpp
+index beaf744..deb3dac 100644
+--- a/tests/test_formatter_line_breaker.cpp
++++ b/tests/test_formatter_line_breaker.cpp
+@@ -1246,6 +1246,49 @@ TEST_CASE("line breaker: a statement around a format-off region is searched as o
+     CHECK(format_source(out, opts) == out);
+ }
+ 
++// A block that is an operand (`a -> {`) on a line of its own continues the
++// statement, and its body and `}` go with it, as clang-format's lambda does
++// (`x = // c` / `[&] {`); a header's block stands at the header's column.
++TEST_CASE("line breaker: a block that is an operand stands with its operator's lines",
++          "[formatter][line-breaker]") {
++    for (const int limit : {0, 40}) {
++        CAPTURE(limit);
++        const FormatOptions opts = limit_options(limit);
++        const std::string constraint = "class c;\n"
++                                       "  constraint k {\n"
++                                       "    a -> // c\n"
++                                       "        {\n"
++                                       "          b == 1;\n"
++                                       "          c == 2;\n"
++                                       "        }\n"
++                                       "    if (a) // c\n"
++                                       "    {\n"
++                                       "      b == 1;\n"
++                                       "    }\n"
++                                       "  }\n"
++                                       "endclass\n";
++        CHECK(format_source("class c; constraint k { a -> // c\n{ b == 1; c == 2; }\n"
++                            "if (a) // c\n{ b == 1; } } endclass\n",
++                            opts) == constraint);
++        CHECK(format_source(constraint, opts) == constraint);
++        const std::string with = "module m;\n"
++                                 "  initial\n"
++                                 "    r.randomize() with {\n"
++                                 "      a -> // c\n"
++                                 "          {\n"
++                                 "            b == 1;\n"
++                                 "            c == 2;\n"
++                                 "          }\n"
++                                 "      d == 1;\n"
++                                 "    };\n"
++                                 "endmodule\n";
++        CHECK(format_source("module m; initial r.randomize() with { a -> // c\n"
++                            "{ b == 1; c == 2; } d == 1; }; endmodule\n",
++                            opts) == with);
++        CHECK(format_source(with, opts) == with);
++    }
++}
++
+ TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
+           "[formatter][line-breaker]") {
+     // An enum body, a comment of several lines or a plain directive in the
+-- 
+2.43.0
+

@@ -197,6 +197,14 @@ Not ready. The model in it: a line end after a comment is a fact of the comment,
 - Main too: a long event list never breaks at `or` or `,`, only at operators.
 - Main too, statement alignment: a line that starts with `]` before `=` is padded (`e[2 // c` / `] = 0;`). For part A's list.
 
+- Main too, a block that is an operand: `a && b ->` / `{` without a comment puts `{` at the operand, its body and `}` at the
+  statement. Tried in `wip/statement-lines-block.patch` (2c6751a) and dropped in review: with a comment after `->` the whole block
+  went to the operand's column, past the limit in 127 of 6000 constraints. Putting `{` at the statement too, as clang-format does
+  on a .sv file, should repair it; not built.
+- Main too: `->` binds tighter than `&&` in the line breaker (as in clang-format; the language has it the other way round), so
+  `a && b -> // c` / `x == 1;` puts `x` under `b`, and a `foreach (...) {` there stands apart from its body.
+- Main too: an own-line comment as the last thing in `@( )` stands at the statement's column.
+
 **Parked 2026-12-26 (alignment goes first): server and tests.** Recorded, not fixed.
 - Ready but not in a PR: `fix/timing-guards` (4947824): the indexing guard measures CPU time; the `calls` shape is dropped, as it
   gave 4.99 against its limit of 5 with the fault put back. The listed flakes did not come back in 36 runs under load.
