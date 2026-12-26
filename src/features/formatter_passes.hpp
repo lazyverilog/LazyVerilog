@@ -5479,6 +5479,8 @@ public:
                 li = j;
             }
 
+            // A second writer of the ANSI port columns, which
+            // align_declaration_items() overwrites; it goes in a later change.
             for (const auto& ln : lines) {
                 if (ln.first == npos || ln.yields || !is_port_direction(tokens[ln.first].lex.kind) ||
                     tokens[ln.first].immutable.syntax.paren_depth == 0)
