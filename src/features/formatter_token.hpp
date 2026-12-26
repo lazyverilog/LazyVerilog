@@ -543,6 +543,14 @@ struct SyntaxFacts {
     int paren_depth{0};
     int bracket_depth{0};
     int brace_depth{0};
+    // Inside a bracket of an expression: a `(`, a `[`, or a `{` that opens no
+    // body (a concatenation, a pattern, a set), at any distance --
+    // `f(r.randomize() with { a; })`, `'{r.randomize() with { a; }, b}`.  A
+    // statement block there is an operand of the expression, laid out on its
+    // line or by WrapPass's search (WrapMetadata::breaks_block), not as a
+    // block between statements.  The opener itself is outside, its closer
+    // inside; an enum body's members are inside too (no block stands there).
+    bool in_expression_bracket{false};
 
     bool in_covergroup{false};
     bool in_modport{false};
@@ -575,7 +583,7 @@ struct SyntaxFacts {
     uint16_t item_level{0};
     // On an item's first token: what the item owns as a header (ItemBody).
     ItemBody item_body{ItemBody::None};
-    // On a control directly in a statement block inside parentheses
+    // On a control directly in a statement block inside an expression's bracket
     // (`with { if (a) x < 1; else y < 2; }`), which the item walk crosses
     // whole, so no item there owns a body: the first code token of the
     // brace-less body it owns -- after an `if`'s, a `for`'s or a loop's
@@ -584,7 +592,7 @@ struct SyntaxFacts {
     // npos on every other token.
     size_t nested_body{npos};
     // A brace body the item walk crosses whole -- a struct or union body, a
-    // statement block inside parentheses (`if (x.randomize() with {...})`)
+    // statement block inside an expression's bracket (`if (x.randomize() with {...})`)
     // -- holds members that are no items.  On a member's first token: its
     // kind, as an item starting there would have; None on every other token.
     // A nested_body is a member too, as a brace-less body outside is an item.
@@ -697,12 +705,12 @@ struct WrapMetadata {
     // its gap: the cost search's padding that lines a chain of nested
     // ternaries' `?` up (`cond_a   ?` / `: cond_b ?`).
     int pad_before{0};
-    // In a broken body inside parentheses (breaks_block): the
+    // In a broken body inside an expression's bracket (breaks_block): the
     // columns its lines stand right of where IndentPass put them, so the
     // body is one indent in from the block's `}`, at the column of the line
     // the block opens on (clang's NestedBlockIndent).  IndentPass adds it.
     int indent_shift{0};
-    // On the `{` of a body inside parentheses (`assert (r.randomize() with
+    // On the `{` of a body inside an expression's bracket (`assert (r.randomize() with
     // { a; b; })`, `#(type T = struct { ... })`): it is laid out one
     // statement or member per line, as one outside parentheses is, not kept
     // on its line.  The search of the statement around it steps over it.
@@ -775,6 +783,11 @@ inline bool opens_statement_block(const Tok& t) {
 
 inline bool opens_brace_body(const Tok& t) {
     return opens_statement_block(t) || t.immutable.syntax.bracket == BracketKind::StructBody;
+}
+
+inline bool closes_bracket(slang::parsing::TokenKind k) {
+    using TK = slang::parsing::TokenKind;
+    return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
 }
 
 using TokenStream = std::vector<Tok>;

@@ -1633,6 +1633,57 @@ endmodule
 )");
 }
 
+TEST_CASE("formatter: a statement block in any bracket of an expression is laid out as one in "
+          "parentheses",
+          "[formatter][line-breaker]") {
+    auto in_block = [](const std::string& body) {
+        return "module m;\n  initial begin\n" + body + "  end\nendmodule\n";
+    };
+    FormatOptions opts;
+    // On its line, where the user has it and it fits; a `,` never leads a line.
+    for (const std::string line : {
+             "x = '{a: r.randomize() with { a < 1; b < 2; }, b: second};",
+             "x = '{r.randomize() with { a < 1; b < 2; }, second};",
+             "x = {r.randomize() with { a < 1; b < 2; }, second};",
+             "x = {r.randomize() with {}, second};",
+             "x = {4{r.randomize() with { a < 1; }}};",
+             "x = q[r.randomize() with { a; }];",
+             "x = {second, '{r.randomize() with { if (b) { c < 1; } else e < 1; }}};",
+         }) {
+        CAPTURE(line);
+        const std::string text = in_block("    " + line + "\n");
+        CHECK(format_source(text, opts) == text);
+    }
+    // Broken for width, the `}` stands where the block's line starts and the
+    // list goes on after its comma.
+    opts.column_limit = 40;
+    const std::string broken = in_block(R"(    x = '{r.randomize() with {
+      a < 1;
+      b < 2;
+    },
+          second};
+    x = {r.randomize() with {
+      a < 1;
+      b < 2;
+    },
+         second};
+    x = {4{r.randomize() with {
+      a < 1;
+      b < 2;
+    }}};
+    x = q[r.randomize() with {
+      a;
+      b;
+    }];
+)");
+    CHECK(format_source(broken, opts) == broken);
+    opts.column_limit = 0;
+    // A block of a constraint is a statement among statements still.
+    const std::string constraint =
+        "class c;\n  constraint k {\n    if (a) {\n      b < 1;\n    }\n  }\nendclass\n";
+    CHECK(format_source(constraint, opts) == constraint);
+}
+
 TEST_CASE("line breaker: a line is indented from the line its bracket or `=` stands on", "[formatter][line-breaker]") {
     // clang's LastSpace.  The columns are clang-format's for the same C++.
     FormatOptions opts;

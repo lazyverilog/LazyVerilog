@@ -474,9 +474,6 @@ inline bool breaks_inside(const Tok& open) {
     const BracketKind k = open.immutable.syntax.bracket;
     return k == BracketKind::Grouping || k == BracketKind::ControlHeader || k == BracketKind::Dimension;
 }
-inline bool closes_bracket(TK k) {
-    return k == TK::CloseParenthesis || k == TK::CloseBracket || k == TK::CloseBrace;
-}
 
 // The segment's tokens by position (0 = Segment::first, skipped tokens
 // left out), and the facts of each the search reads, read once.

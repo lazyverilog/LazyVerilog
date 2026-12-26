@@ -240,7 +240,8 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         ItemKind item_kind, member_kind;
         uint16_t item_level, block_level;
         ItemBody item_body;
-        bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup, in_modport, in_outer_unit;
+        bool starts_item, in_clocking_block, in_property_expr, in_production, in_covergroup,
+            in_modport, in_outer_unit, in_expression_bracket;
     };
     std::vector<RunFacts> facts(tokens.size());
     // Every run lays its tokens out from the input's own metadata, not from
@@ -289,10 +290,24 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
             m.indent.anchor_token = remap(m.indent.anchor_token);
             tokens[i].mutable_ = m;
             const SyntaxFacts& s = run[k].immutable.syntax;
-            facts[i] = {s.role, s.bracket, s.paren_depth, s.bracket_depth, s.brace_depth, s.item_kind,
-                        s.member_kind, s.item_level, s.block_level, s.item_body, s.starts_item,
-                        s.in_clocking_block, s.in_property_expr, s.in_production, s.in_covergroup, s.in_modport,
-                        s.in_outer_unit};
+            facts[i] = {s.role,
+                        s.bracket,
+                        s.paren_depth,
+                        s.bracket_depth,
+                        s.brace_depth,
+                        s.item_kind,
+                        s.member_kind,
+                        s.item_level,
+                        s.block_level,
+                        s.item_body,
+                        s.starts_item,
+                        s.in_clocking_block,
+                        s.in_property_expr,
+                        s.in_production,
+                        s.in_covergroup,
+                        s.in_modport,
+                        s.in_outer_unit,
+                        s.in_expression_bracket};
         }
         if (runs_out)
             runs_out->push_back(std::move(run));
@@ -353,6 +368,7 @@ inline void format_tokens(TokenStream& tokens, const FormatOptions& opts,
         s.in_covergroup = f.in_covergroup;
         s.in_modport = f.in_modport;
         s.in_outer_unit = f.in_outer_unit;
+        s.in_expression_bracket = f.in_expression_bracket;
         if (f.starts_item)
             item_first = i;
         s.item_first = item_first;

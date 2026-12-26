@@ -1992,7 +1992,7 @@ class SyntaxPass final {
     // `with (a, b) {`), or a whole argument (`` `uvm_do_with(req, { a; b; })
     // ``) -- not a control's, an `->`'s, a coverpoint's.
     static bool operand_block(const TokenStream& tokens, size_t open) {
-        size_t p = prev_code(tokens, open);
+        const size_t p = prev_code(tokens, open);
         if (p == npos)
             return false;
         const size_t around = tokens[open].immutable.syntax.enclosing_open;
@@ -2002,7 +2002,15 @@ class SyntaxPass final {
             const size_t n = next_code(tokens, close + 1, tokens.size());
             return n != npos && (kind_is(tokens[n], TK::Comma) || n == tokens[around].immutable.syntax.matching_token);
         }
-        if (kind_is(tokens[p], TK::CloseParenthesis) && tokens[p].immutable.syntax.matching_token != npos)
+        return inline_constraint_block(tokens, open);
+    }
+
+    // The `{` at `open` holds an inline constraint: `r.randomize() with {`,
+    // `with (a, b) {`.
+    static bool inline_constraint_block(const TokenStream& tokens, size_t open) {
+        size_t p = prev_code(tokens, open);
+        if (p != npos && kind_is(tokens[p], TK::CloseParenthesis) &&
+            tokens[p].immutable.syntax.matching_token != npos)
             p = prev_code(tokens, tokens[p].immutable.syntax.matching_token);
         return p != npos && kind_is(tokens[p], TK::WithKeyword);
     }
@@ -2565,8 +2573,12 @@ public:
                     tokens[j].immutable.syntax.matching_token = i; t.immutable.syntax.matching_token = j;
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
-                    // `;` of its own, and no expression brace holds a block.
-                    if (tokens[j].immutable.syntax.bracket == BracketKind::BraceBlock && !braces.empty() &&
+                    // `;` of its own.  An inline constraint's is an operand
+                    // of the expression around it, and says nothing of what
+                    // holds it: `{r.randomize() with { a; }, b}` is a
+                    // concatenation.
+                    if (tokens[j].immutable.syntax.bracket == BracketKind::BraceBlock &&
+                        !braces.empty() && !inline_constraint_block(tokens, j) &&
                         brace_ctx.back() == std::pair<int, int>(pd, bd))
                         tokens[braces.back()].immutable.syntax.bracket = BracketKind::BraceBlock;
                 }
@@ -2772,6 +2784,7 @@ public:
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
         mark_class_parameter_ports(tokens);
+        mark_expression_brackets(tokens);
         mark_nested_bodies(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
         // It also writes the roles and kinds that need an item start:
@@ -2786,6 +2799,23 @@ public:
     }
 
 private:
+  // SyntaxFacts::in_expression_bracket.  Needs the bracket kinds above.  The
+  // depths say it for `(` and `[`: an unclosed one ends with its item.
+  static void mark_expression_brackets(TokenStream& tokens) {
+      std::vector<bool> in_brace(tokens.size(), false);
+      for (size_t i = 0; i < tokens.size(); ++i) {
+          SyntaxFacts& s = tokens[i].immutable.syntax;
+          if (const size_t open = s.enclosing_open; open != npos) {
+              const SyntaxFacts& o = tokens[open].immutable.syntax;
+              const bool brace = kind_is(tokens[open], TK::OpenBrace) ||
+                                 kind_is(tokens[open], TK::ApostropheOpenBrace);
+              in_brace[i] = in_brace[open] ||
+                            (brace && o.matching_token != npos && !opens_brace_body(tokens[open]));
+          }
+          s.in_expression_bracket = s.paren_depth > 0 || s.bracket_depth > 0 || in_brace[i];
+      }
+  }
+
     // SyntaxFacts::nested_body.  Needs the roles and bracket kinds above.
     static void mark_nested_bodies(TokenStream& tokens) {
         for (size_t h = 0; h < tokens.size(); ++h) {
@@ -2793,7 +2823,8 @@ private:
             t.immutable.syntax.nested_body = npos;
             const size_t block = t.immutable.syntax.enclosing_open;
             if (!is_code_token(t) || block == npos || !kind_is(tokens[block], TK::OpenBrace) ||
-                !opens_statement_block(tokens[block]) || tokens[block].immutable.syntax.paren_depth == 0)
+                !opens_statement_block(tokens[block]) ||
+                !tokens[block].immutable.syntax.in_expression_bracket)
                 continue;
             size_t body = npos;
             if (kind_is(t, TK::ElseKeyword)) {
@@ -2973,11 +3004,11 @@ inline bool is_empty_brace_pair(const TokenStream& tokens, size_t brace) {
 }
 
 // Whether `brace` sits in a statement block that is kept on its line: an
-// inline constraint inside parentheses, `if (!randomize(x) with { ... })`,
+// inline constraint inside an expression's bracket, `if (!randomize(x) with { ... })`,
 // holding no comment that forces a line to end, that WrapPass does not lay
 // out one statement per line (WrapMetadata::breaks_block).
 inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
-    if (tokens[brace].immutable.syntax.paren_depth == 0)
+    if (!tokens[brace].immutable.syntax.in_expression_bracket)
         return false;
     for (size_t n = brace; n > 0; --n) {
         const auto& e = tokens[n - 1];
@@ -2990,22 +3021,22 @@ inline bool is_in_inline_brace_block(const TokenStream& tokens, size_t brace) {
         }
         if (!kind_is(e, TK::OpenBrace))
             continue;
-        if (e.immutable.syntax.role != TokenRole::ScopeOpen || e.immutable.syntax.paren_depth == 0 ||
-            e.mutable_.wrap.breaks_block)
+        if (e.immutable.syntax.role != TokenRole::ScopeOpen ||
+            !e.immutable.syntax.in_expression_bracket || e.mutable_.wrap.breaks_block)
             return false;
         return !forces_break_inside(tokens, n - 1, true);
     }
     return false;
 }
 
-// The token sits directly in a body inside parentheses that WrapPass lays
+// The token sits directly in a body inside an expression's bracket that WrapPass lays
 // out one statement or member per line (WrapMetadata::breaks_block).
 inline bool in_broken_block(const TokenStream& tokens, size_t i) {
     const size_t open = innermost_open(tokens, i);
     return open != npos && tokens[open].mutable_.wrap.breaks_block;
 }
 
-// `k` opens a body inside parentheses that WrapPass lays out one statement
+// `k` opens a body inside an expression's bracket that WrapPass lays out one statement
 // or member per line (WrapMetadata::breaks_block).
 inline bool opens_broken_block(const TokenStream& tokens, size_t k) {
     const Tok& t = tokens[k];
@@ -3014,22 +3045,23 @@ inline bool opens_broken_block(const TokenStream& tokens, size_t k) {
            close < tokens.size();
 }
 
-// `k` opens a statement block inside parentheses kept on its line.
+// `k` opens a statement block inside an expression's bracket kept on its line.
 inline bool opens_kept_block(const TokenStream& tokens, size_t k) {
     const Tok& t = tokens[k];
     const size_t close = t.immutable.syntax.matching_token;
-    return kind_is(t, TK::OpenBrace) && opens_statement_block(t) && t.immutable.syntax.paren_depth > 0 &&
-           !t.mutable_.wrap.breaks_block && !t.mutable_.wrap.block_as_text && close != npos && close > k + 1 &&
+    return kind_is(t, TK::OpenBrace) && opens_statement_block(t) &&
+           t.immutable.syntax.in_expression_bracket && !t.mutable_.wrap.breaks_block &&
+           !t.mutable_.wrap.block_as_text && close != npos && close > k + 1 &&
            close < tokens.size();
 }
 
-// The token is laid out as a statement's outside parentheses are: outside
+// The token is laid out as a statement's outside an expression are: outside
 // them, or directly in a broken statement block inside them
 // (in_broken_block()) -- a `}` by the block it closes.
 inline bool at_statement_level(const TokenStream& tokens, size_t i) {
     const size_t match = tokens[i].immutable.syntax.matching_token;
     const size_t k = kind_is(tokens[i], TK::CloseBrace) && match != npos && match < i ? match : i;
-    return tokens[k].immutable.syntax.paren_depth == 0 || in_broken_block(tokens, k);
+    return !tokens[k].immutable.syntax.in_expression_bracket || in_broken_block(tokens, k);
 }
 
 // Whether `brace` opens a statement block kept on its line
@@ -3162,10 +3194,10 @@ public:
                 t.immutable.syntax.role == TokenRole::MacroBlockBegin ||
                 t.immutable.syntax.role == TokenRole::MacroLineBreak)
                 t.mutable_.wrap.must_break_after = true;
-            // Inside parentheses, one of a body laid out broken there ends
+            // Inside an expression's bracket, one of a body laid out broken there ends
             // its line too: `parameter type t = struct packed { logic a; }`.
             if (kind_is(t, TK::Semicolon) &&
-                (t.immutable.syntax.paren_depth == 0 || in_broken_block(tokens, i))) {
+                (!t.immutable.syntax.in_expression_bracket || in_broken_block(tokens, i))) {
                 // Every statement-ending `;` ends its line -- including one
                 // before a delay (`@(posedge clk); #1 x = y;`), which used to
                 // be exempt.  The module-header `import p::*; #(...)` that
@@ -3270,24 +3302,23 @@ public:
                     t.mutable_.wrap.must_break_after = true;
             }
             if (opts_.statement.begin_newline && !block_keyword_in_argument &&
-                (kind_is(t, TK::BeginKeyword) ||
-                 fork_block ||
+                (kind_is(t, TK::BeginKeyword) || fork_block ||
                  (kind_is(t, TK::OpenBrace) && t.immutable.syntax.role == TokenRole::ScopeOpen &&
-                  !is_empty_brace_pair(tokens, i) && t.immutable.syntax.paren_depth == 0)))
+                  !is_empty_brace_pair(tokens, i) && !t.immutable.syntax.in_expression_bracket)))
                 t.mutable_.wrap.must_break_before = true;
             if (breaks_constraint_brace(tokens, i))
                 break_constraint_brace(tokens, i);
             if (kind_is(t, TK::OpenBrace)) {
                 // A statement block's `}` already starts a line; its `{` ends
                 // one, as `begin` does (`first : { a = 1; };` in randsequence).
-                // Not inside parentheses: an inline constraint in a condition
+                // Not inside an expression's bracket: an inline constraint in a condition
                 // (`if (!randomize() with { a < 5; })`) has its `;`s and `}`
                 // kept on the line, so breaking only after `{` split it once.
                 // One holding a `//` or own-line comment cannot stay on a line.
                 if (is_empty_brace_pair(tokens, i)) {
                     // `constraint c {}` -- nothing to put on a line of its own.
                 } else if (opens_brace_body(t) &&
-                           (t.immutable.syntax.paren_depth == 0 ||
+                           (!t.immutable.syntax.in_expression_bracket ||
                             forces_break_inside(tokens, i, true) || t.mutable_.wrap.breaks_block))
                     t.mutable_.wrap.must_break_after = true;
             }
@@ -4026,7 +4057,7 @@ private:
         return true;
     }
 
-    // The statement blocks inside parentheses kept on their line
+    // The statement blocks inside an expression's bracket kept on their line
     // (opens_kept_block()) whose line, as the plan lays it out, runs past
     // the limit -- the closers after the `}` counted, as everything up to
     // where the line ends: clang joins a lambda's body only when it fits.
@@ -4557,7 +4588,7 @@ private:
     // the token-stream safety net cannot catch the damage -- and the result no
     // longer parses.  Clearing the flags here, after every rule above has run,
     // keeps the decision in one place instead of adding a guard to each.
-    // A body inside parentheses -- a statement block (`assert (r.randomize()
+    // A body inside an expression's bracket -- a statement block (`assert (r.randomize()
     // with { a; b; })`), a struct's or a union's (`#(parameter type T =
     // struct { ... })`) -- is laid out as clang-format lays out a lambda's
     // body in a call (WrapMetadata::breaks_block), decided innermost first: a block
@@ -4570,17 +4601,17 @@ private:
     // body starts its own line); one of one statement is kept here and
     // broken by break_long_lines() only if the line the search gives it
     // runs past the limit (clang joins a one-statement body only when it
-    // fits there).  Broken, it is laid out as one outside parentheses: each
+    // fits there).  Broken, it is laid out as one outside an expression: each
     // statement on a line of its own, the `}` too, at the column of the line
     // the block opens on (the search's), the body one indent in
     // (indent_shift).  A block directly inside a broken one is broken as
-    // well, as outside parentheses.  A struct or union body always breaks.
+    // well, as outside an expression.  A struct or union body always breaks.
     void mark_broken_blocks(TokenStream& tokens) const {
         auto body = [&](size_t i) {
             const Tok& t = tokens[i];
             const size_t close = t.immutable.syntax.matching_token;
             return kind_is(t, TK::OpenBrace) && opens_brace_body(t) &&
-                   t.immutable.syntax.paren_depth > 0 && close != npos && close > i + 1 &&
+                   t.immutable.syntax.in_expression_bracket && close != npos && close > i + 1 &&
                    close < tokens.size();
         };
         // The body `i` sits in, nearest first, and whether a bracket lies
@@ -6503,12 +6534,14 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (kind_is(t, TK::CloseParenthesis) && pads_call_close(i)) spaces = 1;
     if ((kind_is(L, TK::OpenBracket) || kind_is(t, TK::CloseBracket)) && opts.spacing.space_inside_dimension_brackets) spaces = 1;
 
-    // } brace: 1 space after (unless followed by ; or ,).  Only a brace
+    // } brace: 1 space after (unless followed by ;, , or the bracket it
+    // is an operand in: `x[r.randomize() with { a; }]`).  Only a brace
     // that closes a statement block takes this; an expression brace's
     // `}` spaces like any other closing token, so a nested
     // concatenation renders `{f, {g, h}}` rather than `{f, {g, h} }`.
     if (kind_is(L, TK::CloseBrace) && L.immutable.syntax.role == TokenRole::ScopeClose &&
-        !kind_is(t, TK::Semicolon) && !kind_is(t, TK::Comma)) spaces = 1;
+        !kind_is(t, TK::Semicolon) && !kind_is(t, TK::Comma) && !closes_bracket(t.lex.kind))
+        spaces = 1;
     // A statement block kept on one line, `with { a < 5; b == 3; }`,
     // is padded inside its braces like `begin ... end`.
     if (L.immutable.syntax.role == TokenRole::ScopeOpen && kind_is(L, TK::OpenBrace))
