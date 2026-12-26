@@ -1195,6 +1195,31 @@ endmodule
     }
 }
 
+// clang-format breaks inside `@( )` as inside any parenthesis (its layouts, but
+// for the `begin` line): a line after a comment there stands after the `(`,
+// and the statement around it is searched too.
+TEST_CASE("line breaker: an event list breaks as an expression does", "[formatter][line-breaker]") {
+    const FormatOptions opts = limit_options(40);
+    auto item = [&](const std::string& src) {
+        const std::string out = format_source("module m;\n" + src + "\nendmodule\n", opts);
+        CHECK(format_source(out, opts) == out);
+        return out.substr(10, out.rfind("endmodule") - 10);
+    };
+    CHECK(item("always @(posedge clk // c\nor negedge rst) x = 1;") ==
+          "  always @(posedge clk // c\n"
+          "           or negedge rst)\n"
+          "    x = 1;\n");
+    CHECK(item("always @(posedge clk && enabledddddddddddddd) x = 1;") ==
+          "  always @(posedge clk &&\n"
+          "           enabledddddddddddddd)\n"
+          "    x = 1;\n");
+    CHECK(item("assert property (@(posedge // z\nclk) disable iff (!rst) aaaaaaaaaaaa && bbbbbbbb "
+               "|-> cc);") == "  assert property (@(posedge // z\n"
+                              "                     clk) disable iff (!rst) aaaaaaaaaaaa &&\n"
+                              "                       bbbbbbbb |->\n"
+                              "                   cc);\n");
+}
+
 TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
           "[formatter][line-breaker]") {
     // An enum body, a comment of several lines or a plain directive in the

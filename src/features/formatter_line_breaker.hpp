@@ -478,7 +478,8 @@ inline bool in_kept_macro_arguments(const TokenStream& t, size_t i) {
 // (ListCandidate).
 inline bool breaks_inside(const Tok& open) {
     const BracketKind k = open.immutable.syntax.bracket;
-    return k == BracketKind::Grouping || k == BracketKind::ControlHeader || k == BracketKind::Dimension;
+    return k == BracketKind::Grouping || k == BracketKind::ControlHeader ||
+           k == BracketKind::EventList || k == BracketKind::Dimension;
 }
 
 // The segment's tokens by position (0 = Segment::first, skipped tokens
