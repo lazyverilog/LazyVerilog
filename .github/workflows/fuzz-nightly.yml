@@ -1,8 +1,9 @@
 name: Fuzz (nightly)
 
 # An hour of LSP session fuzzing against an ASan/UBSan build on the rtl1k corpus
-# (cva6 + ibex), then the corpus invariants (tests/test_invariants.cpp) under the
-# same build.  A failing fuzz session is uploaded; replay it with
+# (cva6 + ibex), then the test suite and the corpus invariants
+# (tests/test_invariants.cpp) under the same build.  A failing fuzz session is
+# uploaded; replay it with
 #   tools/lsp_fuzz.py --server <lsp> --replay <session.jsonl>
 # See docs/dev/fuzzing.md.
 on:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v6
 
@@ -47,6 +48,15 @@ jobs:
           --src "$PWD/tests/rtl/cva6" --src "$PWD/tests/rtl/ibex"
           --seed ${{ github.run_id }} --seconds 3600 --reply-timeout 60 --command-timeout 600
           --out "$PWD/fuzz-out"
+
+      # The sanitizers see only what runs, and the fuzz reaches little of what the
+      # tests do.  [scaling] measures time; [invariants] has a step of its own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: build-asan/lazyverilog-tests "~[scaling]~[invariants]"
 
       # RTL only: the invariant pass costs about 1.5 s per file, so the whole of
       # both repositories would not fit next to the fuzz hour.
