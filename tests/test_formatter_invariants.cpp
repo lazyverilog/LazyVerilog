@@ -1637,6 +1637,69 @@ TEST_CASE("invariant: only the break API reads a comment's kind and role", "[for
     CHECK(offenders.empty());
 }
 
+TEST_CASE("invariant: the alignment engine computes every column", "[formatter][invariants]") {
+    // An aligner says which rows it owns and what its columns are
+    // (formatter_align.hpp).  One that writes a column itself has a second
+    // set of rules for widths, gaps and minimums, which drifts from the
+    // engine's: the six aligners the engine replaced each had one.
+    using namespace consumer_guard;
+    // The functions that write AlignMetadata's columns, and why each may.
+    const std::map<std::string, std::string> writers = {
+        {"place_columns", "takes them from the engine"},
+        {"shift_column_anchored_lines", "moves them with the line they stand on"},
+        {"align_header_port_types", "the older writer of header port columns, until it goes"},
+    };
+    const std::regex write("\\btarget_column\\s*([-+]?=)(?!=)|\\balign\\s*\\.\\s*enabled\\s*=(?!=)");
+    const std::regex engine("\\b(AlignEngine|AlignField|AlignedColumn)\\b");
+    std::vector<std::string> offenders;
+    std::set<std::string> seen;
+    int files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(std::string(LAZYVERILOG_SOURCE_DIR) + "/src/features")) {
+        const std::string file = entry.path().filename().string();
+        if (file.rfind("formatter", 0) != 0 || file == "formatter_align.hpp")
+            continue;
+        ++files;
+        std::ifstream in(entry.path(), std::ios::binary);
+        REQUIRE(in.good());
+        std::stringstream buf;
+        buf << in.rdbuf();
+        const std::string original = buf.str();
+        const std::string text = strip_comments_and_literals(original);
+        const std::vector<Span> bodies = function_bodies(text);
+        auto function_at = [&](size_t pos) {
+            const Span* inner = nullptr;
+            for (const Span& b : bodies)
+                if (pos > b.begin && pos < b.end && (!inner || b.begin > inner->begin))
+                    inner = &b;
+            return inner ? inner->name : std::string();
+        };
+        auto check = [&](const std::regex& what, auto allowed) {
+            for (std::sregex_iterator it(text.begin(), text.end(), what), end; it != end; ++it) {
+                const size_t pos = static_cast<size_t>(it->position(0));
+                const std::string fn = function_at(pos);
+                if (allowed(fn))
+                    seen.insert(fn);
+                else
+                    offenders.push_back(file + ":" + std::to_string(line_of(text, pos)) + " " + fn + ": " +
+                                        source_line(original, pos));
+            }
+        };
+        check(write, [&](const std::string& fn) { return writers.count(fn) != 0; });
+        check(engine, [](const std::string& fn) { return fn == "place_columns"; });
+    }
+    std::string text;
+    for (const std::string& o : offenders)
+        text += o + "\n";
+    INFO(text);
+    CHECK(files >= 8);
+    CHECK(offenders.empty());
+    // An entry whose function is gone goes, too.
+    for (const auto& [fn, why] : writers) {
+        INFO(fn << " (" << why << ") writes no column");
+        CHECK(seen.count(fn) == 1);
+    }
+}
+
 TEST_CASE("invariant: consumers do not classify tokens", "[formatter][invariants]") {
     using namespace consumer_guard;
     // The passes, then the comment break API they call: its functions are

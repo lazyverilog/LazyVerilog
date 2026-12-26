@@ -4511,8 +4511,8 @@ public:
 private: const FormatOptions& opts_;
 };
 
-// AlignPass owns AlignMetadata.  Groups consecutive lines with assignment
-// operators at the same indent level and aligns them.
+// AlignPass owns AlignMetadata.  Each aligner names the rows it owns and
+// measures them; the engine (formatter_align.hpp) finds the columns.
 class AlignPass final {
 public:
     explicit AlignPass(const FormatOptions& opts) : opts_(opts) {}
@@ -4552,51 +4552,7 @@ public:
         align_statements(tokens, lines);
         align_variables(tokens, lines);
         align_body_ports(tokens, lines);
-
-        if (opts_.port_declaration.align) {
-            // A second writer of the ANSI port columns, which
-            // align_header_ports() overwrites; it goes in a later change.
-            for (const auto& ln : lines) {
-                if (yields(ln.first) || !is_port_direction(tokens[ln.first].lex.kind) ||
-                    tokens[ln.first].immutable.syntax.paren_depth == 0)
-                    continue;
-                // Module ports only: a hanging function or task argument list
-                // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
-                // direction-led lines too, and its layout places them.
-                const size_t list_delim = layout_prev(tokens, ln.first);
-                if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
-                    continue;
-                size_t dim = npos;
-                for (size_t k = ln.first + 1; k < ln.end; ++k) {
-                    if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
-                        kind_is(tokens[k], TK::OpenBrace))
-                        break;
-                    // A `[` inside `(...)` is no dimension of the port.
-                    if (kind_is(tokens[k], TK::OpenBracket) &&
-                        innermost_open(tokens, k) == innermost_open(tokens, ln.first)) {
-                        dim = k;
-                        break;
-                    }
-                }
-                if (dim == npos)
-                    continue;
-                size_t type_first = layout_next(tokens, ln.first + 1, dim);
-                if (type_first == npos || type_first >= dim)
-                    continue;
-                int base = tokens[ln.first].mutable_.indent.base_indent;
-                int type_col = base + token_width(tokens[ln.first]) + 1;
-                tokens[type_first].mutable_.align.enabled = true;
-                tokens[type_first].mutable_.align.target_column = type_col;
-                int type_width = rendered_width(tokens, type_first, dim);
-                int dim_target = type_col + type_width + 1;
-                if (!opts_.port_declaration.align_adaptive)
-                    dim_target = std::max(dim_target, base + opts_.port_declaration.section1_min_width +
-                                                      opts_.port_declaration.section2_min_width);
-                tokens[dim].mutable_.align.enabled = true;
-                tokens[dim].mutable_.align.target_column = dim_target;
-            }
-        }
-
+        align_header_port_types(tokens, lines);
         align_header_ports(tokens);
         align_instances(tokens);
         align_enums(tokens);
@@ -5093,6 +5049,53 @@ private:
         return true;
     }
 
+    // A second writer of the header ports' columns: align_header_ports()
+    // overwrites what it has a row for, a port after a macro line it has not.
+    // It goes in a later change; nothing else computes a column outside the
+    // engine (invariant "the alignment engine computes every column").
+    void align_header_port_types(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
+        if (!opts_.port_declaration.align)
+            return;
+        for (const auto& ln : lines) {
+            if (yields(ln.first) || !is_port_direction(tokens[ln.first].lex.kind) ||
+                tokens[ln.first].immutable.syntax.paren_depth == 0)
+                continue;
+            // Module ports only: a hanging function or task argument list
+            // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
+            // direction-led lines too, and its layout places them.
+            const size_t list_delim = layout_prev(tokens, ln.first);
+            if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
+                continue;
+            size_t dim = npos;
+            for (size_t k = ln.first + 1; k < ln.end; ++k) {
+                if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
+                    kind_is(tokens[k], TK::OpenBrace))
+                    break;
+                // A `[` inside `(...)` is no dimension of the port.
+                if (kind_is(tokens[k], TK::OpenBracket) &&
+                    innermost_open(tokens, k) == innermost_open(tokens, ln.first)) {
+                    dim = k;
+                    break;
+                }
+            }
+            if (dim == npos)
+                continue;
+            size_t type_first = layout_next(tokens, ln.first + 1, dim);
+            if (type_first == npos || type_first >= dim)
+                continue;
+            int base = tokens[ln.first].mutable_.indent.base_indent;
+            int type_col = base + token_width(tokens[ln.first]) + 1;
+            tokens[type_first].mutable_.align.enabled = true;
+            tokens[type_first].mutable_.align.target_column = type_col;
+            int type_width = rendered_width(tokens, type_first, dim);
+            int dim_target = type_col + type_width + 1;
+            if (!opts_.port_declaration.align_adaptive)
+                dim_target = std::max(dim_target, base + opts_.port_declaration.section1_min_width +
+                                                  opts_.port_declaration.section2_min_width);
+            tokens[dim].mutable_.align.enabled = true;
+            tokens[dim].mutable_.align.target_column = dim_target;
+        }
+    }
     // `input logic [7:0] a [2],` -- the ports of a module's header.
     void align_header_ports(TokenStream& tokens) const {
         const auto& options = opts_.port_declaration;

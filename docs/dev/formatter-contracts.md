@@ -201,6 +201,9 @@ that owns it, and these facts are compared with the grammar:
 | `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
+| `role` `DeclaratorName` | name of each declarator of a variable, net, genvar or member declaration without a type body, and of a port, header or body |
+| `role` `InitializerAssign` | `=` of such a declarator's initializer |
+| `role` `ConnectionOpen` | `(` of a named port connection, or of a named parameter override of an instance |
 | `block_level` (separate test, "block levels agree with slang's nesting") | how many blocks and brace-less bodies each source token stands in, on the branch slang compiled |
 | `starts_item` (separate test, "items agree with slang statement and member starts") | first token of every statement and member slang reports, both ways, on the branch slang compiled and on the merged stream; the item parser's granularity differs on purpose where `start_difference()` names the class (a footer, `else`, a do-while's `while`, a case item's labels, a constraint block item, a property body; a block opener in its header, a timing control, an ANSI port, a class-item qualifier, a header import, an assertion's null action, a bind's instantiation) |
 
@@ -218,7 +221,34 @@ it as include dirs and defines, so the hpc60 blocks, which `include their
 `params.svh`, are checked too. Only the file's own tokens are compared; the
 header's are in another buffer.
 
-A new topology fact gets a row here and in `facts()`.
+A new topology fact gets a row here and in `facts()`. Constructs the corpus
+does not hold are texts in "formatter facts agree with the slang syntax tree:
+rare constructs".
+
+## One alignment engine
+
+`AlignEngine` (`src/features/formatter_align.hpp`) computes every aligned
+column, as clang-format's WhitespaceManager does. It reads no token. An
+aligner in AlignPass gives it two things:
+
+- an `AlignerSpec`: the cells (a field of text and the token after it that the
+  column places), their minimum widths and blanks, what `tab_align` puts on the
+  grid, and what ends a group;
+- one `AlignRow` per line or list element: the width of each field and the
+  tokens to place, read from the item parser's roles (`DeclaratorName`,
+  `InitializerAssign`, `ConnectionOpen`, `ItemComma`, ...).
+
+A new aligner is a spec and a row reader. When a row cannot say what a
+construct needs, the model gets a field for it; the aligner computes no column
+itself. The invariant "the alignment engine computes every column" checks that:
+only the function that takes the engine's columns, the one that moves them with
+their line, and one older writer of header port columns may set a
+`target_column`. The options on which the aligners still differ (`GapRoom`,
+`GridSnap`, `RowLead`, `fixed_sections`, `pushed_off`) keep each one's output as
+it was before the engine; they are not rules anyone chose.
+
+`tests/test_formatter_align.cpp` tests the engine on hand-made rows, and
+`tests/test_formatter_regressions.cpp` the aligners on source text.
 
 ## Align oracle
 
