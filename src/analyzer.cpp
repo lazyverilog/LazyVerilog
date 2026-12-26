@@ -7226,7 +7226,7 @@ std::optional<IdentifierAtPosition> Analyzer::identifier_at(const std::string& u
     // of another text: there the position is another place.
     const auto state = get_parsed_state(uri);
     const auto now = get_state(uri);
-    if (!state || !now || state->text != now->text)
+    if (!state || !now || (state != now && state->text != now->text))
         return std::nullopt;
     return name_in_state(*state, uri, line, col);
 }
