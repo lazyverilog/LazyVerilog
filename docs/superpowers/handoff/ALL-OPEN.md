@@ -359,7 +359,8 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - The nightly memory check builds the whole test program with ASan and runs only `[invariants]`. The existing rename tests fail under it at once,
   so the bug of #301 would have been found before the merge. Run the whole suite (or all but `[scaling]`) there; measure the time first.
 - Review 18: `//` with thousands of blanks and then text ends the server (5,000 with a 1 MB stack, 40,000 with 8 MB, no column limit needed):
-  the format-off pattern is a `std::regex`, which calls itself once per blank. In work after the `ifdef pair.
+  the format-off pattern (a user option) runs in `std::regex`, which calls itself once per character. Another engine (boost::regex, already
+  in the build through slang), not another pattern. In work after the `ifdef pair.
 - Nightly fuzz of 2026-12-26 (main 4d4b67c): references and rename read a value that is gone when a design unit is declared twice
   (`Project::parts()` returns a view of its argument, `add_twins()` gives it a temporary; since #301). In work.
 - Review 17: formatting time grows with the square of the bracket depth or a little worse (`(` 14,000 deep: 3 s, main too).
