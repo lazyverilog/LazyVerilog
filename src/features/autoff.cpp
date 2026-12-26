@@ -1,12 +1,11 @@
 #include "autoff.hpp"
 #include "../lsp_position.hpp"
+#include "../user_pattern.hpp"
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/SourceManager.h>
 #include <memory>
-#include <mutex>
-#include <regex>
 #include <algorithm>
 
 using namespace slang;
@@ -75,15 +74,28 @@ static std::vector<std::string> parse_declaration_signals(const DocumentState& s
 
 // ── Pair signals using register pattern ──────────────────────────────────────
 
+/// The pattern that tells the register of a pair, or null with the error set.
+static std::shared_ptr<const UserPattern> compile_register_pattern(const std::string& option,
+                                                                   AutoffResult& result) {
+    const std::string pattern = option.empty() ? DEFAULT_REGISTER_PATTERN : option;
+    auto compiled = UserPattern::compile(pattern);
+    if (!compiled) {
+        result.has_error = true;
+        result.error = "AutoFF: invalid register_pattern '" + pattern + "'";
+    }
+    return compiled;
+}
+
+// Throws if a name takes the pattern too long: guessing could pair the wrong way.
 static std::optional<std::pair<std::string, std::string>> pair_signals(
-    const std::vector<std::string>& names, const std::regex& reg_re)
+    const std::vector<std::string>& names, const UserPattern& reg_re)
 {
     std::vector<std::string> regs, srcs;
     for (const auto& n : names) {
-        if (std::regex_search(n, reg_re))
-            regs.push_back(n);
-        else
-            srcs.push_back(n);
+        const auto found = reg_re.search(n);
+        if (found == UserPattern::Answer::TooExpensive)
+            throw std::runtime_error("AutoFF: register_pattern takes too long to match a name");
+        (found == UserPattern::Answer::Yes ? regs : srcs).push_back(n);
     }
 
     // AutoFF intentionally refuses to guess direction from declaration order.
@@ -256,10 +268,10 @@ static bool check_assigned_in_block(const BlockStatementSyntax* block, const std
 
 struct PairCollector : public SyntaxVisitor<PairCollector> {
     const SourceManager& sm;
-    const std::regex& reg_re;
+    const UserPattern& reg_re;
     std::vector<std::pair<std::string, std::string>> pairs;
 
-    PairCollector(const SourceManager& s, const std::regex& r) : sm(s), reg_re(r) {}
+    PairCollector(const SourceManager& s, const UserPattern& r) : sm(s), reg_re(r) {}
 
     template <typename T>
     void collect(const T& node) {
@@ -271,13 +283,8 @@ struct PairCollector : public SyntaxVisitor<PairCollector> {
             }
         }
         if (names.size() != 2) return;
-        std::vector<std::string> regs, srcs;
-        for (const auto& n : names) {
-            if (std::regex_search(n, reg_re)) regs.push_back(n);
-            else srcs.push_back(n);
-        }
-        if (regs.size() == 1 && srcs.size() == 1)
-            pairs.push_back({srcs[0], regs[0]});
+        if (auto pair = pair_signals(names, reg_re))
+            pairs.push_back(std::move(*pair));
     }
 
     void handle(const DataDeclarationSyntax& node) {
@@ -322,37 +329,6 @@ static std::pair<std::vector<AutoffEdit>, int> build_ff_edits(
     return {edits, pending_count};
 }
 
-// ── Regex cache ───────────────────────────────────────────────────────────────
-
-// Cache the last compiled register regex.  AutoFF commands are invoked
-// repeatedly with the same pattern; avoid recompiling on each call.
-//
-// Process-wide, not thread_local: MinGW's emulated TLS frees a thread's storage
-// before running its thread_local destructors, so a cached std::regex was
-// destroyed from freed memory whenever the thread that used it exited.
-static std::shared_ptr<const std::regex> cached_register_regex(const std::string& pattern,
-                                                               std::string& error_out) {
-    static std::mutex mutex;
-    static std::string cached_pattern;
-    static std::shared_ptr<const std::regex> cached_re;
-    std::shared_ptr<const std::regex> re;
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (pattern != cached_pattern) {
-            cached_pattern = pattern;
-            try {
-                cached_re = std::make_shared<const std::regex>(pattern);
-            } catch (...) {
-                cached_re = nullptr;
-            }
-        }
-        re = cached_re;
-    }
-    if (!re)
-        error_out = "AutoFF: invalid register_pattern '" + pattern + "'";
-    return re;
-}
-
 // ── Public API ────────────────────────────────────────────────────────────────
 
 AutoffResult autoff(const DocumentState& state, int cursor_line, const std::string& register_pattern) {
@@ -362,24 +338,19 @@ AutoffResult autoff(const DocumentState& state, int cursor_line, const std::stri
         result.error = "AutoFF: document is empty";
         return result;
     }
-    std::string pat = register_pattern.empty() ? DEFAULT_REGISTER_PATTERN : register_pattern;
-    const auto reg_re_ptr = cached_register_regex(pat, result.error);
-    if (!reg_re_ptr) {
-        result.has_error = true;
+    const auto reg_re = compile_register_pattern(register_pattern, result);
+    if (!reg_re)
         return result;
-    }
-    const std::regex& reg_re = *reg_re_ptr;
 
-    std::vector<std::string> names;
+    std::optional<std::pair<std::string, std::string>> signal_pair;
     try {
-        names = parse_declaration_signals(state, cursor_line);
+        signal_pair = pair_signals(parse_declaration_signals(state, cursor_line), *reg_re);
     } catch (const std::exception& e) {
         result.has_error = true;
         result.error = e.what();
         return result;
     }
 
-    auto signal_pair = pair_signals(names, reg_re);
     if (!signal_pair) {
         result.has_error = false;
         result.warn = true;
@@ -424,13 +395,9 @@ AutoffResult autoff_all(const DocumentState& state, const std::string& register_
         result.error = "AutoFF: document is empty";
         return result;
     }
-    std::string pat = register_pattern.empty() ? DEFAULT_REGISTER_PATTERN : register_pattern;
-    const auto reg_re_ptr = cached_register_regex(pat, result.error);
-    if (!reg_re_ptr) {
-        result.has_error = true;
+    const auto reg_re = compile_register_pattern(register_pattern, result);
+    if (!reg_re)
         return result;
-    }
-    const std::regex& reg_re = *reg_re_ptr;
 
     if (!state.tree) {
         result.has_error = true;
@@ -438,8 +405,14 @@ AutoffResult autoff_all(const DocumentState& state, const std::string& register_
         return result;
     }
 
-    PairCollector pc(state.tree->sourceManager(), reg_re);
-    state.tree->root().visit(pc);
+    PairCollector pc(state.tree->sourceManager(), *reg_re);
+    try {
+        state.tree->root().visit(pc);
+    } catch (const std::exception& e) {
+        result.has_error = true;
+        result.error = e.what();
+        return result;
+    }
     if (pc.pairs.empty()) {
         result.has_error = false;
         result.warn = true;
@@ -483,24 +456,19 @@ AutoffResult preview_autoff(const DocumentState& state, int cursor_line, const s
         result.error = "AutoFF: document is empty";
         return result;
     }
-    std::string pat = register_pattern.empty() ? DEFAULT_REGISTER_PATTERN : register_pattern;
-    const auto reg_re_ptr = cached_register_regex(pat, result.error);
-    if (!reg_re_ptr) {
-        result.has_error = true;
+    const auto reg_re = compile_register_pattern(register_pattern, result);
+    if (!reg_re)
         return result;
-    }
-    const std::regex& reg_re = *reg_re_ptr;
 
-    std::vector<std::string> names;
+    std::optional<std::pair<std::string, std::string>> signal_pair;
     try {
-        names = parse_declaration_signals(state, cursor_line);
+        signal_pair = pair_signals(parse_declaration_signals(state, cursor_line), *reg_re);
     } catch (const std::exception& e) {
         result.has_error = true;
         result.error = e.what();
         return result;
     }
 
-    auto signal_pair = pair_signals(names, reg_re);
     if (!signal_pair) {
         result.has_error = false;
         result.warn = true;
@@ -551,13 +519,9 @@ AutoffResult preview_autoff_all(const DocumentState& state, const std::string& r
         result.error = "AutoFF: document is empty";
         return result;
     }
-    std::string pat = register_pattern.empty() ? DEFAULT_REGISTER_PATTERN : register_pattern;
-    const auto reg_re_ptr = cached_register_regex(pat, result.error);
-    if (!reg_re_ptr) {
-        result.has_error = true;
+    const auto reg_re = compile_register_pattern(register_pattern, result);
+    if (!reg_re)
         return result;
-    }
-    const std::regex& reg_re = *reg_re_ptr;
 
     if (!state.tree) {
         result.has_error = true;
@@ -565,8 +529,14 @@ AutoffResult preview_autoff_all(const DocumentState& state, const std::string& r
         return result;
     }
 
-    PairCollector pc(state.tree->sourceManager(), reg_re);
-    state.tree->root().visit(pc);
+    PairCollector pc(state.tree->sourceManager(), *reg_re);
+    try {
+        state.tree->root().visit(pc);
+    } catch (const std::exception& e) {
+        result.has_error = true;
+        result.error = e.what();
+        return result;
+    }
     if (pc.pairs.empty()) {
         result.warn = true;
         result.error = "AutoFF: no matching two-signal declarations found";

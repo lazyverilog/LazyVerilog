@@ -26,6 +26,7 @@ C++ source for the lazyverilog LSP server. Split into server core (root of this 
 | `background_compiler.hpp` | Background compiler interface |
 | `document_state.hpp` | Header-only document state tracking (no .cpp) |
 | `config.cpp` | Loads and parses `lazyverilog.toml` configuration |
+| `user_pattern.cpp` | Every regex a user writes in the config (format markers, lint names, AutoFF): engine, flags, too-expensive matches. No `std::regex` in `src/` |
 | `config.hpp` | Configuration structs |
 
 ## Subdirectories

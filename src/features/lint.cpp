@@ -6,6 +6,7 @@
 #include "../port_order.hpp"
 #include "../string_utils.hpp"
 #include "../syntax_index_shared.hpp"
+#include "../user_pattern.hpp"
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/syntax/SyntaxVisitor.h>
@@ -16,8 +17,6 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
-#include <mutex>
-#include <regex>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -128,41 +127,6 @@ static PortDir get_port_direction(const PortHeaderSyntax& hdr) {
         case TokenKind::InOutKeyword:  return PortDir::InOut;
         default: return PortDir::None;
     }
-}
-
-using CachedRegex = std::shared_ptr<const std::regex>;
-
-static CachedRegex compile_re(const std::string& pat) {
-    if (pat.empty())
-        return nullptr;
-
-    // Naming lint runs on every diagnostics refresh.  Cache compilation keyed by
-    // the exact config pattern so repeated didChange notifications pay only a
-    // hash lookup, while config edits naturally compile a new pattern the first
-    // time it is observed.
-    //
-    // Invalid patterns are cached as nullptr too.  That preserves the previous
-    // "silently disable invalid naming rule" behavior without repeatedly
-    // throwing std::regex_error on every keystroke.
-    //
-    // One process-wide map, not thread_local: MinGW's emulated TLS frees a
-    // thread's storage before running its thread_local destructors, so a map
-    // here was torn down from freed memory whenever a thread that had used it
-    // exited (heap corruption, seen at server exit).
-    static std::mutex mutex;
-    static std::unordered_map<std::string, CachedRegex> cache;
-    std::lock_guard<std::mutex> lock(mutex);
-    if (auto it = cache.find(pat); it != cache.end())
-        return it->second;
-
-    CachedRegex compiled;
-    try {
-        compiled = std::make_shared<const std::regex>(pat);
-    } catch (...) {
-        compiled = nullptr;
-    }
-    cache.emplace(pat, compiled);
-    return compiled;
 }
 
 static int severity_from(const std::string& severity) {
@@ -404,19 +368,18 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     std::unordered_map<const ModuleDeclarationSyntax*, std::optional<size_t>> position_counts_;
     std::string file_stem_;
 
-    // Shared pointers into a thread-local pattern cache.  Copying the pointer is
-    // cheap; compiling std::regex on every lint pass is not.
-    CachedRegex module_re_;
-    CachedRegex input_port_re_;
-    CachedRegex output_port_re_;
-    CachedRegex signal_re_;
-    CachedRegex register_re_;
-    CachedRegex interface_re_;
-    CachedRegex struct_re_;
-    CachedRegex union_re_;
-    CachedRegex enum_re_;
-    CachedRegex parameter_re_;
-    CachedRegex localparam_re_;
+    // Null for a rule that is off or whose pattern is not valid.
+    std::shared_ptr<const UserPattern> module_re_;
+    std::shared_ptr<const UserPattern> input_port_re_;
+    std::shared_ptr<const UserPattern> output_port_re_;
+    std::shared_ptr<const UserPattern> signal_re_;
+    std::shared_ptr<const UserPattern> register_re_;
+    std::shared_ptr<const UserPattern> interface_re_;
+    std::shared_ptr<const UserPattern> struct_re_;
+    std::shared_ptr<const UserPattern> union_re_;
+    std::shared_ptr<const UserPattern> enum_re_;
+    std::shared_ptr<const UserPattern> parameter_re_;
+    std::shared_ptr<const UserPattern> localparam_re_;
 
     /// The buffers the tree was parsed from -- the document's own text, never
     /// what it `include`s.  See skip_subtree().
@@ -491,17 +454,17 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
           from_path(std::move(from)), sm(s),
           file_stem_(std::move(file_stem)), own_buffers_(own_buffers) {
         if (cfg.naming.enable) {
-            module_re_      = compile_re(cfg.naming.module_pattern);
-            input_port_re_  = compile_re(cfg.naming.input_port_pattern);
-            output_port_re_ = compile_re(cfg.naming.output_port_pattern);
-            signal_re_      = compile_re(cfg.naming.signal_pattern);
-            register_re_    = compile_re(cfg.naming.register_pattern);
-            interface_re_   = compile_re(cfg.naming.interface_pattern);
-            struct_re_      = compile_re(cfg.naming.struct_pattern);
-            union_re_       = compile_re(cfg.naming.union_pattern);
-            enum_re_        = compile_re(cfg.naming.enum_pattern);
-            parameter_re_   = compile_re(cfg.naming.parameter_pattern);
-            localparam_re_  = compile_re(cfg.naming.localparam_pattern);
+            module_re_      = UserPattern::compile(cfg.naming.module_pattern);
+            input_port_re_  = UserPattern::compile(cfg.naming.input_port_pattern);
+            output_port_re_ = UserPattern::compile(cfg.naming.output_port_pattern);
+            signal_re_      = UserPattern::compile(cfg.naming.signal_pattern);
+            register_re_    = UserPattern::compile(cfg.naming.register_pattern);
+            interface_re_   = UserPattern::compile(cfg.naming.interface_pattern);
+            struct_re_      = UserPattern::compile(cfg.naming.struct_pattern);
+            union_re_       = UserPattern::compile(cfg.naming.union_pattern);
+            enum_re_        = UserPattern::compile(cfg.naming.enum_pattern);
+            parameter_re_   = UserPattern::compile(cfg.naming.parameter_pattern);
+            localparam_re_  = UserPattern::compile(cfg.naming.localparam_pattern);
         }
     }
 
@@ -520,10 +483,11 @@ struct LintVisitor : public SyntaxVisitor<LintVisitor> {
     bool instance_rules_on() const { return cfg.instance.enable; }
 
     void chk_name(const std::string& name, SourceLocation loc,
-                  const CachedRegex& re,
+                  const std::shared_ptr<const UserPattern>& re,
                   const std::string& pat, const char* cat, LintCode code) {
         if (!re || name.empty()) return;
-        if (!std::regex_match(name, *re))
+        // Nothing is said of a name whose match is too expensive to find.
+        if (re->match(name) == UserPattern::Answer::No)
             push_diag(diags, sm, loc, naming_sev(), code,
                 std::string("[naming] ") + cat + " '" + name + "' does not match pattern '" + pat + "'");
     }
