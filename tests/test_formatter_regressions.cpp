@@ -931,7 +931,7 @@ TEST_CASE("formatter regression: port alignment leaves a struct-typed port's bod
                    "    logic [3:0] a;\n"
                    "    logic b;\n"
                    "  } p,\n") != std::string::npos);
-    CHECK(out.find("  input  logic [7:0] data_i,\n"
+    CHECK(out.find("  input  logic [7:0] data_i ,\n"
                    "  output logic       valid_o\n") != std::string::npos);
 }
 
@@ -2290,10 +2290,10 @@ output logic [7:0] q
 endmodule
 )SV";
     const std::string expected = R"SV(module p(
-    input   logic           a,
-    interface.slave         bus,
-    bus_if.master           mbus,
-    /* c */ input logic     b,
+    input   logic           a     ,
+    interface.slave         bus   ,
+    bus_if.master           mbus  ,
+    /* c */ input logic     b     ,
     output  logic   [7:0]   q
 );
 endmodule
@@ -2375,8 +2375,8 @@ input logic bb
 endmodule
 )SV";
     const std::string expected = R"SV(module p(
-    input logic                     a,
-    some_long_interface_name.master mbus,
+    input logic                     a     ,
+    some_long_interface_name.master mbus  ,
     input logic                     bb
 );
 endmodule
@@ -13118,13 +13118,13 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
     };
     const Case cases[] = {
         {over_lines, false, false, 0,
-         "  input  logic [1:0] aaaa,\n"
+         "  input  logic [1:0] aaaa   ,\n"
          "  /* one\n"
-         "     two */ input    bb,\n"
+         "     two */ input    bb     ,\n"
          "  /* one\n"
-         "     two */ my_t     c,\n"
+         "     two */ my_t     c      ,\n"
          "  /* one\n"
-         "two */ /* c */ output wire d [2] // last\n"
+         "two */ /* c */ output wire d [2]  // last\n"
          ");\n"},
         {over_lines, true, false, 0,
          "  input logic [1:0] aaaa,\n"
@@ -13133,7 +13133,7 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
          "  /* one\n"
          "     two */ my_t c,\n"
          "  /* one\n"
-         "two */ /* c */ output wire d [2] // last\n"
+         "two */ /* c */ output wire d [2]  // last\n"
          ");\n"},
         {over_lines, false, true, 0,
          "  input   logic [1:0] aaaa       ,\n"
@@ -13172,16 +13172,16 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
          "two */ /* c */ output wire d [2]   // last\n"
          ");\n"},
         {after_type, false, false, 0,
-         "  input  wire               b,\n"
+         "  input  wire               b       ,\n"
          "  my_t /* a long comment */ aaaa [2],\n"
-         "  output                    c,\n"
-         "  interface /* c */         d    [3] // last\n"
+         "  output                    c       ,\n"
+         "  interface /* c */         d    [3]  // last\n"
          ");\n"},
         {after_type, true, false, 0,
          "  input wire b,\n"
          "  my_t /* a long comment */ aaaa [2],\n"
          "  output c,\n"
-         "  interface /* c */ d [3] // last\n"
+         "  interface /* c */ d [3]  // last\n"
          ");\n"},
         {after_type, false, true, 0,
          "  input   wire              b          ,\n"
@@ -13245,12 +13245,12 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         {ports, false, false, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input  wire       a,\n"
+         "      input  wire       a    ,\n"
          "`endif\n"
-         "  output     reg  [1:0] bb,\n"
+         "  output     reg  [1:0] bb   ,\n"
          "  /* a comment */ output wire e,\n"
          "  my_t                  c [2],\n"
-         "  my_long_type_t        d // last\n"
+         "  my_long_type_t        d      // last\n"
          ");\n"},
         {ports, true, false, 0,
          "  `PORTS\n"
@@ -13260,7 +13260,7 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "  output reg [1:0] bb,\n"
          "  /* a comment */ output wire e,\n"
          "  my_t c [2],\n"
-         "  my_long_type_t d // last\n"
+         "  my_long_type_t d  // last\n"
          ");\n"},
         {ports, false, true, 0,
          "  `PORTS\n"
@@ -13345,7 +13345,7 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
                            "output logic `CAT(q[1], r) [2]\n";
     const Case cases[] = {
         {directive, false,
-         "  input             clk,\n"
+         "  input             clk ,\n"
          "  output p::cfg_t\n"
          "`ifdef WIDE\n"
          "  [7:0]\n"
@@ -13371,8 +13371,8 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
          "  bus,\n"
          "  input logic [3:0] data\n"},
         {brackets, false,
-         "  input  logic       a = f(x[1]),\n"
-         "  output logic [7:0] bb,\n"
+         "  input  logic       a = f(x[1])   ,\n"
+         "  output logic [7:0] bb            ,\n"
          "  input  wire        dd         [2],\n"
          "  output logic       `CAT(q[1], r)[2]\n"},
         {brackets, true,
@@ -13527,7 +13527,7 @@ TEST_CASE("align by item: of a comment over lines inside a header port's type th
     const std::string input = "module m (\ninput c,\n/* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n";
     opts.port_declaration.align_adaptive = false;
     CHECK(format_stable(input, opts) ==
-          "module m(\n  input          c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+          "module m(\n  input          c     ,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
     opts.port_declaration.align_adaptive = true;
     CHECK(format_stable(input, opts) ==
           "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
@@ -13838,7 +13838,7 @@ TEST_CASE("align by item: a header port that spans lines shares its first line's
                         "input int p [2] = '{ // both\n1, 2},\noutput logic d\n);\nendmodule\n",
                         opts) ==
           "module m(\n"
-          "  input  logic     [3:0] c,\n"
+          "  input  logic     [3:0] c ,\n"
           "  output my_type_t [// msb\n"
           "      1:0] a,\n"
           "  input  int             p [2] = '{// both\n"

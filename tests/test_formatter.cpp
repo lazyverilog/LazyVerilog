@@ -6103,6 +6103,34 @@ TEST_CASE("formatter: ANSI port comma column has no gap beyond section5", "[form
     CHECK(format_source(expected, opts) == expected);
 }
 
+TEST_CASE("formatter: ANSI port comma column starts right after the widest name", "[formatter]") {
+    // section5_min_width = 0 is no minimum; it does not take the column away.
+    auto opts = delim_opts();
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string src = "module m(input a, output bbb, input c [2], input dd // last\n);\nendmodule\n";
+    opts.port_declaration.align_adaptive = false;
+    const std::string fixed = format_source(src, opts);
+    INFO(fixed);
+    CHECK(fixed.find("input  a     ,\n") != std::string::npos);
+    CHECK(fixed.find("output bbb   ,\n") != std::string::npos);
+    CHECK(fixed.find("input  c  [2],\n") != std::string::npos);
+    CHECK(fixed.find("input  dd      // last\n") != std::string::npos);
+    CHECK(format_source(fixed, opts) == fixed);
+    // A row that keeps its own widths has its comma attached.
+    opts.port_declaration.align_adaptive = true;
+    const std::string adaptive = format_source(src, opts);
+    INFO(adaptive);
+    CHECK(adaptive.find("input a,\n") != std::string::npos);
+    CHECK(adaptive.find("output bbb,\n") != std::string::npos);
+    CHECK(adaptive.find("input c [2],\n") != std::string::npos);
+    CHECK(format_source(adaptive, opts) == adaptive);
+}
+
 TEST_CASE("formatter: non-ANSI port semicolon column starts right after the widest name",
           "[formatter]") {
     auto opts = delim_opts();
