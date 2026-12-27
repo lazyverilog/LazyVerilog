@@ -85,7 +85,8 @@ the files under the project folder that are **not** indexed:
 - a header that no indexed file includes,
 - a `.svi`, `.vp`, `.svp` or `.inc` file that no indexed file includes,
 - with a `lazyverilog.toml`, a source file that the filelist leaves out. For a file the filelist names
-  outside the project folder, the other files in the same folder count too, not those in its subfolders.
+  outside the project folder, or a `+incdir+` folder there, the other files in the same folder count too,
+  not those in its subfolders.
 
 When one of them uses the same thing, or the server cannot tell, the rename is refused and the message
 names the file:
@@ -106,6 +107,22 @@ endfunction
 
 ```text
 `depth` is also used at tb/debug_utils.svh:3, which is not indexed; not renaming it. ...
+```
+
+Nothing says where a header belongs that no file includes. When it uses the name without saying whose it
+is, as a list of assertions does with the signals of a module, the rename is refused if the file could
+belong where the name is declared:
+
+```systemverilog
+// rtl/top.sv
+module top(input logic clk, input logic req_i);   // rename req_i
+`ifdef FORMAL
+  `include "top_sva.svh"                           // not read: FORMAL is not defined
+`endif
+endmodule
+
+// rtl/top_sva.svh
+a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);
 ```
 
 Add the file to the filelist, or `` `include `` it, and rename again. A file that uses the same word for

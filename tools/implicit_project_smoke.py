@@ -465,7 +465,8 @@ def run_not_indexed(binary: str, tmp: Path, timeout: float) -> list[str]:
     ws = tmp / "beside"
     ws.mkdir()
     rtl = fresh(ws / "rtl")
-    for name, filelist in (("a", "../rtl/pkg.sv\n../rtl/top.sv\na.sv\n"), ("b", "b.sv\n")):
+    (ws / "inc").mkdir()
+    for name, filelist in (("a", "+incdir+../inc\n../rtl/pkg.sv\n../rtl/top.sv\na.sv\n"), ("b", "b.sv\n")):
         (ws / name).mkdir()
         (ws / name / f"{name}.sv").write_text(f"module {name};\nendmodule\n")
         (ws / name / "files.f").write_text(filelist)
@@ -479,7 +480,7 @@ def run_not_indexed(binary: str, tmp: Path, timeout: float) -> list[str]:
         s.client.wait_quiet(0.4, cap=10.0)
     (ws / "b" / "tb.sv").write_text(use("tb"))
     expect("not listed by another project", s.names("rename"), None)
-    for folder in ("a", "rtl"):
+    for folder in ("a", "rtl", "inc"):
         (ws / folder / "old.vh").write_text(use("old"))
         expect(f"in {folder}", s.names("rename"), f"{folder}/old.vh")
         (ws / folder / "old.vh").unlink()

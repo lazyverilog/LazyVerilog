@@ -1128,6 +1128,7 @@ LazyVerilogServer::not_indexed_for_rename(const std::filesystem::path& path) {
         result.files.insert(result.files.end(), files.begin(), files.end());
     };
     std::set<std::string> explicit_roots, beside;
+    std::vector<std::string> exclude;
     {
         std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
         for (const auto& [root, scan] : implicit_scans_) {
@@ -1144,19 +1145,24 @@ LazyVerilogServer::not_indexed_for_rename(const std::filesystem::path& path) {
                 if (path_is_within(normalized, std::filesystem::path(root)))
                     result.unlisted.emplace_back("", root + " is not indexed (" + reason + ")");
         explicit_roots = discovered_roots_;
-        // A filelist can name files beside its project's folder.  Of those only
+        // A filelist can name files and folders to include from beside its
+        // project's folder.  Of those only
         // the folders themselves: what is under one can be anything, up to a home.
-        for (const auto& file : project_files_) {
-            const auto dir = std::filesystem::path(file).parent_path();
+        exclude = implicit_exclude_;
+        const auto add_beside = [&](const std::filesystem::path& dir) {
             if (beside.contains(dir.string()))
-                continue;
+                return;
             const auto within = [&](const auto& root) {
                 return path_is_within(dir, std::filesystem::path(root));
             };
             if (std::ranges::none_of(explicit_roots, within) &&
                 std::ranges::none_of(implicit_scans_ | std::views::keys, within))
                 beside.insert(dir.string());
-        }
+        };
+        for (const auto& file : project_files_)
+            add_beside(std::filesystem::path(file).parent_path());
+        for (const auto& dir : resolve_include_dirs(project_include_dirs_))
+            add_beside(dir);
     }
     const auto list = [&](const std::string& root, const DesignConfig* design) {
         ImplicitScanLimits limits;
@@ -1166,7 +1172,7 @@ LazyVerilogServer::not_indexed_for_rename(const std::filesystem::path& path) {
         // Only time ends it: a tree of any size may stand around a filelist.
         limits.max_source_files = limits.max_dir_entries = std::numeric_limits<size_t>::max();
         limits.max_time = std::chrono::seconds(30);
-        const auto scan = scan_implicit_root(root, {}, limits);
+        const auto scan = scan_implicit_root(root, design ? exclude : std::vector<std::string>{}, limits);
         const auto& of = design ? root : std::string();
         if (scan.over_limit)
             result.unlisted.emplace_back(of, "cannot list " + root + " (" +

@@ -2666,6 +2666,76 @@ TEST_CASE("what leads to a name is declared in files that the index does not hol
           "top.sv:4");
 }
 
+TEST_CASE("a file that nothing includes can go where the name is declared",
+          "[rename-complete][not-indexed]") {
+    const std::string pkg = "package p;\n  class cfg_c;\n    int <depth>;\n"
+                            "    extern function void go(int k);\n  endclass\nendpackage\n";
+    const auto why = [](const std::string& name,
+                        const std::vector<std::pair<std::string, std::string>>& files) {
+        return refusal_with_the_rest(Project(name, files)).value_or("renamed");
+    };
+    const auto refused = [&](const std::string& text, int line) {
+        CAPTURE(text);
+        CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"tb/x.svh", text}}),
+                   Catch::Matchers::ContainsSubstring("x.svh:" + std::to_string(line)));
+    };
+    refused("function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n", 2);
+    refused("class b extends uvm_test;\n  cfg_c c;\n  function void f();\n    c.depth = 1;\n"
+                       "  endfunction\nendclass\n", 4);
+    refused("class s extends cfg_c;\n  function void f();\n    depth = 1;\n"
+                          "  endfunction\nendclass\n", 3);
+    refused("function void cfg_c::go(int k);\n  depth = 1;\nendfunction\n", 2);
+
+    CHECK_THAT(why("cfg_c", {{"pkg.sv", "package p;\n  class <cfg_c>;\n  endclass\nendpackage\n"},
+                             {"x.svh", "class d extends cfg_c;\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    CHECK_THAT(why("req_i", {{"top.sv", "module top(input logic clk, input logic <req_i>);\n`ifdef FORMAL\n"
+                                        "`include \"sva.svh\"\n`endif\nendmodule\n"},
+                             {"sva.svh", "a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);\n"}}),
+               Catch::Matchers::ContainsSubstring("sva.svh:1"));
+    CHECK_THAT(why("W", {{"top.sv", "module top;\n  localparam int <W> = 4;\nendmodule\n"},
+                         {"x.svh", "logic [W-1:0] q;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    // Two of them: one has what the other needs.
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg},
+                             {"a.svh", "class holder;\n  cfg_c c;\nendclass\n"},
+                             {"x.svh", "function void f(holder h);\n  h.c.depth = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+
+    // Something else wherever it goes.
+    const auto renamed = [&](const std::string& name, const std::string& first,
+                             const std::string& text) {
+        CAPTURE(text);
+        CHECK(why(name, {{"first.sv", first}, {"x.svh", text}}) == "renamed");
+    };
+    renamed("depth", pkg, "function void f(vendor_c v);\n  v.depth = 1;\nendfunction\n");
+    renamed("depth", pkg, "function void f();\n  int depth;\n  depth = 1;\nendfunction\n");
+    renamed("depth", pkg, "localparam int depth = 1;\nlogic [depth-1:0] q;\n");
+    renamed("depth", pkg, "module m;\n  int depth;\n  initial depth = 1;\nendmodule\n");
+    renamed("depth", pkg, "class b extends uvm_test;\n  function void f();\n    depth = 1;\n"
+                          "  endfunction\nendclass\n"); // of the library
+    CHECK(why("depth", {{"pkg.sv", pkg},
+                        {"env.svh", "`include \"b.svh\"\n"},
+                        {"b.svh", "class b extends uvm_test;\n  function void f();\n    depth = 1;\n"
+                                  "  endfunction\nendclass\n"}}) == "renamed");
+    renamed("clk", "module top(input logic <clk>);\nendmodule\n",
+            "class t extends uvm_test;\n  virtual my_if vif;\n  task f();\n    @(posedge vif.clk);\n"
+            "  endtask\nendclass\n");
+}
+
+TEST_CASE("an open buffer that no project holds stops a rename like the closed file",
+          "[rename-complete][not-indexed]") {
+    const Project project("depth", {{"pkg.sv", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n"},
+                                    {"x.svh", "function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "pkg.sv", false);
+    analyzer.open(project.uri("x.svh"), project.files.back().text);
+    analyzer.get_parsed_state(project.uri("x.svh"), std::chrono::seconds(10));
+    const Analyzer::NotIndexed rest{{(project.dir / "x.svh").string()}, {}};
+    CHECK_THROWS_AS(provide_rename(analyzer, rename_params(project.uri("pkg.sv"), {2, 8}), false, &rest),
+                    RenameRefused);
+}
+
 TEST_CASE("a macro writes the name in a file that the index does not hold",
           "[rename-complete][not-indexed]") {
     const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
@@ -2680,6 +2750,9 @@ TEST_CASE("a macro writes the name in a file that the index does not hold",
         CHECK_THAT(*why, Catch::Matchers::ContainsSubstring(where));
     };
     refused("depth", {{"pkg.sv", cls}, {"tb/defs.svh", get}, {"tb/tb.svh", tb}}, "tb.svh:3");
+    refused("depth", {{"pkg.sv", cls},
+                      {"tb/tb.svh", "`define G(x) c.de``x\nmodule tb;\n  p::cfg_c c = new;\n"
+                                    "  initial $display(`G(pth));\nendmodule\n"}}, "tb.svh:4");
     refused("depth", {{"defs.sv", get}, {"pkg.sv", cls}, {"tb/tb.svh", tb}}, "tb.svh:3");
     refused("depth", {{"pkg.sv", cls}, {"tb.sv", tb}, {"tb/defs.svh", get}}, "tb.sv:3");
     refused("fifo", {{"fifo.sv", "module <fifo>;\nendmodule\n"},
@@ -2763,6 +2836,7 @@ TEST_CASE("a port and a macro used in a file the index does not hold stop a rena
     CHECK(macro("module tb;\n  int w = `WIDTH;\nendmodule\n"));
     CHECK(macro("`ifdef NEVER\n  int w = `WIDTH;\n`endif\n"));
     CHECK(macro("`ifndef WIDTH\n`endif\n"));
+    CHECK(macro("`define WIDTH 8\n")); // it can be what another branch includes
     CHECK(macro("`define WIDTH 8\nint w = `WIDTH;\n`undef WIDTH\n").value_or("") == "");
     CHECK(macro("// `WIDTH\nmodule tb;\n  int WIDTH;\nendmodule\n").value_or("") == "");
 }

@@ -169,6 +169,26 @@ void may_declare(std::string_view text, const std::function<void(std::string_vie
     }
 }
 
+/// Whether @p text has an `undef of @p name.
+static bool undefines(std::string_view text, std::string_view name) {
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+        } else if (text[at] == '`') {
+            const auto end = past_word(text, at + 1);
+            if (text.substr(at + 1, end - at - 1) == "undef") {
+                const auto start = past_space(text, end);
+                if (text.substr(start, past_word(text, start) - start) == name)
+                    return true;
+            }
+            at = std::max(end, at + 1);
+        } else {
+            ++at;
+        }
+    }
+    return false;
+}
+
 int macro_written_on(std::string_view text, std::string_view name) {
     for (size_t at = 0; at < text.size();) {
         if (const auto past = past_quiet(text, at); past != at) {
@@ -189,7 +209,7 @@ int macro_written_on(std::string_view text, std::string_view name) {
             at = past_word(text, start); // the text of a `define is looked at as well
             word = text.substr(start, at - start);
         }
-        if (word == name && kind == Directive::Define)
+        if (word == name && kind == Directive::Define && undefines(text.substr(at), name))
             return 0;
         if (word == name)
             return 1 + int(std::ranges::count(text.substr(0, start), '\n'));
