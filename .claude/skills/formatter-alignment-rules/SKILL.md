@@ -47,8 +47,8 @@ owner before changing any of them. Facts about the code are as of origin/main
   invariant allows a section column to start at the previous section's widest.
 - **Alignment never breaks a line** (clang-format style). WrapPass measures
   every line unaligned; AlignPass then gives way at `column_limit`: the widest
-  overflowing line of a run leaves its group (`lines_to_give_way()` ->
-  `yield_line()`), and the rest realign. Do not reintroduce padding
+  overflowing line of a group leaves it, and the rest realign, until every
+  line fits (`AlignEngine::rows_that_leave()`). Do not reintroduce padding
   prediction in WrapPass. `column_limit = 0` (the default) is no limit.
 
 ## What each aligner owns

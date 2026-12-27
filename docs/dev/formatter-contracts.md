@@ -91,10 +91,13 @@ subtracted, because WrapPass runs before AlignPass and does not count it.
 
 `align-past-limit`: alignment gives way at `column_limit`. No line that
 holds an aligned column ends past the limit (a trailing `//` comment not
-counted). AlignPass runs, `lines_to_give_way()` renders and names the
-widest overflowing aligned line of each run, `AlignPass::yield_line()`
-takes it out of its group, and AlignPass runs again; a line leaves at most
-once, so this ends.
+counted). The engine settles this group by group (`rows_that_leave()` in
+`formatter_align.hpp`): of the lines a group's columns push past the limit, the
+widest unpadded one leaves, the rows on either side of it are two groups, and
+so on until every line fits. A narrower group moves no line further right, so
+one walk from the widest line down finds them all; a group of thousands of
+lines costs O(n log n). A row counts every line its columns move: its own, and
+those that hang under a token on them.
 
 ## Option contracts
 
