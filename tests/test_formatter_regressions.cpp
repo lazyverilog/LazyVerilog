@@ -13893,3 +13893,67 @@ TEST_CASE("align by item: a table whose brace opens in a conditional branch has 
                              "endmodule\n";
     CHECK(format_stable(text, opts) == text);
 }
+
+TEST_CASE("align by item: what ends a group of statements, declarations and ports", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.statement.align = opts.var_declaration.align = opts.port_declaration.align = true;
+    opts.statement.lhs_min_width = 0;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    opts.var_declaration.section1_min_width = 0;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+    // A comment line and a directive end statements.
+    const std::string statements = "module m;\n"
+                                   "  assign a  = 1;\n"
+                                   "  assign bb = 2;\n"
+                                   "  // own\n"
+                                   "  assign cccc = 3;\n"
+                                   "`ifdef X\n"
+                                   "  assign dddddd = 4;\n"
+                                   "`else\n"
+                                   "  assign e = 5;\n"
+                                   "`endif\n"
+                                   "endmodule\n";
+    CHECK(format_stable(statements, opts) == statements);
+    // Neither ends declarations.
+    const std::string declarations = "module m;\n"
+                                     "  logic          a       ;\n"
+                                     "  // own\n"
+                                     "  int            bb   = 1;\n"
+                                     "`ifdef X\n"
+                                     "  my_long_type_t cccc    ;\n"
+                                     "`else\n"
+                                     "  bit            d       ;\n"
+                                     "`endif\n"
+                                     "  logic          e       ;\n"
+                                     "endmodule\n";
+    CHECK(format_stable(declarations, opts) == declarations);
+    // Nor ports, in a header or in a body.
+    const std::string header = "module m(\n"
+                               "  input  a  ,\n"
+                               "  // own\n"
+                               "  output bb ,\n"
+                               "`ifdef X\n"
+                               "  input  ccc,\n"
+                               "`endif\n"
+                               "  input  d\n"
+                               ");\nendmodule\n";
+    CHECK(format_stable(header, opts) == header);
+    const std::string body = "task t;\n"
+                             "  input  a  ;\n"
+                             "  // own\n"
+                             "  output bb ;\n"
+                             "`ifdef X\n"
+                             "  input  ccc;\n"
+                             "`endif\n"
+                             "  input  d  ;\n"
+                             "endtask\n";
+    CHECK(format_stable(body, opts) == body);
+}

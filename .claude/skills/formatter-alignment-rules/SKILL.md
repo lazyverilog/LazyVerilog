@@ -45,6 +45,12 @@ owner before changing any of them. Facts about the code are as of origin/main
   ```
   Not ibex style (dimension right after its own type). The tightness
   invariant allows a section column to start at the previous section's widest.
+- **What ends a group** (owner, 2026-12-27): a comment line and a directive
+  (`` `ifdef ``, `` `include ``) end a group of statements, but not of declarations,
+  ports, connections, enum members or modport members. A blank line ends none.
+  A line of another kind and another indent end statements, declarations and
+  body ports. The aligners do not see a `` `define `` over several lines or a
+  `verilog_format: off` region: neither ends a group.
 - **Alignment never breaks a line** (clang-format style). WrapPass measures
   every line unaligned; AlignPass then gives way at `column_limit`: the widest
   overflowing line of a group leaves it, and the rest realign, until every

@@ -927,7 +927,8 @@ output logic            valid
 ### `align_adaptive`
 
 When `true` (default), a section wider than its minimum widens only its own line instead of pushing every
-port in the group to the same column.
+port in the group to the same column. Comment lines, blank lines and directives (`` `ifdef ``) between the ports
+do not end the group, in a header or in a body.
 
 ```toml
 [format.port_declaration]
@@ -1024,6 +1025,7 @@ align_adaptive = true
 
 Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
 is as wide as its widest text in the group of consecutive declarations, or its minimum if that is wider.
+Comment lines, blank lines and directives (`` `ifdef ``) between the declarations do not end the group.
 
 The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
 dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
