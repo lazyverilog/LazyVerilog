@@ -248,11 +248,10 @@ only the function that takes the engine's columns, the one that moves them with
 their line, and one older writer of header port columns may set a
 `target_column`. It is a check of the source text: it does not see a write
 through a reference to the whole `AlignMetadata`, and it says nothing about how
-a row reader reads its tokens. Seven functions still decide more than a role
+a row reader reads its tokens. Six functions still decide more than a role
 says, and the item parser should say it instead:
 
 - `can_hold_assignment()`: which lines the statement aligner leaves alone;
-- `loop_bodies()`: which `begin` is a loop's;
 - `assignment_row()`: which operator is the statement's;
 - `declaration_semicolon()`: which `;` ends a declaration;
 - `unpacked_dimension()`: which `[` after a port's name opens its dimension;
