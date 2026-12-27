@@ -93,8 +93,9 @@ subtracted, because WrapPass runs before AlignPass and does not count it.
 `align-past-limit`: alignment gives way at `column_limit`. No line that
 holds an aligned column ends past the limit (a trailing `//` comment not
 counted). The engine settles this group by group (`rows_that_leave()` in
-`formatter_align.hpp`): of the lines a group's columns push past the limit, the
-widest unpadded one leaves, the rows on either side of it are two groups, and
+`formatter_align.hpp`): the lines that would not fit even in a group of their own
+leave first, for they have to go in any order and widen the columns of the others.  Then
+of the lines a group's columns push past the limit, the widest unpadded one leaves, the rows on either side of it are two groups, and
 so on until every line fits. A narrower group moves no line further right, so
 one walk from the widest line down finds them all; a group of thousands of
 lines costs O(n log n). A row counts every line its columns move: its own, and

@@ -29,8 +29,8 @@ namespace svfmt {
 // The engine reads no token: a row brings its widths and names its anchors.
 //
 // Alignment gives way at `column_limit`.  A row whose columns push a line past
-// it leaves its group, which splits there; the widest line leaves first.  All
-// it takes is in the rows: where a line ends unpadded (RowLine), and how far
+// it leaves its group, which splits there: first the lines that would not fit
+// even in a group of their own, then the widest, one by one.  All it takes is in the rows: where a line ends unpadded (RowLine), and how far
 // the row's columns move its last token.
 
 inline int snap_to_grid(int value, int indent_size) {
@@ -456,14 +456,12 @@ private:
         asked_ = RowMaxima(n, cells * (ask_count + 1) + 1);
         span_.assign(cells, 1);
         for (size_t i = 0; i < n; ++i) {
-            ask(rows[i], asked_.row(i));
             for (size_t k = 0; k < cells; ++k) {
                 assert(rows[i].cells[k].span == 1 || span_[k] == 1 || span_[k] == rows[i].cells[k].span);
                 span_[k] = std::max(span_[k], rows[i].cells[k].span);
             }
         }
-        asked_.build();
-        measured_ = {0, 0};
+        ask_all(n);
         const std::set<size_t> left = limit_ == no_limit ? std::set<size_t>{} : rows_that_leave(n);
         size_t first = 0;
         const auto write_group = [&](size_t end) {
@@ -481,6 +479,19 @@ private:
             write_group(i);
         if (first < n)
             write_group(n);
+    }
+
+    // What the rows ask for, with nothing taken back by measure().
+    void ask_all(size_t n) {
+        for (size_t i = 0; i < n; ++i)
+            ask(rows_[i], asked_.row(i));
+        asked_.build();
+        measured_ = {0, 0};
+    }
+    void ask_again(size_t i) {
+        std::fill_n(asked_.row(i), ask_left() + 1, RowMaxima::none);
+        ask(rows_[i], asked_.row(i));
+        asked_.update(i);
     }
 
     // Sets the widths of the group of rows [first, end).
@@ -530,9 +541,32 @@ private:
         return std::max(rows_[first].indent, -asked[ask_left()]);
     }
 
-    // The rows of the group that give way, by the one rule: of the lines the
-    // columns push past the limit, the widest unpadded one leaves, and the two
-    // groups on either side of its row are aligned anew.  A narrower group
+    // The rows that fit neither in the group nor in one of their own.  They
+    // leave first, all at once: they have to go in any order, and as long as
+    // they stay, they widen the columns of those that fit.  (Behind an
+    // attribute a row can stand further right alone than in a group, so one
+    // that fits the group is not asked.)
+    std::set<size_t> rows_that_never_fit(size_t n) {
+        measure(0, n);
+        std::vector<size_t> past;
+        for (size_t i = 0; i < n; ++i)
+            if (past_limit(rows_[i]))
+                past.push_back(i);
+        std::set<size_t> never;
+        for (size_t i : past) {
+            ask_again(i);
+            measure(i, i + 1);
+            if (past_limit(rows_[i]))
+                never.insert(i);
+        }
+        if (!past.empty())
+            ask_all(n);
+        return never;
+    }
+    // The rows of the group that give way: those that never fit, and then by
+    // one rule: of the lines the columns push past the limit, the widest
+    // unpadded one leaves, and the two groups on either side of its row are
+    // aligned anew.  A narrower group
     // moves a line further right only where its texts start later, for
     // want of a row at the indent, or where a spanning field gets less room
     // from the cells after its first.  Then its rows are looked at again.
@@ -555,7 +589,7 @@ private:
         };
         for (size_t i = 0; i < n; ++i)
             add(i);
-        std::set<size_t> left;
+        std::set<size_t> left = rows_that_never_fit(n);
         while (!todo.empty()) {
             const Line at = todo.top();
             todo.pop();
@@ -574,11 +608,8 @@ private:
                     continue;
                 // A field that was right of its column can start there now.
                 if (text_start(from, asked_.over(from, to)) > before[0])
-                    for (size_t i = from; i < to; ++i) {
-                        std::fill_n(asked_.row(i), ask_left() + 1, RowMaxima::none);
-                        ask(rows_[i], asked_.row(i));
-                        asked_.update(i);
-                    }
+                    for (size_t i = from; i < to; ++i)
+                        ask_again(i);
                 measure(from, to);
                 if (std::equal(before.begin(), before.end(), columns_.begin(), std::greater_equal<>()))
                     continue;
@@ -588,9 +619,19 @@ private:
         }
         return left;
     }
+    // Do the group's columns push one of the row's lines past the limit?
+    bool past_limit(const AlignRow& row) {
+        placed_.clear();
+        write(row, placed_);
+        return std::any_of(row.lines.begin(), row.lines.end(),
+                           [&](const RowLine& line) { return line_past_limit(row, line); });
+    }
     bool past_limit(const AlignRow& row, const RowLine& line) {
         placed_.clear();
         write(row, placed_);
+        return line_past_limit(row, line);
+    }
+    bool line_past_limit(const AlignRow& row, const RowLine& line) const {
         const int moved = moves(row, line, line.last);
         // A line past the limit anyhow holds no column; one that only moves
         // with a column gains nothing from it.
