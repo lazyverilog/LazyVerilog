@@ -5578,6 +5578,7 @@ public:
                     int leadw;      // section1 as rendered: direction, or a whole interface type,
                                     // a leading `/* c */` included (it moves its own row only)
                     bool directed;  // false: `bus_if.master m`, `my_t x` -- no direction
+                    size_t last;    // the row's last code token before its comma
                 };
                 // Width of the row from `first` (its first code token) through
                 // `last`, a leading `/* c */` included, of which only the last
@@ -5665,7 +5666,7 @@ public:
                         directed && dot != npos && kind_is(tokens[dot], TK::Dot)) {
                         decls.push_back({item.first, npos, npos, dot, npos, row_comma,
                                          rendered_width(tokens, dot, row_last + 1), 0,
-                                         row_width_through(item.first, item.first), true});
+                                         row_width_through(item.first, item.first), true, row_last});
                         continue;
                     }
                     // The name, the `[` of the dimension before it and the
@@ -5697,7 +5698,7 @@ public:
                         decls.push_back({item.first, npos, npos, name, has_run ? npos : unpacked_dim, row_comma,
                                          name_field_through_end ? rendered_width(tokens, name, row_last + 1)
                                                                 : token_width(tokens[name]),
-                                         0, row_width_through(item.first, name - 1), false});
+                                         0, row_width_through(item.first, name - 1), false, row_last});
                         continue;
                     }
                     size_t type_first = layout_next(tokens, item.first + 1, name);
@@ -5721,7 +5722,7 @@ public:
                                      row_comma,
                                      name_field_through_end ? rendered_width(tokens, name, row_last + 1)
                                                             : token_width(tokens[name]),
-                                     tw, row_width_through(item.first, item.first), true});
+                                     tw, row_width_through(item.first, item.first), true, row_last});
                 }
                 align_runs(decls, [&](const Decl& d) { return yields(d.first); }, [&](const std::vector<Decl>& decls) {
                     int base = decls.empty() ? 0 : tokens[decls.front().first].mutable_.indent.base_indent;
@@ -5900,11 +5901,12 @@ public:
                         }
                         // The last item has no comma; its trailing comment goes
                         // where it would sit after one, in line with the comments
-                        // of the items above.
+                        // of the items above.  A port that ends at a directive
+                        // has no comma, either, but the comment is not its own.
                         if (d.comma == npos && s5 > 0) {
                             const size_t last = layout_prev(tokens, close);
                             const size_t c = last == npos ? npos : last + 1;
-                            if (c != npos && c < close && last >= d.name &&
+                            if (c != npos && c < close && last == d.last &&
                                 is_trailing_comment(tokens[c]) &&
                                 !tokens[c].mutable_.wrap.must_break_before) {
                                 tokens[c].mutable_.align.enabled = true;

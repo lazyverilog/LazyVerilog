@@ -13399,3 +13399,30 @@ TEST_CASE("align by item: a connection with a format-off region inside has no wi
               "  );\nendmodule\n");
     }
 }
+
+TEST_CASE("align by item: the comment after a header's last port follows that port only",
+          "[formatter][regression][align]") {
+    // `a` has no comma, but the comment stands after `b`, which is no row.
+    for (bool adaptive : {false, true}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.port_declaration.align = true;
+        opts.port_declaration.align_adaptive = adaptive;
+        opts.port_declaration.section1_min_width = 0;
+        opts.port_declaration.section2_min_width = 0;
+        opts.port_declaration.section3_min_width = 0;
+        opts.port_declaration.section4_min_width = 0;
+        opts.port_declaration.section5_min_width = 20;
+        CHECK(format_stable("module m (\ninput a // first\n`ifdef X\n, input struct packed {\nlogic x;\n} b // last\n"
+                            "`endif\n);\nendmodule\n",
+                            opts) ==
+              "module m(\n"
+              "  input a // first\n"
+              "`ifdef X\n"
+              "  , input struct packed {\n"
+              "    logic x;\n"
+              "  } b // last\n"
+              "`endif\n"
+              ");\nendmodule\n");
+    }
+}
