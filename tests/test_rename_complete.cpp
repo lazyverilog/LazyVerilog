@@ -2617,6 +2617,92 @@ TEST_CASE("the type a file uses is declared in others that the index does not ho
     CHECK_THAT(*why, Catch::Matchers::ContainsSubstring("show.svh:2"));
 }
 
+TEST_CASE("what leads to a name is declared in files that the index does not hold",
+          "[rename-complete][not-indexed]") {
+    using Files = std::vector<std::pair<std::string, std::string>>;
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const std::string str = "package p;\n  typedef struct packed {\n    logic [3:0] <depth>;\n"
+                            "  } cfg_t;\nendpackage\n";
+    const auto check = [](const std::string& name, const Files& files, const std::string& where) {
+        const auto why = refusal_with_the_rest(Project(name, files));
+        CAPTURE(where, why.value_or("renamed"));
+        REQUIRE(why);
+        CHECK_THAT(*why, Catch::Matchers::ContainsSubstring(where));
+    };
+    // Typedefs of a struct, an interface; a class with a member of that type.
+    check("depth", {{"pkg.sv", str},
+                    {"tb/types.svh", "package tp;\n  typedef p::cfg_t my_t;\nendpackage\n"},
+                    {"tb/x.svh", "module x;\n  tp::my_t v;\n  assign v.depth = 1;\nendmodule\n"}},
+          "x.svh:3");
+    check("depth", {{"pkg.sv", str},
+                    {"tb/types.svh", "class holder;\n  p::cfg_t c;\nendclass\n"},
+                    {"tb/x.svh", "function void f(holder v);\n  v.c.depth = 1;\nendfunction\n"}},
+          "x.svh:2");
+    check("sig", {{"my_if.sv", "interface my_if;\n  logic <sig>;\nendinterface\n"},
+                  {"tb/types.svh", "typedef virtual my_if my_t;\n"},
+                  {"tb/x.svh", "function void f(my_t v);\n  v.sig = 1;\nendfunction\n"}},
+          "x.svh:2");
+    // The class between is indexed.
+    check("depth", {{"pkg.sv", cls},
+                    {"hold.sv", "package h;\n  class holder;\n    p::cfg_c c;\n  endclass\nendpackage\n"},
+                    {"tb/more.svh", "class more_c extends h::holder;\nendclass\n"},
+                    {"tb/x.svh", "function void f(more_c v);\n  v.c.depth = 1;\nendfunction\n"}},
+          "x.svh:2");
+    // Scopes: an instance in a testbench nobody listed.
+    check("sig", {{"dut.sv", "module dut;\n  logic <sig>;\nendmodule\n"},
+                  {"tb/tb.svh", "module tb;\n  dut u_dut();\nendmodule\n"},
+                  {"tb/x.svh", "module x;\n  initial $display(tb.u_dut.sig);\nendmodule\n"}},
+          "x.svh:2");
+    // A class whose methods are in a file of their own.
+    check("depth", {{"pkg.sv", cls},
+                    {"tb/env.svh", "class env;\n  p::cfg_c c;\n  `include \"env_body.svh\"\nendclass\n"},
+                    {"tb/env_body.svh", "function void go();\n  c.depth = 1;\nendfunction\n"}},
+          "env_body.svh:2");
+    // The use is in a file that is indexed.
+    check("depth", {{"pkg.sv", cls},
+                    {"top.sv", "module top;\n  import vip::*;\n  more_c m = new;\n"
+                               "  initial m.depth = 2;\nendmodule\n"},
+                    {"vip.svh", "package vip;\n  class more_c extends p::cfg_c;\n  endclass\nendpackage\n"}},
+          "top.sv:4");
+}
+
+TEST_CASE("a macro writes the name in a file that the index does not hold",
+          "[rename-complete][not-indexed]") {
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const std::string get = "`define GET(c) c.depth\n`define GET2(c) `GET(c)\n";
+    const std::string tb = "module tb;\n  p::cfg_c c = new;\n  initial $display(`GET2(c));\nendmodule\n";
+    const auto refused = [](const std::string& name,
+                            const std::vector<std::pair<std::string, std::string>>& files,
+                            const std::string& where) {
+        const auto why = refusal_with_the_rest(Project(name, files));
+        CAPTURE(where, why.value_or("renamed"));
+        REQUIRE(why);
+        CHECK_THAT(*why, Catch::Matchers::ContainsSubstring(where));
+    };
+    refused("depth", {{"pkg.sv", cls}, {"tb/defs.svh", get}, {"tb/tb.svh", tb}}, "tb.svh:3");
+    refused("depth", {{"defs.sv", get}, {"pkg.sv", cls}, {"tb/tb.svh", tb}}, "tb.svh:3");
+    refused("depth", {{"pkg.sv", cls}, {"tb.sv", tb}, {"tb/defs.svh", get}}, "tb.sv:3");
+    refused("fifo", {{"fifo.sv", "module <fifo>;\nendmodule\n"},
+                     {"tb/b.svh", "`define TOP fifo\n"},
+                     {"tb/c.svh", "module tb;\n  `TOP u();\nendmodule\n"}},
+            "c.svh:2");
+}
+
+TEST_CASE("a testbench that is not in the filelist lets a rename of what it does not use be",
+          "[rename-complete][not-indexed]") {
+    const auto rename = [](const std::string& tb) {
+        return refusal_with_the_rest(
+                   Project("clk", {{"fifo.sv", "module fifo(input logic <clk>);\n  wire c = <clk>;\nendmodule\n"},
+                                   {"tb/my_if.svh", "interface my_if;\n  logic clk;\nendinterface\n"},
+                                   {"tb/base.svh", "class base;\n  virtual my_if vif;\nendclass\n"},
+                                   {"tb/t.svh", tb}}))
+            .value_or("");
+    };
+    CHECK(rename("class t extends base;\n  task run();\n    @(posedge vif.clk);\n  endtask\nendclass\n") == "");
+    CHECK(rename("class t extends uvm_driver #(x);\n  task run();\n    @(posedge vif.clk);\n"
+                 "  endtask\nendclass\n") == "");
+}
+
 TEST_CASE("a file the index does not hold and that means something else lets a rename be",
           "[rename-complete][not-indexed]") {
     for (const std::string text :
@@ -2640,7 +2726,7 @@ TEST_CASE("a name only its file can use is renamed whatever the index misses",
                                            "endmodule\n"}});
     Analyzer analyzer;
     project.load(analyzer, "top.sv", false);
-    Analyzer::NotIndexed unknown{{}, "/big is not indexed"};
+    Analyzer::NotIndexed unknown{{}, {{"", "/big is not indexed"}}};
     const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
     CHECK_NOTHROW(provide_rename(analyzer, rename_params(project.uri("top.sv"), at), false, &unknown));
 }
@@ -2650,7 +2736,7 @@ TEST_CASE("a rename of what others can use is refused while files are not listed
     const auto project = depth_and("tb/none.svh", "\n");
     Analyzer analyzer;
     project.load(analyzer, "pkg.sv", false);
-    Analyzer::NotIndexed unknown{{}, "/big is not indexed"};
+    Analyzer::NotIndexed unknown{{}, {{"", "/big is not indexed"}}};
     const auto at = Project::position(project.file("pkg.sv").text, project.file("pkg.sv").marks[0]);
     CHECK_THROWS_WITH(
         provide_rename(analyzer, rename_params(project.uri("pkg.sv"), at), false, &unknown),
@@ -2677,6 +2763,7 @@ TEST_CASE("a port and a macro used in a file the index does not hold stop a rena
     CHECK(macro("module tb;\n  int w = `WIDTH;\nendmodule\n"));
     CHECK(macro("`ifdef NEVER\n  int w = `WIDTH;\n`endif\n"));
     CHECK(macro("`ifndef WIDTH\n`endif\n"));
+    CHECK(macro("`define WIDTH 8\nint w = `WIDTH;\n`undef WIDTH\n").value_or("") == "");
     CHECK(macro("// `WIDTH\nmodule tb;\n  int WIDTH;\nendmodule\n").value_or("") == "");
 }
 
@@ -2706,6 +2793,7 @@ TEST_CASE("a file the parser gives up on stops a rename of what it can use", "[r
     const auto unread = in_deep("`DEEP(a)\n  initial $display(`TWICE(c));");
     CHECK_THROWS_WITH(rename(unread, "depth"), ContainsSubstring("deep.sv"));
     CHECK_NOTHROW(rename(unread, "other"));
+    CHECK_NOTHROW(rename(in_deep("`DEEP(a)\n  int other;\n  initial other = 1;"), "other"));
 
     // Without any macro.
     CHECK_THROWS_WITH(rename(in_deep("int a = " + nested + ";\n  initial c.depth = 1;"), "depth"),

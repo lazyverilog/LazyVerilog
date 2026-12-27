@@ -123,6 +123,52 @@ std::vector<std::string> macros_called(std::string_view text) {
     return found;
 }
 
+void may_declare(std::string_view text, const std::function<void(std::string_view)>& f) {
+    static const std::unordered_set<std::string_view> opens{
+        "module", "macromodule", "interface", "program", "package", "class", "primitive"};
+    static const std::unordered_set<std::string_view> between{"automatic", "static", "virtual"};
+    bool next = false;     // a name follows
+    bool in_type = false;  // in a typedef, up to its `;`
+    size_t depth = 0;      // of its braces
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+        } else if (text[at] == '`') {
+            const auto end = past_word(text, at + 1);
+            if (text.substr(at + 1, end - at - 1) == "include") {
+                const auto line = text.substr(end, past_line(text, end) - end);
+                if (const auto first = line.find_first_of("\"<"); first != line.npos)
+                    if (const auto last = line.find_first_of("\">", first + 1); last != line.npos) {
+                        const auto path = line.substr(first + 1, last - first - 1);
+                        const auto slash = path.find_last_of("/\\");
+                        f(slash == path.npos ? path : path.substr(slash + 1));
+                    }
+            }
+            at = std::max(end, at + 1);
+        } else if (is_word(text[at])) {
+            const auto start = at;
+            at = past_word(text, at);
+            const auto word = text.substr(start, at - start);
+            if (opens.contains(word)) {
+                next = true;
+            } else if (word == "typedef") {
+                in_type = true;
+                depth = 0;
+            } else if ((next && !between.contains(word)) || (in_type && depth == 0)) {
+                f(word);
+                next = false;
+            }
+        } else {
+            if (in_type) {
+                depth += text[at] == '{';
+                depth -= text[at] == '}' && depth > 0;
+                in_type = text[at] != ';' || depth > 0;
+            }
+            ++at;
+        }
+    }
+}
+
 int macro_written_on(std::string_view text, std::string_view name) {
     for (size_t at = 0; at < text.size();) {
         if (const auto past = past_quiet(text, at); past != at) {
@@ -143,6 +189,8 @@ int macro_written_on(std::string_view text, std::string_view name) {
             at = past_word(text, start); // the text of a `define is looked at as well
             word = text.substr(start, at - start);
         }
+        if (word == name && kind == Directive::Define)
+            return 0;
         if (word == name)
             return 1 + int(std::ranges::count(text.substr(0, start), '\n'));
     }

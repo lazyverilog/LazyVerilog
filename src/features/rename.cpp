@@ -33,7 +33,8 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
         return std::nullopt;
     }
     if (read) {
-        // The rename itself, so that what is offered here is not refused there.
+        // The rename itself, so that what is offered here is not refused there --
+        // but for files that are not indexed, which only the rename looks for.
         TextDocumentRename::Params rename;
         rename.textDocument.uri = params.textDocument.uri;
         rename.position = params.position;

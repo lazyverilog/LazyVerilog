@@ -63,6 +63,8 @@ struct ImplicitScanLimits {
     /// The root has a lazyverilog.toml with this [design]: its own marker does
     /// not end the scan, and its extensions say what a file is.
     const DesignConfig* explicit_root = nullptr;
+    /// Only what is in the root itself, not in the folders under it.
+    bool top_only = false;
 };
 
 struct ImplicitScan {
@@ -74,8 +76,9 @@ struct ImplicitScan {
     /// indexed by themselves; one that appears can be what an `include in a
     /// source already names.
     std::vector<std::string> headers;
-    /// Files that can hold SystemVerilog and are never indexed for their name:
-    /// `.inc`, `.vp`, `.svp`.  Sorted.  What a rename has to look at.
+    /// Files that can hold SystemVerilog and are not indexed for their name:
+    /// `.inc`, `.vp`, `.svp`, and the default extensions the root's [design] leaves
+    /// out.  Sorted.  What a rename has to look at.
     std::vector<std::string> others;
     /// Every directory holding a `.svh` / `.vh` / `.svi`, sorted.  The include
     /// path this project parses with.
@@ -87,6 +90,8 @@ struct ImplicitScan {
     /// A directory that could not be read to its end, if any: what is under it
     /// is not known, so a file missing here may still exist.
     std::string unreadable;
+    /// One this user may not read, if any.  No later scan can either.
+    std::string denied;
 
     /// Whether @p path, normalized, is one of `files` or `headers`.
     bool lists(const std::string& path) const;

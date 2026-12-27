@@ -652,8 +652,9 @@ class Analyzer {
         /// Files that can be part of it, as normalized paths.  One the index has
         /// read after all does no harm.
         std::vector<std::string> files;
-        /// Why there can be others nobody listed, or nothing.
-        std::string unlisted;
+        /// Projects, by root, with others that nobody listed, and why.  Of all
+        /// of them where the root is empty.
+        std::vector<std::pair<std::string, std::string>> unlisted;
     };
 
     /// Find references to the symbol under a position by walking SyntaxTrees and
@@ -1283,10 +1284,12 @@ class Analyzer {
     /// Why a rename of @p name would leave something behind in @p where, or
     /// nothing.  @p target: what is renamed, or null for a macro.  @p states: the
     /// buffers that have a tree.
-    std::string left_behind(const std::string& name, const RenameTarget* target,
+    std::string left_behind(const std::string& name, const DocumentState& asking,
+                            const RenameTarget* target,
                             const std::vector<std::shared_ptr<const DocumentState>>& states,
                             const std::vector<ExtraIndexInfo>& extra,
                             const NotIndexed& where) const;
+    class LeftOut;
     /// What find_references() reads, kept until a buffer or the index changes.
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;

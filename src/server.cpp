@@ -83,6 +83,7 @@
 #include <thread>
 #include <iostream>
 #include <limits>
+#include <ranges>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1126,39 +1127,61 @@ LazyVerilogServer::not_indexed_for_rename(const std::filesystem::path& path) {
     const auto add = [&](const std::vector<std::string>& files) {
         result.files.insert(result.files.end(), files.begin(), files.end());
     };
-    std::set<std::string> explicit_roots;
+    std::set<std::string> explicit_roots, beside;
     {
         std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
         for (const auto& [root, scan] : implicit_scans_) {
             add(scan.files); // one the parser gave up on has no index
             add(scan.headers);
             add(scan.others);
+            if (!scan.denied.empty())
+                result.unlisted.emplace_back(root, "cannot read the directory " + scan.denied);
         }
         const auto info =
             root_resolver_->project_info(normalized, ProjectRootResolver::PathKind::File);
         if (!info)
             for (const auto& [root, reason] : implicit_over_limit_)
                 if (path_is_within(normalized, std::filesystem::path(root)))
-                    result.unlisted = root + " is not indexed (" + reason + ")";
+                    result.unlisted.emplace_back("", root + " is not indexed (" + reason + ")");
         explicit_roots = discovered_roots_;
+        // A filelist can name files beside its project's folder.  Of those only
+        // the folders themselves: what is under one can be anything, up to a home.
+        for (const auto& file : project_files_) {
+            const auto dir = std::filesystem::path(file).parent_path();
+            if (beside.contains(dir.string()))
+                continue;
+            const auto within = [&](const auto& root) {
+                return path_is_within(dir, std::filesystem::path(root));
+            };
+            if (std::ranges::none_of(explicit_roots, within) &&
+                std::ranges::none_of(implicit_scans_ | std::views::keys, within))
+                beside.insert(dir.string());
+        }
     }
-    for (const auto& root : explicit_roots) {
-        const auto config = config_for_root(root);
+    const auto list = [&](const std::string& root, const DesignConfig* design) {
         ImplicitScanLimits limits;
         limits.cancel = &stopping_;
-        limits.explicit_root = &config->design;
+        limits.explicit_root = design;
+        limits.top_only = !design;
         // Only time ends it: a tree of any size may stand around a filelist.
         limits.max_source_files = limits.max_dir_entries = std::numeric_limits<size_t>::max();
         limits.max_time = std::chrono::seconds(30);
         const auto scan = scan_implicit_root(root, {}, limits);
+        const auto& of = design ? root : std::string();
         if (scan.over_limit)
-            result.unlisted = "cannot list " + root + " (" + scan.over_limit_reason + ")";
-        else if (!scan.unreadable.empty())
-            result.unlisted = "cannot read the directory " + scan.unreadable;
+            result.unlisted.emplace_back(of, "cannot list " + root + " (" +
+                                                 scan.over_limit_reason + ")");
+        else if (const auto& dir = scan.denied.empty() ? scan.unreadable : scan.denied;
+                 !dir.empty())
+            result.unlisted.emplace_back(of, "cannot read the directory " + dir);
         add(scan.files);
         add(scan.headers);
         add(scan.others);
-    }
+    };
+    for (const auto& root : explicit_roots)
+        list(root, &config_for_root(root)->design);
+    for (const auto& dir : beside)
+        list(dir, nullptr);
     return result;
 }
 
@@ -1197,6 +1220,7 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
         !rebuild && known != implicit_scans_.end() &&
         (!scan.unreadable.empty() || known->second.same_project(scan))) {
         known->second.others = std::move(scan.others);
+        known->second.denied = std::move(scan.denied);
         return;
     }
     // Files came or went, perhaps unreported: see didChangeWatchedFiles.  One of

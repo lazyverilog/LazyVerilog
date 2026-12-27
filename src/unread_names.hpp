@@ -2,6 +2,7 @@
 
 #include "name_graph.hpp"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,8 +36,39 @@ std::string define_on(std::string_view text, int line);
 /// The macros the text of a `define calls.
 std::vector<std::string> macros_called(std::string_view text);
 
-/// The line, 1-based, where @p text first calls the macro @p name, defines it or
-/// asks for it (`ifdef), in whatever branch of a conditional; 0 if nowhere.
+/// Calls @p f with every word of @p text that can be a name, also of comments and
+/// strings; with an escaped one whole as well.
+template <typename F> void each_word(std::string_view text, F&& f) {
+    const auto is_word = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '$';
+    };
+    for (size_t at = 0; at < text.size();) {
+        const auto start = at;
+        if (text[at] == '\\') {
+            while (++at < text.size() && text[at] > ' ')
+                ;
+            f(text.substr(start + 1, at - start - 1));
+            at = start + 1;
+        } else if (is_word(text[at])) {
+            while (++at < text.size() && is_word(text[at]))
+                ;
+            if (text[start] < '0' || text[start] > '9')
+                f(text.substr(start, at - start));
+        } else {
+            ++at;
+        }
+    }
+}
+
+/// Calls @p f with every design unit, class and type @p text can declare, some
+/// other words, and the name of every file it `include`s.  Not with what a macro
+/// declares.  To find a declaration without a parse of every file.
+void may_declare(std::string_view text, const std::function<void(std::string_view)>& f);
+
+/// The line, 1-based, where @p text first calls the macro @p name or asks for it
+/// (`ifdef), in whatever branch of a conditional; 0 if nowhere, or if it defines a
+/// macro of that name before: that one is its own.
 int macro_written_on(std::string_view text, std::string_view name);
 
 /// @p text written so that a parse reads more of it, line for line.

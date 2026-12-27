@@ -460,6 +460,31 @@ def run_not_indexed(binary: str, tmp: Path, timeout: float) -> list[str]:
     expect("not in the filelist", s.names("rename"), "tb.sv")
     s.end()
 
+    # Two projects.  The filelist of `a` names files beside it, and its extensions
+    # leave out `.vh`; `b` does not list a file of its own.
+    ws = tmp / "beside"
+    ws.mkdir()
+    rtl = fresh(ws / "rtl")
+    for name, filelist in (("a", "../rtl/pkg.sv\n../rtl/top.sv\na.sv\n"), ("b", "b.sv\n")):
+        (ws / name).mkdir()
+        (ws / name / f"{name}.sv").write_text(f"module {name};\nendmodule\n")
+        (ws / name / "files.f").write_text(filelist)
+        (ws / name / "lazyverilog.toml").write_text(
+            '[design]\nvcode = "files.f"\nheader_extensions = [".svh"]\n')
+    s = Session(binary, ws / "a", rtl / "pkg.sv")
+    for file in (ws / "a" / "a.sv", ws / "b" / "b.sv"):
+        s.client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": file.as_uri(), "languageId": "systemverilog", "version": 1,
+            "text": file.read_text()}})
+        s.client.wait_quiet(0.4, cap=10.0)
+    (ws / "b" / "tb.sv").write_text(use("tb"))
+    expect("not listed by another project", s.names("rename"), None)
+    for folder in ("a", "rtl"):
+        (ws / folder / "old.vh").write_text(use("old"))
+        expect(f"in {folder}", s.names("rename"), f"{folder}/old.vh")
+        (ws / folder / "old.vh").unlink()
+    s.end()
+
     # Skipped: nobody knows what is in it.
     ws = tmp / "crossing"
     s = Session(binary, ws, ws / "pkg.sv")
