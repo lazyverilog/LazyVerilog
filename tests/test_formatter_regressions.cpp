@@ -4442,7 +4442,8 @@ TEST_CASE("formatter regression: every row leaves room for the blank before a va
                               "  int b    = 1;\n"
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
-    // Before a value broken over lines it is a column like any other.
+    // Before a value broken over lines it is a column like any other; what
+    // follows that value is a group of its own.
     opts.column_limit = 24;
     const std::string broken = "module m;\n"
                                "  int a    ;\n"
@@ -4451,7 +4452,7 @@ TEST_CASE("formatter regression: every row leaves room for the blank before a va
                                "        aaaaaaaaaaaa,\n"
                                "        bbbbbbbbbbbb\n"
                                "      );\n"
-                               "  int cc   =\n"
+                               "  int cc =\n"
                                "      f(\n"
                                "        aaaaaaaaaaaa,\n"
                                "        bbbbbbbbbbbb\n"
@@ -8406,9 +8407,8 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
         CAPTURE(out);
         CHECK(out.find("  logic  b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
     }
-    // An initializer a comment breaks stays in its group, whose widest name
-    // pushes the `=` of the call after it past the limit: that line leaves
-    // the group, its call whole.
+    // The later lines of an initializer a comment breaks end the group, so
+    // its name does not push the `=` of the call after it.
     const std::string out = format_stable("module m;\n"
                                           "  logic long_name_long_name_long = g(a, // why\n"
                                           "    b);\n"
@@ -8416,7 +8416,7 @@ TEST_CASE("formatter regression: a declaration group WrapPass measures is the on
                                           "endmodule\n",
                                           o);
     CAPTURE(out);
-    CHECK(out.find("\n  logic b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
+    CHECK(out.find("\n  logic  b = f(xxxxxxxxxx, yyyyyy);\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: a declaration whose type breaks leaves its group before calls are measured",
@@ -14244,6 +14244,46 @@ TEST_CASE("align by item: what ends a group of statements, declarations and port
                              "  input  d  ;\n"
                              "endtask\n";
     CHECK(format_stable(body, opts) == body);
+}
+
+TEST_CASE("align by item: a format-off region and a broken row's later lines end a group",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.statement.align = opts.var_declaration.align = opts.port_declaration.align = true;
+    opts.statement.lhs_min_width = 0;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    // The region counts as a comment line, whatever is in it, and a `define
+    // over several lines as the directive line it is: statements end there.
+    const std::string region = "// verilog_format: off\nq   =    r;\n// verilog_format: on\n";
+    const std::string define = "`define M(x) \\\n    x = 1;\n";
+    for (const std::string& between : {region, define}) {
+        CAPTURE(between);
+        const std::string statements = "module m;\n  assign a  = 1;\n  assign bb = 2;\n" + between +
+                                       "  assign cccc = 3;\n  assign d    = 4;\nendmodule\n";
+        CHECK(format_stable(statements, opts) == statements);
+        const std::string declarations = "module m;\n  logic a     ;\n" + between + "  int   bb = 1;\nendmodule\n";
+        CHECK(format_stable(declarations, opts) == declarations);
+        const std::string ports = "task t;\n  input  a ;\n" + between + "  output bb;\nendtask\n";
+        CHECK(format_stable(ports, opts) == ports);
+    }
+    // The rows on either side of a broken one's later lines are no neighbours,
+    // whatever starts those lines.
+    for (const std::string later : {"              x;\n", "              // own\n              x;\n"}) {
+        CAPTURE(later);
+        const std::string op = later.find("//") == std::string::npos ? "f(a, b) + // why\n" : "f(a, b) +\n";
+        const std::string broken = "module m;\n  logic a   ;\n  int   bbb = " + op + later +
+                                   "  my_t dddddd    ;\n  int  e      = 1;\nendmodule\n";
+        CHECK(format_stable(broken, opts) == broken);
+    }
+    // A comment over several lines breaks no row.
+    const std::string comment = "module m;\n  logic a    = 1; /* a\n  b */\n  my_t  bbbb    ;\nendmodule\n";
+    CHECK(format_stable(comment, opts) == comment);
 }
 
 TEST_CASE("align by item: the blank that ends an escaped name counts in every enum", "[formatter][regression][align]") {

@@ -740,7 +740,8 @@ result = 3;
 
 When `true`, the operators line up at `lhs_min_width` and a longer left-hand side widens only its own
 line, which keeps one space before its operator. When `false`, all consecutive lines in a group share the
-column of the widest left-hand side.
+column of the widest left-hand side. A comment line, a `// verilog_format: off` region, a directive line and
+the later lines of a statement broken over lines end the group.
 
 Default: `false`.
 
@@ -942,7 +943,7 @@ output logic            valid
 
 When `true` (default), a section wider than its minimum widens only its own line instead of pushing every
 port in the group to the same column. Comment lines, blank lines and directives (`` `ifdef ``) between the ports
-do not end the group, in a header or in a body.
+do not end the group, in a header or in a body. In a body, the later lines of a port broken over lines do.
 
 ```toml
 [format.port_declaration]
@@ -1051,7 +1052,8 @@ align_adaptive = true
 
 Minimum character width for each section; `0` means no minimum. With `align_adaptive = false`, a section
 is as wide as its widest text in the group of consecutive declarations, or its minimum if that is wider.
-Comment lines, blank lines and directives (`` `ifdef ``) between the declarations do not end the group.
+Comment lines, blank lines and directives (`` `ifdef ``) between the declarations do not end the group; the later lines of a declaration
+broken over lines do.
 
 The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
 dimensions (`mem [16]`) or a macro after it (`` a `KEEP ``). When nothing follows the names, the `;` column starts right after the widest of
