@@ -1,0 +1,12 @@
+A list's last element has no comma.  In port lists and enums its trailing
+comment stood where it would after one; connections and modport signals left
+it right after the text, one column left of those above.  Now every list
+does the former.
+
+Where an adaptive row is past its own column nothing lines up with it, and
+the rule only added a blank (`input logic pop_i  // pop`).  The comment now
+stays as spaced there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SJpMDZk4v3TCQeZh9fkAYA
+
