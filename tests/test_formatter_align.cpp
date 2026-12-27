@@ -155,37 +155,20 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
     spec.grid = 4;
     spec.cells = {cell(0, 1)};
     CHECK(columns(spec, {row(0, {5}), row(1, {2})}) == Columns{{at(0, 0), 8}, {at(1, 0), 8}});
-    // Adaptive: only GridSnap::Own puts a row's own column on it.
-    spec.cells[0].adaptive = true;
-    CHECK(columns(spec, {row(0, {5}, 1)}) == Columns{{at(0, 0), 6}});
-    spec.cells[0].snap = GridSnap::Own;
-    CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 8}});
-    // Minimum: a shared width stays off it.
-    spec.cells = {cell(3, 0)};
-    spec.cells[0].snap = GridSnap::Minimum;
-    CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 5}});
-    CHECK(columns(spec, {row(0, {2})}) == Columns{{at(0, 0), 4}});
-    // End: the column after the delimiter is on it.
-    spec.cells[0].snap = GridSnap::End;
-    spec.cells[0].end_room = 2;
-    CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 7}});
-    CHECK(columns(spec, {row(0, {7})}) == Columns{{at(0, 0), 11}});
-    spec.cells[0].adaptive = true;
-    CHECK(columns(spec, {row(0, {5}), row(1, {7})}) == Columns{{at(0, 0), 7}, {at(1, 0), 11}});
-    // An adaptive row's minimum is on the grid whatever its own column is, and
-    // so is a column a fixed section's text pushes.
+    // So is one a minimum or the row's own text sets, and a row's alone.
     spec.cells = {cell(5, 1, true)};
-    CHECK(columns(spec, {row(0, {3}, 1), row(1, {8}, 1)}) == Columns{{at(0, 0), 8}, {at(1, 0), 9}});
-    spec.cells = {cell(4, 1, true)};
-    spec.cells[0].snap = GridSnap::Own;
-    CHECK(columns(spec, {row(0, {6})}) == Columns{{at(0, 0), 8}});
-    // A delimiter right after its row's text is not.
-    spec = enum_like(true);
-    spec.grid = 4;
-    spec.cells[0].snap = GridSnap::Own;
-    AlignRow bare = row(0, {5, 0});
-    bare.cells[0].anchor = npos;
-    CHECK(columns(spec, {bare}) == Columns{{at(0, 1), 5}});
+    CHECK(columns(spec, {row(0, {3}, 1), row(1, {8}, 1)}) == Columns{{at(0, 0), 8}, {at(1, 0), 12}});
+    CHECK(columns(spec, {row(0, {8}, 1)}) == Columns{{at(0, 0), 12}});
+    // Text that ends on it has its delimiter there.
+    spec.cells = {cell(0, 0, true)};
+    CHECK(columns(spec, {row(0, {4}), row(1, {5})}) == Columns{{at(0, 0), 4}, {at(1, 0), 8}});
+    // Past a column the next one is on it again.
+    spec.cells = {cell(0, 1, true), cell(0, 0, true)};
+    CHECK(columns(spec, {row(0, {5, 2}, 1)}) == Columns{{at(0, 0), 8}, {at(0, 1), 12}});
+    // It counts from the indent, whatever stands before the row.
+    AlignRow led = row(0, {2, 1}, 1);
+    led.lead = 3;
+    CHECK(columns(spec, {led}) == Columns{{at(0, 0), 8}, {at(0, 1), 12}});
 }
 
 TEST_CASE("align engine: the text before the first field", "[formatter][align-engine]") {
@@ -341,9 +324,6 @@ TEST_CASE("align engine: groups", "[formatter][align-engine]") {
     split = rows;
     split[0].scope = 7;
     CHECK(columns(spec, split) == two);
-    // A group smaller than min_rows is left as it is spaced.
-    spec.min_rows = 2;
-    CHECK(columns(spec, {rows[0]}).empty());
 }
 
 namespace {
@@ -364,10 +344,9 @@ struct Limited {
         stands[anchor(r)] = indent + field;
         rows[r].lines = {{.first = at(r, 0), .last = anchor(r), .width = indent + field + rest}};
     }
-    Columns run(int limit, size_t min_rows = 1) const {
+    Columns run(int limit) const {
         AlignerSpec spec;
         spec.cells = {cell(0, 0)};
-        spec.min_rows = min_rows;
         Columns out;
         for (const AlignedColumn& c : AlignEngine(spec, limit, stands).run(rows))
             CHECK(out.emplace(c.token, c.column).second);
@@ -386,7 +365,6 @@ TEST_CASE("align engine: a row past the limit leaves its group", "[formatter][al
     CHECK(t.run(14) == Columns{{anchor(0), 6}, {anchor(1), 6}, {anchor(3), 4}});
     // The first ends at 11: with it gone the second is alone.
     CHECK(t.run(10) == Columns{{anchor(1), 6}, {anchor(3), 4}});
-    CHECK(t.run(10, 2).empty());
     // A line past the limit unpadded holds no column, whatever its group does.
     CHECK(t.run(6) == Columns{{anchor(3), 4}});
     CHECK(t.run(5).empty());

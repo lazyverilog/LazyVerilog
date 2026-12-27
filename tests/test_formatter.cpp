@@ -3220,7 +3220,7 @@ TEST_CASE("formatter: tab_align snaps enum and modport columns", "[formatter]") 
                         "endinterface\n",
                         opts) == "interface i;\n"
                                  "typedef enum {\n"
-                                 "    A       = 1    ,\n"
+                                 "    A       = 1 ,\n"
                                  "    LONG    = 22\n"
                                  "} e_t;\n"
                                  "modport m (\n"
@@ -3228,6 +3228,136 @@ TEST_CASE("formatter: tab_align snaps enum and modport columns", "[formatter]") 
                                  "    output  ready\n"
                                  ");\n"
                                  "endinterface\n");
+}
+
+TEST_CASE("formatter: tab_align puts every column of every aligner on the grid", "[formatter]") {
+    FormatOptions opts;
+    opts.indent_size = 4;
+    opts.default_indent_level_inside_outmost_block = 0;
+    opts.tab_align = true;
+    opts.statement.align = opts.port_declaration.align = opts.var_declaration.align = true;
+    opts.instance.align = opts.enum_declaration.align = opts.modport.align = true;
+    opts.statement.lhs_min_width = 0;
+    auto& port = opts.port_declaration;
+    port.section1_min_width = port.section2_min_width = port.section3_min_width = port.section4_min_width =
+        port.section5_min_width = 0;
+    auto& var = opts.var_declaration;
+    var.section1_min_width = var.section2_min_width = var.section3_min_width = var.section4_min_width = 0;
+    opts.instance.instance_port_name_width = opts.instance.instance_port_between_paren_width = 0;
+    opts.enum_declaration.enum_name_min_width = opts.enum_declaration.enum_value_min_width = 0;
+    opts.modport.direction_min_width = opts.modport.signal_min_width = 0;
+    const auto adaptive = [&](bool on) {
+        opts.statement.align_adaptive = port.align_adaptive = var.align_adaptive = on;
+        opts.instance.align_adaptive = opts.enum_declaration.align_adaptive = opts.modport.align_adaptive = on;
+    };
+    const std::string source = "module m(input logic clk, input logic [7:0] data, output logic q [2]);\n"
+                               "int x = 1; my_type_t [3:0] yy;\n"
+                               "assign x = 1;\n"
+                               "initial begin a = 1; long_name <= 2; end\n"
+                               "sub u(.clk(clk), .data(data), .long_name(sig_a));\n"
+                               "typedef enum {A=1, LONG=22, C} e_t;\n"
+                               "endmodule\n"
+                               "module n(a, b); input a; output logic [3:0] bcd; endmodule\n"
+                               "interface i; modport p(input clk, output data, input q); endinterface\n";
+    // Each row's own text sets its columns.  The `,` after `data` and `22`
+    // stands right after them: they end on the grid.
+    adaptive(true);
+    CHECK(format_source(source, opts) ==
+          "module m(\n"
+          "    input   logic   clk ,\n"
+          "    input   logic   [7:0]   data,\n"
+          "    output  logic   q   [2]\n"
+          ");\n"
+          "int x   = 1 ;\n"
+          "my_type_t   [3:0]   yy  ;\n"
+          "assign x    = 1;\n"
+          "initial begin\n"
+          "    a   = 1;\n"
+          "    long_name   <= 2;\n"
+          "end\n"
+          "sub u (\n"
+          "    .clk    (clk),\n"
+          "    .data   (data   ),\n"
+          "    .long_name  (sig_a  )\n"
+          ");\n"
+          "typedef enum {\n"
+          "    A   = 1 ,\n"
+          "    LONG    = 22,\n"
+          "    C\n"
+          "} e_t;\n"
+          "endmodule\n"
+          "module n(\n"
+          "    a,\n"
+          "    b\n"
+          ");\n"
+          "input   a   ;\n"
+          "output  logic   [3:0]   bcd ;\n"
+          "endmodule\n"
+          "interface i;\n"
+          "modport p (\n"
+          "    input   clk ,\n"
+          "    output  data,\n"
+          "    input   q\n"
+          ");\n"
+          "endinterface\n");
+    // The group shares them; a statement alone in its group has one, too.
+    adaptive(false);
+    CHECK(format_source(source, opts) ==
+          "module m(\n"
+          "    input   logic           clk         ,\n"
+          "    input   logic   [7:0]   data        ,\n"
+          "    output  logic           q       [2]\n"
+          ");\n"
+          "int                 x   = 1 ;\n"
+          "my_type_t   [3:0]   yy      ;\n"
+          "assign x    = 1;\n"
+          "initial begin\n"
+          "    a           = 1;\n"
+          "    long_name   <= 2;\n"
+          "end\n"
+          "sub u (\n"
+          "    .clk        (clk    ),\n"
+          "    .data       (data   ),\n"
+          "    .long_name  (sig_a  )\n"
+          ");\n"
+          "typedef enum {\n"
+          "    A       = 1 ,\n"
+          "    LONG    = 22,\n"
+          "    C\n"
+          "} e_t;\n"
+          "endmodule\n"
+          "module n(\n"
+          "    a,\n"
+          "    b\n"
+          ");\n"
+          "input                   a   ;\n"
+          "output  logic   [3:0]   bcd ;\n"
+          "endmodule\n"
+          "interface i;\n"
+          "modport p (\n"
+          "    input   clk ,\n"
+          "    output  data,\n"
+          "    input   q\n"
+          ");\n"
+          "endinterface\n");
+    // A minimum sets them: rounded up as a column, not as a width.
+    port.section3_min_width = 6;
+    opts.statement.lhs_min_width = 6;
+    CHECK(format_source("module n(a); input a; assign x = 1; endmodule\n", opts) ==
+          "module n(\n"
+          "    a\n"
+          ");\n"
+          "input           a   ;\n"
+          "assign x        = 1;\n"
+          "endmodule\n");
+    // The limit wins: a line that does not fit leaves the group
+    // and has no column.
+    opts.column_limit = 26;
+    CHECK(format_source("module n;\nassign x = 1234;\nassign abcdefghi = 1;\nendmodule\n", opts) ==
+          "module n;\n"
+          "assign x = 1234;\n"
+          "assign abcdefghi    = 1;\n"
+          "endmodule\n");
 }
 
 TEST_CASE("formatter: tab_align snaps fixed instance connection columns", "[formatter]") {

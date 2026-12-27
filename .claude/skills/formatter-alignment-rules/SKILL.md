@@ -53,6 +53,12 @@ owner before changing any of them. Facts about the code are as of origin/main
   ```
   Not ibex style (dimension right after its own type). The tightness
   invariant allows a section column to start at the previous section's widest.
+- **`tab_align`: every column stands on the grid** (owner, 2026-12-27), whether
+  the group shares it, a minimum sets it or, with `align_adaptive`, the line's own
+  text, and for a line alone. The `,`, `;` and `)` that end a section are columns,
+  too: `input   logic   clk ,`, but `data,` where the text ends on the grid. No
+  exception by aligner. A statement's `;` and the end of a last port close no
+  section. A column is its text plus its blank, rounded up once, from the indent.
 - **What ends a group** (owner, 2026-12-27): a comment line and a directive
   (`` `ifdef ``, `` `include ``) end a group of statements, but not of declarations,
   ports, connections, enum members or modport members. A blank line ends none.

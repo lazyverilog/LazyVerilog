@@ -38,14 +38,6 @@ inline int snap_to_grid(int value, int indent_size) {
     return ((value + indent_size - 1) / indent_size) * indent_size;
 }
 
-// What `tab_align` puts on the grid.
-enum class GridSnap : uint8_t {
-    Minimum, // the configured minimum only
-    Shared,  // the width the group shares, too
-    Own,     // and the column one row's own text decides
-    End,     // the column after the anchor, a one-column delimiter
-};
-
 struct CellSpec {
     // The field's least width, the blank before the anchor counted.  0 is no
     // minimum, as for every option.
@@ -55,9 +47,6 @@ struct CellSpec {
     // The column stands at the minimum instead of after the widest field, and
     // a row's longer field moves only the columns it runs into.
     bool adaptive{false};
-    GridSnap snap{GridSnap::Shared};
-    // GridSnap::End: the least room between the field and that grid column.
-    int end_room{0};
 };
 
 // What can stand between a row and the row before it.
@@ -70,8 +59,6 @@ enum RowBreak : uint8_t {
 
 constexpr size_t no_cell = static_cast<size_t>(-1);
 
-// GridSnap exists because the aligners differ today, not because each rule is
-// wanted.
 struct AlignerSpec {
     std::vector<CellSpec> cells;
     // The RowBreaks that end a group.  A new scope and a row that gives way
@@ -84,8 +71,6 @@ struct AlignerSpec {
     int to_comment{2};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
-    // A smaller group is left as it is spaced.
-    size_t min_rows{1};
 };
 
 struct RowCell {
@@ -248,8 +233,7 @@ public:
             size_t end = i + 1;
             while (end < rows.size() && !ends_group(rows[end - 1], rows[end]))
                 ++end;
-            if (end - i >= spec_.min_rows)
-                align(rows.data() + i, end - i, out);
+            align(rows.data() + i, end - i, out);
             i = end;
         }
         return out;
@@ -361,25 +345,9 @@ private:
     // The width of field `k` for a row that shares it.
     int shared(size_t k) const {
         const CellSpec& cell = spec_.cells[k];
-        const int width = cell.adaptive ? cell.min_width : fields_[k].widest;
-        switch (cell.snap) {
-        case GridSnap::Minimum: return std::max(snapped(cell.min_width), width);
-        case GridSnap::End: return on_end_grid(width, cell);
-        default: return snapped(width);
-        }
+        return snapped(cell.adaptive ? cell.min_width : fields_[k].widest);
     }
     int shared_text(size_t k) const { return spec_.cells[k].adaptive ? 0 : fields_[k].text; }
-    // The column where a field that all rows share ends.
-    int end_on_grid(size_t k, int column) const {
-        const CellSpec& cell = spec_.cells[k];
-        return cell.snap == GridSnap::Minimum ? column
-               : cell.snap == GridSnap::End   ? on_end_grid(column, cell)
-                                              : snapped(column);
-    }
-    int on_end_grid(int width, const CellSpec& cell) const {
-        return width > 0 && spec_.grid > 0 ? snapped(width + cell.end_room) - 1 : width;
-    }
-
     // The room field `k` has on the row.  An adaptive one has its minimum on
     // every row: a field past it moves only the columns it runs into, so those
     // after it still line up.
@@ -387,19 +355,12 @@ private:
         const CellSpec& cell = spec_.cells[k];
         if (!cell.adaptive)
             return shared(k) + (k == spec_.stretch ? stretch_ : 0);
-        const int least = row.cells[k].prefix + cell.min_width;
-        return cell.snap == GridSnap::End ? on_end_grid(least, cell) : snapped(least);
+        return snapped(row.cells[k].prefix + cell.min_width);
     }
 
-    // Where the row's anchor `k` stands when `text` columns come before it.
-    int reach(const AlignRow& row, size_t k, int text) const {
-        const CellSpec& cell = spec_.cells[k];
-        text += row.cells[k].gap;
-        if (cell.snap == GridSnap::Own)
-            return snapped(text);
-        // A delimiter right after the text of a cell before stays with it.
-        return cell.snap == GridSnap::End && row.cells[k].width > 0 ? on_end_grid(text, cell) : text;
-    }
+    // Where the row's anchor `k` stands when `text` columns come before it: on
+    // the grid, like every column.
+    int reach(const AlignRow& row, size_t k, int text) const { return snapped(text + row.cells[k].gap); }
 
     // A field over several cells takes its own width where one of them is
     // adaptive: it is as wide as their minimums.
@@ -441,9 +402,9 @@ private:
         at.widths += width;
         int column = std::max(at.widths, at.column);
         if (text > 0)
-            column = std::max(column, end_on_grid(k, at.column + text));
+            column = std::max(column, snapped(at.column + text));
         if (k < at.span_end)
-            column = std::max(column, end_on_grid(k, at.widths + at.span_lead));
+            column = std::max(column, snapped(at.widths + at.span_lead));
         at.column = column;
     }
 
@@ -493,7 +454,7 @@ private:
         const std::set<size_t> left = limit_ == no_limit ? std::set<size_t>{} : rows_that_leave(n);
         size_t first = 0;
         const auto write_group = [&](size_t end) {
-            if (end - first >= std::max<size_t>(1, spec_.min_rows)) {
+            if (end > first) {
                 measure(first, end);
                 for (size_t i = first; i < end; ++i) {
                     write(rows[i], out);
@@ -586,8 +547,6 @@ private:
                 continue;
             const size_t end = next == left.end() ? n : *next;
             const size_t first = next == left.begin() ? 0 : *std::prev(next) + 1;
-            if (end - first < spec_.min_rows)
-                continue;
             measure(first, end);
             if (!past_limit(rows_[at.row], rows_[at.row].lines[at.line]))
                 continue;

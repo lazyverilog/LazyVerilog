@@ -87,7 +87,11 @@ endmodule
 
 ### `tab_align`
 
-When `true`, alignment column widths are rounded up to the next multiple of `indent_size`. Produces cleaner tab-stop-aligned columns across port declarations, variable declarations, instances, enums, and modports.
+When `true`, every alignment column stands on a tab column: a multiple of `indent_size`, counted from the
+line's indent. It holds for statements, ports, declarations, instances, enums and modports, whatever sets the
+column: the widest text of the group, a minimum width, or with `align_adaptive` the line's own text. A `,`,
+`;` or `)` that ends a section stands on one, too; the `;` of a statement and the end of a last port without
+a `,` close no section. Text that ends on a tab column has its `,` right there, with no blank.
 
 Default: `false`.
 
@@ -112,9 +116,13 @@ section5_min_width = 0
     input  logic [7:0] data ,
     output logic       valid
 
-// tab_align = true, indent_size = 4  (each column width rounded up to a multiple of 4)
+// tab_align = true, indent_size = 4
     input   logic   [7:0]   data    ,
     output  logic           valid
+
+// tab_align = true, indent_size = 4, align_adaptive = true
+    input   logic   [7:0]   data,
+    output  logic   valid
 ```
 
 With the default port widths (`12`, already a multiple of 4) the two settings give the same output.
