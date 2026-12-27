@@ -3360,6 +3360,29 @@ TEST_CASE("formatter: tab_align puts every column of every aligner on the grid",
           "endmodule\n");
 }
 
+TEST_CASE("formatter: tab_align's grid counts from the left margin", "[formatter]") {
+    FormatOptions opts;
+    opts.indent_size = 4;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.tab_align = true;
+    opts.statement.align = opts.instance.align = true;
+    opts.instance.parameter_layout = "hanging";
+    opts.instance.instance_port_name_width = opts.instance.instance_port_between_paren_width = 0;
+    opts.statement.lhs_min_width = 0;
+    // The lines under the first stand at 10 and at 11, no tab columns.
+    const std::string expected = "module m;\n"
+                                 "    sub #(.A            (1  ),\n"
+                                 "          .LONG_NAME    (22 ),\n"
+                                 "          .BB           (333)) u ();\n"
+                                 "    assign a    = 1, // x\n"
+                                 "           bbbb = 2;\n"
+                                 "endmodule\n";
+    for (bool adaptive : {true, false}) {
+        opts.statement.align_adaptive = adaptive;
+        CHECK(format_source(expected, opts) == expected);
+    }
+}
+
 TEST_CASE("formatter: tab_align snaps fixed instance connection columns", "[formatter]") {
     FormatOptions opts;
     opts.indent_size = 4;

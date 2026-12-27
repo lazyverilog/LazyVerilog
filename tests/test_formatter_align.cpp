@@ -174,7 +174,17 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
     // Past a column the next one is on it again.
     spec.cells = {cell(0, 1, true), cell(0, 0, true)};
     CHECK(columns(spec, {row(0, {5, 2}, 1)}) == Columns{{at(0, 0), 8}, {at(0, 1), 12}});
-    // It counts from the indent, whatever stands before the row.
+    // It counts from the left margin, also under an indent off it.  The
+    // minimum counts from the indent, and the texts from where they stand.
+    spec.cells = {cell(5, 1), cell(0, 0)};
+    std::vector<AlignRow> hanging = {row(0, {1, 3}, 1), row(1, {2, 1}, 1)};
+    for (AlignRow& r : hanging)
+        r.indent = 6;
+    CHECK(columns(spec, hanging) == Columns{{at(0, 0), 12}, {at(0, 1), 16}, {at(1, 0), 12}, {at(1, 1), 16}});
+    spec.cells[0].min_width = 7;
+    CHECK(columns(spec, hanging) == Columns{{at(0, 0), 16}, {at(0, 1), 20}, {at(1, 0), 16}, {at(1, 1), 20}});
+    spec.cells = {cell(0, 1, true), cell(0, 0, true)};
+    // Whatever stands before the row, too.
     AlignRow led = row(0, {2, 1}, 1);
     led.lead = 3;
     CHECK(columns(spec, {led}) == Columns{{at(0, 0), 8}, {at(0, 1), 12}});

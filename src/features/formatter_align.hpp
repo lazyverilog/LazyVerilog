@@ -129,7 +129,7 @@ struct RowLine {
 struct AlignRow {
     int indent{0};
     // What stands before the row's text and is no part of it, an attribute or a
-    // comment, also after a label.  The columns count from the indent, the
+    // comment, also after a label.  The widths count from the indent, the
     // group's texts from after the shortest of these; a longer one moves the
     // columns it runs into.  Negative when a comment's last line ends left of
     // the indent.
@@ -347,7 +347,7 @@ private:
             int more = std::max({0, most[AskSpanOpen], most[AskSpan] + room_[k + span_[k] - 1]});
             spanning_[k] = more;
             for (size_t s = k; s < std::min(cells, k + span_[k]); ++s)
-                more -= shared(s);
+                more -= snapped(shared(s));
             stretch_ = std::max(stretch_, more);
         }
         stretch_ = snapped(stretch_);
@@ -356,7 +356,7 @@ private:
     // The width of field `k` for a row that shares it.
     int shared(size_t k) const {
         const CellSpec& cell = spec_.cells[k];
-        return snapped(cell.adaptive ? minimum(k, cell.gap) : fields_[k].widest);
+        return cell.adaptive ? minimum(k, cell.gap) : fields_[k].widest;
     }
     int shared_text(size_t k) const { return spec_.cells[k].adaptive ? 0 : fields_[k].text; }
     // The room field `k` has on the row.  An adaptive one has its minimum on
@@ -366,7 +366,7 @@ private:
         const CellSpec& cell = spec_.cells[k];
         if (!cell.adaptive)
             return shared(k) + (k == spec_.stretch ? stretch_ : 0);
-        return snapped(row.cells[k].prefix + minimum(k, blank(row, k)));
+        return row.cells[k].prefix + minimum(k, blank(row, k));
     }
 
     // Where the row's anchor `k` stands when `text` columns come before it: on
@@ -380,7 +380,7 @@ private:
         return cell.span > 1 && std::any_of(first, first + static_cast<std::ptrdiff_t>(cell.span),
                                             [](const CellSpec& c) { return c.adaptive; });
     }
-    int least(size_t k) const { return snapped(minimum(k, spec_.cells[k].gap)); }
+    int least(size_t k) const { return minimum(k, spec_.cells[k].gap); }
 
     // Where the text of the row's cell `k` ends when it starts at `text`; the
     // row's indent is at `indent`.
@@ -388,7 +388,8 @@ private:
         return cell.ends != RowCell::no_end ? indent + cell.ends : text + cell.prefix + cell.width + cell.rest;
     }
 
-    // The end of the cells so far, from the indent.  A column stands where the
+    // The end of the cells so far, from the origin.  The widths start at the
+    // indent, and each end is rounded up to the grid.  A column stands where the
     // widths before it put it, minimums included, or further right where the
     // group's texts, which start after the shortest text before its rows, need
     // it.
@@ -400,17 +401,18 @@ private:
         size_t span_end{0};
         int span_lead{0};
     };
-    Reached start() const { return {.column = start_ - origin_}; }
+    Reached start() const { return {.widths = rows_[measured_.first].indent - origin_, .column = start_ - origin_}; }
     // `text`: what the texts of field `k` that share its column need.
     void add_cell(Reached& at, size_t k, int width, int text) const {
         if (spanning_[k] > 0) {
             int room = stretch_ - spanning_[k];
             for (size_t s = k; s < k + span_[k]; ++s)
-                room += shared(s);
+                room += snapped(shared(s));
             at.span_end = k + span_[k];
             at.span_lead = at.column - at.widths - room;
         }
-        at.widths += width;
+        if (width > 0)
+            at.widths = snapped(at.widths + width);
         int column = std::max(at.widths, at.column);
         if (text > 0)
             column = std::max(column, snapped(at.column + text));
@@ -488,6 +490,10 @@ private:
         measured_ = {first, end};
         const std::vector<int> asked = asked_.over(first, end);
         origin_ = rows_[first].indent;
+        // The grid counts from the left margin, also under an indent that is no
+        // column of it: a hanging list's.
+        if (spec_.grid > 0)
+            origin_ -= origin_ % spec_.grid;
         start_ = text_start(first, asked);
         set_widths(asked);
         // A field counts for a column only from where the column starts: one

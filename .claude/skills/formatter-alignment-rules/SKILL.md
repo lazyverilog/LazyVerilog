@@ -61,7 +61,9 @@ owner before changing any of them. Facts about the code are as of origin/main
   text, and for a line alone. The `,`, `;` and `)` that end a section are columns,
   too: `input   logic   clk ,`, but `data,` where the text ends on the grid. No
   exception by aligner. A statement's `;` and the end of a last port close no
-  section. A column is its text plus its blank, rounded up once, from the indent.
+  section, nor does the `,` of a connection (`.clk_i,`, `.a (b),`). A column is its
+  text plus its blank, rounded up once. The grid counts from the left margin, also
+  under a hanging list; a minimum counts from the indent, then rounds up.
 - **What ends a group** (owner, 2026-12-27): a comment line and a directive
   (`` `ifdef ``, `` `include ``) end a group of statements, but not of declarations,
   ports, connections, enum members or modport members. A blank line ends none.
@@ -98,7 +100,7 @@ oracle checks; these edges are settled:
   (`(* keep *) logic a;`) or a comment, also after a label -- widens nothing, in
   every aligner. The row joins its neighbours' columns where it lands on them,
   and a field that starts right of its column widens nothing, the first one
-  included. Columns, minimums and the grid count from the indent, always. Where
+  included. Columns and minimums count from the indent, always; the grid from the left margin. Where
   every row of the group has such text, a column stands further right only if
   the fields need it, laid out after the shortest one. A comment over several lines inside a
   row is the same: its last line moves its own row only. A label and `assign `

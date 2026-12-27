@@ -88,10 +88,11 @@ endmodule
 ### `tab_align`
 
 When `true`, every alignment column stands on a tab column: a multiple of `indent_size`, counted from the
-line's indent. It holds for statements, ports, declarations, instances, enums and modports, whatever sets the
+left margin. It holds for statements, ports, declarations, instances, enums and modports, whatever sets the
 column: the widest text of the group, a minimum width, or with `align_adaptive` the line's own text. A `,`,
 `;` or `)` that ends a section stands on one, too; the `;` of a statement and the end of a last port without
-a `,` close no section. Text that ends on a tab column has its `,` right there, with no blank.
+a `,` close no section, nor does a `,` that the aligners do not place: the one after a connection
+(`.clk_i,`, `.a (b),`) and the one between names that share a line. Text that ends on a tab column has its `,` right there, with no blank.
 
 Default: `false`.
 
