@@ -162,9 +162,9 @@ struct RowLine {
 struct AlignRow {
     int indent{0};
     // What stands before the row and is no part of it, an attribute or a
-    // comment: the columns are where they would be without it, and it moves the
-    // ones it runs into.  Negative when a comment's last line ends left of the
-    // indent.
+    // comment.  The columns start after the shortest of the group; a longer one
+    // moves the columns it runs into.  Negative when a comment's last line ends
+    // left of the indent.
     int lead{0};
     // The list the row is an element of, or npos.
     size_t scope{npos};
@@ -287,8 +287,8 @@ private:
 
     int snapped(int width) const { return snap_to_grid(width, spec_.grid); }
 
-    // Where the row starts, past the group's indent.
-    int lead(const AlignRow& row) const { return row.indent - indent_ + row.lead; }
+    // Where the row starts, past the start of the group's columns.
+    int lead(const AlignRow& row) const { return row.indent + row.lead - origin_; }
 
     // The blank before the row's anchor `k`; its trailing comment stands in
     // for the last one.
@@ -327,18 +327,23 @@ private:
         AskSpanOpen, // and the blank after it
         ask_count,
     };
-    // Those after the cells': how far the row's own text reaches to the anchor
-    // of a cell, from column 0.
-    size_t ask_reach(size_t k) const { return spec_.cells.size() * ask_count + k; }
+    // Those after the cells': where the row's own text puts the start of a
+    // cell, from column 0, and how far left the row starts.
+    size_t ask_start(size_t k) const { return spec_.cells.size() * ask_count + k; }
+    size_t ask_left() const { return spec_.cells.size() * (ask_count + 1); }
 
     void ask(const AlignRow& row, int* out) const {
         int text = row.indent + row.lead;
+        out[ask_start(0)] = text;
+        out[ask_left()] = -text;
+        int* const start = out + ask_start(0);
         for (size_t k = 0; k < spec_.cells.size(); ++k, out += ask_count) {
             const RowCell& cell = row.cells[k];
             text = text_end(cell, text, row.indent);
             if (cell.anchor != npos) {
                 text = reach(row, k, text);
-                out[ask_reach(k) - k * ask_count] = text;
+                if (k + 1 < spec_.cells.size())
+                    start[k + 1] = text;
                 out[AskBlank] = blank(row, k);
             }
             const bool counted = cell.counted && cell.width > 0;
@@ -449,12 +454,12 @@ private:
         for (size_t k = 0; k < spec_.cells.size(); ++k) {
             const RowCell& cell = row.cells[k];
             column += width(row, k, closes_up(row, k));
-            text = text_end(cell, text, row.indent - indent_);
+            text = text_end(cell, text, row.indent - origin_);
             const bool last = k + 1 == spec_.cells.size();
             if (cell.anchor == npos && !(last && row.trailing != npos))
                 continue;
             text = std::max(column, reach(row, k, text));
-            put(k, indent_ + text);
+            put(k, origin_ + text);
         }
     }
 
@@ -462,7 +467,7 @@ private:
     void align(const AlignRow* rows, size_t n, std::vector<AlignedColumn>& out) {
         rows_ = rows;
         const size_t cells = spec_.cells.size();
-        asked_ = RowMaxima(n, cells * (ask_count + 1));
+        asked_ = RowMaxima(n, cells * (ask_count + 1) + 1);
         span_.assign(cells, 1);
         for (size_t i = 0; i < n; ++i) {
             ask(rows[i], asked_.row(i));
@@ -497,42 +502,54 @@ private:
         if (measured_ == std::pair(first, end))
             return;
         measured_ = {first, end};
-        indent_ = rows_[first].indent;
-        set_widths(asked_.over(first, end));
-        // A field that starts right of its column widens nothing: the row is on
-        // no column there.  From the left, for a column stands once those before
-        // it do.  A group only gets narrower as it splits: a row once off a
-        // column stays so.
-        int column = indent_;
-        for (size_t k = 0; k + 1 < spec_.cells.size(); ++k) {
+        const std::vector<int> asked = asked_.over(first, end);
+        origin_ = origin(first, asked);
+        set_widths(asked);
+        // A field counts for a column only from where the column starts: one
+        // that starts right of it widens nothing.  From the left, for a column
+        // stands once those before it do.
+        int column = origin_;
+        columns_.assign(1, column);
+        for (size_t k = 0; k < spec_.cells.size(); ++k) {
+            bool off = false;
+            for (size_t i; (i = asked_.find_above(first, end, ask_start(k), column)) != npos; off = true) {
+                asked_.row(i)[ask_start(k)] = RowMaxima::none;
+                std::fill_n(asked_.row(i) + k * ask_count, size_t{ask_count}, RowMaxima::none);
+                asked_.update(i);
+            }
+            if (off) {
+                const int stretch = stretch_;
+                set_widths(asked_.over(first, end));
+                // A spanning field takes from its first cells what a later one
+                // no longer has: the columns before this one moved.
+                if (stretch_ != stretch) {
+                    column = origin_;
+                    columns_.assign(1, column);
+                    k = npos;
+                    continue;
+                }
+            }
             column += shared(k, false) + (k == spec_.stretch ? stretch_ : 0);
+            columns_.push_back(column);
             // Where each row has a width of its own, there is no column to be off.
             if (spec_.cells[k].adaptive && !spec_.fixed_sections)
                 break;
-            bool off = false;
-            for (size_t i; (i = asked_.find_above(first, end, ask_reach(k), column)) != npos; off = true) {
-                asked_.row(i)[ask_reach(k)] = RowMaxima::none;
-                std::fill_n(asked_.row(i) + (k + 1) * ask_count, size_t{ask_count}, RowMaxima::none);
-                asked_.update(i);
-            }
-            if (!off)
-                continue;
-            const int stretch = stretch_;
-            set_widths(asked_.over(first, end));
-            // A spanning field takes from its first cells what a later one no
-            // longer has: the columns before this one moved.
-            if (stretch_ != stretch) {
-                column = indent_;
-                k = npos;
-            }
         }
+    }
+    // Where the group's columns start: at its first row's indent, or after the
+    // shortest text before a row where every row has some.
+    int origin(size_t first, const std::vector<int>& asked) const {
+        return std::max(rows_[first].indent, -asked[ask_left()]);
     }
 
     // The rows of the group that give way, by the one rule: of the lines the
     // columns push past the limit, the widest unpadded one leaves, and the two
     // groups on either side of its row are aligned anew.  A narrower group
-    // moves no line further right, so a line that fits its group once fits it
-    // for good, and one walk from the widest line down finds them all.
+    // moves a line further right only where its columns start later, for
+    // want of a row at the indent, or where a spanning field gets less room
+    // from the cells after its first.  Then its rows are looked at again.
+    // Else a line that fits its group once fits it for good, so one walk from
+    // the widest line down finds them all.
     std::set<size_t> rows_that_leave(size_t n) {
         struct Line {
             int width;
@@ -565,11 +582,23 @@ private:
             if (!past_limit(rows_[at.row], rows_[at.row].lines[at.line]))
                 continue;
             left.insert(at.row);
-            // The columns count from the first row's indent.  Where the group
-            // below starts at a deeper one, they do move right.
-            if (at.row + 1 < end && rows_[at.row + 1].indent > rows_[first].indent)
-                for (size_t i = at.row + 1; i < end; ++i)
+            const std::vector<int> before = columns_;
+            for (const auto& [from, to] : {std::pair(first, at.row), std::pair(at.row + 1, end)}) {
+                if (from >= to)
+                    continue;
+                // A field that was right of its column can start there now.
+                if (origin(from, asked_.over(from, to)) > before[0])
+                    for (size_t i = from; i < to; ++i) {
+                        std::fill_n(asked_.row(i), ask_left() + 1, RowMaxima::none);
+                        ask(rows_[i], asked_.row(i));
+                        asked_.update(i);
+                    }
+                measure(from, to);
+                if (std::equal(before.begin(), before.end(), columns_.begin(), std::greater_equal<>()))
+                    continue;
+                for (size_t i = from; i < to; ++i)
                     add(i);
+            }
         }
         return left;
     }
@@ -636,12 +665,13 @@ private:
     // The tokens on lines of other rows that a row's line moves with, and how
     // far the groups aligned so far moved them.
     std::map<size_t, int> above_;
-    // Of the rows measured last: the first row's indent, which the columns
-    // are measured from, the blank the fields leave room for (GapRoom), and
+    // Of the rows measured last: where the columns start and where each ends,
+    // the blank the fields leave room for (GapRoom), and
     // each field's width: `open_` where an anchor or a filled cell follows,
     // `closed_` where closes_up() says so.
     std::pair<size_t, size_t> measured_{0, 0};
-    int indent_{0};
+    int origin_{0};
+    std::vector<int> columns_;
     std::vector<int> room_;
     std::vector<AlignField> open_;
     std::vector<AlignField> closed_;

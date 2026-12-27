@@ -218,6 +218,10 @@ TEST_CASE("align engine: the text before the first field", "[formatter][align-en
     rows[1].cells[0].prefix = 0;
     rows[1].lead = 7;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 9}});
+    // The columns start after the shortest one of the group.
+    rows[0].lead = 5;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(1, 0), 10}});
+    rows[0].lead = 0;
     // Past the columns the row's own blank stands, not the columns' gap.
     rows[1].cells[0].gap = 0;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 8}});
@@ -246,12 +250,12 @@ TEST_CASE("align engine: a field that starts right of its column widens nothing"
     rows[1].lead = 6;
     CHECK(columns(spec, rows) ==
           Columns{{at(0, 0), 5}, {at(0, 2), 7}, {at(1, 0), 11}, {at(1, 1), 21}, {at(1, 2), 24}});
-    // Its first field counts.
+    // Nor does its first field.
     spec.cells = {cell(0, 1), cell(0, 0)};
     rows = {row(0, {4, 2}), row(1, {9, 9}, 1)};
     rows[1].lead = 6;
-    CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(0, 1), 12}, {at(1, 0), 16}, {at(1, 1), 25}});
-    // So does each field after a column the row is back on.
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 16}, {at(1, 1), 25}});
+    // A field after a column the row is back on counts.
     spec.cells = {cell(0, 1), cell(8, 1), cell(0, 0)};
     spec.fixed_sections = true;
     rows = {row(0, {4, 2, 2}), row(1, {4, 2, 9}, 1)};
@@ -409,6 +413,23 @@ TEST_CASE("align engine: a row past the limit leaves its group", "[formatter][al
     deeper.add(6, 1, 4);
     deeper.add(2, 5);
     CHECK(deeper.run(13) == Columns{{anchor(1), 10}});
+}
+
+TEST_CASE("align engine: the columns start later once the row at the indent has left", "[formatter][align-engine]") {
+    // The others all have text before them.  Beside the first they widen
+    // nothing; without it they have columns of their own.
+    Limited t;
+    t.add(4, 12);
+    t.add(2, 1, 5);
+    t.add(6, 1, 5);
+    for (size_t r : {1, 2}) {
+        t.rows[r].indent = 0;
+        t.rows[r].lead = 5;
+    }
+    CHECK(t.run(20) == Columns{{anchor(0), 4}, {anchor(1), 7}, {anchor(2), 11}});
+    CHECK(t.run(15) == Columns{{anchor(1), 11}, {anchor(2), 11}});
+    // Where they start later, a line that fitted may not any more.
+    CHECK(t.run(11) == Columns{{anchor(1), 7}});
 }
 
 TEST_CASE("align engine: a line that moves with a row counts for it", "[formatter][align-engine]") {

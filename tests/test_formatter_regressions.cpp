@@ -5252,7 +5252,7 @@ module m;
   (* dont_touch *) sub u_s(
     .a(a)
   );
-  (* keep *) my_t [1:0]              ut                            = 0;
+  (* keep *) my_t [1:0]                         ut                            = 0;
   (* full_case *) case (x)
     1: y = 1;
   endcase
@@ -5274,7 +5274,7 @@ module m;
   (* dont_touch *) sub u_s(
     .a(a)
   );
-  (* keep *) my_t     [1:0]               ut                  = 0             ;
+  (* keep *) my_t                [1:0]               ut                  = 0             ;
   (* full_case *) case (x)
     1: y = 1;
   endcase
@@ -7748,9 +7748,9 @@ TEST_CASE("formatter regression: parameter overrides align around comments, dire
     CHECK(format_stable("module m;\n  sub #(.A(1), /* c */ .LONG(2), .B(3)) u (.clk(clk));\nendmodule\n", o) ==
           "module m;\n"
           "  sub #(\n"
-          "    .A    (1),\n"
+          "    .A (1),\n"
           "    /* c */ .LONG (2),\n"
-          "    .B    (3)\n"
+          "    .B (3)\n"
           "  ) u (\n"
           "    .clk (clk)\n"
           "  );\n"
@@ -7767,7 +7767,7 @@ TEST_CASE("formatter regression: comments and macros between aligned parameter o
     // A comment on a line of its own shares no row.
     const std::string own = "  sub #(\n    /* size */\n    .WIDTH (8 ),\n    /* depth */\n    .DEPTH (16)\n  ";
     CHECK(params("\n/* size */\n.WIDTH(8),\n/* depth */\n.DEPTH(16)\n") == own);
-    CHECK(params(".A(1), /* a */ /* b */ .CC(3)") == "  sub #(\n    .A  (1),\n    /* a */ /* b */ .CC (3)\n  ");
+    CHECK(params(".A(1), /* a */ /* b */ .CC(3)") == "  sub #(\n    .A (1),\n    /* a */ /* b */ .CC (3)\n  ");
     CHECK(params(".WIDTH(8),\n/* this is a\nlong comment */ .DEPTH(16)").find("long comment */ .DEPTH (16)\n") !=
           std::string::npos);
     // Two named ones, wherever a macro stands.
@@ -13117,11 +13117,11 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
     };
     const Case cases[] = {
         {over_lines, false, false, 0,
-         "  input  logic [1:0] aaaa,\n"
+         "  input logic [1:0] aaaa,\n"
          "  /* one\n"
-         "     two */ input    bb  ,\n"
+         "     two */ input   bb  ,\n"
          "  /* one\n"
-         "     two */ my_t     c   ,\n"
+         "     two */ my_t    c   ,\n"
          "  /* one\n"
          "two */ /* c */ output wire d [2]  // last\n"
          ");\n"},
@@ -13451,7 +13451,8 @@ TEST_CASE("align by item: an attribute before a modport's direction moves no col
 }
 
 TEST_CASE("align by item: an attribute or a comment before a row moves that row only", "[formatter][regression][align]") {
-    // Its first field counts; a field it pushes right of its column does not.
+    // It uses the columns it reaches; a field it pushes right of its column
+    // counts for none.
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
     opts.statement.align = opts.var_declaration.align = opts.instance.align = opts.enum_declaration.align =
@@ -13469,38 +13470,59 @@ TEST_CASE("align by item: an attribute or a comment before a row moves that row 
     opts.enum_declaration.enum_name_min_width = opts.enum_declaration.enum_value_min_width = 0;
     opts.modport.direction_min_width = opts.modport.signal_min_width = 0;
     const std::string input = "module m(\n"
-                              "  input  logic a ,\n"
+                              "  input logic a ,\n"
                               "  (* k *) output logic bbbbbb,\n"
                               "  /* c */ output logic [3:0] cc,\n"
-                              "  input  my_t /* one\n"
+                              "  input my_t /* one\n"
                               "                       two */ dd [2],\n"
-                              "  input  logic ee\n"
+                              "  input logic ee\n"
                               ");\n"
                               "  sub u (\n"
-                              "    .aa   (x ),\n"
+                              "    .aa (x ),\n"
                               "    (* k *) .bbbb (yyyyyy),\n"
-                              "    .c    (zz),\n"
-                              "    .d    (e )\n"
+                              "    .c  (zz),\n"
+                              "    .d  (e )\n"
                               "  );\n"
                               "  enum {\n"
-                              "    AA    = 1 ,\n"
+                              "    AA = 1 ,\n"
                               "    /* c */ BBBBB = 200,\n"
-                              "    CC    = 33\n"
+                              "    CC = 33\n"
                               "  } e;\n"
                               "  initial begin\n"
-                              "    l1: a     = 1;\n"
+                              "    l1: a = 1;\n"
                               "    (* k *) long_name = 3;\n"
-                              "    dd        = 4;\n"
+                              "    dd    = 4;\n"
                               "  end\n"
                               "endmodule\n"
                               "interface i;\n"
                               "  modport p (\n"
-                              "    input  a ,\n"
+                              "    input a ,\n"
                               "    /* c */ output bbbbbb,\n"
-                              "    input  cc\n"
+                              "    input cc\n"
                               "  );\n"
                               "endinterface\n";
     CHECK(format_stable(input, opts) == input);
+    // Where every row has some, the columns start after the shortest.
+    const std::string all = "module m;\n"
+                            "  (* k *) logic       a       ;\n"
+                            "  (* k *) logic [3:0] bb      ;\n"
+                            "  (* kk *) my_t       cc = 100;\n"
+                            "  initial begin\n"
+                            "    (* k *) a         = 1;\n"
+                            "    (* k *) long_name = 3;\n"
+                            "  end\n"
+                            "endmodule\n";
+    CHECK(format_stable(all, opts) == all);
+    // After a label it is no part of the statement either.
+    const std::string label = "module m;\n"
+                              "  initial begin\n"
+                              "    long_name = 1;\n"
+                              "    l1: c     = 2;\n"
+                              "    l2: (* k *) c = 2;\n"
+                              "    l2: (* keep_this_one *) d = 3;\n"
+                              "  end\n"
+                              "endmodule\n";
+    CHECK(format_stable(label, opts) == label);
 }
 
 TEST_CASE("align by item: a connection after a macro that ends with its own comma is aligned", "[formatter][regression][align]") {
