@@ -479,7 +479,7 @@ enum class TokenRole : uint8_t {
                          // the direction before it
     DeclaratorName,      // the name of each of its declarators, and of a port in a header: the `a` and
                          // `b` of `logic a, b [2];` (the macro, when one spells the name:
-                         // `` logic `CAT(a, _q); ``)
+                         // `` logic `CAT(a, _q); ``; not the one in `` logic a `KEEP; ``)
     InitializerAssign,   // the `=` before a declarator's initializer: `int c = 2;`
     ConnectionOpen,      // the `(` of a named connection or parameter override: `.a(x)`, `#(.W(8))`
                          // -- not one of `.a` or `.*`

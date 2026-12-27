@@ -3426,6 +3426,27 @@ TEST_CASE("formatter regression: a CRLF multi-line define stays verbatim", "[for
     CHECK(out == lf);
 }
 
+TEST_CASE("formatter regression: a macro after a name is text of the name's field", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = opts.var_declaration.align = true;
+    opts.port_declaration.align_adaptive = opts.var_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width =
+        opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width =
+            opts.port_declaration.section5_min_width = 0;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    // As before for a later name of the line, so for the first.
+    const std::string expected = "module m(\n"
+                                 "  input  logic a `KEEP,\n"
+                                 "  output logic bbbb\n"
+                                 ");\n"
+                                 "  logic a `KEEP   ;\n"
+                                 "  my_t  bb, c `ATT;\n"
+                                 "endmodule\n";
+    CHECK(format_stable(expected, opts) == expected);
+}
+
 TEST_CASE("formatter regression: declaration alignment keeps the declarators of one line together", "[formatter][regression]") {
     // N-2: the name column must not go to the last identifier -- `ready` in
     // `logic valid, ready;`, `N` in `d [N]`.

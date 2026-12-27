@@ -863,6 +863,19 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     CHECK(names("(* keep = 1 *) logic e;") == "e");
     CHECK(names("logic `CAT(foo, _q), g;") == "`CAT g");
     CHECK(names("logic a, , b;") == "a b");
+    // A macro beside a word is a range or an attribute, on every declarator.
+    CHECK(names("logic a `KEEP, b `KEEP;\nmy_t c `KEEP(1) [2];\nwire `W d;") == "a b c d");
+    CHECK(names("my_t `NM;\npkg::t `NM(a) `KEEP;\noutput reg q `KEEP;") == "`NM `NM q");
+    // Past the whole type, whatever stands before it.
+    CHECK(names("rand my_t `NM;\nlocal pkg::t `NM;\nconst static p::c#(1)::t `NM;\nwire my_t `NM;\n"
+                "tri p::t `NM;\nvirtual my_if.mp `NM;\nvirtual interface my_if #(8).mp `NM;\nvar p::t `NM;") ==
+          "`NM `NM `NM `NM `NM `NM `NM `NM");
+    CHECK(names("rand my_t a `KEEP;\nwire [1:0] b `KEEP;\nvirtual my_if.mp c `KEEP;\nwire signed d `KEEP;\nwire e;") ==
+          "a b c d e");
+    CHECK(names("wire #DLY `NM(a);\nwire #`DLY `NM;\nwire my_t #T::D `NM;\ntri (strong0, pull1) #DLY `NM;\n"
+                "wire logic [1:0] #D `NM;\nwire [1:0] #`D `NM;") == "`NM `NM `NM `NM `NM `NM");
+    CHECK(names("wire #DLY a `KEEP;\nwire (strong0, pull1) #(D, 2) b;\ntri vectored [1:0] #D c `KEEP;\nwire my_t #1 d;") ==
+          "a b c d");
     CHECK(names("typedef struct packed { logic x, y; } s_t;") == "x y");
     CHECK(assigns("int a = 1, b, c = (d == e) ? f : g;") == 2);
     // A port declared in a body, not a clocking block's signal.
@@ -883,6 +896,13 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     CHECK(ports("input my_t `NM\n`ifdef W\n[7:0]\n`endif\n, b", TokenRole::DeclaratorName) == "b");
     CHECK(ports("input my_t `NM(a)\n`ifdef W\n[7:0]\n`endif\n, b", TokenRole::DeclaratorName) == "`NM b");
     CHECK(ports("a = '{1, 2}, b", TokenRole::DeclaratorName) == "a b");
+    CHECK(ports("input logic a `KEEP, `W b, output my_t c `KEEP(1)", TokenRole::DeclaratorName) == "a b c");
+    CHECK(ports("input my_t `NM(a) `KEEP, input `T e, input var my_t `NM(f), output g", TokenRole::DeclaratorName) ==
+          "`NM e `NM g");
+    CHECK(ports("input p::t `NM, output wire my_t `NM, p::t `NM, my_if.mp `NM, interface.mp `NM, interface `NM",
+                TokenRole::DeclaratorName) == "`NM `NM `NM `NM `NM `NM");
+    CHECK(ports("my_if.mp a `KEEP, input [1:0] b `KEEP, interface.mp c, interface d, input p::t e",
+                TokenRole::DeclaratorName) == "a b c d e");
     CHECK(ports("input [1:0] a = f(x, y), b = c == d", TokenRole::InitializerAssign) == "= =");
     CHECK(ports("a, b", TokenRole::DeclaratorName).empty());
     CHECK(ports("{a, b}, bb", TokenRole::DeclaratorName).empty());
