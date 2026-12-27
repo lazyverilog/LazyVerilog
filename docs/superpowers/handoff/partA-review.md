@@ -302,3 +302,9 @@ Not checked: Windows, macOS, the other 7 settings, the full test suite, over-lim
 - **3a4326a**: `last == d.last` is right. 18 hand-written headers (several names on a row, `/* */` last, `/* x */ // last`, `.o(y[1])`, `my_if.mp bus`, macro after or as the last port, default, dimension, attribute, branches) print the same at minimums 0 and 8, adaptive or not. 14000 random headers, most with a comment at the end: 11 valid ones differ. In all 11 the last port is no row (it spans lines, starts with `logic`, has a macro after it) and another port that ended at a directive had placed the comment. None loses a column of its own.
 - PR text of 3a4326a still has the word SWEEP where the corpus result belongs.
 - Corpus, 1376 files, 5 settings, e1cc73c against 3a4326a: 0 different. Not checked: other settings, Windows, macOS, the test suite on these two commits.
+
+# 0d5fe08 (on 3a4326a)
+
+**READY.** The comment after a port without a `,` stands where it would after one, also with `/* c */`, `/* one */ // two`, a macro as the port's last word, several names, both branches of an `` `else ``. An own-line comment and one behind a dimension inside the `` `ifdef `` stay. An enum prints the same picture.
+- 14000 random valid-leaning headers, a comment before a directive in many ports: 604 valid ones differ. Nothing lost, nothing newly unstable. No line's code or block comment newly passes the limit: the row gives way (23 rows seen shorter), as a row with a `,` does. Only `//` comments go past it (36 lines), which is not counted by design. 7000 broken ones: nothing lost, nothing newly unstable.
+- Corpus at 4 settings: 0 different. The PR text still says SWEEP. Not checked: the other settings, Windows, macOS, the test suite.
