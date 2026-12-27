@@ -4397,6 +4397,63 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
+TEST_CASE("formatter regression: the last element's trailing comment follows the column in every list", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = opts.enum_declaration.align = opts.instance.align = opts.modport.align = true;
+    opts.port_declaration.align_adaptive = opts.enum_declaration.align_adaptive = opts.instance.align_adaptive =
+        opts.modport.align_adaptive = false;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width =
+        opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width =
+            opts.port_declaration.section5_min_width = 0;
+    opts.enum_declaration.enum_name_min_width = opts.enum_declaration.enum_value_min_width = 0;
+    opts.instance.instance_port_name_width = opts.instance.instance_port_between_paren_width = 0;
+    opts.modport.direction_min_width = opts.modport.signal_min_width = 0;
+    const std::string shared = "module m(\n"
+                               "  input a , // a\n"
+                               "  input bb  // b\n"
+                               ");\n"
+                               "  sub u (\n"
+                               "    .a  (xx), // a\n"
+                               "    .bb (y )  // b\n"
+                               "  );\n"
+                               "  enum {\n"
+                               "    AA, // a\n"
+                               "    B   // b\n"
+                               "  } e;\n"
+                               "endmodule\n"
+                               "interface i;\n"
+                               "  modport p (\n"
+                               "    input  aa, // a\n"
+                               "    output b   // b\n"
+                               "  );\n"
+                               "endinterface\n";
+    CHECK(format_stable(shared, opts) == shared);
+    // Past its own column a row's comment is like any other.
+    opts.port_declaration.align_adaptive = opts.enum_declaration.align_adaptive = opts.instance.align_adaptive =
+        opts.modport.align_adaptive = true;
+    const std::string own = "module m(\n"
+                            "  input a, // a\n"
+                            "  input bb // b\n"
+                            ");\n"
+                            "  sub u (\n"
+                            "    .a (xx), // a\n"
+                            "    .bb (y) // b\n"
+                            "  );\n"
+                            "  enum {\n"
+                            "    AA, // a\n"
+                            "    B // b\n"
+                            "  } e;\n"
+                            "endmodule\n"
+                            "interface i;\n"
+                            "  modport p (\n"
+                            "    input  aa, // a\n"
+                            "    output b // b\n"
+                            "  );\n"
+                            "endinterface\n";
+    CHECK(format_stable(own, opts) == own);
+}
+
 TEST_CASE("formatter regression: a leading comma after a line comment stays with its item", "[formatter][regression]") {
     // P-17: the comma cannot move up behind the `//` comment, and breaking
     // after it left `,` alone on a line.
@@ -13124,7 +13181,7 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
          "  /* one\n"
          "     two */ my_t    c   ,\n"
          "  /* one\n"
-         "two */ /* c */ output wire d [2]  // last\n"
+         "two */ /* c */ output wire d [2] // last\n"
          ");\n"},
         {over_lines, true, false, 0,
          "  input logic [1:0] aaaa,\n"
@@ -13133,7 +13190,7 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
          "  /* one\n"
          "     two */ my_t c,\n"
          "  /* one\n"
-         "two */ /* c */ output wire d [2]  // last\n"
+         "two */ /* c */ output wire d [2] // last\n"
          ");\n"},
         {over_lines, false, true, 0,
          "  input   logic [1:0] aaaa       ,\n"
@@ -13181,7 +13238,7 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
          "  input wire b,\n"
          "  my_t /* a long comment */ aaaa [2],\n"
          "  output c,\n"
-         "  interface /* c */ d [3]  // last\n"
+         "  interface /* c */ d [3] // last\n"
          ");\n"},
         {after_type, false, true, 0,
          "  input   wire              b          ,\n"
@@ -13260,7 +13317,7 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "  output reg [1:0] bb,\n"
          "  /* a comment */ output wire e,\n"
          "  my_t c [2],\n"
-         "  my_long_type_t d  // last\n"
+         "  my_long_type_t d // last\n"
          ");\n"},
         {ports, false, true, 0,
          "  `PORTS\n"

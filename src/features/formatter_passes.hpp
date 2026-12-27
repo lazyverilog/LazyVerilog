@@ -5196,6 +5196,7 @@ private:
             AlignerSpec spec;
             spec.cells = {{.min_width = name_min, .gap = 1, .adaptive = options.align_adaptive, .snap = GridSnap::Own},
                           {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own}};
+            spec.to_comment = 3; // `), `
             spec.grid = grid();
             for_each_list(tokens, kind, [&](size_t open, const std::vector<ListItem>& items) {
                 std::vector<AlignRow> rows;
@@ -5230,10 +5231,13 @@ private:
         // Measured as it will render: the padding space_inside_parens puts
         // inside the parens is part of the field.  A connection broken over
         // lines has no width on this row, and its `)` is on another.
-        if (breaks_within(tokens, paren, close))
+        if (breaks_within(tokens, paren, close)) {
             row.cells[1].counted = false;
-        else
+        } else {
             row.cells[1] = {.width = rendered_width(tokens, paren, close + 1) - 1, .anchor = close};
+            if (item.comma == npos && item.last == close)
+                row.trailing = comment_without_comma(tokens, open, item);
+        }
         rows.push_back(row);
     }
 
@@ -5340,6 +5344,8 @@ private:
                 } else {
                     row.cells[direction == npos ? 0 : 1].width = rendered_width(tokens, name, item.last + 1);
                     row.cells[1].anchor = item.comma;
+                    if (item.comma == npos)
+                        row.trailing = comment_without_comma(tokens, open, item);
                 }
                 rows.push_back(row);
             }
