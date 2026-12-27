@@ -6073,18 +6073,19 @@ public:
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
                     if (!has_values)
                         nw += escaped_name_gap(tokens, item.comma);
-                    // `Name =` / `long_value,` -- an item whose value WrapPass
-                    // broke over lines has no value width on its first line,
-                    // and its comma is on another: measured as if flat, its
+                    // `Name =` / `long_value,` -- an item whose value goes on
+                    // past its `=` line has no value width there, and its
+                    // comma is on another line: measured as if flat, its
                     // value widened every row's field and padded the commas
                     // past the limit.  Its name still lines up.  (A break
                     // before the `=` -- a macro line the item starts with --
-                    // is no broken value.)
-                    bool multiline = false;
+                    // is no broken value.)  A format-off region inside is
+                    // lines of its own, and before a directive no value is
+                    // left on the line at all.
+                    bool multiline = eq != npos && layout_next(tokens, eq + 1, item.last + 1) == npos;
                     for (size_t k = eq == npos ? item.last + 1 : eq + 1; k <= item.last && !multiline; ++k)
-                        multiline = !is_passthrough(tokens[k]) &&
-                                    (tokens[k].mutable_.wrap.must_break_before ||
-                                     tokens[k - 1].mutable_.wrap.must_break_after);
+                        multiline = tokens[k].mutable_.wrap.must_break_before ||
+                                    tokens[k - 1].mutable_.wrap.must_break_after;
                     es.push_back({first, item.last, eq, item.comma, nw, vw, multiline});
                 }
                 int base = tokens[items.front().first].mutable_.indent.base_indent;
