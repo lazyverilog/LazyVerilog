@@ -5314,28 +5314,34 @@ private:
         AlignerSpec spec;
         spec.cells = {{.min_width = opts_.modport.direction_min_width, .gap = 1},
                       {.min_width = opts_.modport.signal_min_width, .adaptive = opts_.modport.align_adaptive}};
+        spec.stretch = 1;
         spec.grid = grid();
         for_each_list(tokens, WrapListKind::ModportBody, [&](size_t open, const std::vector<ListItem>& items) {
             std::vector<AlignRow> rows;
             for (size_t n = 0; n < items.size(); ++n) {
-                // `.b(x),` / `c,` on a line of its own goes on with the
-                // direction before it: it has neither column.
                 const ListItem& item = items[n];
                 const size_t direction = find_role(tokens, item, TokenRole::ModportDirection);
-                const size_t name = direction == npos ? npos : layout_next(tokens, direction + 1, item.last + 1);
-                if (name == npos)
+                const size_t name = direction == npos ? item.first : layout_next(tokens, direction + 1, item.last + 1);
+                if (name == npos || (direction == npos && n > 0 && shares_row(tokens, items[n - 1], item)))
                     continue;
-                AlignRow row = element_row(tokens, open, item, direction, 2);
-                row.cells[0].width = token_width(tokens[direction]);
-                row.cells[0].anchor = name;
+                AlignRow row = element_row(tokens, open, item, direction == npos ? name : direction, 2);
+                // `.b(x),` / `c,` on a line of its own goes on with the
+                // direction before it: it stands for both columns.
+                if (direction == npos)
+                    row.cells[0].span = 2;
+                else
+                    row.cells[0].width = token_width(tokens[direction]);
+                row.cells[0].anchor = direction == npos ? npos : name;
                 // `import task send(` ... `),` broken over lines, and names
                 // sharing the row, `output addr, wdata,`: their commas stay
                 // with them.
                 if (breaks_within(tokens, name, item.last) ||
-                    (n + 1 < items.size() && shares_row(tokens, item, items[n + 1])))
-                    row.cells[1].counted = false;
-                else
-                    row.cells[1] = {.width = rendered_width(tokens, name, item.last + 1), .anchor = item.comma};
+                    (n + 1 < items.size() && shares_row(tokens, item, items[n + 1]))) {
+                    row.cells[direction == npos ? 0 : 1].counted = false;
+                } else {
+                    row.cells[direction == npos ? 0 : 1].width = rendered_width(tokens, name, item.last + 1);
+                    row.cells[1].anchor = item.comma;
+                }
                 rows.push_back(row);
             }
             place_columns(tokens, spec, rows);

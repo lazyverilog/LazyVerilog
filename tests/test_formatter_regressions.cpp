@@ -12904,9 +12904,10 @@ TEST_CASE("align by item: an enum's `=` column takes no `=` of a macro's argumen
     CHECK(format_stable(input, opts) == input);
 }
 
-TEST_CASE("align by item: a modport's name without a direction of its own has no direction column",
+TEST_CASE("align by item: a modport's name without a direction of its own takes both columns",
           "[formatter][regression][align]") {
-    // `.bb(y)` goes on with the `input` before it, as `c` does.
+    // `.bb(y)` goes on with the `input` before it, as `c` does.  Its `,` stands
+    // with the others where they share a column.
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
     opts.modport.align = true;
@@ -12918,8 +12919,8 @@ TEST_CASE("align by item: a modport's name without a direction of its own has no
         const std::string input = "interface i;\n"
                                   "  modport m (\n"
                                   "    input  a, // x\n"
-                                  "    .bb(y), // y\n"
-                                  "    c,\n"
+                                  "    " +
+                                  std::string(adaptive ? ".bb(y), // y\n    c,\n" : ".bb(y)  , // y\n    c       ,\n") +
                                   "    output d\n"
                                   "  );\n"
                                   "  modport n (\n"

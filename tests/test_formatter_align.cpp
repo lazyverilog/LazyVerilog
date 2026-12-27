@@ -317,6 +317,11 @@ TEST_CASE("align engine: a field over several sections", "[formatter][align-engi
     port.cells[0].width = 13;
     port.cells[1].gap = 1;
     CHECK(columns(spec, {row(0, {3, 3}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 12}, {at(1, 1), 14}});
+    // Nor is it as wide as a section the rows share, only as its minimum.
+    spec.cells = {cell(2, 1), cell(0, 0, true)};
+    port.cells[0].width = 1;
+    port.cells[1].gap = 0;
+    CHECK(columns(spec, {row(0, {5, 3}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 9}, {at(1, 1), 2}});
 }
 
 TEST_CASE("align engine: a last element's comment", "[formatter][align-engine]") {

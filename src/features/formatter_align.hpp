@@ -455,6 +455,15 @@ private:
         return spec_.fixed_sections && spec_.cells[k].snap == GridSnap::Own ? snapped(text) : text;
     }
 
+    // A field over several cells takes its own width where one of them is
+    // adaptive: it is as wide as their minimums.
+    bool spans_adaptive(const RowCell& cell, size_t k) const {
+        const auto first = spec_.cells.begin() + static_cast<std::ptrdiff_t>(k);
+        return cell.span > 1 && std::any_of(first, first + static_cast<std::ptrdiff_t>(cell.span),
+                                            [](const CellSpec& c) { return c.adaptive; });
+    }
+    int least(size_t k) const { return snapped(open_[k].min_width); }
+
     // Where the text of the row's cell `k` ends when it starts at `text`; the
     // row's indent is at `indent`.
     static int text_end(const RowCell& cell, int text, int indent) {
@@ -496,11 +505,17 @@ private:
     template <class Put>
     void place(const AlignRow& row, Put put) const {
         Reached at = start();
+        size_t own_until = 0; // the cells of a spanning field that shares no width
         int text = lead(row); // the end of the row's text so far
         for (size_t k = 0; k < spec_.cells.size(); ++k) {
             const RowCell& cell = row.cells[k];
+            if (spans_adaptive(cell, k))
+                own_until = k + cell.span;
             const bool closed = closes_up(row, k);
-            add_cell(at, k, width(row, k, closed), shared_text(k, closed));
+            if (k < own_until)
+                add_cell(at, k, least(k), 0);
+            else
+                add_cell(at, k, width(row, k, closed), shared_text(k, closed));
             text = text_end(cell, text, row.indent - origin_);
             const bool last = k + 1 == spec_.cells.size();
             if (cell.anchor == npos && !(last && row.trailing != npos))

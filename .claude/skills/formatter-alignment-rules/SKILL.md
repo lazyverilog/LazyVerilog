@@ -86,6 +86,10 @@ oracle checks; these edges are settled:
   the fields need it, laid out after the shortest one. A comment over several lines inside a
   row is the same: its last line moves its own row only. A label and `assign `
   do belong to the statement and count, on top of `lhs_min_width`.
+- **A modport signal with no direction of its own** (`c,` on its own line after
+  `input a, // x`) is one field over the direction and signal columns, as an
+  interface port's type is over direction, type and dimension: its `,` stands
+  with the others.
 
 ## Known history (do not repeat these mistakes)
 
