@@ -1208,6 +1208,7 @@ private:
         modport_directions();
         macro_rows();
         declarations();
+        header_ports();
     }
 
     // ---- brace-body members --------------------------------------------------
@@ -1468,9 +1469,58 @@ private:
             declarators(d.name, d.end);
         }
     }
-    // What declares_variable() or declares_port() read: the packed dimension's `[` (npos
-    // without one), the first declarator's name, and the `;`, or where the
-    // read stopped when none came.
+    // `module m (input logic [7:0] a = 1, b, bus_if.master c);` -- the ports
+    // of a header take the roles of declarators, too.  A name alone is one
+    // after a port that declares (`b`), and else a non-ANSI header's.  A macro
+    // that ends an item is the last token of its element, too: a row of its
+    // own (`` `PORTS ``; what it stands for is not known, so not whether the
+    // names after it declare), or a name (`` input logic `NM ``), which has
+    // the macro's role then, not a name's.
+    void header_ports() {
+        for (size_t open = 0; open < size(); ++open) {
+            const size_t close = match(open);
+            if (bracket(open) != BracketKind::PortList || close == npos || close < open)
+                continue;
+            bool ansi = false;
+            for (size_t begin = open + 1, end = 0; begin < close; begin = end + 1) {
+                end = first_top_level_comma(begin, close);
+                size_t first = next_code_before(begin, end);
+                size_t macro = npos;
+                for (size_t k = begin; k < end && macro == npos; ++k)
+                    if (role(k) == TokenRole::MacroItemEnd && t_[k].immutable.syntax.enclosing_open == open)
+                        macro = k;
+                // Where the element's tokens stop: at the `,`, or after the macro.
+                const size_t stop = macro == npos ? end : macro + 1;
+                if (macro != npos)
+                    end = macro;
+                while (first != npos && t_[first].lex.in_attribute_instance)
+                    first = next_code_before(first + 1, stop);
+                // `.a(x)`, `input .a(x)`, `{a, b}` -- an explicit port and a
+                // non-ANSI header's concatenation declare no name.
+                const size_t second = first == npos ? npos : next_code_before(first + 1, stop);
+                if (first == npos || kind(first) == TK::Dot || kind(first) == TK::OpenBrace ||
+                    (second != npos && role(second) == TokenRole::NamedItemDot))
+                    continue;
+                VariableDeclaration d;
+                size_t eq = npos;
+                declaration_semicolon(first, stop, eq);
+                if (read_port(first, stop, eq, d)) {
+                    ansi = true;
+                    if (d.packed != npos && role(d.packed) == TokenRole::None)
+                        set_role(d.packed, TokenRole::PackedDimensionOpen);
+                    declarators(d.name, stop);
+                } else if (invocation_end(first) != macro) {
+                    // Only a port that declares has a default: `(a = 1, b)`.
+                    ansi = ansi || eq != npos;
+                    if (ansi)
+                        declarators(first, stop);
+                }
+            }
+        }
+    }
+    // What declares_variable() or read_port() read: the packed dimension's
+    // `[` (npos without one), the first declarator's name, and the `;`, or
+    // where the read stopped when none came.
     struct VariableDeclaration {
         size_t packed = npos;
         size_t name = npos;
@@ -1554,7 +1604,7 @@ private:
             }
             if (kk == TK::CloseBracket) {
                 const size_t open = match(k);
-                if (open != npos && open > begin && open < k)
+                if (open != npos && open >= begin && open < k)
                     n = open + 1;
                 continue;
             }
@@ -1571,16 +1621,20 @@ private:
             return false;
         size_t eq = npos;
         const size_t semi = declaration_semicolon(first, end, eq);
-        if (semi == npos)
-            return false;
-        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? semi : eq));
+        return semi != npos && read_port(first, semi, eq, out);
+    }
+    // The first declarator of the port from `first` up to its `,`, or `end`;
+    // `eq` as declaration_semicolon() gives it.
+    bool read_port(size_t first, size_t end, size_t eq, VariableDeclaration& out) const {
+        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? end : eq));
         if (name == npos)
             return false;
         size_t packed = npos;
         for (size_t k = first + 1; k < name && packed == npos; ++k)
-            if (kind(k) == TK::OpenBracket && t_[k].immutable.syntax.enclosing_open == at.enclosing_open)
+            if (kind(k) == TK::OpenBracket &&
+                t_[k].immutable.syntax.enclosing_open == t_[first].immutable.syntax.enclosing_open)
                 packed = k;
-        out = {packed, name, semi};
+        out = {packed, name, end};
         return true;
     }
     // Does a variable declaration var_declaration lines up start at `first`

@@ -50,7 +50,7 @@ struct Owner {
 
 // Does `node` declare variables var_declaration lines up -- a variable, net,
 // member or genvar declaration whose type is not a struct, union or enum
-// written out in it -- or a port in a body?
+// written out in it -- or a port?
 bool declares_variables(const SyntaxNode& node) {
     const slang::syntax::DataTypeSyntax* type = nullptr;
     switch (node.kind) {
@@ -68,7 +68,8 @@ bool declares_variables(const SyntaxNode& node) {
         type = node.as<slang::syntax::LocalVariableDeclarationSyntax>().type;
         break;
     case SyntaxKind::GenvarDeclaration:
-    case SyntaxKind::PortDeclaration: return true;
+    case SyntaxKind::PortDeclaration:
+    case SyntaxKind::ImplicitAnsiPort: return true;
     default: return false;
     }
     return type->kind != SyntaxKind::StructType && type->kind != SyntaxKind::UnionType &&
@@ -232,8 +233,8 @@ const std::vector<Fact>& facts() {
                      o.owner == SyntaxKind::ModportClockingPort) &&
                     o.kind != TokenKind::Comma && o.kind != TokenKind::Identifier;
          }},
-        // A variable, net, member or body port declaration's names and
-        // initializers -- not an ANSI port's, a parameter's, a typedef's or a
+        // A variable, net, member or port declaration's names and
+        // initializers -- not a formal's, a parameter's, a typedef's or a
         // `for` header's.
         {"declarator name",
          [](const svfmt::Tok& t) { return t.immutable.syntax.role == svfmt::TokenRole::DeclaratorName; },
@@ -245,22 +246,20 @@ const std::vector<Fact>& facts() {
     return table;
 }
 
-} // namespace
-
-TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-oracle]") {
+struct FactCheck {
     std::vector<std::string> mismatches;
-    int checked_files = 0;
-    int checked_external = 0;
-    for (const lvtest::CorpusFile& f : lvtest::corpus()) {
+    int files = 0, external = 0;
+
+    void file(const lvtest::CorpusFile& f) {
         // With its own directory and lazyverilog.f's include dirs and
         // defines, as a project compiles it: a file that includes a header
         // parses too.
         const lvtest::CorpusTree parsed = lvtest::parse_corpus_file(f);
         if (!parsed.clean)
-            continue;
+            return;
         const auto& tree = parsed.tree;
-        ++checked_files;
-        checked_external += f.external;
+        ++files;
+        external += f.external;
         std::map<size_t, Owner> owners;
         collect(tree->root(), tree->sourceManager(), parsed.buffer, owners);
 
@@ -290,19 +289,56 @@ TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-o
             }
         }
     }
-    INFO("files checked: " << checked_files);
-    std::string text;
-    for (const auto& m : mismatches) text += m + "\n";
-    INFO(text);
+    std::string report() const {
+        std::string text;
+        for (const auto& m : mismatches)
+            text += m + "\n";
+        return text;
+    }
+};
+
+} // namespace
+
+TEST_CASE("formatter facts agree with the slang syntax tree", "[formatter][cst-oracle]") {
+    FactCheck check;
+    for (const lvtest::CorpusFile& f : lvtest::corpus())
+        check.file(f);
+    INFO("files checked: " << check.files);
+    INFO(check.report());
     // Nearly every repo file parses with its include dirs and defines; the
     // few that do not are fragments.  Far fewer means the inputs broke.
-    CHECK(checked_files - checked_external >= 80);
+    CHECK(check.files - check.external >= 80);
     // Many external files use a macro or header from another directory and
     // do not parse with their own; ibex, cva6 and cv32e40p leave about 830
     // that do.  Far fewer means the corpus did not load.
     if (lvtest::external_corpus())
-        CHECK(checked_external >= 100);
-    CHECK(mismatches.empty());
+        CHECK(check.external >= 100);
+    CHECK(check.mismatches.empty());
+}
+
+// Constructs the repo's corpus does not hold.
+TEST_CASE("formatter facts agree with the slang syntax tree: rare constructs", "[formatter][cst-oracle]") {
+    const std::pair<const char*, const char*> inputs[] = {
+        {"header ports",
+         "module m import p::*; #(int W = 1, N = W) (\ninput a, b [2] = '{0, 1}, c = {a, b},\n"
+         "(* k = {1, 2} *) output var logic [W-1:0] d,\nbus_if.master e [2], interface.slave f, interface g,\n"
+         "input p::t #(1, 2) h, i = '{default: 0},\ninput .j(a[1]), output .k({b, c}),\n"
+         "input struct packed { logic x; } l, m1);\nendmodule\n"},
+        {"header ports around a directive",
+         "`define WIDE\nmodule m (\noutput p::cfg_t\n`ifdef WIDE\n[7:0]\n`endif\ncfg,\n"
+         "input logic\n`ifndef WIDE\n[7:0]\n`endif\na,\ninput p::t #(W[1]) b\n);\nendmodule\n"},
+        {"a default without a type", "module m (a = '{1, 2}, b, output c);\nendmodule\n"},
+        {"non-ANSI headers",
+         "module m (a, b);\ninput a, b;\nendmodule\nmodule n (.p(q), r);\ninput q, r;\nendmodule\n"
+         "module o ({a, b}, bb);\ninput a, b, bb;\nendmodule\nmodule p (a[1:0], b);\ninput [1:0] a, b;\nendmodule\n"},
+    };
+    for (const auto& [name, src] : inputs) {
+        FactCheck check;
+        check.file({name, src});
+        INFO(name << ": " << check.report());
+        CHECK(check.files == 1); // slang reads it without an error
+        CHECK(check.mismatches.empty());
+    }
 }
 
 TEST_CASE("enclosing_open and opens_struct_body match a backward walk", "[formatter][cst-oracle]") {

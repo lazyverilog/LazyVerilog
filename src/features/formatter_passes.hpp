@@ -5518,7 +5518,9 @@ public:
                     if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
                         kind_is(tokens[k], TK::OpenBrace))
                         break;
-                    if (kind_is(tokens[k], TK::OpenBracket)) {
+                    // A `[` inside `(...)` is no dimension of the port.
+                    if (kind_is(tokens[k], TK::OpenBracket) &&
+                        innermost_open(tokens, k) == innermost_open(tokens, ln.first)) {
                         dim = k;
                         break;
                     }
@@ -5666,43 +5668,27 @@ public:
                                          row_width_through(item.first, item.first), true});
                         continue;
                     }
-                    // `input int a = DEF`: the name comes before the default's `=`.
-                    size_t name_end = item.last + 1;
-                    for (size_t k = item.first + 1; k <= item.last; ++k) {
-                        if (is_assignment_op(tokens[k].lex.kind) &&
-                            tokens[k].immutable.syntax.paren_depth == tokens[item.first].immutable.syntax.paren_depth &&
-                            tokens[k].immutable.syntax.bracket_depth == tokens[item.first].immutable.syntax.bracket_depth &&
-                            tokens[k].immutable.syntax.brace_depth == tokens[item.first].immutable.syntax.brace_depth) {
-                            name_end = k;
-                            break;
-                        }
-                    }
-                    // The last name outside any group: a group is one step
-                    // back, to its opener; one opened before the item hides
-                    // every name.
-                    size_t name = npos;
-                    for (size_t n = name_end; n > item.first + 1; --n) {
-                        size_t k = n - 1;
-                        if (!is_code_token(tokens[k])) continue;
-                        if (kind_is(tokens[k], TK::CloseParenthesis) || kind_is(tokens[k], TK::CloseBracket) ||
-                            kind_is(tokens[k], TK::CloseBrace)) {
-                            const size_t open = group_open_from(tokens, k, item.first + 1);
-                            if (open == npos)
-                                break;
-                            n = open + 1;
-                            continue;
-                        }
-                        if (is_identifier_like(tokens[k])) {
+                    // The name, the `[` of the dimension before it and the
+                    // default's `=` are the item parser's to say: what stands
+                    // right before a directive is a type, and a `[` inside
+                    // `(...)` no dimension.
+                    size_t name = npos, name_end = item.last + 1, packed_dim = npos;
+                    for (size_t k = item.first; k <= item.last; ++k) {
+                        const TokenRole role = tokens[k].immutable.syntax.role;
+                        if (role == TokenRole::DeclaratorName && name == npos)
                             name = k;
-                            break;
-                        }
+                        else if (role == TokenRole::PackedDimensionOpen)
+                            packed_dim = k;
+                        else if (role == TokenRole::InitializerAssign && name_end > item.last)
+                            name_end = k;
                     }
                     if (name == npos || name <= item.first)
                         continue;
                     if (!directed) {
                         size_t unpacked_dim = npos;
                         for (size_t k = name + 1; k < std::min(item.last, name_end); ++k) {
-                            if (kind_is(tokens[k], TK::OpenBracket)) {
+                            if (kind_is(tokens[k], TK::OpenBracket) &&
+                                innermost_open(tokens, k) == innermost_open(tokens, name)) {
                                 unpacked_dim = k;
                                 break;
                             }
@@ -5715,13 +5701,6 @@ public:
                         continue;
                     }
                     size_t type_first = layout_next(tokens, item.first + 1, name);
-                    size_t packed_dim = npos;
-                    for (size_t k = item.first + 1; k < name; ++k) {
-                        if (kind_is(tokens[k], TK::OpenBracket)) {
-                            packed_dim = k;
-                            break;
-                        }
-                    }
                     // `input [7:0] a` -- the dimension is no type.
                     if (type_first == packed_dim)
                         type_first = npos;
@@ -5730,7 +5709,8 @@ public:
                                  : rendered_width(tokens, type_first, packed_dim != npos ? packed_dim : name);
                     size_t unpacked_dim = npos;
                     for (size_t k = name + 1; k < std::min(item.last, name_end); ++k) {
-                        if (kind_is(tokens[k], TK::OpenBracket)) {
+                        if (kind_is(tokens[k], TK::OpenBracket) &&
+                            innermost_open(tokens, k) == innermost_open(tokens, name)) {
                             unpacked_dim = k;
                             break;
                         }

@@ -13283,3 +13283,80 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
               "module m(\n" + std::string(c.expected) + "endmodule\n");
     }
 }
+
+TEST_CASE("align by item: a header port's name is its declarator's", "[formatter][regression][align]") {
+    struct Case {
+        const char* ports;
+        bool adaptive;
+        const char* expected;
+    };
+    // What stands right before a directive is a type, not a name.
+    const char* directive = "input clk,\n"
+                            "output p::cfg_t\n"
+                            "`ifdef WIDE\n"
+                            "[7:0]\n"
+                            "`endif\n"
+                            "cfg,\n"
+                            "input my_bus_t\n"
+                            "`ifdef WIDE\n"
+                            "[7:0]\n"
+                            "`endif\n"
+                            "bus,\n"
+                            "input logic [3:0] data\n";
+    // A `[` inside a default or a macro call is no dimension.
+    const char* brackets = "input logic a = f(x[1]),\n"
+                           "output logic [7:0] bb,\n"
+                           "input wire dd [2],\n"
+                           "output logic `CAT(q[1], r) [2]\n";
+    const Case cases[] = {
+        {directive, false,
+         "  input             clk,\n"
+         "  output p::cfg_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  cfg,\n"
+         "  input my_bus_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  bus,\n"
+         "  input logic [3:0] data\n"},
+        {directive, true,
+         "  input clk,\n"
+         "  output p::cfg_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  cfg,\n"
+         "  input my_bus_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  bus,\n"
+         "  input logic [3:0] data\n"},
+        {brackets, false,
+         "  input  logic       a = f(x[1]),\n"
+         "  output logic [7:0] bb,\n"
+         "  input  wire        dd         [2],\n"
+         "  output logic       `CAT(q[1], r)[2]\n"},
+        {brackets, true,
+         "  input logic a = f(x[1]),\n"
+         "  output logic [7:0] bb,\n"
+         "  input wire dd [2],\n"
+         "  output logic `CAT(q[1], r)[2]\n"},
+    };
+    for (const Case& c : cases) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.port_declaration.align = true;
+        opts.port_declaration.align_adaptive = c.adaptive;
+        opts.port_declaration.section1_min_width = 0;
+        opts.port_declaration.section2_min_width = 0;
+        opts.port_declaration.section3_min_width = 0;
+        opts.port_declaration.section4_min_width = 0;
+        opts.port_declaration.section5_min_width = 0;
+        CHECK(format_stable("module m (\n" + std::string(c.ports) + ");\nendmodule\n", opts) ==
+              "module m(\n" + std::string(c.expected) + ");\nendmodule\n");
+    }
+}
