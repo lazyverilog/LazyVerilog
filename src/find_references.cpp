@@ -2,7 +2,6 @@
 // means, and where else that is written.  See docs/dev/name-resolution.md.
 
 #include "analyzer.hpp"
-#include "implicit_project.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
 #include "project_names.hpp"
@@ -1347,13 +1346,19 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
 /// The files a rename has to know of that no index holds.
 class Analyzer::LeftOut {
   public:
+    struct Define {
+        std::string name;
+        std::vector<size_t> words; ///< of its text, as File::words
+        bool joins{false};         ///< see joins_words()
+        bool joins_a_call{false};
+    };
     struct File {
         std::string path, uri;
         std::vector<size_t> words;                 ///< hashes of its identifiers, sorted
         std::vector<size_t> declares;              ///< and of what it can declare, see may_declare()
         bool failed{true};                         ///< until it is read
-        /// What its macros paste, see pasted_names(): a name that is in no text.
-        std::vector<std::string> pastes;
+        std::vector<Define> defines;
+        std::vector<size_t> given; ///< of the words it calls macros with, as `words`
         std::shared_ptr<const names::Graph> graph; ///< once it is parsed
         std::shared_ptr<const SyntaxIndex> macros; ///< that it defines
         bool writes(size_t word) const { return std::ranges::binary_search(words, word); }
@@ -1417,9 +1422,11 @@ class Analyzer::LeftOut {
                 return;
             }
             files[i].words = words_of(*text);
-            names::pasted_names(*text, [&](std::string made) {
-                files[i].pastes.push_back(std::move(made));
+            files[i].defines = defines_in(*text);
+            names::each_call_text(*text, [&](std::string_view call) {
+                std::ranges::move(words_of(call), std::back_inserter(files[i].given));
             });
+            sort(files[i].given);
             names::may_declare(*text, [&](std::string_view word) {
                 files[i].declares.push_back(hash(word));
             });
@@ -1427,12 +1434,32 @@ class Analyzer::LeftOut {
         });
     }
 
+    static void sort(std::vector<size_t>& words) {
+        std::ranges::sort(words);
+        words.erase(std::ranges::unique(words).begin(), words.end());
+    }
     static std::vector<size_t> words_of(std::string_view text) {
         std::vector<size_t> words;
         names::each_word(text, [&](std::string_view word) { words.push_back(hash(word)); });
-        std::ranges::sort(words);
-        words.erase(std::ranges::unique(words).begin(), words.end());
+        sort(words);
         return words;
+    }
+    static Define define(std::string_view name, std::string_view body, const auto& params) {
+        Define result{std::string(name), words_of(body), names::joins_words(body),
+                      names::joins_a_call(body)};
+        for (const auto& param : params)
+            std::erase(result.words, hash(param));
+        return result;
+    }
+    static std::vector<Define> defines_in(std::string_view text) {
+        std::vector<Define> result;
+        names::each_define(text, [&](const names::DefineText& each) {
+            result.push_back(define(each.name, each.body, each.params));
+            for (const auto& value : each.defaults)
+                std::ranges::move(words_of(value), std::back_inserter(result.back().words));
+            sort(result.back().words);
+        });
+        return result;
     }
 
     std::vector<File> files;
@@ -1507,11 +1534,18 @@ Analyzer::LeftOut::if_included(
             shard = project.shards()[shard].by;
         return shard;
     };
-    // By file, the places whose use means what the file itself, what `include`s it
-    // or a file that is indexed declares: that is so wherever the file goes.
+    // The places whose use does not mean what the file itself or what `include`s it
+    // declares.  What it imports or finds at the top of another file does not count:
+    // the scope that takes the file comes before that.
     using Place = std::tuple<std::string_view, int, int>;
+    // `import q::*;` gives a name only where the scope the text goes to has none.
+    const bool goes_there = std::ranges::any_of(found.family, [&](const auto& ref) {
+        const auto kind = project.scope(project.whole({ref.shard, project.decl(ref).scope})).kind;
+        return kind == ScopeKind::Module || kind == ScopeKind::Interface ||
+               kind == ScopeKind::Package || kind == ScopeKind::Generate;
+    });
     std::set<Place> open;
-    std::set<std::string_view> asked, included;
+    std::set<std::string_view> asked, outside_class, included;
     for (const auto& file : project.files())
         for (const auto& each : file.graph->includes)
             included.insert(file.graph->files[each.file]);
@@ -1527,11 +1561,24 @@ Analyzer::LeftOut::if_included(
             const auto answer = standing.resolver.resolve(shard, *use);
             if (answer.kind == names::Meaning::Found &&
                 std::ranges::all_of(answer.decls, [&](const auto& decl) {
-                    return top(decl.shard) == top(shard) || !uris.contains(project.uri(decl));
+                    return top(decl.shard) == top(shard);
                 }))
                 continue;
+            if (goes_there && (use->role == names::Role::Plain || use->role == names::Role::Path ||
+                               use->role == names::Role::Type) &&
+                answer.kind == names::Meaning::Found &&
+                std::ranges::none_of(file.graph->imports, [&](const names::Import& import) {
+                    return import.item == id;
+                }) &&
+                std::ranges::all_of(answer.decls, [&](const auto& decl) {
+                    return project.scope(project.whole({decl.shard, project.decl(decl).scope})).kind ==
+                           ScopeKind::Package;
+                }))
+                return std::pair(file.uri, use->line);
             open.emplace(file.uri, use->line, use->col);
             asked.insert(file.uri);
+            if (!is_in(*file.graph, use->scope, ScopeKind::Class))
+                outside_class.insert(file.uri);
         }
     }
     if (open.empty())
@@ -1556,14 +1603,14 @@ Analyzer::LeftOut::if_included(
     };
     for (const auto& file : files) {
         if (asked.contains(file.uri)) {
-            copy(file, kInClass, in_class);
+            if (outside_class.contains(file.uri)) // no class is written inside of another
+                copy(file, kInClass, in_class);
             copy(file, kAlone, alone);
         }
         if (uris.contains(file.uri) && !included.contains(file.uri))
             copy(file, kThere, there);
     }
     std::map<uint32_t, std::map<names::Id, bool>> scopes; // by file; whether it is a class
-    bool in_module = false;
     // Where the scope takes the text of a file; whether to go on around it, where
     // the type that has the name is seen.
     const auto add = [&](names::ScopeRef scope) {
@@ -1581,7 +1628,6 @@ Analyzer::LeftOut::if_included(
         default:
             scopes[project.shards()[scope.shard].file].emplace(scope.scope,
                                                                kind == ScopeKind::Class);
-            in_module |= kind != ScopeKind::Class && kind != ScopeKind::Package;
             return kind == ScopeKind::Class;
         }
     };
@@ -1627,12 +1673,7 @@ Analyzer::LeftOut::if_included(
             }
         if (!open.contains({uri, use->line, use->col}))
             return std::nullopt;
-        if (is_in(*file.graph, use->scope, ScopeKind::Class) &&
-            (file.uri.ends_with(kInClass) ||
-             // What a class of a library has comes before what is around the class.
-             (in_module &&
-              (use->role == names::Role::Plain || use->role == names::Role::Path) &&
-              names.resolver.has_library_base(shard, use->scope))))
+        if (file.uri.ends_with(kInClass) && is_in(*file.graph, use->scope, ScopeKind::Class))
             return std::nullopt;
         return std::pair(uri, use->line);
     };
@@ -1697,67 +1738,72 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         if (file.failed)
             return "`" + name + "` can also be used in " + file.path +
                    ", which cannot be read; not renaming it";
+    std::map<std::string_view, const std::string*> buffers;
+    for (const auto& state : states)
+        buffers.emplace(state->uri, &state->text);
     if (!target) {
+        const auto written = [&](const std::string& uri) -> std::string {
+            const auto buffer = buffers.find(uri);
+            const auto text = buffer != buffers.end()
+                                  ? std::optional(*buffer->second)
+                                  : read_file_text_optional(path_from_file_uri(uri));
+            const auto line = text ? names::macro_written_on(*text, name) : 0;
+            return line ? "the macro `" + name + "` is also written at " + place(uri, line) + add_it
+                        : "";
+        };
+        for (const auto& uri : left.read)
+            if (auto why = written(uri); !why.empty())
+                return why;
         for (const auto& file : left.files)
             if (file.writes(LeftOut::hash(name)))
-                if (const auto text = read_file_text_optional(file.path))
-                    if (const auto line = names::macro_written_on(*text, name))
-                        return "the macro `" + name + "` is also written at " +
-                               place(file.uri, line) + add_it;
+                if (auto why = written(file.uri); !why.empty())
+                    return why;
         return {};
     }
 
     // Which of them can hold a use: what writes the name, or a macro that does.
     const auto& known = target->names->project;
-    struct Macro {
-        const MacroEntry* macro;
-        std::vector<size_t> words;
-        std::vector<std::string> pastes;
-    };
-    std::vector<Macro> bodies;
-    const auto add_bodies = [&](const SyntaxIndex& index) {
+    std::vector<LeftOut::Define> bodies;
+    std::set<std::string> with_params; // the files whose text tells the defaults of these
+    const auto add_bodies = [&](const SyntaxIndex& index, const std::string& file) {
         for (const auto& each : index.macros) {
-            bodies.push_back({&each, LeftOut::words_of(each.body), {}});
-            names::pasted_names(each.body, each.params, [&](std::string made) {
-                bodies.back().pastes.push_back(std::move(made));
-            });
+            auto uri = index.source_uri(each.file_id);
+            if (uri.empty())
+                uri = file;
+            if (!each.params.empty())
+                with_params.insert(std::move(uri));
+            bodies.push_back(LeftOut::define(each.name, each.body, each.params));
         }
     };
     for (const auto& each : extra)
-        add_bodies(each.index_ref());
+        add_bodies(each.index_ref(), each.uri);
     for (const auto& state : states)
-        add_bodies(get_dynamic_index(*state));
+        add_bodies(get_dynamic_index(*state), state->uri);
+    {
+        const std::vector<std::string> uris(with_params.begin(), with_params.end());
+        std::vector<std::vector<LeftOut::Define>> found(uris.size());
+        in_parallel(uris.size(), [&](size_t i) {
+            if (const auto it = buffers.find(uris[i]); it != buffers.end())
+                found[i] = LeftOut::defines_in(*it->second);
+            else if (const auto text = read_file_text_optional(path_from_file_uri(uris[i])))
+                found[i] = LeftOut::defines_in(*text);
+        });
+        for (auto& each : found)
+            std::ranges::move(each, std::back_inserter(bodies));
+    }
+    // By hash of the macro's name, who defines it.
+    std::unordered_map<size_t, std::vector<std::pair<LeftOut::File*, const LeftOut::Define*>>>
+        defines;
+    for (auto& file : left.files)
+        for (const auto& each : file.defines) {
+            bodies.push_back(each);
+            defines[LeftOut::hash(each.name)].emplace_back(&file, &each);
+        }
     std::set<size_t> wanted; // hashes of the names, and of the macros that write them
     for (const auto& each : changed)
         wanted.insert(LeftOut::hash(each.first));
-    // A paste makes a name of parts: is there something it can begin with, and end?
-    const auto written = [&](std::string_view part) {
-        return std::ranges::any_of(left.files, [&](const auto& file) {
-            return file.writes(LeftOut::hash(part));
-        });
-    };
-    std::set<std::string> any_paste; // that can be made of parts nobody knows
-    for (const auto& [whole, found] : changed) {
-        bool begins = false, ends = false;
-        for (size_t at = 1; at < whole.size(); ++at) {
-            begins = begins || written(std::string_view(whole).substr(0, at));
-            // A number is no word, see each_word().
-            ends = ends || (whole[at] >= '0' && whole[at] <= '9') ||
-                   written(std::string_view(whole).substr(at));
-        }
-        if (begins && ends)
-            any_paste.insert(whole);
-    }
-    const auto can_make = [&](const std::string& made) {
-        return made == "*" ? !any_paste.empty()
-                           : std::ranges::any_of(changed, [&](const auto& each) {
-                                 return implicit_glob_match(made, each.first);
-                             });
-    };
-    const auto can_paste = [&](const std::vector<std::string>& pastes) {
-        return std::ranges::any_of(pastes, can_make);
-    };
-    std::set<std::string> macros;
+    std::set<std::string> macros; // of those, by name
+    std::set<std::string> joined; // that can make a name in a file that is indexed
     const auto hit = [](const std::vector<size_t>& words, const std::set<size_t>& of) {
         return std::ranges::any_of(words, [&](size_t word) { return of.contains(word); });
     };
@@ -1792,25 +1838,94 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                 return "`" + name + "` can also be used in " + file->path +
                        ", which is not indexed and cannot be read; not renaming it";
             if (file->macros)
-                add_bodies(*file->macros);
+                add_bodies(*file->macros, file->uri);
         }
         return {};
     };
     for (;;) {
         for (bool again = true; again;) {
             again = false;
-            for (const auto& [macro, words, pastes] : bodies)
-                if ((hit(words, wanted) ||
-                     can_paste(pastes)) &&
-                    wanted.insert(LeftOut::hash(macro->name)).second) {
-                    macros.insert(macro->name);
+            for (const auto& macro : bodies)
+                if (hit(macro.words, wanted) && wanted.insert(LeftOut::hash(macro.name)).second) {
+                    macros.insert(macro.name);
                     again = true;
                 }
         }
-        std::vector<LeftOut::File*> now;
+        // A macro can also make a name of words: those it is called with, and those
+        // that any macro has.
+        std::set<size_t> joining;
+        std::unordered_set<size_t> in_bodies;
+        for (const auto& macro : bodies) {
+            in_bodies.insert(macro.words.begin(), macro.words.end());
+            if (macro.joins)
+                joining.insert(LeftOut::hash(macro.name));
+        }
+        for (bool again = !joining.empty(); again;) {
+            again = false;
+            for (const auto& macro : bodies)
+                again |= hit(macro.words, joining) &&
+                         joining.insert(LeftOut::hash(macro.name)).second;
+        }
+        std::unordered_map<size_t, std::vector<const LeftOut::Define*>> by_name;
+        for (const auto& macro : bodies)
+            if (joining.size() > 0)
+                by_name[LeftOut::hash(macro.name)].push_back(&macro);
+        const auto can_make = [&](const LeftOut::File& file) {
+            if (!hit(file.words, joining))
+                return false;
+            // The words of what it calls, and of what that calls.
+            std::unordered_set<size_t> seen, called_words;
+            std::vector<size_t> todo = file.words;
+            bool any_call = false;
+            while (!todo.empty()) {
+                const auto of = todo.back();
+                todo.pop_back();
+                const auto it = by_name.find(of);
+                if (!seen.insert(of).second || it == by_name.end())
+                    continue;
+                for (const auto* macro : it->second) {
+                    any_call |= macro->joins_a_call;
+                    todo.insert(todo.end(), macro->words.begin(), macro->words.end());
+                    called_words.insert(macro->words.begin(), macro->words.end());
+                }
+            }
+            const auto has = [&](std::string_view word) {
+                const auto of = LeftOut::hash(word);
+                return std::ranges::binary_search(file.given, of) || called_words.contains(of) ||
+                       (any_call && in_bodies.contains(of));
+            };
+            const auto made = [&](const std::string& each) { return names::made_of(each, has); };
+            return std::ranges::any_of(changed, [&](const auto& each) { return made(each.first); }) ||
+                   (any_call && std::ranges::any_of(macros, made));
+        };
+        std::set<LeftOut::File*> now_set;
+        std::vector<size_t> called; // by what makes a name so: what defines those is read, too
         for (auto& file : left.files)
-            if (!file.graph && (can_paste(file.pastes) || hit(file.words, wanted)))
-                now.push_back(&file);
+            if (!file.graph) {
+                if (hit(file.words, wanted))
+                    now_set.insert(&file);
+                if (can_make(file)) {
+                    now_set.insert(&file);
+                    called.insert(called.end(), file.words.begin(), file.words.end());
+                }
+            }
+        for (const auto& file : known.files())
+            for (const auto& macro : file.graph->unexpanded)
+                if (const auto of = LeftOut::hash(macro); joining.contains(of) && defines.contains(of)) {
+                    joined.insert(macro);
+                    called.push_back(of);
+                }
+        for (std::unordered_set<size_t> seen; !called.empty();) {
+            const auto of = called.back();
+            called.pop_back();
+            if (const auto it = defines.find(of); it != defines.end() && seen.insert(of).second)
+                for (const auto& [file, macro] : it->second) {
+                    if (!file->graph)
+                        now_set.insert(file);
+                    called.insert(called.end(), macro->words.begin(), macro->words.end());
+                }
+        }
+        const std::vector<LeftOut::File*> now(now_set.begin(), now_set.end());
         if (now.empty())
             break;
         if (auto why = parse(now); !why.empty())
@@ -1900,7 +2015,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     for (const auto& file : left.files)
         if (file.macros)
             for (const auto& macro : file.macros->macros)
-                if (macros.contains(macro.name))
+                if (macros.contains(macro.name) || joined.contains(macro.name))
                     defined_outside.insert(macro.name);
     auto files = known.files();
     std::vector<size_t> reread_at; // in `files`
@@ -1918,6 +2033,12 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     expand_macros(reread, states, all_extra, Expand::All, true, expanded);
     for (size_t i = 0; i < reread.size(); ++i)
         (i < reread_at.size() ? files[reread_at[i]] : outside[i - reread_at.size()]) = reread[i];
+    // What a macro makes can be the call of another, which is not expanded then.
+    for (const auto& file : outside)
+        for (const auto& macro : file.graph->unexpanded)
+            if (macros.contains(macro))
+                return "`" + name + "` can also be used in " + path_from_file_uri(file.uri) +
+                       ", by way of the macro `" + macro + "`" + add_it;
     files.insert(files.end(), outside.begin(), outside.end());
 
     for (const auto& [wanted_name, found_before] : changed) {

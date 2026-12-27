@@ -2733,8 +2733,27 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
     renamed("depth", pkg, "module m;\n  int depth;\n  initial depth = 1;\nendmodule\n");
     renamed("data", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n",
             "task t();\n  data = 1;\nendtask\n");
-    renamed("start", "module top(input logic <start>);\nendmodule\n",
-            "class sq extends uvm_sequence;\n  task body();\n    start(null);\n    start.raise();\n  endtask\nendclass\n");
+    // Nobody knows whether the library's class has the name: this is how the driver
+    // of an interface is written.
+    CHECK_THAT(why("req", {{"bus.sv", "interface bus_if(input logic clk);\n  logic <req>;\nendinterface\n"},
+                           {"x.svh", "class bfm extends uvm_component;\n  task drive();\n"
+                                     "    @(posedge clk) req <= 1;\n  endtask\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:3"));
+    // Something at the top of another file, or what the text imports, has the name
+    // or the type only where the scope that takes the text has not.
+    const std::string width = "module top #(parameter <WIDTH> = 8)(input logic [<WIDTH>-1:0] d);\nendmodule\n";
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "parameter WIDTH = 3;\n"},
+                             {"x.svh", "logic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                             {"x.svh", "import q::*;\nlogic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"q.sv", "class cfg_c;\n  int depth;\nendclass\n"},
+                             {"x.svh", "function void f(cfg_c c);\n  c.depth = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+    for (const std::string text : {"logic [q::WIDTH-1:0] zz;\n", "import q::WIDTH;\nlogic [WIDTH-1:0] zz;\n"})
+        CHECK(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                            {"x.svh", text}}) == "renamed");
     CHECK_THAT(why("data", {{"pkg.sv", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n"},
                             {"x.svh", "function void f(bus_t b);\n  b.data = 1;\nendfunction\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:2"));
@@ -2772,17 +2791,73 @@ TEST_CASE("an open buffer that no project holds stops a rename like the closed f
     }
 }
 
-TEST_CASE("what a macro pastes, as far as its text tells", "[rename-complete][not-indexed]") {
-    const auto made = [](const std::string& text) {
-        std::vector<std::string> all;
-        names::pasted_names(text, [&](std::string each) { all.push_back(std::move(each)); });
-        return all;
+TEST_CASE("a name put together of words", "[rename-complete][not-indexed]") {
+    const auto made = [](std::string_view name, std::set<std::string_view> words) {
+        return names::made_of(name, [&](std::string_view word) { return words.contains(word); });
     };
-    using Names = std::vector<std::string>;
-    CHECK(made("`define A(T) class uvm_``T``_imp; x T y\n") == Names{"uvm_*_imp"});
-    CHECK(made("`define A(a, b) a``b + c.de``b \\\n  - a``_i\nx``y\n") == Names{"*", "de*", "*_i"});
-    CHECK(made("`define A(a) a `` _q `X``_d a``_`X\n`define B b\n") == Names{"*_q", "*_"});
-    CHECK(made("`define A(a) `\"a``.b`\" ``a``; `B(a)``_c\n") == Names{"*_c"});
+    CHECK(made("depth", {"de", "pth"}));
+    CHECK(made("a_b_c", {"a", "_b", "_c"}));
+    CHECK(made("q_10", {"q_"})); // a number is no word
+    CHECK_FALSE(made("depth", {"de", "th"}));
+    CHECK_FALSE(made("depth", {"depths", "pth"}));
+
+    CHECK(names::joins_words("a``b"));
+    CHECK(names::joins_words("c.`J(s)pth")); // slang joins these, too
+    CHECK(names::joins_words("c.pre`J(s)"));
+    CHECK_FALSE(names::joins_words("`A(x) + b"));
+    CHECK_FALSE(names::joins_words("(a) b(c)"));
+
+    CHECK(names::joins_a_call("x + `get_``k"));
+    CHECK_FALSE(names::joins_a_call("a``b `A(x) `\"a`\""));
+
+    std::vector<std::string> all;
+    names::each_define("`define A(x = f(1, 2), y) x \\\n  y\n`define B\n`define",
+                       [&](const names::DefineText& each) {
+                           all.push_back(std::string(each.name) + "|" + std::string(each.body));
+                           for (size_t i = 0; i < each.params.size(); ++i)
+                               all.push_back(std::string(each.params[i]) + "|" +
+                                             std::string(each.defaults[i]));
+                       });
+    CHECK(all == std::vector<std::string>{"A| x \\\n  y", "x| = f(1, 2)", "y|", "B|"});
+    all.clear();
+    names::each_call_text("a(b) `C (d, `E(f)) g `H i `J(\")\", k", [&](std::string_view text) {
+        all.emplace_back(text);
+    });
+    CHECK(all == std::vector<std::string>{"(d, `E(f))", "(\")\", k"});
+}
+
+TEST_CASE("a rename sees what macros make of parts, wherever these are written",
+          "[rename-complete][not-indexed]") {
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const auto use = [](const std::string& access) {
+        return "function void f(p::cfg_c c);\n  " + access + " = 1;\nendfunction\n";
+    };
+    const auto rename = [](const std::string& macros_and_class,
+                           const std::vector<std::pair<std::string, std::string>>& rest) {
+        std::vector<std::pair<std::string, std::string>> files{{"pkg.sv", macros_and_class}};
+        files.insert(files.end(), rest.begin(), rest.end());
+        return refusal_with_the_rest(Project("depth", files)).value_or("renamed");
+    };
+    const std::string join = "`define JOIN(a, b) a``b\n";
+    // The macros, the use.
+    for (const auto& [macros, access] : std::vector<std::pair<std::string, std::string>>{
+             {"`define G(x) c.de``x\n", "`G(pth)"},
+             {join + "`define G(x) `JOIN(x, pth)\n", "c.`G(de)"},
+             {join + "`define G `JOIN(de, pth)\n", "c.`G"},
+             {join, "c.`JOIN(de, pth)"},
+             {"`define PRE de\n`define G(s) c.`PRE``s\n", "`G(pth)"},
+             {"`define get_x c.depth\n`define G(k) `get_``k\n", "`G(x)"},
+             {"`define G(a = $clog2(1), s = x) c.dep``s\n", "`G(, th)"},
+             {"`define G(s = th) c.dep``s\n", "`G()"},
+             {"`define G(c, f = depth) c.f\n", "`G(c)"},
+             {"`define J(a) a\n`define G(s) c.`J(s)pth\n", "`G(de)"}}) {
+        CAPTURE(macros);
+        // In a file that is indexed, or in one more that is not.
+        CHECK(rename(macros + cls, {{"x.svh", use(access)}}) != "renamed");
+        CHECK(rename(cls, {{"m.svh", macros}, {"x.svh", use(access)}}) != "renamed");
+        CHECK(rename(cls, {{"x.svh", macros + use(access)}}) != "renamed");
+    }
+    CHECK(rename(join + cls, {{"x.svh", use("c.`JOIN(wid, th)")}}) == "renamed");
 }
 
 TEST_CASE("a macro writes the name in a file that the index does not hold",
@@ -2888,6 +2963,8 @@ TEST_CASE("a port and a macro used in a file the index does not hold stop a rena
     CHECK(macro("`define WIDTH 8\n`undef WIDTH\nint w = `WIDTH;\n"));
     CHECK(macro("`define WIDTH 8\n`undef WIDTH\n`define WIDTH 9\n"));
     CHECK(macro("`define WIDTH 8\n`ifdef NEVER\n`undef WIDTH\n`endif\n"));
+    CHECK(macro("`ifdef FOO\n`define WIDTH 4\n`endif\nint w = `WIDTH;\n`undef WIDTH\n"));
+    CHECK(macro("`ifdef FOO\n`define WIDTH 4\n`else\nint w = `WIDTH;\n`endif\n`undef WIDTH\n"));
     CHECK(macro("`define WIDTH 8\n")); // it can be what another branch includes
     CHECK(macro("`define WIDTH 8\nint w = `WIDTH;\n`undef WIDTH\n").value_or("") == "");
     CHECK(macro("// `WIDTH\nmodule tb;\n  int WIDTH;\nendmodule\n").value_or("") == "");

@@ -75,7 +75,9 @@ of each project whose filelist names it or what `include`s it.
 
 A rename also asks about files the index does not hold (`Analyzer::left_behind()`). The
 server lists them (`not_indexed_for_rename()`), and all of them are read, not parsed.
-Parsed are those that write the name or call a macro that does. When a use of the name
+Parsed are those that write the name, call a macro that does, or call one that can make the
+name: `names::made_of()` tries to put it together of the words in the parentheses of the
+file's macro calls and those of the macros it calls, at any depth. When a use of the name
 means nothing so far, in an indexed file or not, so are the files that can declare what
 stands before it (`names::may_declare()`), and what those need in turn: `c.depth` in one
 file, `class more_c extends cfg_c` in a second, which does not write `depth`. The resolver
@@ -84,7 +86,10 @@ before, or one in doubt, refuses the rename, also in an indexed file whose type 
 a file declares. A file that nothing includes says nothing of where it goes, so uses in it
 outside any module or package are asked about once more as if the scope that declares the
 target `include`d it (`LeftOut::if_included()`): each such file by itself, and all of
-them together, as one can need what another declares. What is renamed comes from the project without them: they only ever
+them together, as one can need what another declares. Only what the file itself or what
+`include`s it declares settles a use: the scope that takes the text comes before the top of
+other files and before `import q::*`. That a class can inherit the name from a library's is
+no answer either. What is renamed comes from the project without them: they only ever
 refuse. A name that no other file can reach (`Project::reach()`) skips the reading. A
 macro has no graph; there the text decides (`names::macro_written_on()`).
 

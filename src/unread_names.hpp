@@ -66,12 +66,25 @@ template <typename F> void each_word(std::string_view text, F&& f) {
 /// declares.  To find a declaration without a parse of every file.
 void may_declare(std::string_view text, const std::function<void(std::string_view)>& f);
 
-/// Calls @p f with what each `` in @p body makes, `*` for what is not known: a
-/// parameter, one of @p params, or another macro.  `uvm_``T``_imp` is `uvm_*_imp`.
-void pasted_names(std::string_view body, const std::vector<std::string>& params,
-                  const std::function<void(std::string)>& f);
-/// That of every `define in @p text.
-void pasted_names(std::string_view text, const std::function<void(std::string)>& f);
+/// A `define, as its text says.
+struct DefineText {
+    std::string_view name, body;
+    std::vector<std::string_view> params;   ///< their names
+    std::vector<std::string_view> defaults; ///< of those that have one
+};
+/// Calls @p f with every `define in @p text, whatever branch of a conditional or
+/// comment it is in.
+void each_define(std::string_view text, const std::function<void(const DefineText&)>& f);
+/// Calls @p f with what stands in the parentheses of every macro call in @p text,
+/// those of a call in it included, and what a `define has there.
+void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f);
+/// Whether a macro with this text can make one name of several words: with ``, or
+/// where a macro's call and a word touch.
+bool joins_words(std::string_view body);
+/// Whether it can so make the call of a macro: `get_``k is `get_x.
+bool joins_a_call(std::string_view body);
+/// Whether @p name can be put together of words that @p has: of a word, whole.
+bool made_of(std::string_view name, const std::function<bool(std::string_view)>& has);
 
 /// The line, 1-based, where @p text first calls the macro @p name, defines it or
 /// asks for it (`ifdef), in whatever branch of a conditional; 0 if

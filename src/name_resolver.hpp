@@ -162,9 +162,6 @@ class Resolver {
     Members members(uint32_t shard, const Use& use);
     /// Those of the class that `this` is in the scope @p scope.
     Members members_of_this(uint32_t shard, Id scope);
-    /// Whether @p scope is in a class that inherits, at any depth, from one the
-    /// project does not declare.
-    bool has_library_base(uint32_t shard, Id scope);
 
     /// The declarations that are one name with @p decls: they change together.
     /// Not @p everywhere: only those above them, in what a class extends and in the
