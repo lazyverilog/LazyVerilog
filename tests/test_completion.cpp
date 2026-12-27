@@ -3825,14 +3825,16 @@ TEST_CASE("completion: inherited identifier cost does not grow with project size
           "[completion][inherited][scaling]") {
     InheritedProject small(40);
     InheritedProject large(2560); // 64x the closed class files
-    // The chain is answered from the class map filled at publish, cached for the
-    // snapshot: ~1 either way.  Scanning every shard, or building the map on
-    // the request after each publish, is up to 64.
+    // Answered from the names of the project (`ProjectNames`), which the
+    // publish reads again in the background: ~1 either way.
     scaling::check(
         "inherited completion", 2.0, 1, [&] { return small.cost(20); },
         [&] { return large.cost(20); });
+    // One request, the first to touch those names, right after a publish went
+    // through the whole project: what the CPU still has cached shrinks with the
+    // project, so 1.1 to 2.2.  Reading the names on the request is 12 to 37.
     scaling::check(
-        "inherited completion after a publish", 2.0, 1, [&] { return small.cost_after_publish(); },
+        "inherited completion after a publish", 5.0, 1, [&] { return small.cost_after_publish(); },
         [&] { return large.cost_after_publish(); });
 }
 
