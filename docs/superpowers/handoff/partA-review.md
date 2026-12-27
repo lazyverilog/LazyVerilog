@@ -282,3 +282,15 @@ The PR's "4000 headers, 15 differ, all the one blank" cannot have had regions or
 
 ## Not checked
 Windows, macOS, the full 2295 tests, whether the mutation tool's new snippets fail as they should, regions inside generated corpus files.
+
+# fix/header port names: de2c33c, e1cc73c on 247f2e6
+
+**READY.** No valid code comes out worse than main, but for the shape you accepted.
+
+1. **Roles.** The three mismatches are fixed: `({a, b}, bb)`, names after a macro row, `(a = 1, b)`. Hand cases for ANSI, non-ANSI, interface ports, `.name(expr)`, struct and enum ports, attributes, several names, `` `T `` types agree with slang (9 headers, 0 wrong). 1895 random headers: 7612 names and `=`, 152 mismatches, no effect on output seen. Kinds: a macro on its own line right after a port with a comment between (`my_if.mp bb` / `// own` / `` `M ``: the macro gets the name's role; main reads it the same way), a list that starts with a macro row (documented), a single name with no type and a dimension (`(cat [3:0])`). Variable, statement, class and body port texts: 14000 random, 0 different, so `open >= begin` changed nothing there.
+2. **Random texts against main.** Headers 28000 (two runs of 14000), instances 19000, mutated headers 6000, all aligners 3000. Text lost 0; second format as stable as main; headers over the limit no more than main. Every valid header difference has a directive or region in it or a `[` inside parentheses, and changed lines are shorter (padding that is gone); one of about 160 has a longer line, main's own oddity with a comment over several lines before the dimension, now shown because the type is whole. Instances: every valid difference has a region; 3 of 98 have longer lines, all neighbours that now line up again because a wrong width no longer pushed them past the limit.
+3. **Speed.** 11 of 12 long headers as main. One is quadratic now: `` `M `` line / `input a` line repeated with no comma at all (formatter_items.hpp, `header_ports()`: `first_top_level_comma()` is searched again from each macro): 16000 pairs 0.12 -> 2.6 s, 1000 pairs 0.008 -> 0.016 s. Minor; keep the comma found and search again only after it.
+4. **PR text.** Examples print as shown. Two sentences on format-off regions are not true as a change: a region right after the type, and a region after a bare macro name, print like main already (in a run of 14000 headers none with only a region differs; hand cases too). Name only the directive there. Add: the same fix takes padding out of a default that has a directive inside it (`a ? b :      c`); shape 1 names only type and name.
+
+Formatter tests of the commit pass (807 cases); corpus 1376 files at 7 settings: 0 different.
+Not checked: Windows, macOS, the other 7 settings, the full test suite, over-limit counts for instances.
