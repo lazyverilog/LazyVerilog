@@ -1390,14 +1390,16 @@ class Analyzer::LeftOut {
         const auto add = [&](const std::string& uri, auto... lists) {
             auto& all = reads[key(uri)];
             (all.push_back(lists), ...);
-            if (listed.contains(path_from_file_uri(uri)))
-                todo.push_back(key(uri));
         };
         for (const auto& each : extra)
             add(each.uri, &each.index_ref().source_files, &each.index_ref().include_dependencies);
         for (const auto& state : states)
             add(uri_from_path(state->normalized_path), &state->include_dependencies);
-        // Only what a listed file reads, at any depth, is of the project.
+        // Only what a listed file reads, at any depth, is of the project.  A path is
+        // spelled in the system's way, a uri is not: only uris are compared.
+        for (const auto& path : listed)
+            if (auto at = key(uri_from_path(path)); reads.contains(at))
+                todo.push_back(std::move(at));
         std::unordered_set<std::string> seen(todo.begin(), todo.end());
         while (!todo.empty()) {
             const auto at = std::move(todo.back());

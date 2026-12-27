@@ -2995,6 +2995,20 @@ TEST_CASE("a rename of what others can use is refused while files are not listed
         Catch::Matchers::ContainsSubstring("/big is not indexed"));
 }
 
+TEST_CASE("a rename through indexed files is not refused for being told of all files",
+          "[rename-complete][not-indexed]") {
+    // The server tells of every file in the folder, the indexed ones as well.
+    const auto rename = [](const std::string& name, const std::string& first,
+                           const std::string& second) {
+        const Project project(name, {{"a.sv", first}, {"sub/b.sv", second}, {"sub/used.svh", "// used\n"}});
+        CHECK(refusal_with_the_rest(project).value_or("") == "");
+    };
+    rename("depth", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n",
+           "`include \"used.svh\"\nmodule b;\n  p::cfg_c c;\n  initial c.depth = 1;\nendmodule\n");
+    rename("clk", "module fifo(input logic <clk>);\nendmodule\n",
+           "`include \"used.svh\"\nmodule b;\n  logic c;\n  fifo u(.clk(c));\nendmodule\n");
+}
+
 TEST_CASE("a port and a macro used in a file the index does not hold stop a rename",
           "[rename-complete][not-indexed]") {
     const auto port = [](const std::string& unlisted) {
