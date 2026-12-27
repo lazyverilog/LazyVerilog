@@ -5020,9 +5020,10 @@ private:
         }
         return width;
     }
-    // The trailing comment of the list's last element, which has no comma: it
-    // stands where it would after one, in line with those above.
-    static size_t last_element_comment(const TokenStream& tokens, size_t open, const ListItem& item) {
+    // The comment after an element with no comma, the last one or one that ends
+    // at a directive: it stands where it would after one, in line with those
+    // above.
+    static size_t comment_without_comma(const TokenStream& tokens, size_t open, const ListItem& item) {
         const size_t k = item.last + 1;
         return k < tokens[open].immutable.syntax.matching_token && is_trailing_comment(tokens[k]) &&
                        !tokens[k].mutable_.wrap.must_break_before
@@ -5196,7 +5197,7 @@ private:
         if (opts_.port_declaration.section5_min_width > 0) {
             row.cells[4].anchor = last.comma;
             if (last.comma == npos)
-                row.trailing = last_element_comment(tokens, open, last);
+                row.trailing = comment_without_comma(tokens, open, last);
         }
         rows.push_back(row);
     }
@@ -5326,7 +5327,7 @@ private:
                     row.cells[1].width = eq == npos ? 0 : 1 + value_gap + rendered_width(tokens, eq + 1, item.last + 1);
                     row.cells[1].anchor = item.comma;
                     if (item.comma == npos)
-                        row.trailing = last_element_comment(tokens, open, item);
+                        row.trailing = comment_without_comma(tokens, open, item);
                 }
                 rows.push_back(row);
             }
