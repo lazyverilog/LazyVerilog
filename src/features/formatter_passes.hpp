@@ -4717,9 +4717,10 @@ private:
             {.min_width = options.section2_min_width, .gap = 1, .adaptive = adaptive, .snap = GridSnap::Own},
             {.min_width = options.section3_min_width, .adaptive = adaptive, .room = GapRoom::Group},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
-        // Not a comment line, nor the later lines of a broken declaration: a
-        // group is the same before and after WrapPass breaks an initializer.
-        spec.ends_at = BreakDirective | BreakForeign | BreakIndent;
+        // Not a comment line or a directive, nor the later lines of a broken
+        // declaration: a group is the same before and after WrapPass breaks an
+        // initializer.
+        spec.ends_at = BreakForeign | BreakIndent;
         spec.fixed_sections = true;
         spec.grid = grid();
         // `(* keep *) logic [3:0] a;` -- a line whose attribute pushes its
@@ -4869,7 +4870,7 @@ private:
         if (!opts_.port_declaration.align)
             return;
         AlignerSpec spec = port_spec();
-        spec.ends_at = BreakComment | BreakDirective | BreakForeign | BreakIndent;
+        spec.ends_at = BreakForeign | BreakIndent;
         spec.tail = 3;
         align_lines(tokens, spec, lines,
                     [&](const RenderedLine& line, AlignRow& row) { return body_port_row(tokens, line, row); });
