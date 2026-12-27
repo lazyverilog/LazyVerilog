@@ -237,3 +237,7 @@ input my_t cccc,
 16. `breaks_within()` counts a format-off region as lines of its own. Main left it out for connections only; fixed there first (e1cc73c).
 17. The comment after an element without a `,` is that element's own, for header ports as for enum members (main: fix/last-port-comment). One rule in `comment_without_comma()`.
 18. A bare macro as a header port's name, at the end of its line before a directive, has the macro's role and no DeclaratorName: the port is left as written (accepted).
+19. (Open, for the give-way PR.) With the engine's groups, one line leaves a group per round: the one with the widest text of its own.
+   That is not always the line that widens the columns, so a line can leave for nothing. Corpus at 4 settings with a limit, fixed
+   widths: 433 files keep more aligned lines than before, 7 fewer, 6 as many; 58 more were not sorted. A large group may also reach
+   the 16 rounds after which every line past the limit leaves (not measured yet).
