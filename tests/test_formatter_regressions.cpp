@@ -7678,7 +7678,7 @@ TEST_CASE("formatter regression: named parameter overrides align like ports", "[
                                    "endmodule\n");
     o.instance.align_adaptive = true;
     CHECK(format_stable(two, o).find("      .A        (1   ),\n"
-                                     "      .LONG_NAME_B (2   )\n") != std::string::npos);
+                                     "      .LONG_NAME_B (2)\n") != std::string::npos);
 }
 
 TEST_CASE("formatter regression: parameter overrides that stay on their line", "[formatter][regression]") {

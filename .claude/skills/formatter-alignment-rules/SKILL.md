@@ -27,8 +27,10 @@ owner before changing any of them. Facts about the code are as of origin/main
   STATE_UDP_RX_DISCARD       ,
   STATE_UDP_RX_PAYLOAD_HEADER,
   ```
-- **align_adaptive = true:** each line uses max(min width, its own width), so a
-  line with no value attaches its delimiter directly (`NAME,`).
+- **align_adaptive = true:** the columns stand at the min widths, in every
+  aligner. A field longer than its own moves only the columns it runs into; those
+  after it line up again. A line with no value attaches its delimiter directly
+  (`NAME,`) where no minimum pads it.
 - **Configured min widths are always honored.** Only the implicit +1 gap goes;
   padding up to `section*_min_width`, `enum_*_min_width` etc. stays.
 - **A line with a value** keeps its delimiter after the value column:
@@ -99,8 +101,6 @@ oracle checks; these edges are settled:
   called the 0 case a "simpler mode" (92b465f, written by Claude). The owner
   never designed such a mode. They were merged into the section aligner in
   #226 (ddf88a7); do not split them again.
-- The `AlignField` helper is the model for every column:
-  `width(own) = adaptive ? max(min, own) : widest`.
 - Changing an aligner changes output for many users: list every changed test
   expectation in the PR body, and attach the external-corpus drift
   (`tools/format_corpus_sweep.py --baseline`, grouped by shape; the

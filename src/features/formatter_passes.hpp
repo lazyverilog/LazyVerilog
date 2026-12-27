@@ -4728,7 +4728,6 @@ private:
         // declaration: a group is the same before and after WrapPass breaks an
         // initializer.
         spec.ends_at = BreakForeign | BreakIndent;
-        spec.fixed_sections = true;
         spec.grid = grid();
         align_lines(tokens, spec, lines,
                     [&](const RenderedLine& line, AlignRow& row) { return variable_row(tokens, line, row); });
@@ -4828,7 +4827,6 @@ private:
                       {.min_width = options.section5_min_width,
                        .adaptive = options.align_adaptive,
                        .snap = GridSnap::Minimum}};
-        spec.fixed_sections = true;
         spec.grid = grid();
         return spec;
     }
@@ -5288,6 +5286,7 @@ private:
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0].width = rendered_width(tokens, first, name_end);
                 row.cells[0].anchor = eq;
+                row.cells[0].gap = eq == npos ? 0 : eq_gap;
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.

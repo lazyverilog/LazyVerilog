@@ -3,8 +3,8 @@
 All options live under `[format]` in `lazyverilog.toml`. The formatter never changes anything but
 whitespace; if a safety check fails, the edit is dropped and a warning is shown.
 
-Every `align` option has an `align_adaptive` companion: when `true`, each line computes its own column
-widths instead of sharing the widest in the group.
+Every `align` option has an `align_adaptive` companion: when `true`, the columns stand at the minimum widths
+instead of after the widest field in the group, and a longer field moves only the columns it runs into.
 
 ---
 
@@ -1210,7 +1210,7 @@ m_fifo u_fifo (
 
 ### `align_adaptive`
 
-When `true`, each port line computes its own gap. When `false`, all ports in the instance share common alignment columns.
+When `true`, the columns stand at the minimum widths, and a longer name or value moves only the columns it runs into. When `false`, all ports in the instance share common alignment columns.
 
 Default: `false`.
 
@@ -1233,7 +1233,7 @@ m_fifo u_fifo (
 m_fifo u_fifo (
   .clk  (clk       ),
   .data (data      ),
-  .very_long_text (          ),
+  .very_long_text (),
   .din  (very_long_text)
 );
 ```
