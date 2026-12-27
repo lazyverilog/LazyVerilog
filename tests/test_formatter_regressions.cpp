@@ -13874,3 +13874,22 @@ TEST_CASE("align by item: the assignments of a loop's body align as in any block
                                  "  end\nendmodule\n";
     CHECK(format_stable(generate, opts) == generate);
 }
+
+TEST_CASE("align by item: a table whose brace opens in a conditional branch has no columns", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    // Both first lines alike, as without the directives.
+    const std::string text = "module m;\n"
+                             "`ifdef X\n"
+                             "  reg_t csr [] = {\n"
+                             "`else\n"
+                             "  const reg_t csr [] = {\n"
+                             "`endif\n"
+                             "    A,\n"
+                             "    B\n"
+                             "  };\n"
+                             "endmodule\n";
+    CHECK(format_stable(text, opts) == text);
+}
