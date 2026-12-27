@@ -88,6 +88,9 @@ struct AlignerSpec {
     uint8_t ends_at{0};
     // The columns of the grid, 0 for none (`tab_align`).
     int grid{0};
+    // How far right of the last column a comment after the element stands: the
+    // delimiter and a blank.
+    int to_comment{2};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
     // A smaller group is left as it is spaced.
@@ -157,7 +160,8 @@ struct AlignRow {
     // One for each of the spec's cells, an empty one too.
     std::vector<RowCell> cells;
     // The trailing comment of a list's last element, which has no delimiter:
-    // it goes where it would after one.
+    // it goes where it would after one, unless the row's text reaches past the
+    // column.
     size_t trailing{npos};
     // Needed with a limit only: those that hold a column, in order, then the
     // others.
@@ -261,10 +265,6 @@ public:
     }
 
 private:
-    // The columns a comment after a delimiter stands right of it: the
-    // delimiter and a blank.
-    static constexpr int past_delimiter = 2;
-
     bool ends_group(const AlignRow& above, const AlignRow& row) const {
         const int between = row.before | (row.indent != above.indent ? BreakIndent : 0);
         return row.scope != above.scope || (between & spec_.ends_at) != 0;
@@ -479,7 +479,7 @@ private:
         at.column = column;
     }
 
-    // Calls `put(k, column)` for the row's anchors, in order.
+    // Calls `put(token, column)` for what the row's columns place, in order.
     template <class Put>
     void place(const AlignRow& row, Put put) const {
         Reached at = start();
@@ -495,11 +495,16 @@ private:
             else
                 add_cell(at, k, width(row, k, closed), shared_text(k, closed));
             text = text_end(cell, text, row.indent - origin_);
-            const bool last = k + 1 == spec_.cells.size();
-            if (cell.anchor == npos && !(last && row.trailing != npos))
+            const bool trails = k + 1 == spec_.cells.size() && row.trailing != npos;
+            if (cell.anchor == npos && !trails)
                 continue;
-            text = std::max(at.column, reach(row, k, text));
-            put(k, origin_ + text);
+            const int least = reach(row, k, text);
+            text = std::max(at.column, least);
+            if (cell.anchor != npos)
+                put(cell.anchor, origin_ + text);
+            // A comment follows the column only where the row does.
+            if (trails && least <= at.column)
+                put(row.trailing, origin_ + text + spec_.to_comment);
         }
     }
 
@@ -681,12 +686,7 @@ private:
     }
 
     void write(const AlignRow& row, std::vector<AlignedColumn>& out) const {
-        place(row, [&](size_t k, int column) {
-            if (row.cells[k].anchor != npos)
-                out.push_back({row.cells[k].anchor, column});
-            else
-                out.push_back({row.trailing, column + past_delimiter});
-        });
+        place(row, [&](size_t token, int column) { out.push_back({token, column}); });
     }
 
     static constexpr int no_limit = std::numeric_limits<int>::max();

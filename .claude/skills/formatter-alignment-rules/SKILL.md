@@ -33,6 +33,9 @@ owner before changing any of them. Facts about the code are as of origin/main
   (`NAME,`) where no minimum pads it.
 - **Configured min widths are always honored.** Only the implicit +1 gap goes;
   padding up to `section*_min_width`, `enum_*_min_width` etc. stays.
+- **The last element's trailing comment**, with no `,` before it, stands where
+  it would after one, in every list -- but right after the text where a row is
+  past its own column (adaptive).
 - **A line with a value** keeps its delimiter after the value column:
   `A       ,` / `BBBB = 1,`.
 - **`0` for a min width means only "no minimum"**, as for every option. It never
