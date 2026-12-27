@@ -221,6 +221,13 @@ TEST_CASE("align engine: the text before the first field", "[formatter][align-en
     // The columns start after the shortest one of the group.
     rows[0].lead = 5;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(1, 0), 10}});
+    // The minimum counts from the indent, and so does the grid.
+    spec.cells[0].min_width = 12;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 12}, {at(1, 0), 12}});
+    spec.cells[0].min_width = 3;
+    spec.grid = 4;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 12}, {at(1, 0), 12}});
+    spec.grid = 0;
     rows[0].lead = 0;
     // Past the columns the row's own blank stands, not the columns' gap.
     rows[1].cells[0].gap = 0;

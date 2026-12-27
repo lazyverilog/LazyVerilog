@@ -81,8 +81,9 @@ oracle checks; these edges are settled:
   (`(* keep *) logic a;`) or a comment, also after a label -- widens nothing, in
   every aligner. The row joins its neighbours' columns where it lands on them,
   and a field that starts right of its column widens nothing, the first one
-  included. The columns start at the indent, or after the shortest such text
-  where every row of the group has some. A comment over several lines inside a
+  included. Columns, minimums and the grid count from the indent, always. Where
+  every row of the group has such text, a column stands further right only if
+  the fields need it, laid out after the shortest one. A comment over several lines inside a
   row is the same: its last line moves its own row only. A label and `assign `
   do belong to the statement and count, on top of `lhs_min_width`.
 

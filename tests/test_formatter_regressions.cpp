@@ -5252,7 +5252,7 @@ module m;
   (* dont_touch *) sub u_s(
     .a(a)
   );
-  (* keep *) my_t [1:0]                         ut                            = 0;
+  (* keep *) my_t [1:0]              ut                            = 0;
   (* full_case *) case (x)
     1: y = 1;
   endcase
@@ -5274,7 +5274,7 @@ module m;
   (* dont_touch *) sub u_s(
     .a(a)
   );
-  (* keep *) my_t                [1:0]               ut                  = 0             ;
+  (* keep *) my_t     [1:0]               ut                  = 0             ;
   (* full_case *) case (x)
     1: y = 1;
   endcase
@@ -13523,6 +13523,48 @@ TEST_CASE("align by item: an attribute or a comment before a row moves that row 
                               "  end\n"
                               "endmodule\n";
     CHECK(format_stable(label, opts) == label);
+    const std::string wide = "module m;\n"
+                             "  initial begin\n"
+                             "    l1: /* c */ long_name = 1;\n"
+                             "    zz    = 2;\n"
+                             "    l1: a = 3;\n"
+                             "  end\n"
+                             "endmodule\n";
+    CHECK(format_stable(wide, opts) == wide);
+}
+
+TEST_CASE("align by item: columns after attributes count from the indent", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.var_declaration.align = opts.instance.align = true;
+    opts.var_declaration.align_adaptive = opts.instance.align_adaptive = false;
+    opts.var_declaration.section1_min_width = 12;
+    opts.var_declaration.section2_min_width = 8;
+    opts.var_declaration.section3_min_width = 8;
+    opts.var_declaration.section4_min_width = 0;
+    opts.instance.instance_port_name_width = opts.instance.instance_port_between_paren_width = 0;
+    // The minimums already leave the room the attribute takes.
+    const std::string minimums = "module m;\n"
+                                 "  logic               a       ;\n"
+                                 "  assign x = 1;\n"
+                                 "  (* k *) logic       a       ;\n"
+                                 "  (* k *) logic       bb      ;\n"
+                                 "endmodule\n";
+    CHECK(format_stable(minimums, opts) == minimums);
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = 0;
+    opts.tab_align = true;
+    opts.indent_size = 4;
+    const std::string grid = "module m;\n"
+                             "    (* keep *) logic            a           ;\n"
+                             "    (* keep *) logic    [3:0]   bbbbbb      ;\n"
+                             "    (* keep *) my_ty_t          c       = 1 ;\n"
+                             "    sub u (\n"
+                             "        (* keep *) .a   (x  ),\n"
+                             "        (* keep *) .bbb (yyy)\n"
+                             "    );\n"
+                             "endmodule\n";
+    CHECK(format_stable(grid, opts) == grid);
 }
 
 TEST_CASE("align by item: a connection after a macro that ends with its own comma is aligned", "[formatter][regression][align]") {

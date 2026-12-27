@@ -1007,8 +1007,8 @@ logic valid;
 ```
 
 An attribute or a comment before a declaration is no part of it: the declaration uses the columns it
-can still reach, and widens none of the others. Where every line of a group has one, the columns start after
-the shortest. The other aligners do the same.
+can still reach, and widens none of the others. Where every line of a group has one, the columns leave room
+for the shortest; minimum widths still count from the indent. The other aligners do the same.
 
 ```systemverilog
 logic [7:0] count = 0;

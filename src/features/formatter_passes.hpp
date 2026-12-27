@@ -4699,7 +4699,7 @@ private:
         }
         if (op == npos)
             return npos;
-        row.cells = {{.prefix = prefix, .width = rendered_width(tokens, target, op), .rest = skipped, .anchor = op, .gap = op_gap}};
+        row.cells = {{.prefix = prefix, .width = rendered_width(tokens, target, op), .rest = skipped, .anchor = op, .gap = op_gap, .counted = skipped == 0}};
         // A comment or an escaped name keeps a blank before the operator
         // whatever assignment_operator_spacing says; the blank is part of the
         // field, as in escaped_name_gap().  Not after a comment spanning
