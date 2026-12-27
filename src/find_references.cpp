@@ -14,6 +14,7 @@
 #include <iostream>
 #include <map>
 #include <new>
+#include <numeric>
 #include <ranges>
 #include <set>
 #include <system_error>
@@ -1358,9 +1359,19 @@ class Analyzer::LeftOut {
         std::vector<size_t> declares;              ///< and of what it can declare, see may_declare()
         bool failed{true};                         ///< until it is read
         std::vector<Define> defines;
+        bool joins{false}; ///< words, in what it calls a macro with
         std::vector<size_t> given; ///< of the words it calls macros with, as `words`
         std::shared_ptr<const names::Graph> graph; ///< once it is parsed
         std::shared_ptr<const SyntaxIndex> macros; ///< that it defines
+        void read(std::string_view text) {
+            words = words_of(text);
+            defines = defines_in(text);
+            names::each_call_text(text, [&](std::string_view call) {
+                std::ranges::move(words_of(call), std::back_inserter(given));
+                joins |= names::joins_words(call);
+            });
+            sort(given);
+        }
         bool writes(size_t word) const { return std::ranges::binary_search(words, word); }
     };
     static size_t hash(std::string_view word) { return std::hash<std::string_view>{}(word); }
@@ -1421,12 +1432,7 @@ class Analyzer::LeftOut {
                 files[i].failed = std::filesystem::exists(files[i].path, ec);
                 return;
             }
-            files[i].words = words_of(*text);
-            files[i].defines = defines_in(*text);
-            names::each_call_text(*text, [&](std::string_view call) {
-                std::ranges::move(words_of(call), std::back_inserter(files[i].given));
-            });
-            sort(files[i].given);
+            files[i].read(*text);
             names::may_declare(*text, [&](std::string_view word) {
                 files[i].declares.push_back(hash(word));
             });
@@ -1542,7 +1548,7 @@ Analyzer::LeftOut::if_included(
     const bool goes_there = std::ranges::any_of(found.family, [&](const auto& ref) {
         const auto kind = project.scope(project.whole({ref.shard, project.decl(ref).scope})).kind;
         return kind == ScopeKind::Module || kind == ScopeKind::Interface ||
-               kind == ScopeKind::Package || kind == ScopeKind::Generate;
+               kind == ScopeKind::Package || kind == ScopeKind::Generate || kind == ScopeKind::Unit;
     });
     std::set<Place> open;
     std::set<std::string_view> asked, outside_class, included;
@@ -1568,7 +1574,11 @@ Analyzer::LeftOut::if_included(
                                use->role == names::Role::Type) &&
                 answer.kind == names::Meaning::Found &&
                 std::ranges::none_of(file.graph->imports, [&](const names::Import& import) {
-                    return import.item == id;
+                    for (auto scope = use->scope; import.item == id && scope != names::kNone;
+                         scope = file.graph->scopes[scope].parent)
+                        if (scope == import.scope)
+                            return true;
+                    return false;
                 }) &&
                 std::ranges::all_of(answer.decls, [&](const auto& decl) {
                     return project.scope(project.whole({decl.shard, project.decl(decl).scope})).kind ==
@@ -1738,9 +1748,9 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         if (file.failed)
             return "`" + name + "` can also be used in " + file.path +
                    ", which cannot be read; not renaming it";
-    std::map<std::string_view, const std::string*> buffers;
+    std::map<std::string, const std::string*> buffers;
     for (const auto& state : states)
-        buffers.emplace(state->uri, &state->text);
+        buffers.emplace(uri_from_path(state->normalized_path), &state->text);
     if (!target) {
         const auto written = [&](const std::string& uri) -> std::string {
             const auto buffer = buffers.find(uri);
@@ -1803,7 +1813,10 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     for (const auto& each : changed)
         wanted.insert(LeftOut::hash(each.first));
     std::set<std::string> macros; // of those, by name
-    std::set<std::string> joined; // that can make a name in a file that is indexed
+    // What an indexed file calls and nobody it includes defines, when that takes a
+    // definition from one of these files to make or to write a name.
+    std::set<std::string> joined;
+    std::set<size_t> joining;           // macros that make a name of words
     const auto hit = [](const std::vector<size_t>& words, const std::set<size_t>& of) {
         return std::ranges::any_of(words, [&](size_t word) { return of.contains(word); });
     };
@@ -1853,7 +1866,6 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         }
         // A macro can also make a name of words: those it is called with, and those
         // that any macro has.
-        std::set<size_t> joining;
         std::unordered_set<size_t> in_bodies;
         for (const auto& macro : bodies) {
             in_bodies.insert(macro.words.begin(), macro.words.end());
@@ -1866,37 +1878,75 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                 again |= hit(macro.words, joining) &&
                          joining.insert(LeftOut::hash(macro.name)).second;
         }
-        std::unordered_map<size_t, std::vector<const LeftOut::Define*>> by_name;
+        // Of a macro, by the hash of its name: the macros it calls, and its words that
+        // can be a part of one of the names.
+        struct Called {
+            std::vector<size_t> calls, parts;
+            bool joins_a_call{false};
+        };
+        std::unordered_map<size_t, Called> by_name;
+        std::unordered_set<size_t> parts;
+        const auto add_parts = [&](std::string_view of) {
+            for (size_t at = 0; at < of.size(); ++at)
+                for (size_t end = at + 1; end <= of.size(); ++end)
+                    parts.insert(LeftOut::hash(of.substr(at, end - at)));
+        };
+        for (const auto& each : changed)
+            add_parts(each.first);
+        std::ranges::for_each(macros, add_parts);
         for (const auto& macro : bodies)
-            if (joining.size() > 0)
-                by_name[LeftOut::hash(macro.name)].push_back(&macro);
-        const auto can_make = [&](const LeftOut::File& file) {
-            if (!hit(file.words, joining))
-                return false;
-            // The words of what it calls, and of what that calls.
-            std::unordered_set<size_t> seen, called_words;
-            std::vector<size_t> todo = file.words;
-            bool any_call = false;
-            while (!todo.empty()) {
+            by_name[LeftOut::hash(macro.name)].joins_a_call |= macro.joins_a_call;
+        for (const auto& macro : bodies) {
+            auto& of = by_name[LeftOut::hash(macro.name)];
+            for (const auto word : macro.words) {
+                if (by_name.contains(word))
+                    of.calls.push_back(word);
+                if (parts.contains(word))
+                    of.parts.push_back(word);
+            }
+        }
+        const auto each_called = [&](const std::vector<size_t>& from, const auto& f) {
+            std::unordered_set<size_t> seen;
+            for (auto todo = from; !todo.empty();) {
                 const auto of = todo.back();
                 todo.pop_back();
                 const auto it = by_name.find(of);
-                if (!seen.insert(of).second || it == by_name.end())
+                if (it == by_name.end() || !seen.insert(of).second)
                     continue;
-                for (const auto* macro : it->second) {
-                    any_call |= macro->joins_a_call;
-                    todo.insert(todo.end(), macro->words.begin(), macro->words.end());
-                    called_words.insert(macro->words.begin(), macro->words.end());
-                }
+                f(of, it->second);
+                todo.insert(todo.end(), it->second.calls.begin(), it->second.calls.end());
             }
-            const auto has = [&](std::string_view word) {
-                const auto of = LeftOut::hash(word);
-                return std::ranges::binary_search(file.given, of) || called_words.contains(of) ||
-                       (any_call && in_bodies.contains(of));
+        };
+        // Whether words that are there make one of the names, or a macro's.
+        const auto can_be_made = [&](const auto& there, bool a_call) {
+            const auto made = [&](const std::string& each) {
+                return names::made_of(
+                    each, [&](std::string_view word) { return there(LeftOut::hash(word)); });
             };
-            const auto made = [&](const std::string& each) { return names::made_of(each, has); };
             return std::ranges::any_of(changed, [&](const auto& each) { return made(each.first); }) ||
-                   (any_call && std::ranges::any_of(macros, made));
+                   (a_call && std::ranges::any_of(macros, made));
+        };
+        std::unordered_set<size_t> anywhere = in_bodies;
+        for (const auto& file : left.files)
+            anywhere.insert(file.given.begin(), file.given.end());
+        // Most names cannot be made of all there is.
+        const bool some =
+            can_be_made([&](size_t word) { return anywhere.contains(word); }, true);
+        const auto can_make = [&](const LeftOut::File& file) {
+            if (!file.joins && !hit(file.words, joining))
+                return false;
+            std::unordered_set<size_t> called_words;
+            bool any_call = file.joins;
+            each_called(file.words, [&](size_t, const Called& macro) {
+                any_call |= macro.joins_a_call;
+                called_words.insert(macro.parts.begin(), macro.parts.end());
+            });
+            return can_be_made(
+                [&](size_t word) {
+                    return std::ranges::binary_search(file.given, word) ||
+                           called_words.contains(word) || (any_call && in_bodies.contains(word));
+                },
+                any_call);
         };
         std::set<LeftOut::File*> now_set;
         std::vector<size_t> called; // by what makes a name so: what defines those is read, too
@@ -1904,26 +1954,53 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             if (!file.graph) {
                 if (hit(file.words, wanted))
                     now_set.insert(&file);
-                if (can_make(file)) {
+                if (some && can_make(file)) {
                     now_set.insert(&file);
                     called.insert(called.end(), file.words.begin(), file.words.end());
                 }
             }
-        for (const auto& file : known.files())
-            for (const auto& macro : file.graph->unexpanded)
-                if (const auto of = LeftOut::hash(macro); joining.contains(of) && defines.contains(of)) {
-                    joined.insert(macro);
-                    called.push_back(of);
+        std::map<std::string_view, bool> lacks; // whether one of these files defines what it needs
+        for (const auto& file : known.files()) {
+            std::optional<bool> makes; // what can_make() says of its text
+            for (const auto& macro : file.graph->unexpanded) {
+                const auto of = LeftOut::hash(macro);
+                const auto [it, added] = lacks.try_emplace(macro, false);
+                if (added)
+                    each_called({of}, [&](size_t each, const Called&) {
+                        it->second |= defines.contains(each);
+                    });
+                if (!it->second)
+                    continue;
+                if (!wanted.contains(of)) {
+                    if (!makes) {
+                        const auto buffer = buffers.find(file.uri);
+                        const auto text =
+                            buffer != buffers.end()
+                                ? std::optional(*buffer->second)
+                                : read_file_text_optional(path_from_file_uri(file.uri));
+                        LeftOut::File as_left;
+                        if (text)
+                            as_left.read(*text);
+                        makes = text && can_make(as_left);
+                    }
+                    if (!*makes)
+                        continue;
                 }
+                joined.insert(macro);
+                called.push_back(of);
+            }
+        }
         for (std::unordered_set<size_t> seen; !called.empty();) {
             const auto of = called.back();
             called.pop_back();
-            if (const auto it = defines.find(of); it != defines.end() && seen.insert(of).second)
-                for (const auto& [file, macro] : it->second) {
+            if (!seen.insert(of).second)
+                continue;
+            if (const auto it = by_name.find(of); it != by_name.end())
+                called.insert(called.end(), it->second.calls.begin(), it->second.calls.end());
+            if (const auto it = defines.find(of); it != defines.end())
+                for (const auto& [file, macro] : it->second)
                     if (!file->graph)
                         now_set.insert(file);
-                    called.insert(called.end(), macro->words.begin(), macro->words.end());
-                }
         }
         const std::vector<LeftOut::File*> now(now_set.begin(), now_set.end());
         if (now.empty())
@@ -2015,30 +2092,63 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     for (const auto& file : left.files)
         if (file.macros)
             for (const auto& macro : file.macros->macros)
-                if (macros.contains(macro.name) || joined.contains(macro.name))
+                if (macros.contains(macro.name))
                     defined_outside.insert(macro.name);
     auto files = known.files();
     std::vector<size_t> reread_at; // in `files`
-    if (!defined_outside.empty())
+    if (!defined_outside.empty() || !joined.empty())
         for (size_t i = 0; i < files.size(); ++i)
             if (!files[i].again &&
                 std::ranges::any_of(files[i].graph->unexpanded, [&](const auto& macro) {
-                    return defined_outside.contains(macro);
+                    return defined_outside.contains(macro) || joined.contains(macro);
                 })) {
                 reread_at.push_back(i);
                 reread.push_back(files[i]);
             }
     ExpandedByUri expanded;
     reread.insert(reread.end(), outside.begin(), outside.end());
-    expand_macros(reread, states, all_extra, Expand::All, true, expanded);
+    // What a macro makes can be the call of another, and so can what it is given: that
+    // is seen once the first is expanded, and the file is read again with both.
+    const auto as_read = reread;
+    std::vector<std::set<std::string>> calls;
+    for (const auto& file : reread)
+        calls.emplace_back(file.graph->unexpanded.begin(), file.graph->unexpanded.end());
+    std::vector<size_t> now(reread.size());
+    std::iota(now.begin(), now.end(), size_t{0});
+    constexpr int kMaxRounds = 8;
+    for (int round = 0; !now.empty(); ++round) {
+        std::vector<names::File> reading;
+        for (const auto i : now) {
+            reading.push_back(as_read[i]);
+            if (round > 0) {
+                auto graph = std::make_shared<names::Graph>(*as_read[i].graph);
+                graph->unexpanded.assign(calls[i].begin(), calls[i].end());
+                reading.back().graph = std::move(graph);
+            }
+        }
+        expand_macros(reading, states, all_extra, Expand::All, true, expanded);
+        std::vector<size_t> next;
+        for (size_t at = 0; at < now.size(); ++at) {
+            const auto i = now[at];
+            reread[i] = std::move(reading[at]);
+            bool more = false;
+            for (const auto& macro : reread[i].graph->unexpanded) {
+                const auto of = LeftOut::hash(macro);
+                if ((!macros.contains(macro) && !joining.contains(of)) || !calls[i].insert(macro).second)
+                    continue;
+                if (round == kMaxRounds)
+                    return "`" + name + "` can also be used in " +
+                           path_from_file_uri(reread[i].uri) + ", by way of the macro `" + macro +
+                           "`" + (outside_uris.contains(reread[i].uri) ? add_it : "; not renaming it");
+                more = true;
+            }
+            if (more)
+                next.push_back(i);
+        }
+        now = std::move(next);
+    }
     for (size_t i = 0; i < reread.size(); ++i)
         (i < reread_at.size() ? files[reread_at[i]] : outside[i - reread_at.size()]) = reread[i];
-    // What a macro makes can be the call of another, which is not expanded then.
-    for (const auto& file : outside)
-        for (const auto& macro : file.graph->unexpanded)
-            if (macros.contains(macro))
-                return "`" + name + "` can also be used in " + path_from_file_uri(file.uri) +
-                       ", by way of the macro `" + macro + "`" + add_it;
     files.insert(files.end(), outside.begin(), outside.end());
 
     for (const auto& [wanted_name, found_before] : changed) {

@@ -2748,6 +2748,10 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
     CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
                              {"x.svh", "import q::*;\nlogic [WIDTH-1:0] zz;\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:2"));
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                             {"x.svh", "import q::*;\nfunction int g();\n  import q::WIDTH;\n"
+                                       "  return WIDTH;\nendfunction\nlogic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:6"));
     CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"q.sv", "class cfg_c;\n  int depth;\nendclass\n"},
                              {"x.svh", "function void f(cfg_c c);\n  c.depth = 1;\nendfunction\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:2"));
@@ -2789,6 +2793,22 @@ TEST_CASE("an open buffer that no project holds stops a rename like the closed f
         CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("pkg.sv"), {2, 8}), false, &rest),
                           Catch::Matchers::ContainsSubstring("x.svh:2"));
     }
+}
+
+TEST_CASE("the unsaved text of a file that is not indexed counts, however its uri is spelled",
+          "[rename-complete][not-indexed]") {
+    const Project project("W", {{"top.sv", "`define <W> 8\nmodule t;\n  logic [`<W>-1:0] x;\nendmodule\n"},
+                                {"a+b.svh", "\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "top.sv", false);
+    auto uri = project.uri("a+b.svh");
+    if (const auto at = uri.find("%2B"); at != uri.npos)
+        uri.replace(at, 3, "+"); // as some editors send it
+    analyzer.open(uri, "int y = `W;\n");
+    analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+    const Analyzer::NotIndexed rest{{(project.dir / "a+b.svh").string()}, {}};
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("top.sv"), {0, 8}), false, &rest),
+                      Catch::Matchers::ContainsSubstring("a+b.svh:1"));
 }
 
 TEST_CASE("a name put together of words", "[rename-complete][not-indexed]") {
@@ -2849,6 +2869,12 @@ TEST_CASE("a rename sees what macros make of parts, wherever these are written",
              {"`define get_x c.depth\n`define G(k) `get_``k\n", "`G(x)"},
              {"`define G(a = $clog2(1), s = x) c.dep``s\n", "`G(, th)"},
              {"`define G(s = th) c.dep``s\n", "`G()"},
+             {"`define G(c, /*suffix*/ s = pth) c.de``s\n", "`G(c)"},
+             {join, "c.`JOIN /*x*/ (de, pth)"},
+             {join, "c.`JOIN // x\n  (de, pth)"},
+             {"`define ID(x) x\n", "c.`ID(de``pth)"},
+             {"`define get_x(a) c.a``pth\n`define G(k, a) `get_``k(a)\n", "`G(x, de)"},
+             {"`define DEP depth\n`define AP(M) `M\n", "c.`AP(D``EP)"},
              {"`define G(c, f = depth) c.f\n", "`G(c)"},
              {"`define J(a) a\n`define G(s) c.`J(s)pth\n", "`G(de)"}}) {
         CAPTURE(macros);
@@ -2858,6 +2884,16 @@ TEST_CASE("a rename sees what macros make of parts, wherever these are written",
         CHECK(rename(cls, {{"x.svh", macros + use(access)}}) != "renamed");
     }
     CHECK(rename(join + cls, {{"x.svh", use("c.`JOIN(wid, th)")}}) == "renamed");
+    // An indexed file calls an indexed macro that calls one which is not.
+    for (const auto& [macro, rest, access] : std::vector<std::array<std::string, 3>>{
+             {"`define A `GG\n", "`define GG c.depth\n", "`A"},
+             {"`define A(x) `GG(x)\n", "`define GG(x) c.de``x\n", "`A(pth)"},
+             {"\n", "`define ID(x) x\n", "c.`ID(de``pth)"},
+             {"\n", "`define GG(k) `get_``k\n`define get_x c.depth\n", "`GG(x)"}}) {
+        CAPTURE(access);
+        CHECK(rename(cls, {{"m.sv", macro}, {"g.svh", rest},
+                           {"q.sv", "module q;\n" + use(access) + "endmodule\n"}}) != "renamed");
+    }
 }
 
 TEST_CASE("a macro writes the name in a file that the index does not hold",

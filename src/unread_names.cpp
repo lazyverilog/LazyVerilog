@@ -200,6 +200,21 @@ static size_t past_undef(std::string_view text, size_t at, std::string_view name
     return std::string_view::npos;
 }
 
+/// Past the blanks, comments and ends of continued lines at @p at.
+static size_t past_gap(std::string_view text, size_t at) {
+    while (at < text.size()) {
+        auto past = past_space(text, at);
+        if (past < text.size() && text[past] == '/')
+            past = past_quiet(text, past);
+        else if (text.compare(past, 2, "\\\n") == 0 || text.compare(past, 3, "\\\r\n") == 0)
+            ++past;
+        if (past == at)
+            break;
+        at = past;
+    }
+    return at;
+}
+
 /// Past the parenthesis that ends the one at @p at, or the end of @p text.  Calls
 /// @p between at each comma of its own, and at that end.
 static size_t past_parentheses(std::string_view text, size_t at,
@@ -236,7 +251,7 @@ void each_define(std::string_view text, const std::function<void(const DefineTex
         if (line.compare(past, 1, "(") == 0) {
             auto from = past + 1;
             past = past_parentheses(line, past, [&](size_t to) {
-                const auto name = past_space(line, from);
+                const auto name = past_gap(line, from);
                 const auto name_end = std::min(past_word(line, name), to);
                 if (name < name_end) {
                     found.params.push_back(line.substr(name, name_end - name));
@@ -260,7 +275,7 @@ void each_call_text(std::string_view text, const std::function<void(std::string_
         // A `define takes no blank before it, a call does.
         auto open = past_word(text, past_space(text, end));
         if (text.substr(at, end - at) != "`define")
-            open = past_space(text, end);
+            open = past_gap(text, end);
         at = end;
         if (text.compare(open, 1, "(") != 0)
             continue;
