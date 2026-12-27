@@ -66,3 +66,4 @@
 | header ports with no direction kept a column for it (point 5) | #382 | independent review; CI green, macOS as listed at the merge |
 | the alignment engine's scaling guard took wall time and failed under load | #383 | independent review; green on every platform but macOS x64 (no runner) |
 | an attribute or comment before a row did four different things (points 1 and 15) | #384 | independent review; green on every platform |
+| a modport signal without a direction had no `,` column (point 12) | #385 | independent review; green on every platform but macOS (no runner) |
