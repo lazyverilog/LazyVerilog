@@ -207,6 +207,7 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     std::vector<std::pair<std::string, uintmax_t>> sources;
     std::vector<std::string> headers;
     std::set<std::string> header_dirs;
+    std::string unreadable;
     size_t entries = 0;
     // Directories already listed, by directory_identity().  A link is not
     // followed (below), but MinGW's libstdc++ reports a symlink or junction as
@@ -264,6 +265,9 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
             else
                 files.push_back(entry);
         }
+        // One that is gone by now holds nothing; any other error hides files.
+        if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory)
+            unreadable = current.dir.string();
         if (has_marker)
             continue;
 
@@ -315,6 +319,7 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     std::sort(headers.begin(), headers.end());
     ImplicitScan scan;
     scan.headers = std::move(headers);
+    scan.unreadable = std::move(unreadable);
     scan.files.reserve(sources.size());
     scan.file_sizes.reserve(sources.size());
     for (auto& [path, size] : sources) {

@@ -1018,23 +1018,25 @@ uint64_t LazyVerilogServer::request_implicit_scan(const std::string& key, bool r
                 auto& self = scan_workers_.at(key);
                 serving = self.requested;
                 rebuild = std::exchange(self.rebuild, false);
-                // The time limit is for a folder nobody knows.  This one is
-                // indexed already; a slow moment must not put the question.
-                if (implicit_scans_.contains(key))
-                    limits.max_time = std::chrono::hours(24);
+                // The limits are for a folder nobody knows.  One that is indexed
+                // must not drop out, or put the question, because a file was
+                // added to it; only the user's own rescan asks again.
+                limits.unbounded = !rebuild && implicit_scans_.contains(key);
             }
-            apply_implicit_scan(key,
-                                scan_implicit_root_with_consent(
-                                    key, exclude, limits, implicit_consent_,
-                                    [&](const std::string& reason) {
-                                        set_asking(true);
-                                        auto answer = ask_to_index_past_limit(key, reason);
-                                        set_asking(false);
-                                        return answer;
-                                    }),
-                                rebuild);
+            // A link that became a file still has its target's path there.
+            invalidate_normalized_path_cache();
+            auto scan = scan_implicit_root_with_consent(
+                key, exclude, limits, implicit_consent_, [&](const std::string& reason) {
+                    set_asking(true);
+                    auto answer = ask_to_index_past_limit(key, reason);
+                    set_asking(false);
+                    return answer;
+                });
+            const auto unreadable = scan.unreadable;
+            apply_implicit_scan(key, std::move(scan), rebuild);
             std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
             auto& self = scan_workers_.at(key);
+            self.unreadable = unreadable;
             self.served = serving;
             self.done = self.requested == serving || stopping_;
             scan_cv_.notify_all();
@@ -1049,6 +1051,11 @@ void LazyVerilogServer::rescan_for_files(const std::vector<std::filesystem::path
     std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
     std::set<std::string> roots;
     for (const auto& path : paths) {
+        for (const auto& [root, worker] : scan_workers_)
+            if (!worker.done && path_is_within(path, std::filesystem::path(root)) &&
+                !implicit_scan_skips(path.lexically_relative(root).generic_string(),
+                                     implicit_exclude_))
+                roots.insert(root);
         const auto info = root_resolver_->project_info(path, ProjectRootResolver::PathKind::File);
         if (!info || !info->implicit)
             continue;
@@ -1071,6 +1078,10 @@ void LazyVerilogServer::rescan_for_files(const std::vector<std::filesystem::path
 void LazyVerilogServer::refresh_implicit_projects_for_rename(const std::filesystem::path& path) {
     constexpr std::chrono::seconds kLongest{30};
     const auto normalized = normalize_filesystem_path(path);
+    if (const auto info =
+            root_resolver_->project_info(normalized, ProjectRootResolver::PathKind::File);
+        info && !info->implicit)
+        return;
     std::unique_lock<std::recursive_mutex> lock(projects_mutex_);
     // Every indexed folder, not only that of the file: what is renamed can be
     // declared in another one, or be used there.
@@ -1100,6 +1111,11 @@ void LazyVerilogServer::refresh_implicit_projects_for_rename(const std::filesyst
                             " is still to be answered; not renaming before that");
     if (!settled)
         throw RenameRefused(Analyzer::kStillReading);
+    for (const auto& [root, request] : awaited)
+        if (const auto worker = scan_workers_.find(root);
+            worker != scan_workers_.end() && !worker->second.unreadable.empty())
+            throw RenameRefused("cannot read the directory " + worker->second.unreadable +
+                                "; not renaming, because uses there would be left behind");
 }
 
 void LazyVerilogServer::consider_vcs_root_for(std::string_view uri) {
@@ -1132,11 +1148,12 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
         return;
     }
     if (const auto known = implicit_scans_.find(root);
-        !rebuild && known != implicit_scans_.end() && known->second.same_project(scan))
+        !rebuild && known != implicit_scans_.end() &&
+        (!scan.unreadable.empty() || known->second.same_project(scan)))
         return;
-    // Files came or went, perhaps unreported: see didChangeWatchedFiles.
-    invalidate_normalized_path_cache();
-    invalidate_include_dir_listings();
+    // Files came or went, perhaps unreported: see didChangeWatchedFiles.  One of
+    // them can be a lazyverilog.toml, which the scan stops at.
+    invalidate_config_cache();
     std::cerr << "[lazyverilog] implicit project " << root << " (" << scan.files.size()
               << " files, " << scan.include_dirs.size() << " include dirs)\n";
     implicit_scans_[root] = std::move(scan);

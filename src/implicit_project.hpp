@@ -76,6 +76,9 @@ struct ImplicitScan {
     bool over_limit = false;
     /// Which limit, for the message the user sees.
     std::string over_limit_reason;
+    /// A directory that could not be read to its end, if any: what is under it
+    /// is not known, so a file missing here may still exist.
+    std::string unreadable;
 
     /// Whether @p path, normalized, is one of `files` or `headers`.
     bool lists(const std::string& path) const;

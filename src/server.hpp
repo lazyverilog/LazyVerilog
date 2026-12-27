@@ -160,12 +160,14 @@ class LazyVerilogServer {
     uint64_t request_implicit_scan(const std::string& root, bool rebuild);
     /// Scan again the implicit projects that one of @p paths, normalized, came
     /// to or went from.  What the client says happened is not asked: the file is
-    /// there or not.
+    /// there or not.  While a scan runs it may have passed the file already, so
+    /// then there is always one more.
     void rescan_for_files(const std::vector<std::filesystem::path>& paths);
     /// Bring the implicit projects' file lists up to date with the disk and wait
     /// for it, for a rename from @p path: a file the lists miss is one it would
     /// leave behind.  Not every client reports new files (Neovim on Linux
-    /// reports none).  Throws RenameRefused when that cannot be had now.
+    /// reports none).  Throws RenameRefused when that cannot be had now.  A file
+    /// of a project with a lazyverilog.toml has its filelist and waits for none.
     void refresh_implicit_projects_for_rename(const std::filesystem::path& path);
     /// Register a finished scan and rebuild the projects.  Runs on the scan
     /// worker; over the limits it warns once and registers nothing.
@@ -261,6 +263,7 @@ class LazyVerilogServer {
         uint64_t served = 0;
         bool rebuild = false; ///< the next scan's, see request_implicit_scan()
         bool asking = false;  ///< waits for the user, however long
+        std::string unreadable; ///< of the last scan, see ImplicitScan
         bool done = false;
     };
     std::map<std::string, ScanWorker> scan_workers_;

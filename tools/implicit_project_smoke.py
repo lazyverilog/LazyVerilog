@@ -303,6 +303,125 @@ def run_past_limit(binary: str, ws: Path, answer, timeout: float) -> dict:
     return out
 
 
+class Session:
+    """A server with `ws` as its folder and `pkg` open; `rename()` renames depth."""
+
+    def __init__(self, binary: str, ws: Path, pkg: Path):
+        self.pkg = pkg
+        self.client = Client([str(Path(binary).resolve())], str(ws), capture_stderr=True)
+        self.asked = []
+        self.client.request_answers["window/showMessageRequest"] = self.asked.append
+        self.client.request("initialize", {
+            "processId": os.getpid(), "rootUri": ws.as_uri(),
+            "workspaceFolders": [{"uri": ws.as_uri(), "name": ws.name}], "capabilities": {}})
+        self.client.notify("initialized", {})
+        self.client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": pkg.as_uri(), "languageId": "systemverilog", "version": 1, "text": PKG}})
+
+    def names(self, method: str) -> set[str]:
+        """The files a rename changes, or references finds, by name."""
+        params = {"textDocument": {"uri": self.pkg.as_uri()}, "position": {"line": 2, "character": 9}}
+        if method == "rename":
+            msg = self.client.request("textDocument/rename", {**params, "newName": "deep"})[1]
+            if "error" in msg:
+                return {msg["error"]["message"]}
+            uris = msg["result"].get("changes") or {}
+        else:
+            params["context"] = {"includeDeclaration": True}
+            uris = [r["uri"] for r in self.client.request("textDocument/references", params)[1]["result"]]
+        return {uri.rsplit("/", 1)[1] for uri in uris}
+
+    def end(self):
+        self.client.request("shutdown", None, timeout=10)
+        self.client.notify("exit", None)
+        try:
+            self.client.proc.wait(timeout=10)
+        except Exception:
+            self.client.proc.kill()
+
+
+def fresh(ws: Path) -> Path:
+    ws.mkdir()
+    (ws / "pkg.sv").write_text(PKG)
+    (ws / "top.sv").write_text(use("top"))
+    return ws
+
+
+def run_moving_tree(binary: str, tmp: Path) -> list[str]:
+    """What a scan of a folder that is indexed already must not lose."""
+    failures = []
+
+    def expect(what: str, got, want):
+        if got != want:
+            failures.append(f"{what}: {got}, want {want}")
+
+    # One file too many, in a folder that was within the limit.
+    ws = fresh(tmp / "crossing")
+    (ws / "gen").mkdir()
+    for i in range(LIMIT - 2):
+        (ws / "gen" / f"g{i}.sv").write_text("")
+    s = Session(binary, ws, ws / "pkg.sv")
+    expect("at the limit", s.names("rename"), {"pkg.sv", "top.sv"})
+    (ws / "more.sv").write_text(use("more"))
+    expect("past the limit", s.names("rename"), {"pkg.sv", "top.sv", "more.sv"})
+    expect("past the limit, questions", len(s.asked), 0)
+
+    # A file back while the scan that missed it runs; the scan here is the longest at hand.
+    client, late = s.client, ws / "late.sv"
+    for pause in (0.0, 0.005, 0.01, 0.02, 0.04):
+        late.write_text(use("late"))
+        client.notify("workspace/didChangeWatchedFiles", {"changes": [{"uri": late.as_uri(), "type": 1}]})
+        client.wait_quiet(0.4, cap=10.0)
+        late.unlink()
+        client.notify("workspace/didChangeWatchedFiles", {"changes": [{"uri": late.as_uri(), "type": 3}]})
+        time.sleep(pause)
+        late.write_text(use("late"))
+        client.notify("workspace/didChangeWatchedFiles", {"changes": [{"uri": late.as_uri(), "type": 1}]})
+        deadline = time.monotonic() + 10
+        while "late.sv" not in (got := s.names("references")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        client.wait_quiet(0.4, cap=10.0)
+        expect(f"back after {pause * 1000:.0f} ms", "late.sv" in s.names("references"), True)
+    s.end()
+
+    # A lazyverilog.toml no event reports makes the folder an ordinary project.
+    for nested in (False, True):
+        ws = fresh(tmp / f"config-{nested}")
+        rtl = fresh(ws / "rtl") if nested else ws
+        s = Session(binary, ws, rtl / "pkg.sv")
+        s.names("rename")
+        (rtl / "files.f").write_text("pkg.sv\ntop.sv\n")
+        (rtl / "lazyverilog.toml").write_text('[design]\nvcode = "files.f"\n')
+        expect(f"unreported toml, nested {nested}", s.names("rename"), {"pkg.sv", "top.sv"})
+        s.end()
+
+    # A toml project inside a folder whose question is open does not wait for it.
+    ws = tmp / "crossing"
+    (ws / "proj").mkdir()
+    (ws / "proj" / "pkg.sv").write_text(PKG)
+    (ws / "proj" / "top.sv").write_text(use("top"))
+    (ws / "proj" / "files.f").write_text("pkg.sv\ntop.sv\n")
+    (ws / "proj" / "lazyverilog.toml").write_text('[design]\nvcode = "files.f"\n')
+    s = Session(binary, ws, ws / "proj" / "pkg.sv")
+    send = s.client.send
+    s.client.request_answers["window/showMessageRequest"] = lambda _: "hold"
+    s.client.send = lambda obj: None if obj.get("result") == "hold" else send(obj)
+    expect("toml project in an unanswered folder", s.names("rename"), {"pkg.sv", "top.sv"})
+    s.end()
+
+    if sys.platform != "win32":
+        ws = fresh(tmp / "link")
+        (ws / "lnk.sv").symlink_to(ws / "top.sv")
+        s = Session(binary, ws, ws / "pkg.sv")
+        s.names("rename")
+        s.names("rename")  # a second list, with nothing new in it
+        (ws / "lnk.sv").unlink()
+        (ws / "lnk.sv").write_text(use("lnk"))
+        expect("a link that became a file", s.names("rename"), {"pkg.sv", "top.sv", "lnk.sv"})
+        s.end()
+    return failures
+
+
 def rename_before_answer(binary: str, ws: Path, timeout: float) -> list[str]:
     """Rename in a folder past the limit while the question about it is open."""
     top = ws / "rtl" / "top.sv"
@@ -327,6 +446,10 @@ def rename_before_answer(binary: str, ws: Path, timeout: float) -> list[str]:
     refused = rename().get("error") or {}
     if "still to be answered" not in refused.get("message", ""):
         failures.append(f"rename before the question is answered: {refused or 'not refused'}")
+    # The refusal can overtake the question.
+    deadline = time.monotonic() + timeout
+    while not held and time.monotonic() < deadline:
+        time.sleep(0.05)
     if not held:
         failures.append("rename before the question is answered: nothing was asked")
     else:
@@ -399,6 +522,8 @@ def main() -> int:
         grown = tmp / "grown"
         grown.mkdir()
         failures += run_new_files(args.binary, grown)
+
+        failures += run_moving_tree(args.binary, tmp)
 
         big = tmp / "big"
         (big / "rtl").mkdir(parents=True)
