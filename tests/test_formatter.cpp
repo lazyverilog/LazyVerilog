@@ -3274,7 +3274,7 @@ TEST_CASE("formatter: tab_align does not align equals inside headers or for cont
                                  ");\n"
                                  "for (int i = 0; i < 32; i++) begin\n"
                                  "    foo_bar = 1;\n"
-                                 "    x = 2;\n"
+                                 "    x       = 2;\n"
                                  "end\n"
                                  "endinterface\n");
 }
@@ -5015,9 +5015,8 @@ TEST_CASE("formatter: forever statement bodies wrap and align like other control
     opts.statement.lhs_min_width = 10;
     opts.spacing.assignment_operator_spacing = "both";
 
-    // `forever begin ... end` is a normal procedural block.  It must not be
-    // treated as a generated-loop alignment-suppression scope; assignments in
-    // that block still get the configured lhs_min_width.
+    // `forever begin ... end` is a normal procedural block: assignments in it
+    // get the configured lhs_min_width.
     CHECK(format_source("module top;\nalways_comb begin\nforever begin\n#5 clk = ~clk;\na = b;\nend\nend\nendmodule\n", opts) ==
           "module top;\n"
           "always_comb begin\n"

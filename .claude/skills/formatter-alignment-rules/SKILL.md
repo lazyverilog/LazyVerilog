@@ -62,6 +62,8 @@ oracle checks; these edges are settled:
 - **`statement` takes covergroup lines shaped like assignments:** coverpoint
   `bins` / `ignore_bins`, cross `bins b = binsof(...)`, and `option.x = ...` /
   `type_option.x = ...`.
+- **A loop's body is a block like any other:** `statement` aligns the
+  assignments in the `begin` of a `for`, `foreach`, `while` or `repeat`, too.
 - **A comparison is not an assignment:** `size <= 8` in a constraint or a
   `randomize() with {...}` is never aligned as `<=`.
 - **A port whose type is a `struct`/`union` body** (`input struct packed

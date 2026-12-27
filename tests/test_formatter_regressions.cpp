@@ -13848,3 +13848,29 @@ TEST_CASE("align by item: a header port that spans lines shares its first line's
           "  output logic           d\n"
           ");\nendmodule\n");
 }
+
+TEST_CASE("align by item: the assignments of a loop's body align as in any block", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.statement.align = true;
+    opts.statement.align_adaptive = false;
+    opts.statement.lhs_min_width = 0;
+    for (const std::string loop : {"for (int i = 0; i < 4; i++)", "foreach (q[i])", "while (busy)", "repeat (4)", "forever"}) {
+        CAPTURE(loop);
+        const std::string text = "module m;\n  initial begin\n    " + loop +
+                                 " begin\n"
+                                 "      a[i]    = 1;\n"
+                                 "      data[i] = 2;\n"
+                                 "      if (c) begin\n"
+                                 "        x    <= 1;\n"
+                                 "        long <= 2;\n"
+                                 "      end\n"
+                                 "    end\n  end\nendmodule\n";
+        CHECK(format_stable(text, opts) == text);
+    }
+    const std::string generate = "module m;\n  for (genvar i = 0; i < 4; i++) begin: g\n"
+                                 "    assign a[i]    = 1;\n"
+                                 "    assign data[i] = 2;\n"
+                                 "  end\nendmodule\n";
+    CHECK(format_stable(generate, opts) == generate);
+}
