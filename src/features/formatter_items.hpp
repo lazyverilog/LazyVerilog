@@ -1635,30 +1635,26 @@ private:
         }
         return end;
     }
-    // The last top-level name in [begin, end), dimensions and groups skipped.
-    size_t last_top_level_name(size_t begin, size_t end) const {
-        for (size_t n = end; n > begin; --n) {
-            const size_t k = n - 1;
+    // The name of the declarator in [begin, end), which starts at its type's
+    // rest or after it: the last word, dimensions and groups skipped.  A macro
+    // spells the name only where no word is one: in `` logic `W a `KEEP `` one
+    // stands for a range and one for an attribute.
+    size_t declared_name(size_t begin, size_t end) const {
+        size_t word = npos, macro = npos;
+        for (size_t k = begin; k < end; ++k) {
             if (!code(t_[k]))
                 continue;
-            const TK kk = kind(k);
-            if (kk == TK::CloseParenthesis || kk == TK::CloseBrace) {
-                const size_t open = match(k);
-                if (open == npos || open >= k || open < begin)
-                    return npos;
-                n = open + 1;
-                continue;
+            if (opens_group(kind(k))) {
+                k = close_before(k, end);
+                if (k == npos)
+                    break;
+            } else if (kind(k) == TK::MacroUsage) {
+                macro = std::min(macro, k);
+            } else if (is_identifier_like(t_[k])) {
+                word = k;
             }
-            if (kk == TK::CloseBracket) {
-                const size_t open = match(k);
-                if (open != npos && open >= begin && open < k)
-                    n = open + 1;
-                continue;
-            }
-            if (is_identifier_like(t_[k]))
-                return k;
         }
-        return npos;
+        return word != npos ? word : macro;
     }
     // `input my_cls#(int, 3)::t [1:0] a = f(x, y), b;` -- a port declared in a
     // body, read up to `end`.  A clocking block's `input v;` is a signal.
@@ -1673,7 +1669,16 @@ private:
     // The first declarator of the port from `first` up to its `,`, or `end`;
     // `eq` as declaration_semicolon() gives it.
     bool read_port(size_t first, size_t end, size_t eq, VariableDeclaration& out) const {
-        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? end : eq));
+        const size_t stop = first_top_level_comma(first + 1, eq == npos ? end : eq);
+        size_t type = next_code_before(first + 1, stop);
+        if (type != npos && kind(type) == TK::VarKeyword)
+            type = next_code_before(type + 1, stop);
+        // One word is the name (`input a`), with another after it the type.
+        size_t name = npos;
+        if (type != npos && is_identifier_like(t_[type]))
+            name = declared_name(type_name_end(type, stop) + 1, stop);
+        if (name == npos)
+            name = declared_name(first + 1, stop);
         if (name == npos)
             return false;
         size_t packed = npos;
@@ -1763,8 +1768,8 @@ private:
             }
         }
         const size_t first_delim = first_top_level_comma(first + 1, stop);
-        const size_t first_name = last_top_level_name(first + 1, first_delim);
-        if (first_name == npos || first_name <= type_last)
+        const size_t first_name = declared_name(type_last + 1, first_delim);
+        if (first_name == npos)
             return false;
         // `memory u_mem();`, `sub u_c [3:0] (...)` -- a parenthesised tail
         // after the name instantiates; a macro named as the declarator

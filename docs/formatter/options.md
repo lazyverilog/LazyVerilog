@@ -1048,7 +1048,7 @@ is as wide as its widest text in the group of consecutive declarations, or its m
 Comment lines, blank lines and directives (`` `ifdef ``) between the declarations do not end the group.
 
 The names of one declaration (`valid, ready`) share the name section, and so do a name and its unpacked
-dimensions (`mem [16]`). When nothing follows the names, the `;` column starts right after the widest of
+dimensions (`mem [16]`) or a macro after it (`` a `KEEP ``). When nothing follows the names, the `;` column starts right after the widest of
 them, with no extra space. In a group with initializers, the `=` column leaves one space after the widest
 names, even when those names have no initializer, and the `;` lines up after the widest initializer. The
 blanks before that `;` count toward `column_limit` like any alignment: a line they push past it leaves
