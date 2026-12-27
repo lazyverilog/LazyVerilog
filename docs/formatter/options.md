@@ -910,6 +910,18 @@ input logic [7:0] data,
 output logic valid
 ```
 
+A port of a module's header that is broken over lines is aligned as far as its first line goes. The section
+the line ends in widens no column:
+
+```systemverilog
+// align = true, align_adaptive = false,
+// section1..4_min_width = 1, section5_min_width = 0
+input  logic      [3:0] sel,
+output pkg::cfg_t [N-
+                         1:0] cfg,
+output logic            valid
+```
+
 ---
 
 ### `align_adaptive`

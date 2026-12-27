@@ -4533,7 +4533,7 @@ public:
         align_statements(tokens, lines);
         align_variables(tokens, lines);
         align_body_ports(tokens, lines);
-        align_header_port_types(tokens, lines, align_header_ports(tokens));
+        align_header_ports(tokens);
         align_instances(tokens);
         align_enums(tokens);
         align_modports(tokens);
@@ -5084,12 +5084,10 @@ private:
     }
 
     // `input logic [7:0] a [2],` -- the ports of a module's header.
-    // Returns the tokens its rows start with.
-    std::set<size_t> align_header_ports(TokenStream& tokens) {
-        std::set<size_t> starts;
+    void align_header_ports(TokenStream& tokens) {
         const auto& options = opts_.port_declaration;
         if (!options.align)
-            return starts;
+            return;
         AlignerSpec spec = port_spec();
         // Columns every row shares keep one for the direction and its blank
         // where no port has a direction.
@@ -5108,57 +5106,10 @@ private:
                 ListItem last = port;
                 while (n + 1 < items.size() && shares_row(tokens, items[n], items[n + 1]))
                     last = items[++n];
-                const size_t before = rows.size();
                 add_header_port(tokens, open, port, last, rows);
-                if (rows.size() > before)
-                    starts.insert(port.first);
             }
             place_columns(tokens, spec, rows);
         });
-        return starts;
-    }
-    // The type and the dimension of a header port that is no row of
-    // align_header_ports(), such as one that spans lines.  Each stands for
-    // itself.
-    void align_header_port_types(TokenStream& tokens, const std::vector<RenderedLine>& lines,
-                                 const std::set<size_t>& ports) {
-        const auto& options = opts_.port_declaration;
-        if (!options.align)
-            return;
-        AlignerSpec spec;
-        spec.cells = {{.gap = 1, .adaptive = true},
-                      {.min_width = options.align_adaptive ? 0 : options.section1_min_width + options.section2_min_width,
-                       .gap = 1,
-                       .adaptive = true}};
-        spec.fixed_sections = true;
-        align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
-            return ports.count(line.first) ? npos : header_port_type_row(tokens, line, row);
-        });
-    }
-    static size_t header_port_type_row(const TokenStream& tokens, const RenderedLine& line, AlignRow& row) {
-        if (!is_port_direction(tokens[line.first].lex.kind) || tokens[line.first].immutable.syntax.paren_depth == 0)
-            return npos;
-        // Module ports only: a hanging function or task argument list
-        // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
-        // direction-led lines too, and its layout places them.
-        const size_t list_delim = layout_prev(tokens, line.first);
-        if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
-            return npos;
-        for (size_t k = line.first + 1; k < line.end; ++k) {
-            if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) || kind_is(tokens[k], TK::OpenBrace))
-                return npos;
-            // A `[` inside `(...)` is no dimension of the port.
-            if (!kind_is(tokens[k], TK::OpenBracket) || innermost_open(tokens, k) != innermost_open(tokens, line.first))
-                continue;
-            const size_t type = layout_next(tokens, line.first + 1, k);
-            if (type == npos)
-                return npos;
-            row.scope = line.first;
-            row.cells = {{.width = token_width(tokens[line.first]), .anchor = type, .gap = 1},
-                         {.width = rendered_width(tokens, type, k), .anchor = k, .gap = 1}};
-            return line.end - 1;
-        }
-        return npos;
     }
     // Where the element starts: past a macro that is an element of its own
     // (MacroItemEnd) and ends its line, `` `PORTS `` / `output logic bb`.
@@ -5174,15 +5125,28 @@ private:
         }
         return item.first;
     }
+    // `input logic [W -` / `1:0] a,` -- the row of a port that spans lines ends
+    // with its first line: a section that goes on past it has no width there,
+    // and what stands below has no column.
+    static void cut_at_break(const TokenStream& tokens, size_t first, size_t last, AlignRow& row) {
+        size_t line_end = first + 1;
+        while (line_end <= last && !starts_line(tokens, line_end))
+            ++line_end;
+        size_t section_end = last;
+        for (size_t k = row.cells.size(); k-- > 0;) {
+            RowCell& cell = row.cells[k];
+            if (cell.anchor != npos)
+                section_end = cell.anchor;
+            cell.counted = section_end < line_end;
+            if (!cell.counted)
+                cell.anchor = npos;
+        }
+    }
     // The row of `port` and the names after it up to `last`, if it is one.
     void add_header_port(const TokenStream& tokens, size_t open, const ListItem& port, const ListItem& last,
                          std::vector<AlignRow>& rows) const {
         // `input struct packed { logic a; } p` is left as written: its lines
-        // are declarations, not ports.  So is a port that spans lines
-        // (`input logic [` / `` `ifdef W `` / ... / `:0] a,`): its sections are
-        // not on one row.
-        if (breaks_within(tokens, port.first, last.last))
-            return;
+        // are declarations, not ports.
         for (size_t k = port.first; k <= port.last; ++k)
             if (tokens[k].immutable.syntax.bracket == BracketKind::StructBody)
                 return;
@@ -5224,6 +5188,11 @@ private:
                 row.cells[2] = {.anchor = name, .gap = 1};
             }
             set_name_sections(tokens, name, to_end ? last.last : name, unpacked, last.comma, row);
+        }
+        if (breaks_within(tokens, port.first, last.last)) {
+            cut_at_break(tokens, port.first, last.last, row);
+            rows.push_back(row);
+            return;
         }
         // Section 5 is what gives the `,` a column.
         if (opts_.port_declaration.section5_min_width > 0) {

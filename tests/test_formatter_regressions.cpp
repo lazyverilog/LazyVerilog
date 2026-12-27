@@ -567,10 +567,10 @@ TEST_CASE("formatter regression: an event list split by `ifdef keeps its branche
                    "endmodule\n");
 }
 
-TEST_CASE("formatter regression: a port that spans lines is left out of port alignment",
+TEST_CASE("formatter regression: a port that spans lines is aligned on its first line only",
           "[formatter][regression]") {
-    // Its sections are not on one row: padding its last line to the name
-    // column measured the directives too, and ran past column_limit.
+    // Its first line's sections stand in the columns.  Padding its last line to
+    // the name column measured the directives too, and ran past column_limit.
     FormatOptions opts;
     opts.port_declaration.align = true;
     const std::string out = format_stable("module m (\n"
@@ -583,7 +583,8 @@ TEST_CASE("formatter regression: a port that spans lines is left out of port ali
     INFO("formatted:\n" << out);
     // `[f(` -- a directive among the call's arguments breaks it (block, from
     // `f`); the lines after the bracket's break take clang's +4.
-    CHECK(out.find("`endif\n                 , 3\n               ):0] a,\n") != std::string::npos);
+    CHECK(out.find("  input       logic       [f(\n") != std::string::npos);
+    CHECK(out.find("`endif\n                             , 3\n                           ):0] a,\n") != std::string::npos);
     // The other ports still align among themselves.
     CHECK(out.find("  input       logic       [7:0]       d                       ,\n"
                    "  output      logic                   bb\n") != std::string::npos);
@@ -13543,11 +13544,12 @@ TEST_CASE("align by item: a format-off region inside an element is lines of its 
     opts.port_declaration.section3_min_width = 0;
     opts.port_declaration.section4_min_width = 0;
     opts.port_declaration.section5_min_width = 0;
-    // The port with the region is no row, and widens no column.
+    // The port's row ends at the region: its type has no width there, and widens
+    // no column.
     CHECK(format_stable("module m (\ninput clk,\noutput my_long_t\n" + region + "x,\ninput b\n);\nendmodule\n", opts) ==
           "module m(\n"
           "  input   clk,\n"
-          "  output my_long_t\n" + region +
+          "  output  my_long_t\n" + region +
           "  x,\n"
           "  input   b\n"
           ");\nendmodule\n");
@@ -13567,7 +13569,7 @@ TEST_CASE("align by item: a format-off region inside an element is lines of its 
 
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
-    // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.
+    // `a` ends at a directive, `b` at the `)`; `b` spans lines and has no `,` column.
     for (bool adaptive : {false, true}) {
         FormatOptions opts;
         opts.default_indent_level_inside_outmost_block = 1;
@@ -13800,4 +13802,49 @@ TEST_CASE("align by item: a comment over lines does not cost its line the column
           "  pkg::a_long_type_t b;\n"
           "  logic a_name_that_is_long;\n"
           "endmodule\n");
+}
+
+TEST_CASE("align by item: a header port's index in a default or an expression keeps to its name",
+          "[formatter][regression][align]") {
+    // The port's `[` columns are its own dimensions': no other `[` on the line
+    // takes one.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    opts.port_declaration.align_adaptive = true;
+    const std::string out = format_stable("module m(input int d = P[3] + f( // one\n1), input int bbbb);\nendmodule\n", opts);
+    CHECK(out.find("  input int d = P[3] + f( // one\n") != std::string::npos);
+}
+
+TEST_CASE("align by item: a header port that spans lines shares its first line's columns",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    // The dimension of `a` goes on past the line and widens nothing; its name
+    // has no column.  The value of `p` does, its name and dimension have one.
+    CHECK(format_stable("module m (\ninput logic [3:0] c,\noutput my_type_t [ // msb\n1:0] a,\n"
+                        "input int p [2] = '{ // both\n1, 2},\noutput logic d\n);\nendmodule\n",
+                        opts) ==
+          "module m(\n"
+          "  input  logic     [3:0] c,\n"
+          "  output my_type_t [// msb\n"
+          "      1:0] a,\n"
+          "  input  int             p [2] = '{// both\n"
+          "    1,\n"
+          "    2\n"
+          "  },\n"
+          "  output logic           d\n"
+          ");\nendmodule\n");
 }
