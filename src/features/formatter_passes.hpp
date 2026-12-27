@@ -5239,11 +5239,9 @@ private:
             // The gaps around `=` follow assignment_operator_spacing: the
             // first valued member's.
             int eq_gap = 1, value_gap = 1;
-            bool has_values = false;
             for (const ListItem& item : items) {
                 const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
                 const size_t value = eq == npos ? npos : layout_next(tokens, eq + 1, item.last + 1);
-                has_values |= eq != npos;
                 if (value != npos) {
                     eq_gap = tokens[eq].mutable_.space.spaces_before;
                     value_gap = tokens[value].mutable_.space.spaces_before;
@@ -5280,10 +5278,6 @@ private:
                         first = k;
                 AlignRow row = element_row(tokens, open, item, 2);
                 row.cells[0] = {.width = rendered_width(tokens, first, name_end), .anchor = eq};
-                // The blank an escaped name ends with is counted only while no
-                // member has a value, as it always was.
-                if (!has_values)
-                    row.cells[0].width += escaped_name_gap(tokens, item.comma);
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.
@@ -5293,6 +5287,7 @@ private:
                 } else {
                     row.cells[1].width = eq == npos ? 0 : 1 + value_gap + rendered_width(tokens, eq + 1, item.last + 1);
                     row.cells[1].anchor = item.comma;
+                    row.cells[1].gap = escaped_name_gap(tokens, item.comma);
                     if (item.comma == npos)
                         row.trailing = comment_without_comma(tokens, open, item);
                 }
