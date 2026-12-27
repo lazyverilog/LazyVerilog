@@ -13400,9 +13400,9 @@ TEST_CASE("align by item: a connection with a format-off region inside has no wi
     }
 }
 
-TEST_CASE("align by item: the comment after a header's last port follows that port only",
+TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
-    // `a` has no comma, but the comment stands after `b`, which is no row.
+    // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.
     for (bool adaptive : {false, true}) {
         FormatOptions opts;
         opts.default_indent_level_inside_outmost_block = 1;
@@ -13417,7 +13417,7 @@ TEST_CASE("align by item: the comment after a header's last port follows that po
                             "`endif\n);\nendmodule\n",
                             opts) ==
               "module m(\n"
-              "  input a // first\n"
+              "  input a" + std::string(adaptive ? 15 : 22, ' ') + "// first\n"
               "`ifdef X\n"
               "  , input struct packed {\n"
               "    logic x;\n"

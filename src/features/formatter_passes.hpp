@@ -5899,15 +5899,12 @@ public:
                             tokens[d.comma].mutable_.align.enabled = true;
                             tokens[d.comma].mutable_.align.target_column = comma_target;
                         }
-                        // The last item has no comma; its trailing comment goes
-                        // where it would sit after one, in line with the comments
-                        // of the items above.  A port that ends at a directive
-                        // has no comma, either, but the comment is not its own.
+                        // A port with no comma, the last one or one that ends
+                        // at a directive: the comment after it goes where it
+                        // would sit after one, as in an enum.
                         if (d.comma == npos && s5 > 0) {
-                            const size_t last = layout_prev(tokens, close);
-                            const size_t c = last == npos ? npos : last + 1;
-                            if (c != npos && c < close && last == d.last &&
-                                is_trailing_comment(tokens[c]) &&
+                            const size_t c = d.last + 1;
+                            if (c < close && is_trailing_comment(tokens[c]) &&
                                 !tokens[c].mutable_.wrap.must_break_before) {
                                 tokens[c].mutable_.align.enabled = true;
                                 tokens[c].mutable_.align.target_column = comma_target + 2;
