@@ -3274,7 +3274,7 @@ TEST_CASE("formatter: tab_align does not align equals inside headers or for cont
                                  ");\n"
                                  "for (int i = 0; i < 32; i++) begin\n"
                                  "    foo_bar = 1;\n"
-                                 "    x = 2;\n"
+                                 "    x       = 2;\n"
                                  "end\n"
                                  "endinterface\n");
 }
@@ -5015,9 +5015,8 @@ TEST_CASE("formatter: forever statement bodies wrap and align like other control
     opts.statement.lhs_min_width = 10;
     opts.spacing.assignment_operator_spacing = "both";
 
-    // `forever begin ... end` is a normal procedural block.  It must not be
-    // treated as a generated-loop alignment-suppression scope; assignments in
-    // that block still get the configured lhs_min_width.
+    // `forever begin ... end` is a normal procedural block: assignments in it
+    // get the configured lhs_min_width.
     CHECK(format_source("module top;\nalways_comb begin\nforever begin\n#5 clk = ~clk;\na = b;\nend\nend\nendmodule\n", opts) ==
           "module top;\n"
           "always_comb begin\n"
@@ -6101,6 +6100,34 @@ TEST_CASE("formatter: ANSI port comma column has no gap beyond section5", "[form
     CHECK(format_source("module m(input logic data_long_name,output logic q,input logic rst);\nendmodule\n",
                         opts) == expected);
     CHECK(format_source(expected, opts) == expected);
+}
+
+TEST_CASE("formatter: ANSI port comma column starts right after the widest name", "[formatter]") {
+    // section5_min_width = 0 is no minimum; it does not take the column away.
+    auto opts = delim_opts();
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string src = "module m(input a, output bbb, input c [2], input dd // last\n);\nendmodule\n";
+    opts.port_declaration.align_adaptive = false;
+    const std::string fixed = format_source(src, opts);
+    INFO(fixed);
+    CHECK(fixed.find("input  a     ,\n") != std::string::npos);
+    CHECK(fixed.find("output bbb   ,\n") != std::string::npos);
+    CHECK(fixed.find("input  c  [2],\n") != std::string::npos);
+    CHECK(fixed.find("input  dd      // last\n") != std::string::npos);
+    CHECK(format_source(fixed, opts) == fixed);
+    // A row that keeps its own widths has its comma attached.
+    opts.port_declaration.align_adaptive = true;
+    const std::string adaptive = format_source(src, opts);
+    INFO(adaptive);
+    CHECK(adaptive.find("input a,\n") != std::string::npos);
+    CHECK(adaptive.find("output bbb,\n") != std::string::npos);
+    CHECK(adaptive.find("input c [2],\n") != std::string::npos);
+    CHECK(format_source(adaptive, opts) == adaptive);
 }
 
 TEST_CASE("formatter: non-ANSI port semicolon column starts right after the widest name",

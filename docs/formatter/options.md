@@ -109,11 +109,11 @@ section5_min_width = 0
 
 ```systemverilog
 // tab_align = false, indent_size = 4
-    input  logic [7:0] data,
+    input  logic [7:0] data ,
     output logic       valid
 
 // tab_align = true, indent_size = 4  (each column width rounded up to a multiple of 4)
-    input   logic   [7:0]   data,
+    input   logic   [7:0]   data    ,
     output  logic           valid
 ```
 
@@ -902,7 +902,7 @@ output      logic                   valid
 
 // align = true, align_adaptive = false,
 // section1..4_min_width = 1, section5_min_width = 0
-input  logic [7:0] data,
+input  logic [7:0] data ,
 output logic       valid
 
 // align = false
@@ -916,7 +916,7 @@ the line ends in widens no column:
 ```systemverilog
 // align = true, align_adaptive = false,
 // section1..4_min_width = 1, section5_min_width = 0
-input  logic      [3:0] sel,
+input  logic      [3:0] sel  ,
 output pkg::cfg_t [N-
                          1:0] cfg,
 output logic            valid
@@ -939,7 +939,8 @@ align_adaptive = true
 ### `section1_min_width` .. `section5_min_width`
 
 Minimum character width for each alignment section. When `tab_align` is `true`, these are snapped to indent grid.
-Section 5 pads the trailing column, so a port's `,` or `;` lines up after it. Default: `12` for each section.
+Section 5 pads the trailing column, so a port's `,` or `;` lines up after it. `0` means no minimum; with
+`align_adaptive = false` the `,` and `;` line up then, too. Default: `12` for each section.
 
 ```toml
 [format.port_declaration]

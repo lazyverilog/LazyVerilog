@@ -4612,33 +4612,9 @@ private:
         spec.lead = RowLead::Counts;
         spec.grid = grid();
         spec.min_rows = options.lhs_min_width > 0 ? 1 : 2;
-        const std::vector<bool> in_loop = loop_bodies(tokens);
         align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
-            return in_loop[line.first] || !can_hold_assignment(tokens, line) ? npos
-                                                                             : assignment_row(tokens, line, op_gap, row);
+            return can_hold_assignment(tokens, line) ? assignment_row(tokens, line, op_gap, row) : npos;
         });
-    }
-    // The tokens inside a loop's `begin`: generated loop bodies often repeat
-    // assignments where columns are noise.
-    static std::vector<bool> loop_bodies(const TokenStream& tokens) {
-        std::vector<bool> inside(tokens.size(), false);
-        std::vector<bool> of_loop; // the open `begin`s
-        int depth = 0;
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            if (is_passthrough(tokens[i]))
-                continue;
-            inside[i] = depth > 0;
-            if (kind_is(tokens[i], TK::BeginKeyword)) {
-                const size_t close = layout_prev(tokens, i);
-                const size_t open = close == npos ? npos : tokens[close].immutable.syntax.matching_token;
-                of_loop.push_back(open != npos && opens_loop_header(tokens[open].immutable.syntax.role));
-                depth += of_loop.back();
-            } else if (kind_is(tokens[i], TK::EndKeyword) && !of_loop.empty()) {
-                depth -= of_loop.back();
-                of_loop.pop_back();
-            }
-        }
-        return inside;
     }
     // Is an `=` on the line, if any, a statement's?
     static bool can_hold_assignment(const TokenStream& tokens, const RenderedLine& line) {
@@ -5194,12 +5170,9 @@ private:
             rows.push_back(row);
             return;
         }
-        // Section 5 is what gives the `,` a column.
-        if (opts_.port_declaration.section5_min_width > 0) {
-            row.cells[4].anchor = last.comma;
-            if (last.comma == npos)
-                row.trailing = comment_without_comma(tokens, open, last);
-        }
+        row.cells[4].anchor = last.comma;
+        if (last.comma == npos)
+            row.trailing = comment_without_comma(tokens, open, last);
         rows.push_back(row);
     }
 
