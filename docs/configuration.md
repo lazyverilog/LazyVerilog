@@ -63,7 +63,17 @@ The server also takes `--implicit-project=off|workspace|auto` on its command lin
 wrapper. `initializationOptions` override the flag. In Neovim, pass the flag with
 `cmd_args = { "--implicit-project=off" }` in `setup()`.
 
-After you add or remove many files, run the `lazyverilog.rescan` command to list the folder again.
+### New and deleted files
+
+The server lists the folder again when the editor reports that a `.sv`, `.v` or header file came or
+went, when you save a file it does not know yet, and before every rename. So a rename also changes a
+file that was created a moment ago in a terminal. The limits above are not applied again to a folder
+that is indexed, except by `lazyverilog.rescan`. While the server still waits for your answer to
+**Index anyway**, a rename of a file that only that folder can index is refused.
+
+VS Code reports new files, and so does Neovim on macOS and Windows. Neovim on Linux reports none: there,
+go to definition and references do not see a file made outside the editor until a rename, or the
+`lazyverilog.rescan` command, which also reads every file of the folder again.
 
 ## Minimal example
 

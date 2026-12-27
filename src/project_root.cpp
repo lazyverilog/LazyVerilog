@@ -42,12 +42,11 @@ std::optional<std::string> env_value(const char* name) {
 #endif
 }
 
-/// Whether @p path is @p root or lies under it.  Both normalized.
+} // namespace
+
 bool path_is_within(const fs::path& path, const fs::path& root) {
     return std::mismatch(root.begin(), root.end(), path.begin(), path.end()).first == root.end();
 }
-
-} // namespace
 
 void ProjectRootResolver::set_forced_root(fs::path directory) {
     std::lock_guard<std::mutex> lock(mutex_);

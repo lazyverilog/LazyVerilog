@@ -109,6 +109,51 @@ TEST_CASE("implicit scan puts every header directory on the include path, sorted
     CHECK(scan.files == std::vector<std::string>{tree.indexed("rtl/top.sv")});
 }
 
+TEST_CASE("an implicit scan is the same project until a file comes or goes",
+          "[implicit-project]") {
+    ScanTree tree("same-project");
+    tree.write("rtl/a.sv", "module a; endmodule");
+    tree.write("inc/defs.svh");
+    const auto before = scan_implicit_root(tree.root);
+    CHECK(before.headers == std::vector<std::string>{tree.indexed("inc/defs.svh")});
+    CHECK(before.lists(tree.indexed("rtl/a.sv")));
+    CHECK(before.lists(tree.indexed("inc/defs.svh")));
+    CHECK_FALSE(before.lists(tree.indexed("rtl/b.sv")));
+
+    tree.write("rtl/a.sv", "module a; wire longer; endmodule");
+    tree.write("rtl/notes.txt");
+    tree.write("build/copy.sv");
+    CHECK(before.same_project(scan_implicit_root(tree.root)));
+
+    SECTION("a source") {
+        tree.write("rtl/b.sv");
+    }
+    SECTION("a header in a directory that has one") {
+        tree.write("inc/more.svh");
+    }
+    SECTION("a .gitignore") {
+        tree.write(".gitignore", "rtl/\n");
+    }
+    SECTION("a source that is gone") {
+        fs::remove(tree.root / "rtl/a.sv");
+    }
+    CHECK_FALSE(before.same_project(scan_implicit_root(tree.root)));
+}
+
+TEST_CASE("what an implicit scan leaves out by name alone", "[implicit-project]") {
+    const std::vector<std::string> exclude{"vendor/**", "sim", "rtl/*_tb.sv"};
+    for (const auto* path :
+         {"build/a.sv", "rtl/build_x/a.sv", ".hidden/a.sv", "rtl/x.runs/y/a.sv", "vendor/ip/a.sv",
+          "sim/a.sv", "rtl/top_tb.sv", "rtl/a.txt", "rtl/files.f"}) {
+        INFO(path);
+        CHECK(implicit_scan_skips(path, exclude));
+    }
+    for (const auto* path : {"a.sv", "rtl/a.v", "rtl/a.svh", "rtl/builder.sv", "rtl/sim/a.sv"}) {
+        INFO(path);
+        CHECK_FALSE(implicit_scan_skips(path, exclude));
+    }
+}
+
 TEST_CASE("implicit scan gives up rather than truncating past a limit", "[implicit-project]") {
     ScanTree tree("limit");
     for (int i = 0; i < 5; ++i)
