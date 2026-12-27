@@ -4801,9 +4801,9 @@ private:
         const size_t first = skip_attribute_instances(tokens, line.first, line.end);
         if (first == npos || tokens[first].immutable.syntax.role != TokenRole::DeclarationStart)
             return npos;
-        const size_t semi = declaration_semicolon(tokens, first, tokens.size());
+        const size_t semi = declaration_semicolon(tokens, first, line.end);
         size_t dimension = npos, name = npos, eq = npos;
-        for (size_t k = first; k < std::min(semi, line.end); ++k) {
+        for (size_t k = first; k < semi; ++k) {
             const TokenRole role = tokens[k].immutable.syntax.role;
             size_t* const anchor = role == TokenRole::PackedDimensionOpen   ? &dimension
                                    : role == TokenRole::DeclaratorName    ? &name
@@ -4812,7 +4812,7 @@ private:
             if (anchor && *anchor == npos)
                 *anchor = k;
         }
-        const bool broken = semi >= line.end;
+        const bool broken = semi == line.end;
         // `int a [2] = '{` / `0, 1};` -- a line that ends inside a brace has
         // no columns.
         if (name == npos ||
@@ -4841,7 +4841,9 @@ private:
         }
         if (broken) {
             initializer.counted = false;
-            return semi;
+            // Only here: most lines without their `;` are no row, and the
+            // search for it can go to the end of the file.
+            return declaration_semicolon(tokens, first, tokens.size());
         }
         // A comment before the `;` and its blank widen nothing.
         initializer.anchor = semi;
