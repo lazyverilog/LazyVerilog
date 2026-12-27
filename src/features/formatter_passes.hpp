@@ -4752,6 +4752,29 @@ private:
                 return true;
         return false;
     }
+    // The cells of a declaration's names and of what comes after them, which
+    // starts at `tail` (npos for none), up to the `delimiter`, or to `end`
+    // without one.  With no tail, a comment before the delimiter and its blank
+    // widen nothing.
+    static void set_name_cells(const TokenStream& tokens, size_t name, size_t tail, size_t delimiter, size_t end,
+                               RowCell& names, RowCell& trailing) {
+        const size_t stop = delimiter != npos ? delimiter : end;
+        names.width = rendered_width(tokens, name, layout_prev(tokens, tail != npos ? tail : stop) + 1);
+        if (tail != npos) {
+            names.anchor = tail;
+            names.gap = tokens[tail].mutable_.space.spaces_before;
+            trailing.width = rendered_width(tokens, tail, stop);
+        }
+        if (delimiter == npos)
+            return;
+        trailing.anchor = delimiter;
+        trailing.gap = escaped_name_gap(tokens, delimiter);
+        const int blank = tokens[delimiter].mutable_.space.spaces_before - trailing.gap;
+        if (tail != npos)
+            trailing.rest = blank;
+        else
+            names.rest = rendered_width(tokens, name, delimiter) - names.width + blank;
+    }
     // The row of the line a declaration starts.  One WrapPass broke past its
     // `=` still has its header aligned.
     static size_t variable_row(const TokenStream& tokens, const RenderedLine& line, AlignRow& row) {
@@ -4783,28 +4806,13 @@ private:
         }
         packed.anchor = name;
         packed.gap = 1;
-        // `a [2], b` -- the names share the field, with their unpacked
-        // dimensions.
-        names.width = rendered_width(tokens, name, layout_prev(tokens, eq != npos ? eq : semi) + 1);
-        if (eq != npos) {
-            names.anchor = eq;
-            names.gap = tokens[eq].mutable_.space.spaces_before;
-        }
+        // Their unpacked dimensions stay with the names: `a [2], b`.
+        set_name_cells(tokens, name, eq, broken ? npos : semi, line.end, names, initializer);
         if (broken) {
             initializer.counted = false;
             // Only here: most lines without their `;` are no row, and the
             // search for it can go to the end of the file.
             return declaration_semicolon(tokens, first, tokens.size());
-        }
-        // A comment before the `;` and its blank widen nothing.
-        initializer.anchor = semi;
-        initializer.gap = escaped_name_gap(tokens, semi);
-        const int blank = tokens[semi].mutable_.space.spaces_before - initializer.gap;
-        if (eq != npos) {
-            initializer.width = rendered_width(tokens, eq, semi);
-            initializer.rest = blank;
-        } else {
-            names.rest = rendered_width(tokens, name, semi) - names.width + blank;
         }
         return semi;
     }
@@ -4846,16 +4854,13 @@ private:
         row.cells[2].anchor = name;
         row.cells[2].gap = 1;
     }
-    // Sections 4 and 5: the name's field, through `name_last`, and the
-    // unpacked dimension.
-    static void set_name_sections(const TokenStream& tokens, size_t name, size_t name_last, size_t unpacked,
-                                  size_t delimiter, AlignRow& row) {
-        row.cells[3] = {.width = rendered_width(tokens, name, name_last + 1), .anchor = unpacked, .gap = 1};
-        if (unpacked == npos)
-            row.cells[3].width += escaped_name_gap(tokens, delimiter);
-        else
-            row.cells[4].width =
-                rendered_width(tokens, unpacked, tokens[unpacked].immutable.syntax.matching_token + 1);
+    // Sections 4 and 5: the names, and what trails the first of them, its
+    // unpacked dimension or a default.  The names after it ride along.
+    static void set_name_sections(const TokenStream& tokens, size_t name, size_t unpacked, size_t eq, size_t delimiter,
+                                  size_t end, AlignRow& row) {
+        set_name_cells(tokens, name, std::min(unpacked, eq), delimiter, end, row.cells[3], row.cells[4]);
+        if (unpacked != npos)
+            row.cells[3].gap = 1;
     }
 
     // `input logic [1:0] a [2];` -- the ports a module's body or a
@@ -4879,31 +4884,22 @@ private:
         for (size_t k = line.first; k < semi; ++k) {
             const TokenRole role = tokens[k].immutable.syntax.role;
             several |= role == TokenRole::ItemComma;
+            if (role == TokenRole::InitializerAssign && eq == npos)
+                eq = k;
             if (several)
                 continue;
             if (role == TokenRole::DeclaratorName)
                 name = k;
             else if (role == TokenRole::PackedDimensionOpen)
                 dimension = k;
-            else if (role == TokenRole::InitializerAssign)
-                eq = k;
         }
         // A clocking block's `input v;` is a signal, no port.
         if (name == npos)
             return npos;
         row.cells.resize(5);
         const size_t unpacked = several ? npos : unpacked_dimension(tokens, name, eq != npos ? eq : semi);
-        // The names after the first and a default ride in the name field, as in
-        // an ANSI port: `q = 1`, but not `m [2] = '{0, 1}`.
-        size_t name_last = kind_is(tokens[name], TK::MacroUsage) ? macro_invocation_end(tokens, name) : name;
-        if (several || (eq != npos && unpacked == npos))
-            name_last = layout_prev(tokens, semi);
         set_type_sections(tokens, line.first, dimension, name, row);
-        set_name_sections(tokens, name, name_last, unpacked, semi, row);
-        row.cells[4].anchor = semi;
-        if (unpacked != npos)
-            row.cells[4].rest =
-                rendered_width(tokens, unpacked, semi) - row.cells[4].width + escaped_name_gap(tokens, semi);
+        set_name_sections(tokens, name, unpacked, eq, semi, semi, row);
         return line.end - 1;
     }
 
@@ -5149,17 +5145,15 @@ private:
         const size_t dot = directed ? layout_next(tokens, port.first + 1, port.last + 1) : npos;
         if (dot != npos && tokens[dot].immutable.syntax.role == TokenRole::NamedItemDot) {
             set_type_sections(tokens, port.first, npos, dot, row);
-            set_name_sections(tokens, dot, last.last, npos, last.comma, row);
+            set_name_sections(tokens, dot, npos, npos, last.comma, last.last + 1, row);
         } else {
             const size_t name = find_role(tokens, port, TokenRole::DeclaratorName);
             if (name == npos || name == port.first)
                 return;
-            const size_t eq = find_role(tokens, port, TokenRole::InitializerAssign);
+            const size_t eq =
+                find_role(tokens, {.first = port.first, .last = last.last}, TokenRole::InitializerAssign);
             const bool several = last.last != port.last;
             const size_t unpacked = several ? npos : unpacked_dimension(tokens, name, eq != npos ? eq : port.last);
-            // A default rides in the name field, as the names after the first
-            // do.
-            const bool to_end = several || (eq != npos && unpacked == npos);
             if (directed) {
                 set_type_sections(tokens, port.first, find_role(tokens, port, TokenRole::PackedDimensionOpen), name, row);
             } else {
@@ -5168,14 +5162,13 @@ private:
                 row.cells[0].span = 3;
                 row.cells[2] = {.anchor = name, .gap = 1};
             }
-            set_name_sections(tokens, name, to_end ? last.last : name, unpacked, last.comma, row);
+            set_name_sections(tokens, name, unpacked, eq, last.comma, last.last + 1, row);
         }
         if (breaks_within(tokens, port.first, last.last)) {
             cut_at_break(tokens, port.first, last.last, row);
             rows.push_back(row);
             return;
         }
-        row.cells[4].anchor = last.comma;
         if (last.comma == npos)
             row.trailing = comment_without_comma(tokens, open, last);
         rows.push_back(row);

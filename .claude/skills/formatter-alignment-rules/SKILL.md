@@ -41,6 +41,9 @@ owner before changing any of them. Facts about the code are as of origin/main
   (not with `align_adaptive`, where each line has its own).
 - **A line with a value** keeps its delimiter after the value column:
   `A       ,` / `BBBB = 1,`.
+- **A port's default** stands in section 5, as an unpacked dimension does; the
+  names keep their column: `q      = 1,`. With a dimension, section 5 starts at
+  the `[` and holds both.
 - **A macro after a name** (`` logic a `KEEP; ``) is text of the name's field, on
   the first declarator as on a later one. With no word that can be the name, the
   macro is it: `` my_t `NM; ``.

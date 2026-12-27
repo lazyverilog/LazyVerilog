@@ -5811,7 +5811,7 @@ TEST_CASE("formatter: a port with no type leaves no blank for one", "[formatter]
     CHECK(format_source(adaptive, opts) == adaptive);
 }
 
-TEST_CASE("formatter: an ANSI port default value stays after the port name", "[formatter][options]") {
+TEST_CASE("formatter: an ANSI port default value stands in the trailing section", "[formatter][options]") {
     FormatOptions opts;
     opts.port_declaration.align = true;
     const std::string input = "module m (\n"
@@ -5821,8 +5821,8 @@ TEST_CASE("formatter: an ANSI port default value stays after the port name", "[f
                               ");\n"
                               "endmodule\n";
     const std::string expected = "module m(\n"
-                                 "  input       int                     a = DEF                 ,\n"
-                                 "  input       logic                   b = 1'bz                ,\n"
+                                 "  input       int                     a           = DEF       ,\n"
+                                 "  input       logic                   b           = 1'bz      ,\n"
                                  "  output      logic                   y\n"
                                  ");\n"
                                  "endmodule\n";

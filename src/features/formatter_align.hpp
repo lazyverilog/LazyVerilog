@@ -86,7 +86,7 @@ struct RowCell {
     // The field's text; 0 when the row has none.
     int width{0};
     // Text after the field and before the next anchor that widens no column:
-    // a default value past a port's dimension.
+    // a comment before the `;`.
     int rest{0};
     // Where the text ends, past the row's indent, when a comment over lines
     // stands in it: only the last line of that is on the row.
