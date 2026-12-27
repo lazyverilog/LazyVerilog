@@ -114,10 +114,13 @@ std::string define_on(std::string_view text, int line) {
 std::vector<std::string> macros_called(std::string_view text) {
     std::vector<std::string> found;
     for (size_t at = text.find('`'); at < text.size(); at = text.find('`', at)) {
+        if (text.compare(at, 2, "``") == 0) { // in a```B the call is behind it
+            at += 2;
+            continue;
+        }
         const auto end = past_word(text, ++at);
-        if (at < 2 || text[at - 2] != '`') // not ``
-            if (end > at && directive(text.substr(at, end - at)) == Directive::None)
-                found.emplace_back(text.substr(at, end - at));
+        if (end > at && directive(text.substr(at, end - at)) == Directive::None)
+            found.emplace_back(text.substr(at, end - at));
         at = std::max(at, end);
     }
     return found;

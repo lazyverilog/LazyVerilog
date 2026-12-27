@@ -1781,7 +1781,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             if (uri.empty())
                 uri = file;
             if (!each.params.empty())
-                with_params.insert(std::move(uri));
+                with_params.insert(uri_from_path(path_from_file_uri(uri))); // as in `buffers`
             bodies.push_back(LeftOut::define(each.name, each.body, each.params));
         }
     };
@@ -1816,7 +1816,8 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     // What an indexed file calls and nobody it includes defines, when that takes a
     // definition from one of these files to make or to write a name.
     std::set<std::string> joined;
-    std::set<size_t> joining;           // macros that make a name of words
+    std::set<size_t> joining;     // macros that make a name of words
+    std::set<std::string> makers; // files that can so make one of these
     const auto hit = [](const std::vector<size_t>& words, const std::set<size_t>& of) {
         return std::ranges::any_of(words, [&](size_t word) { return of.contains(word); });
     };
@@ -1956,6 +1957,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                     now_set.insert(&file);
                 if (some && can_make(file)) {
                     now_set.insert(&file);
+                    makers.insert(file.uri);
                     called.insert(called.end(), file.words.begin(), file.words.end());
                 }
             }
@@ -1981,10 +1983,12 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                         LeftOut::File as_left;
                         if (text)
                             as_left.read(*text);
-                        makes = text && can_make(as_left);
+                        // What it gives the macro can also write the name.
+                        makes = text && (hit(as_left.words, wanted) || can_make(as_left));
                     }
                     if (!*makes)
                         continue;
+                    makers.insert(file.uri);
                 }
                 joined.insert(macro);
                 called.push_back(of);
@@ -2107,6 +2111,9 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             }
     ExpandedByUri expanded;
     reread.insert(reread.end(), outside.begin(), outside.end());
+    std::set<std::string_view> defined;
+    for (const auto& macro : bodies)
+        defined.insert(macro.name);
     // What a macro makes can be the call of another, and so can what it is given: that
     // is seen once the first is expanded, and the file is read again with both.
     const auto as_read = reread;
@@ -2133,8 +2140,10 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             reread[i] = std::move(reading[at]);
             bool more = false;
             for (const auto& macro : reread[i].graph->unexpanded) {
-                const auto of = LeftOut::hash(macro);
-                if ((!macros.contains(macro) && !joining.contains(of)) || !calls[i].insert(macro).second)
+                const bool counts = macros.contains(macro) ||
+                                    joining.contains(LeftOut::hash(macro)) ||
+                                    (makers.contains(reread[i].uri) && defined.contains(macro));
+                if (!counts || !calls[i].insert(macro).second)
                     continue;
                 if (round == kMaxRounds)
                     return "`" + name + "` can also be used in " +

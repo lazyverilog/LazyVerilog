@@ -2797,18 +2797,32 @@ TEST_CASE("an open buffer that no project holds stops a rename like the closed f
 
 TEST_CASE("the unsaved text of a file that is not indexed counts, however its uri is spelled",
           "[rename-complete][not-indexed]") {
-    const Project project("W", {{"top.sv", "`define <W> 8\nmodule t;\n  logic [`<W>-1:0] x;\nendmodule\n"},
-                                {"a+b.svh", "\n"}});
-    Analyzer analyzer;
-    project.load(analyzer, "top.sv", false);
-    auto uri = project.uri("a+b.svh");
-    if (const auto at = uri.find("%2B"); at != uri.npos)
-        uri.replace(at, 3, "+"); // as some editors send it
-    analyzer.open(uri, "int y = `W;\n");
-    analyzer.get_parsed_state(uri, std::chrono::seconds(10));
-    const Analyzer::NotIndexed rest{{(project.dir / "a+b.svh").string()}, {}};
-    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("top.sv"), {0, 8}), false, &rest),
-                      Catch::Matchers::ContainsSubstring("a+b.svh:1"));
+    const auto check = [](const std::string& name, const std::string& first, const std::string& buffer,
+                          const std::string& other, const std::string& where) {
+        const Project project(name, {{"top.sv", first}, {"a+b.svh", "\n"}, {"x.svh", other}});
+        Analyzer analyzer;
+        project.load(analyzer, "top.sv", false);
+        auto uri = project.uri("a+b.svh");
+        if (const auto at = uri.find("a+b"); at != uri.npos)
+            uri.replace(at, 3, "a%2Bb"); // as some editors send it
+        REQUIRE(uri != project.uri("a+b.svh"));
+        analyzer.open(uri, buffer);
+        analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+        const Analyzer::NotIndexed rest{
+            {(project.dir / "a+b.svh").string(), (project.dir / "x.svh").string()}, {}};
+        const auto& file = project.file("top.sv");
+        CHECK_THROWS_WITH(provide_rename(analyzer,
+                                         rename_params(project.uri("top.sv"),
+                                                       Project::position(file.text, file.marks[0])),
+                                         false, &rest),
+                          Catch::Matchers::ContainsSubstring(where));
+    };
+    check("W", "`define <W> 8\nmodule t;\n  logic [`<W>-1:0] x;\nendmodule\n", "int y = `W;\n", "\n",
+          "a+b.svh:1");
+    // A default is only in the text.
+    check("depth", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n",
+          "`define G(c, s = pth) c.de``s\n",
+          "function void f(p::cfg_c c);\n  `G(c) = 1;\nendfunction\n", "x.svh:2");
 }
 
 TEST_CASE("a name put together of words", "[rename-complete][not-indexed]") {
@@ -2875,6 +2889,9 @@ TEST_CASE("a rename sees what macros make of parts, wherever these are written",
              {"`define ID(x) x\n", "c.`ID(de``pth)"},
              {"`define get_x(a) c.a``pth\n`define G(k, a) `get_``k(a)\n", "`G(x, de)"},
              {"`define DEP depth\n`define AP(M) `M\n", "c.`AP(D``EP)"},
+             {"`define SUF pth\n`define G(x) c.de``x\n", "`G(`SUF)"},
+             {"`define SUF pth\n`define G(x) c.de``x\n`define H(x) `G(x)\n", "`H(`SUF)"},
+             {"`define SUF pth\n`define G c.de```SUF\n", "`G"},
              {"`define G(c, f = depth) c.f\n", "`G(c)"},
              {"`define J(a) a\n`define G(s) c.`J(s)pth\n", "`G(de)"}}) {
         CAPTURE(macros);
@@ -2889,6 +2906,8 @@ TEST_CASE("a rename sees what macros make of parts, wherever these are written",
              {"`define A `GG\n", "`define GG c.depth\n", "`A"},
              {"`define A(x) `GG(x)\n", "`define GG(x) c.de``x\n", "`A(pth)"},
              {"\n", "`define ID(x) x\n", "c.`ID(de``pth)"},
+             {"\n", "`define SUF pth\n`define G(x) c.de``x\n", "`G(`SUF)"},
+             {"\n", "`define FLD depth\n`define G(x) c.x\n", "`G(`FLD)"},
              {"\n", "`define GG(k) `get_``k\n`define get_x c.depth\n", "`GG(x)"}}) {
         CAPTURE(access);
         CHECK(rename(cls, {{"m.sv", macro}, {"g.svh", rest},
