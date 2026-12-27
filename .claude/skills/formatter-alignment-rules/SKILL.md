@@ -76,11 +76,16 @@ oracle checks; these edges are settled:
   {...} p`) is left out of port alignment and written as it is; the other
   ports align. Its members are a block one level in from the port, and
   `var_declaration` aligns them. Not split between the two aligners.
-- **An attribute is no part of the declaration** (`(* keep *) logic a;`): the
-  line is read from the token after it and joins its neighbours' columns
-  where it lands on them. When the attribute pushes the line's name past the
-  shared name column, the line lands on none of the columns and widens none
-  of them (it counts for the type column only).
+- **A field counts for a column only from where the column starts.** What
+  stands before a row and is no part of it -- an attribute
+  (`(* keep *) logic a;`) or a comment, also after a label -- widens nothing, in
+  every aligner. The row joins its neighbours' columns where it lands on them,
+  and a field that starts right of its column widens nothing, the first one
+  included. Columns, minimums and the grid count from the indent, always. Where
+  every row of the group has such text, a column stands further right only if
+  the fields need it, laid out after the shortest one. A comment over several lines inside a
+  row is the same: its last line moves its own row only. A label and `assign `
+  do belong to the statement and count, on top of `lhs_min_width`.
 
 ## Known history (do not repeat these mistakes)
 
