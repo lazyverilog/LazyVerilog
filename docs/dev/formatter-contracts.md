@@ -57,6 +57,7 @@ libraries: macOS once ran other configs than Linux and Windows.
 | throws | `format_source()` does not throw (token-stream safety) |
 | not-idempotent | formatting the output again changes nothing |
 | align-miss | every token AlignPass gave a `target_column` renders at that column, unless it starts its line |
+| align-off-grid | with `tab_align`, an aligned column is a multiple of `indent_size`, from the left margin. A `,` no aligner places is not seen |
 | align-loose | with all minimum widths 0, not adaptive and `tab_align` off (tab stops pad by design), an aligned column touches at least one member of its block: some line has only one blank (or its own spacing) before it -- or a line of the block without that column fills the section before it (`input alu_op_e op_i` sets where `[7:0]` starts on the `logic` lines; the longest port name sets where `[16]` starts; the last enum name has no `,`). The lines of one list are one block, up to a line of it still past `column_limit`, as are a statement and its later lines |
 | call-too-long | `break_policy = "auto"`: a call left on one line does not end past `column_limit` when its `(` is inside the limit |
 | comment-role | a comment read back from the output is own-line or trailing as it was formatted (`ends_line` may change: a list joined onto one line ends no line after `/* c */`) |
@@ -235,8 +236,7 @@ column, as clang-format's WhitespaceManager does. It reads no token. An
 aligner in AlignPass gives it two things:
 
 - an `AlignerSpec`: the cells (a field of text and the token after it that the
-  column places), their minimum widths and blanks, what `tab_align` puts on the
-  grid, and what ends a group;
+  column places), their minimum widths and blanks, and what ends a group;
 - one `AlignRow` per line or list element: the width of each field and the
   tokens to place, read from the item parser's roles (`DeclaratorName`,
   `InitializerAssign`, `ConnectionOpen`, `ItemComma`, ...).
@@ -256,9 +256,6 @@ says, and the item parser should say it instead:
 - `unpacked_dimension()`: which `[` after a port's name opens its dimension;
 - `add_header_port()`: what a port without a direction starts with;
 - `after_macro_line()`: where a port after a macro line starts.
-
-The option on which the aligners still differ (`GridSnap`) keeps each one's
-output as it was before the engine; it is no rule anyone chose.
 
 `tests/test_formatter_align.cpp` tests the engine on hand-made rows, and
 `tests/test_formatter_regressions.cpp` the aligners on source text.
