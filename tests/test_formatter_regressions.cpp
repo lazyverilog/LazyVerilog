@@ -13286,7 +13286,7 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "`ifdef X\n"
          "      input wire a,\n"
          "`endif\n"
-         "  output  reg   [1:0] bb         ,\n"
+         "  output reg [1:0] bb,\n"
          "  /* a comment */ output wire e,\n"
          "  my_t                c     [2]  ,\n"
          "  my_long_type_t      d            // last\n"
@@ -13296,7 +13296,7 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "`ifdef X\n"
          "      input wire a,\n"
          "`endif\n"
-         "  output  reg   [1:0] bb         ,\n"
+         "  output reg [1:0] bb,\n"
          "  /* a comment */ output wire e,\n"
          "  my_t                c     [2]  ,\n"
          "  my_long_type_t      d            // last\n"
@@ -13658,4 +13658,146 @@ TEST_CASE("align by item: a type ending in a comment over lines is measured from
           "  interface /* one\n"
           "   two */ z [2]\n"
           ");\nendmodule\n");
+}
+
+TEST_CASE("align by item: the widest port of the whole group gives way", "[formatter][regression][align]") {
+    // What stands between the ports and ends no group: a comment line, a port
+    // that spans lines.  The short ports after it leave no group.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 50;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 1;
+    CHECK(format_stable("module m (\ninput logic aaaa,\n// own\ninput some_long_type_t b,\n"
+                        "input logic [7:0] a_long_name_of_a_port,\n// own\ninput logic cc,\ninput logic dd\n);\nendmodule\n",
+                        opts) ==
+          "module m(\n"
+          "  input logic            aaaa ,\n"
+          "  // own\n"
+          "  input some_long_type_t b    ,\n"
+          "  input logic [7:0] a_long_name_of_a_port,\n"
+          "  // own\n"
+          "  input logic cc ,\n"
+          "  input logic dd\n"
+          ");\nendmodule\n");
+    CHECK(format_stable("module m (\ninput some_long_type_t b,\ninput logic [7:0] a_long_name_of_a_port,\n"
+                        "input struct packed {\nlogic x;\n} s,\ninput logic cc,\ninput logic dd\n);\nendmodule\n",
+                        opts) ==
+          "module m(\n"
+          "  input some_long_type_t b ,\n"
+          "  input logic [7:0] a_long_name_of_a_port,\n"
+          "  input struct packed {\n"
+          "    logic x;\n"
+          "  } s,\n"
+          "  input logic cc ,\n"
+          "  input logic dd\n"
+          ");\nendmodule\n");
+}
+
+TEST_CASE("align by item: a comma that starts a line holds up no port", "[formatter][regression][align]") {
+    // The last line is too long, and its `,` is the port's above.  It has no
+    // column there, or the ports of that group waited for it to give way.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 50;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 1;
+    CHECK(format_stable("module m (\ninput some_long_type_t b,\ninput logic [7:0] a_long_name_of_a_port,\ninput logic cc // c\n"
+                        ", input logic [7:0] another_and_much_longer_name_of_a_port\n);\nendmodule\n",
+                        opts) ==
+          "module m(\n"
+          "  input some_long_type_t b ,\n"
+          "  input logic [7:0] a_long_name_of_a_port,\n"
+          "  input logic cc // c\n"
+          "  , input logic [7:0] another_and_much_longer_name_of_a_port\n"
+          ");\nendmodule\n");
+}
+
+TEST_CASE("align by item: a connection whose `(` stands on a line of its own gives way",
+          "[formatter][regression][align]") {
+    // The `)` is on the line that is too long, the name on the line above.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    opts.instance.align = true;
+    opts.instance.align_adaptive = false;
+    opts.instance.instance_port_name_width = 0;
+    CHECK(format_stable("module m;\nsub u (\n.a(bb),\n.name // c\n(a_value_that_is_wide[7:0]),\n"
+                        ".a_long_name_of_a_port(c),\n.d(e)\n);\nendmodule\n",
+                        opts) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .a (bb),\n"
+          "    .name // c\n"
+          "        (a_value_that_is_wide[7:0]),\n"
+          "    .a_long_name_of_a_port (c),\n"
+          "    .d                     (e)\n"
+          "  );\nendmodule\n");
+}
+
+TEST_CASE("align by item: a long declaration list gives way line by line", "[formatter][regression][align]") {
+    // Forty declarations leave the group one after the other; the short ones
+    // stay in line with each other.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 60;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section1_min_width = 0;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+    std::string source = "module m;\n";
+    for (int i = 0; i < 40; ++i)
+        source += "t" + std::string(40 - i, 'x') + " s" + std::string(10 + i, 'y') + ";\n";
+    source += "a_t a;\nbbbb_t bbb;\n";
+    const std::string out = format_stable(source + "endmodule\n", opts);
+    CHECK(out.find("\n  a_t    a " + std::string(47, ' ') + " ;\n  bbbb_t bbb") != std::string::npos);
+}
+
+TEST_CASE("align by item: a line that hangs under an aligned one counts for it", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    opts.statement.align = true;
+    opts.statement.align_adaptive = false;
+    opts.statement.lhs_min_width = 0;
+    const std::string out = format_stable("module m;\ninitial begin\na_target_of_width = 1;\n"
+                                          "b = f(aaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbb);\nend\nendmodule\n",
+                                          opts);
+    size_t from = 0;
+    for (size_t nl; (nl = out.find('\n', from)) != std::string::npos; from = nl + 1)
+        CHECK(nl - from <= 40);
+}
+
+TEST_CASE("align by item: a comment over lines does not cost its line the columns", "[formatter][regression][align]") {
+    // The line the comment ends on is measured from its own start.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 36;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section1_min_width = 0;
+    opts.var_declaration.section2_min_width = 0;
+    opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+    CHECK(format_stable("module m;\nlogic z /* o\n     two words */;\npkg::a_long_type_t b;\n"
+                        "logic a_name_that_is_long;\nendmodule\n",
+                        opts) ==
+          "module m;\n"
+          "  logic              z /* o\n"
+          "     two words */     ;\n"
+          "  pkg::a_long_type_t b;\n"
+          "  logic a_name_that_is_long;\n"
+          "endmodule\n");
 }

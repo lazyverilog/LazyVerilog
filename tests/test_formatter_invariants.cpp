@@ -1649,7 +1649,6 @@ TEST_CASE("invariant: the alignment engine computes every column", "[formatter][
     const std::map<std::string, std::string> writers = {
         {"place_columns", "takes them from the engine"},
         {"shift_column_anchored_lines", "moves them with the line they stand on"},
-        {"align_header_port_types", "the older writer of header port columns, until it goes"},
     };
     const std::regex write("\\btarget_column\\s*([-+]?=)(?!=)|\\balign\\s*\\.\\s*enabled\\s*=(?!=)"
                            // All of it at once; `AlignMetadata{}` sets none.

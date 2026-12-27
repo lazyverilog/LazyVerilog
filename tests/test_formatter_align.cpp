@@ -1,6 +1,7 @@
 // The alignment engine (src/features/formatter_align.hpp) on hand-made rows:
 // widths and anchors in, columns out, no token read.
 
+#include <chrono>
 #include <catch2/catch_test_macros.hpp>
 
 #include "features/formatter_align.hpp"
@@ -356,11 +357,121 @@ TEST_CASE("align engine: groups", "[formatter][align-engine]") {
     split = rows;
     split[0].scope = 7;
     CHECK(columns(spec, split) == two);
-    // A row that gives way takes no column, and splits its group.
-    split = rows;
-    split[1].yields = true;
-    CHECK(columns(spec, split) == Columns{{at(0, 0), 2}, {at(2, 0), 3}});
     // A group smaller than min_rows is left as it is spaced.
     spec.min_rows = 2;
-    CHECK(columns(spec, split).empty());
+    CHECK(columns(spec, {rows[0]}).empty());
+}
+
+namespace {
+
+// The anchor of row `r` below; the token before it starts the line.
+size_t anchor(size_t r) { return at(r, 1); }
+
+// Rows of one field, its anchor, and text after it: `aa =1234`.
+struct Limited {
+    std::vector<AlignRow> rows;
+    std::vector<int> stands;
+    void add(int field, int rest, int indent = 0) {
+        const size_t r = rows.size();
+        rows.push_back(row(r, {field}));
+        rows[r].cells[0].anchor = anchor(r);
+        rows[r].indent = indent;
+        stands.resize(at(r + 1, 0), 0);
+        stands[anchor(r)] = indent + field;
+        rows[r].lines = {{.first = at(r, 0), .last = anchor(r), .width = indent + field + rest}};
+    }
+    Columns run(int limit, size_t min_rows = 1) const {
+        AlignerSpec spec;
+        spec.cells = {cell(0, 0)};
+        spec.min_rows = min_rows;
+        Columns out;
+        for (const AlignedColumn& c : AlignEngine(spec, limit, stands).run(rows))
+            CHECK(out.emplace(c.token, c.column).second);
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("align engine: a row past the limit leaves its group", "[formatter][align-engine]") {
+    Limited t;
+    for (const auto& [field, rest] : std::vector<std::pair<int, int>>{{2, 5}, {6, 1}, {3, 9}, {4, 2}})
+        t.add(field, rest);
+    // The third ends at 15 and splits the group.
+    CHECK(t.run(15) == Columns{{anchor(0), 6}, {anchor(1), 6}, {anchor(2), 6}, {anchor(3), 6}});
+    CHECK(t.run(14) == Columns{{anchor(0), 6}, {anchor(1), 6}, {anchor(3), 4}});
+    // The first ends at 11: with it gone the second is alone.
+    CHECK(t.run(10) == Columns{{anchor(1), 6}, {anchor(3), 4}});
+    CHECK(t.run(10, 2).empty());
+    // A line past the limit unpadded holds no column, whatever its group does.
+    CHECK(t.run(6) == Columns{{anchor(3), 4}});
+    CHECK(t.run(5).empty());
+
+    // Of the lines past it the widest unpadded one leaves, the first of
+    // equals; the others may fit without it.
+    Limited equal;
+    equal.add(8, 3);
+    equal.add(2, 9);
+    equal.add(2, 9);
+    CHECK(equal.run(11) == Columns{{anchor(0), 8}, {anchor(2), 2}});
+
+    // The columns count from the first row's indent.  With it gone they move
+    // right, and a line that fitted does no longer.
+    Limited deeper;
+    deeper.add(2, 12);
+    deeper.add(6, 1, 4);
+    deeper.add(2, 5);
+    CHECK(deeper.run(13) == Columns{{anchor(1), 10}});
+}
+
+TEST_CASE("align engine: a line that moves with a row counts for it", "[formatter][align-engine]") {
+    // `a =f(b,` / `     c)` -- the second line stands under the `(`.
+    Limited t;
+    t.add(6, 1);
+    t.add(2, 5);
+    const size_t open = anchor(1) + 1;
+    t.rows[1].lines[0].last = open;
+    t.rows[1].lines.push_back({.width = 10, .moves_with = open});
+    CHECK(t.run(14) == Columns{{anchor(0), 6}, {anchor(1), 6}});
+    CHECK(t.run(13) == Columns{{anchor(0), 6}});
+    // A comment's last line stops at column 0 for the first three columns.
+    t.rows[1].lines[1].slack = 3;
+    CHECK(t.run(11) == Columns{{anchor(0), 6}, {anchor(1), 6}});
+    CHECK(t.run(10) == Columns{{anchor(0), 6}});
+    // One that is past the limit anyhow, and does not move, asks for nothing.
+    t.rows[0].cells[0].width = 2;
+    t.stands[anchor(0)] = 2;
+    CHECK(t.run(9) == Columns{{anchor(0), 2}, {anchor(1), 2}});
+
+    // The line under it can hold a row of its own, in a later group.
+    Limited two;
+    two.add(6, 1);
+    two.add(2, 5);
+    two.add(2, 3, 8);
+    two.rows[2].scope = 1;
+    two.rows[1].lines[0].last = open;
+    two.rows[2].lines[0].moves_with = open;
+    two.rows[2].lines[0].shifts = true;
+    const Columns above = {{anchor(0), 6}, {anchor(1), 6}};
+    CHECK(two.run(17) == Columns{{anchor(0), 6}, {anchor(1), 6}, {anchor(2), 10}});
+    CHECK(two.run(16) == above);
+}
+
+TEST_CASE("align engine: thousands of rows leave one group one by one", "[formatter][align-engine][scaling]") {
+    // Each row sets the column and pushes the next ones past the limit.
+    const auto seconds = [](int n) {
+        Limited t;
+        for (int i = 0; i < n; ++i)
+            t.add(1 + i * 40 / n, 45 - i * 40 / n);
+        double best = 1e9;
+        for (int k = 0; k < 5; ++k) {
+            const auto start = std::chrono::steady_clock::now();
+            CHECK(t.run(50).size() < static_cast<size_t>(n));
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        }
+        return best;
+    };
+    const double ratio = seconds(16000) / (8 * seconds(2000));
+    INFO("16000 rows against 8 x 2000: " << ratio);
+    CHECK(ratio < 4);
 }

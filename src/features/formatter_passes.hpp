@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -4524,46 +4525,21 @@ public:
                ends_verbatim_line(tokens[k - 1]);
     }
 
-    // The first token of the line `k` is on.
-    static std::vector<size_t> line_starts(const TokenStream& tokens) {
-        std::vector<size_t> start(tokens.size(), 0);
-        for (size_t i = 1; i < tokens.size(); ++i)
-            start[i] = starts_line(tokens, i) ? i : start[i - 1];
-        return start;
-    }
-
-    // Alignment gives way on the line starting at `line_first`: it ran past
-    // column_limit with its columns, so the next run() leaves it out of
-    // every group, which splits there.  Returns false if it already did.
-    bool yield_line(size_t line_first) {
-        if (yielded_.size() <= line_first)
-            yielded_.resize(line_first + 1, false);
-        if (yielded_[line_first])
-            return false;
-        yielded_[line_first] = true;
-        return true;
-    }
-
     void run(TokenStream& tokens) {
         for (auto& t : tokens)
             t.mutable_.align = AlignMetadata{};
-        starts_ = line_starts(tokens);
+        stale_ = true;
         const std::vector<RenderedLine> lines = rendered_lines(tokens);
         align_statements(tokens, lines);
         align_variables(tokens, lines);
         align_body_ports(tokens, lines);
-        align_header_port_types(tokens, lines);
-        align_header_ports(tokens);
+        align_header_port_types(tokens, lines, align_header_ports(tokens));
         align_instances(tokens);
         align_enums(tokens);
         align_modports(tokens);
-        shift_column_anchored_lines(tokens, opts_.blank_lines_between_items);
+        shift_column_anchored_lines(tokens);
     }
 private:
-    // True when `k`'s line gives way (yield_line()).
-    bool yields(size_t k) const {
-        return k < starts_.size() && starts_[k] < yielded_.size() && yielded_[starts_[k]];
-    }
 
     // ---- one row per line ----------------------------------------------------
 
@@ -4594,19 +4570,18 @@ private:
     // row.
     template <class Read>
     void align_lines(TokenStream& tokens, const AlignerSpec& spec, const std::vector<RenderedLine>& lines,
-                     Read read) const {
+                     Read read) {
+        measure(tokens);
         std::vector<AlignRow> rows;
         uint8_t before = 0;
         size_t covered = 0;
         for (const RenderedLine& line : lines) {
             AlignRow row;
-            const bool gives_way = yields(line.first);
-            const size_t last = gives_way ? npos : read(line, row);
+            const size_t last = read(line, row);
             if (last == npos) {
                 // The later lines of the row before end no group.
-                if (gives_way || rows.empty() || line.first > covered)
-                    before |= gives_way                             ? BreakForeign
-                              : is_comment(tokens[line.first])      ? BreakComment
+                if (rows.empty() || line.first > covered)
+                    before |= is_comment(tokens[line.first])        ? BreakComment
                               : tokens[line.first].lex.is_directive ? BreakDirective
                                                                     : BreakForeign;
                 continue;
@@ -4621,7 +4596,7 @@ private:
     }
 
     // `assign y = a;` -- the target | `=`
-    void align_statements(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
+    void align_statements(TokenStream& tokens, const std::vector<RenderedLine>& lines) {
         const auto& options = opts_.statement;
         if (!options.align)
             return;
@@ -4752,7 +4727,7 @@ private:
     }
 
     // `logic [3:0] a = 1;` -- type | `[3:0]` | name | `= 1` | `;`
-    void align_variables(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
+    void align_variables(TokenStream& tokens, const std::vector<RenderedLine>& lines) {
         const auto& options = opts_.var_declaration;
         if (!options.align)
             return;
@@ -4908,7 +4883,7 @@ private:
     // `input logic [1:0] a [2], b;` -- the ports a module's body or a
     // subroutine's declares, a line each.  Each name after the first has
     // columns of its own.
-    void align_body_ports(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
+    void align_body_ports(TokenStream& tokens, const std::vector<RenderedLine>& lines) {
         if (!opts_.port_declaration.align)
             return;
         AlignerSpec spec = port_spec();
@@ -4967,18 +4942,77 @@ private:
     // What the aligners below hand the engine (formatter_align.hpp).  Which
     // token is an anchor is a role SyntaxPass wrote; they only measure.
 
+    // Is `k` in a column?  A token that starts its line stands at the indent:
+    // a `,` or a `(` a comment or a directive put there.
+    static bool in_column(const TokenStream& tokens, size_t k) { return k != npos && !starts_line(tokens, k); }
     // Puts the columns the engine finds for `rows` on their tokens.
-    static void place_columns(TokenStream& tokens, const AlignerSpec& spec, const std::vector<AlignRow>& rows) {
-        for (const AlignedColumn& c : AlignEngine(spec).run(rows)) {
+    void place_columns(TokenStream& tokens, const AlignerSpec& spec, std::vector<AlignRow> rows) {
+        if (opts_.has_line_limit())
+            for (AlignRow& row : rows)
+                add_lines(tokens, row);
+        AlignEngine engine = opts_.has_line_limit() ? AlignEngine(spec, opts_.line_limit(), standing_.column)
+                                                    : AlignEngine(spec);
+        for (const AlignedColumn& c : engine.run(rows)) {
+            if (!in_column(tokens, c.token))
+                continue;
             tokens[c.token].mutable_.align.enabled = true;
             tokens[c.token].mutable_.align.target_column = c.column;
+            stale_ = true;
         }
+    }
+    // The lines the row's columns move.
+    void add_lines(const TokenStream& tokens, AlignRow& row) const {
+        std::vector<size_t> on;
+        const auto add = [&](size_t anchor) {
+            if (in_column(tokens, anchor))
+                on.push_back(standing_.line_of[anchor]);
+        };
+        for (const RowCell& cell : row.cells)
+            add(cell.anchor);
+        for (const RowTail& t : row.tail) {
+            add(t.name);
+            if (t.name != npos)
+                add(t.delimiter);
+        }
+        add(row.trailing);
+        std::sort(on.begin(), on.end());
+        on.erase(std::unique(on.begin(), on.end()), on.end());
+        for (size_t line : on)
+            row.lines.push_back(standing_.lines[line].moved);
+        // A line without a column moves as a token on one of these does, or
+        // on another such line.  Of those that move together the widest stands
+        // for all.
+        struct Moved {
+            size_t line;
+            size_t with; // npos for a line with a column
+            int slack;
+        };
+        std::map<std::pair<size_t, int>, int> widest;
+        std::vector<Moved> todo;
+        for (size_t line : on)
+            todo.push_back({line, npos, 0});
+        while (!todo.empty()) {
+            const Moved at = todo.back();
+            todo.pop_back();
+            for (size_t next = standing_.lines[at.line].first_moved; next != npos; next = standing_.lines[next].next_moved) {
+                if (std::binary_search(on.begin(), on.end(), next))
+                    continue;
+                const RowLine& line = standing_.lines[next].moved;
+                const Moved moved{next, at.with != npos ? at.with : line.moves_with, at.slack + line.slack};
+                int& width = widest.try_emplace({moved.with, moved.slack}, line.width).first->second;
+                width = std::max(width, line.width);
+                todo.push_back(moved);
+            }
+        }
+        for (const auto& [with, width] : widest)
+            row.lines.push_back({.width = width, .moves_with = with.first, .slack = with.second});
     }
     int grid() const { return opts_.tab_align ? opts_.indent_size : 0; }
 
     // Calls `align(open, items)` for each broken list of `kind`.
     template <class Align>
-    static void for_each_list(const TokenStream& tokens, WrapListKind kind, Align align) {
+    void for_each_list(const TokenStream& tokens, WrapListKind kind, Align align) {
+        measure(tokens);
         for (size_t open = 0; open < tokens.size(); ++open) {
             const WrapMetadata& wrap = tokens[open].mutable_.wrap;
             const size_t close = tokens[open].immutable.syntax.matching_token;
@@ -4987,14 +5021,11 @@ private:
         }
     }
     // The indent is the element's, not that of the token its first field starts
-    // with, which can stand mid-line (`(* k *) input a`).  `field` is on the
-    // line that gives way, which the element can start above.
-    AlignRow element_row(const TokenStream& tokens, size_t open, const ListItem& item, size_t field,
-                         size_t cells) const {
+    // with, which can stand mid-line (`(* k *) input a`).
+    static AlignRow element_row(const TokenStream& tokens, size_t open, const ListItem& item, size_t cells) {
         AlignRow row;
         row.indent = tokens[item.first].mutable_.indent.base_indent;
         row.scope = open;
-        row.yields = yields(field);
         row.cells.resize(cells);
         return row;
     }
@@ -5052,58 +5083,13 @@ private:
         return true;
     }
 
-    // A second writer of the header ports' columns: align_header_ports()
-    // overwrites what it has a row for, a port after a macro line it has not.
-    // It goes in a later change; nothing else computes a column outside the
-    // engine (invariant "the alignment engine computes every column").
-    void align_header_port_types(TokenStream& tokens, const std::vector<RenderedLine>& lines) const {
-        if (!opts_.port_declaration.align)
-            return;
-        for (const auto& ln : lines) {
-            if (yields(ln.first) || !is_port_direction(tokens[ln.first].lex.kind) ||
-                tokens[ln.first].immutable.syntax.paren_depth == 0)
-                continue;
-            // Module ports only: a hanging function or task argument list
-            // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
-            // direction-led lines too, and its layout places them.
-            const size_t list_delim = layout_prev(tokens, ln.first);
-            if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
-                continue;
-            size_t dim = npos;
-            for (size_t k = ln.first + 1; k < ln.end; ++k) {
-                if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) ||
-                    kind_is(tokens[k], TK::OpenBrace))
-                    break;
-                // A `[` inside `(...)` is no dimension of the port.
-                if (kind_is(tokens[k], TK::OpenBracket) &&
-                    innermost_open(tokens, k) == innermost_open(tokens, ln.first)) {
-                    dim = k;
-                    break;
-                }
-            }
-            if (dim == npos)
-                continue;
-            size_t type_first = layout_next(tokens, ln.first + 1, dim);
-            if (type_first == npos || type_first >= dim)
-                continue;
-            int base = tokens[ln.first].mutable_.indent.base_indent;
-            int type_col = base + token_width(tokens[ln.first]) + 1;
-            tokens[type_first].mutable_.align.enabled = true;
-            tokens[type_first].mutable_.align.target_column = type_col;
-            int type_width = rendered_width(tokens, type_first, dim);
-            int dim_target = type_col + type_width + 1;
-            if (!opts_.port_declaration.align_adaptive)
-                dim_target = std::max(dim_target, base + opts_.port_declaration.section1_min_width +
-                                                  opts_.port_declaration.section2_min_width);
-            tokens[dim].mutable_.align.enabled = true;
-            tokens[dim].mutable_.align.target_column = dim_target;
-        }
-    }
     // `input logic [7:0] a [2],` -- the ports of a module's header.
-    void align_header_ports(TokenStream& tokens) const {
+    // Returns the tokens its rows start with.
+    std::set<size_t> align_header_ports(TokenStream& tokens) {
+        std::set<size_t> starts;
         const auto& options = opts_.port_declaration;
         if (!options.align)
-            return;
+            return starts;
         AlignerSpec spec = port_spec();
         // Columns every row shares keep one for the direction and its blank
         // where no port has a direction.
@@ -5122,10 +5108,57 @@ private:
                 ListItem last = port;
                 while (n + 1 < items.size() && shares_row(tokens, items[n], items[n + 1]))
                     last = items[++n];
+                const size_t before = rows.size();
                 add_header_port(tokens, open, port, last, rows);
+                if (rows.size() > before)
+                    starts.insert(port.first);
             }
             place_columns(tokens, spec, rows);
         });
+        return starts;
+    }
+    // The type and the dimension of a header port that is no row of
+    // align_header_ports(), such as one that spans lines.  Each stands for
+    // itself.
+    void align_header_port_types(TokenStream& tokens, const std::vector<RenderedLine>& lines,
+                                 const std::set<size_t>& ports) {
+        const auto& options = opts_.port_declaration;
+        if (!options.align)
+            return;
+        AlignerSpec spec;
+        spec.cells = {{.gap = 1, .adaptive = true},
+                      {.min_width = options.align_adaptive ? 0 : options.section1_min_width + options.section2_min_width,
+                       .gap = 1,
+                       .adaptive = true}};
+        spec.fixed_sections = true;
+        align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
+            return ports.count(line.first) ? npos : header_port_type_row(tokens, line, row);
+        });
+    }
+    static size_t header_port_type_row(const TokenStream& tokens, const RenderedLine& line, AlignRow& row) {
+        if (!is_port_direction(tokens[line.first].lex.kind) || tokens[line.first].immutable.syntax.paren_depth == 0)
+            return npos;
+        // Module ports only: a hanging function or task argument list
+        // (`f(input logic [7:0] a,` / `input logic [7:0] b,`) has
+        // direction-led lines too, and its layout places them.
+        const size_t list_delim = layout_prev(tokens, line.first);
+        if (list_delim == npos || tokens[list_delim].mutable_.wrap.list_kind != WrapListKind::ModulePorts)
+            return npos;
+        for (size_t k = line.first + 1; k < line.end; ++k) {
+            if (kind_is(tokens[k], TK::Semicolon) || kind_is(tokens[k], TK::Comma) || kind_is(tokens[k], TK::OpenBrace))
+                return npos;
+            // A `[` inside `(...)` is no dimension of the port.
+            if (!kind_is(tokens[k], TK::OpenBracket) || innermost_open(tokens, k) != innermost_open(tokens, line.first))
+                continue;
+            const size_t type = layout_next(tokens, line.first + 1, k);
+            if (type == npos)
+                return npos;
+            row.scope = line.first;
+            row.cells = {{.width = token_width(tokens[line.first]), .anchor = type, .gap = 1},
+                         {.width = rendered_width(tokens, type, k), .anchor = k, .gap = 1}};
+            return line.end - 1;
+        }
+        return npos;
     }
     // Where the element starts: past a macro that is an element of its own
     // (MacroItemEnd) and ends its line, `` `PORTS `` / `output logic bb`.
@@ -5159,7 +5192,7 @@ private:
         if (!directed && !kind_is(tokens[port.first], TK::InterfaceKeyword) &&
             !kind_is(tokens[port.first], TK::Identifier))
             return;
-        AlignRow row = element_row(tokens, open, port, port.first, 5);
+        AlignRow row = element_row(tokens, open, port, 5);
         size_t before = port.first;
         while (before > open + 1 && !starts_line(tokens, before) && is_block_comment(tokens[before - 1]))
             --before;
@@ -5202,7 +5235,7 @@ private:
     }
 
     // `.name (signal)` -- `.name` | `(` and connection | `)`
-    void align_instances(TokenStream& tokens) const {
+    void align_instances(TokenStream& tokens) {
         const auto& options = opts_.instance;
         if (!options.align)
             return;
@@ -5237,7 +5270,7 @@ private:
         // `(* k *) .a(b)` and `` `PORTS .a(b) `` have no columns.
         if (dot != item.first)
             return;
-        AlignRow row = element_row(tokens, open, item, name, 2);
+        AlignRow row = element_row(tokens, open, item, 2);
         row.cells[0] = {.width = 1 + token_width(tokens[name]), .anchor = paren};
         // `, .rst_n(rst_n)` -- a comma that had to stay in front of its
         // connection (after a `//` comment or a directive) shares the row and
@@ -5263,7 +5296,7 @@ private:
     }
 
     // `NAME = 3'd4,` -- name | `=` and value | `,`
-    void align_enums(TokenStream& tokens) const {
+    void align_enums(TokenStream& tokens) {
         const auto& options = opts_.enum_declaration;
         if (!options.align)
             return;
@@ -5310,7 +5343,7 @@ private:
                 for (size_t k = first + 1; k < name_end; ++k)
                     if (is_code_token(tokens[k]) && starts_line(tokens, k))
                         first = k;
-                AlignRow row = element_row(tokens, open, item, first, 2);
+                AlignRow row = element_row(tokens, open, item, 2);
                 row.cells[0] = {.width = rendered_width(tokens, first, name_end), .anchor = eq};
                 // The blank an escaped name ends with is counted only while no
                 // member has a value, as it always was.
@@ -5335,7 +5368,7 @@ private:
     }
 
     // `input  a,` -- direction | name | `,`
-    void align_modports(TokenStream& tokens) const {
+    void align_modports(TokenStream& tokens) {
         if (!opts_.modport.align)
             return;
         AlignerSpec spec;
@@ -5352,7 +5385,7 @@ private:
                 const size_t name = direction == npos ? npos : layout_next(tokens, direction + 1, item.last + 1);
                 if (name == npos)
                     continue;
-                AlignRow row = element_row(tokens, open, item, direction, 2);
+                AlignRow row = element_row(tokens, open, item, 2);
                 row.cells[0] = {.width = token_width(tokens[direction]), .anchor = name};
                 // `import task send(` ... `),` broken over lines, and names
                 // sharing the row, `output addr, wdata,`: their commas stay
@@ -5368,85 +5401,161 @@ private:
         });
     }
 
+    // ---- where the tokens stand ----------------------------------------------
+
+    // A line of the text.  One that starts inside a block comment has the
+    // comment for its first token.
+    struct StandingLine {
+        RowLine moved;
+        int shift{0};             // how far its indent moved with its anchor
+        size_t first_moved{npos}; // the lines that move with a token on it
+        size_t next_moved{npos};
+    };
+    // The text as render_tokens() will print it, by the columns placed so far.
+    struct Standing {
+        std::vector<int> column;     // of each token
+        std::vector<size_t> line_of; // each token starts on
+        std::vector<StandingLine> lines;
+    };
+    void measure(const TokenStream& tokens) {
+        if (stale_ && opts_.has_line_limit())
+            standing_ = stand(tokens, opts_.blank_lines_between_items);
+        stale_ = false;
+    }
+
+    // Where the last line of a block comment ends when the comment starts at
+    // `column`, as append_shifted_comment() writes it.
+    struct CommentEnd {
+        int column;
+        int slack;  // RowLine::slack
+        bool moves; // the lines move with the comment
+    };
+    static CommentEnd comment_end(const Tok& tok, int column) {
+        const std::string_view text = tok.lex.text;
+        const int source = tok.immutable.comment.source_column;
+        if (source < 0)
+            return {last_line_columns(text), 0, false};
+        const std::string_view line = text.substr(last_newline_offset(text) + 1);
+        const size_t lead = std::min(line.find_first_not_of(" \t"), line.size());
+        const int start = static_cast<int>(lead) + column - source;
+        const int width = column == source ? last_line_columns(text)
+                                           : std::max(0, start) + text_columns(line.substr(lead));
+        return {width, std::max(0, -start), true};
+    }
+
     // WrapPass measures a hanging list's column (and a block call's name
     // column) from the spacing alone, before any padding exists:
     //
     //   y          = f(a,
     //         b);          <- measured from `y = f(`
     //
-    // Walk the lines the way render_tokens() will, tracking how far each
-    // token has been pushed right of where WrapPass measured it, and move
-    // each line whose indent was measured from a column by the drift of that
-    // column's token.  The drift carries the anchor line's own shift, so a
-    // list nested in a shifted list moves with it.  Alignment targets on a
-    // shifted line move with the line, keeping their padding.
-    static void shift_column_anchored_lines(TokenStream& tokens, int blank_lines_between_items) {
+    // The walk tracks how far each token has been pushed right of where
+    // WrapPass measured it, and a line whose indent was measured from a column
+    // moves by the drift of that column's token.  The drift carries the anchor
+    // line's own shift, so a list nested in a shifted list moves with it.
+    // Columns on a shifted line move with the line, keeping their padding.
+    static Standing stand(const TokenStream& tokens, int blank_lines_between_items) {
+        Standing out;
+        out.column.assign(tokens.size(), 0);
+        out.line_of.assign(tokens.size(), 0);
         std::vector<int> drift(tokens.size(), 0);
         int col = 0;     // column as rendered
         int natural = 0; // column as WrapPass measured it
-        int line_shift = 0;
         bool at_line_start = true;
+        const auto start_line = [&](size_t first, size_t moves_with, int slack) {
+            StandingLine line;
+            line.moved.first = line.moved.last = first;
+            line.moved.moves_with = moves_with;
+            line.moved.slack = slack;
+            if (moves_with != npos)
+                line.next_moved = std::exchange(out.lines[out.line_of[moves_with]].first_moved, out.lines.size());
+            out.lines.push_back(line);
+        };
+        const auto end_at = [&](size_t i, int width) {
+            out.lines.back().moved.last = i;
+            out.lines.back().moved.width = width;
+        };
         for (size_t i = 0; i < tokens.size(); ++i) {
-            Tok& tok = tokens[i];
+            const Tok& tok = tokens[i];
+            const std::string_view text = tok.lex.text;
+            const size_t nl = last_newline_offset(text);
+            const size_t first_nl = nl == std::string_view::npos ? nl : text.find('\n');
             // BlankLinePass runs later; a blank line it will emit breaks the line too.
             if (i > 0 && (tok.mutable_.wrap.must_break_before ||
                           (blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i))))
                 at_line_start = true;
-            if (is_passthrough(tok)) {
-                // Emitted verbatim with no indent, as render_tokens() does.
-                if (at_line_start) {
-                    col = natural = 0;
-                    line_shift = 0;
-                }
-                drift[i] = col - natural;
-                std::string_view text(tok.lex.text);
-                const size_t nl = last_newline_offset(text);
-                if (nl == std::string_view::npos) {
-                    col += text_columns(text);
-                    natural += text_columns(text);
-                    at_line_start = false;
-                } else {
-                    col = natural = last_line_columns(text);
-                    line_shift = 0;
-                    at_line_start = col == 0;
-                }
-                if (tok.mutable_.wrap.must_break_after) at_line_start = true;
-                continue;
-            }
-            if (at_line_start) {
-                const int indent = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent;
+            const bool starts = at_line_start;
+            if (starts) {
                 const size_t anchor = tok.mutable_.indent.anchor_token;
-                line_shift = (anchor != npos && anchor < i) ? drift[anchor] : 0;
-                tok.mutable_.align.indent_shift = line_shift;
-                natural = std::max(0, indent);
-                col = std::max(0, indent + line_shift);
-                at_line_start = false;
+                const bool hangs = !is_passthrough(tok) && anchor != npos && anchor < i;
+                start_line(i, hangs ? anchor : npos, 0);
+                out.lines.back().moved.shifts = hangs;
+                out.lines.back().shift = hangs ? drift[anchor] : 0;
+            }
+            at_line_start = false;
+            out.line_of[i] = out.lines.size() - 1;
+            if (is_passthrough(tok)) {
+                // Emitted verbatim with no indent.
+                if (starts)
+                    col = natural = 0;
+            } else if (starts) {
+                natural = tok.mutable_.indent.base_indent + tok.mutable_.indent.continuation_indent;
+                col = std::max(0, natural + out.lines.back().shift);
+                natural = std::max(0, natural);
             } else {
                 const int spaces = tok.mutable_.space.spaces_before;
                 natural += spaces;
-                int gap = spaces;
-                if (tok.mutable_.align.enabled && tok.mutable_.align.target_column >= 0) {
-                    tok.mutable_.align.target_column += line_shift;
-                    if (col < tok.mutable_.align.target_column)
-                        gap = std::max(gap, tok.mutable_.align.target_column - col);
-                }
-                col += gap;
+                col += spaces;
+                if (tok.mutable_.align.enabled && tok.mutable_.align.target_column >= 0)
+                    col = std::max(col, tok.mutable_.align.target_column + out.lines.back().shift);
             }
+            out.column[i] = col;
             drift[i] = col - natural;
-            // A block comment spanning lines ends on a line no padding reached.
-            if (const size_t nl = last_newline_offset(tok.lex.text); nl != std::string::npos) {
-                col = natural = last_line_columns(tok.lex.text);
-                line_shift = 0;
-            } else {
+            // A trailing `//` comment does not count.
+            if (starts || !is_line_comment(tok)) {
+                std::string_view shown = text.substr(0, first_nl);
+                while (!shown.empty() && (shown.back() == ' ' || shown.back() == '\r'))
+                    shown.remove_suffix(1);
+                end_at(i, shown.size() == text.size() ? col + token_width(tok) : col + text_columns(shown));
+            }
+            if (nl == std::string_view::npos) {
                 col += token_width(tok);
                 natural += token_width(tok);
+            } else {
+                const CommentEnd end = is_passthrough(tok) ? CommentEnd{last_line_columns(text), 0, false}
+                                                           : comment_end(tok, col);
+                natural = is_passthrough(tok) ? end.column : comment_end(tok, natural).column;
+                col = end.column;
+                at_line_start = is_passthrough(tok) && col == 0;
+                if (!at_line_start) {
+                    start_line(i, end.moves ? i : npos, end.slack);
+                    end_at(i, col);
+                }
             }
-            if (tok.mutable_.wrap.must_break_after) at_line_start = true;
+            if (tok.mutable_.wrap.must_break_after)
+                at_line_start = true;
+        }
+        return out;
+    }
+    // Moves the lines, and the columns on them, by what the columns above them
+    // did to their indent.
+    void shift_column_anchored_lines(TokenStream& tokens) const {
+        const Standing standing = stand(tokens, opts_.blank_lines_between_items);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const StandingLine& line = standing.lines[standing.line_of[i]];
+            if (line.shift == 0 || is_passthrough(tokens[i]))
+                continue;
+            AlignMetadata& align = tokens[i].mutable_.align;
+            if (line.moved.first == i)
+                align.indent_shift = line.shift;
+            else if (align.enabled && align.target_column >= 0)
+                align.target_column += line.shift;
         }
     }
     const FormatOptions& opts_;
-    std::vector<size_t> starts_; // line_starts() of the run
-    std::vector<bool> yielded_; // by a line's first token: the line gives way (yield_line())
+    // Measured with a column limit only; `stale_` once a column is placed.
+    Standing standing_;
+    bool stale_{true};
 };
 
 // The spaces SpacingPass puts before token `i` on a line it shares with
