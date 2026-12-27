@@ -191,3 +191,16 @@ decisions the item parser could write as facts:
 - `add_header_port()`: a port with no direction starts with `interface` or an identifier.
 - `after_macro_line()`: `top_level_list_items()` does not split at a macro line, so the port aligner does; it goes with finding 16.
 - `align_header_port_types()`: the older writer (finding 1).
+
+## 27. The statement aligner takes a line that goes on with a declaration (any setting with `statement.align`)
+
+A line that starts inside a statement can hold an `=` of a later declarator. `can_hold_assignment()` leaves out continuation lines, but
+not lines of a broken list, nor lines after a directive. Input `int data_q [$] = f(x, y), x [2] = 1;` broken over lines:
+
+```
+    int data_q [$]      =
+        f(x, y), x [2]  = 1;      // the padding before `= 1` is the statement aligner's
+```
+Expected: no column. A row should be the statement that starts on the line (`item_first` of the `=` on the line). Tried: one corpus
+file changes (tb_obi_atop_resolver.sv), and about one random text in ten. Not in the give-way PR; that one only sees to it that such
+a line stays within the limit.

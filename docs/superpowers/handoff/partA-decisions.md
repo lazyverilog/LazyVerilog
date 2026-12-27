@@ -237,8 +237,77 @@ input my_t cccc,
 16. `breaks_within()` counts a format-off region as lines of its own. Main left it out for connections only; fixed there first (e1cc73c).
 17. The comment after an element without a `,` is that element's own, for header ports as for enum members (main: fix/last-port-comment). One rule in `comment_without_comma()`.
 18. A bare macro as a header port's name, at the end of its line before a directive, has the macro's role and no DeclaratorName: the port is left as written (accepted).
-19. (Open, for the give-way PR.) With the engine's groups, one line leaves a group per round: the one with the widest text of its own.
-   That is not always the line that widens the columns, so a line can leave for nothing. Corpus at 4 settings with a limit, fixed
-   widths: 433 files keep more aligned lines than before, 7 fewer, 6 as many; 58 more were not sorted. A large group may also reach
-   the 16 rounds after which every line past the limit leaves (not measured yet).
+19. (Open.) Which line leaves a group whose columns push lines past the limit.
+   The give-way PR (fix/give-way-engine) keeps "the widest line past the limit leaves". The engine settles each group to its end,
+   so there are no rounds and no bound any more, and the old question 19b (what happens after 16 rounds) is gone.
+
+   1376 corpus files, fixed widths (`align_adaptive = false`). "Kept" is the number of lines that still
+   hold a column at the end. With `align_adaptive = true` every choice keeps the same lines.
+
+   | Which line leaves | limit 60, minimum widths | limit 80, minimum widths | limit 100, minimum widths | limit 60, minimums 0 |
+   |---|---|---|---|---|
+   | lines before alignment gives way | 93116 | 70670 | 45273 | 52556 |
+   | main today (old groups, widest) | 65381 | 64880 | 43282 | 48596 |
+   | **W** widest text (the PR) | 65692 | 66684 | 44522 | 50293 |
+   | **C** the line whose cells set the most column width | 65701 | 66946 | 44532 | 50405 |
+   | **P** (*) widest line, padding included | 65700 | 66665 | 44519 | 50232 |
+   | **L** (*) the line with the least padding | 65661 | 66666 | 44519 | 50297 |
+   | **A** (*) all lines past the limit at once | 63277 | 57433 | 40524 | 42165 |
+   | **F+W** lines that would not fit even in a group of their own leave first, all at once; then W | 65700 | 66955 | 44529 | 50293 |
+   | **F+C** the same first step; then C | 65713 | 67035 | 44543 | 50405 |
+
+   Files that keep fewer lines than main, over the four settings: W 7, C 11, P 11, L 24, F+W 4, F+C 8; A 818.
+   (*) Measured with the old bound of 16 rounds; the others with the engine.
+   Lines past the limit in the output: 4649 / 732 / 138 / 2981 for main, W, C, P, L, F+W and F+C alike (not counted for A). They are too long without padding.
+
+   Examples (variables, `column_limit = 30`, all minimum widths 0 unless said). W against C:
+
+```systemverilog
+  // W                              // C
+  much_longer_type_t bb;            much_longer_type_t bb;
+  much_longer_type_t a;             much_longer_type_t a ;
+  logic [7:0] count;                logic [7:0] count;
+```
+   F+W, with `section1_min_width = 16` (`a_longer_name` cannot fit behind a 16 wide type, so it has to leave in any order):
+```systemverilog
+  // W                              // F+W
+  logic a_longer_name;              logic a_longer_name;
+  bus_t           a;                bus_t              a;
+  much_longer_type_t a;             much_longer_type_t a;
+```
+   C is worse here (`section1_min_width = 16`):
+```systemverilog
+  // W                              // C
+  bus_t a_longer_name;              bus_t a_longer_name;
+  logic           [7:0] bb;         logic [7:0] bb;
+  logic a_longer_name;              logic a_longer_name;
+```
+   A loses lines that fit once one line has left:
+```systemverilog
+  // W                              // A
+  logic              [7:0] a;       logic [7:0] a;
+  much_longer_type_t       b;       much_longer_type_t b;
+  logic quite_a_long_name;          logic quite_a_long_name;
+  bus_t valid_signal;               bus_t valid_signal;
+```
+   P and L: a search over 6000 small groups found none where the text shows a difference from W in lines kept, only longer files do.
+   Both keep fewer lines than C at every setting.
+
+   Large groups, limit 60, random declarations (kept lines):
+
+   | Group | main | W (the PR) and F+W | C and F+C |
+   |---|---|---|---|
+   | 2000 header ports (3 texts) | 4057 | 4590 | 4604 |
+   | 300 variables (12 texts) | 2473 | 2680 | 2775 |
+   | 2000 variables (3 texts) | 4126 | 4450 | 4660 |
+   | 10000 variables | 6855 | 7381 | not measured |
+   | 2000 connections (3 texts) | 4920 | 5586 | 5713 |
+   | 4000 variables, types growing and names shrinking evenly, a comment every 5 | 3200 | 1333 | 1333 |
+
+   In the last, built text main keeps more by luck: the comments cut its groups small. No choice above gets there.
+
+   Recommendation: F+W. It keeps as many lines as W or more at every setting (286 more in all) and has the fewest files worse than
+   main. In the engine it is one test per row before the others. F+C keeps 219 more than F+W, but 8 files fewer than main against 4,
+   it is harder to explain, and it needs a design of its own: which line sets the width changes with every split. (The measured
+   version is quadratic.)
 20. An enum that starts with a macro line and a directive: the last member's comment is measured from the member's own indent (two blanks), not the macro's (one blank). Accepted in the refactor and named in its PR text.
