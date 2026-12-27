@@ -308,3 +308,31 @@ Not checked: Windows, macOS, the other 7 settings, the full test suite, over-lim
 **READY.** The comment after a port without a `,` stands where it would after one, also with `/* c */`, `/* one */ // two`, a macro as the port's last word, several names, both branches of an `` `else ``. An own-line comment and one behind a dimension inside the `` `ifdef `` stay. An enum prints the same picture.
 - 14000 random valid-leaning headers, a comment before a directive in many ports: 604 valid ones differ. Nothing lost, nothing newly unstable. No line's code or block comment newly passes the limit: the row gives way (23 rows seen shorter), as a row with a `,` does. Only `//` comments go past it (36 lines), which is not counted by design. 7000 broken ones: nothing lost, nothing newly unstable.
 - Corpus at 4 settings: 0 different. The PR text still says SWEEP. Not checked: the other settings, Windows, macOS, the test suite.
+
+# Alignment engine, 8e1f0d7 against main 8218123
+
+**NOT READY.** Two enum shapes on valid code change and the PR text does not name them. Everything else holds.
+
+1. **Enum with no value on its `=` line (blocking; new, worse than main).** `align_adaptive = false`, `enum_value_min_width = 0` (both defaults), `enum_declaration.align = true`:
+
+       IDLE     , // a        tip:  IDLE        , // a
+       LONG_NAME =                  LONG_NAME =
+       `ifdef W                     `ifdef W
+         8          // w              8             // w
+
+   When every member with `=` has a directive right after it, `,` and comments move 3 columns right. `align_enums()` counts a cell of `1 + value_gap + 0` for a value that is not there; main counted 0, so the group had no value column. Fix: do not count the cell when no token follows the `=` in the element. In my copy that one line gives main's output back.
+2. **Enum with a format-off region inside a value (tip better, not named).** Came with 35e5fb3: `breaks_within()` now counts region lines for the enum, too, where main's enum loop skips them. Main pads the `,` on the last line (`1      ,`), tip does not. Fix main first like the connection, or name it.
+
+With both put back, 10000 enum texts differ in 1 valid text (a region right after `\e =`), 64 before.
+
+**All valid differences** (about 120000 texts, comments/directives/regions between any two tokens):
+- Headers 40000: 14, all the accepted blank.
+- Instances 34500: 1. A format-off region at the start of an element, in a list with exclusive branches: the `)` stands one column left of main. Cause not found; harmless.
+- Enums 10000 (+ 300): 64 = 62 with a region, 2 of shape 1. Statement/declaration texts 14500: 4, all enums of shape 2.
+- Body ports 10000, modports 13500: 0.
+Nothing lost, nothing newly unstable, no code newly past the limit. 12000 broken texts: nothing lost.
+
+**New code.** One rule each, no special case: 35e5fb3, 4a33759, 8e1f0d7, f2f605d are clean. 3d01062 catches a whole AlignMetadata written through the token; a write through a reference stays unseen and the docs say so.
+**Speed.** About 50 long or broken shapes: as main within noise, unclosed braces too. 1 MB stack: no crash.
+**Text.** 842 and 397 are right. "No output changes" is not, see 1 and 2. "Three row readers" is short: `assignment_row()` (the operator), `after_macro_line()` and `unpacked_dimension()` read tokens as well, partA-findings.md lists them.
+Not checked: Windows, macOS, and what the author ran.
