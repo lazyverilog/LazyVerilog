@@ -481,6 +481,8 @@ enum class TokenRole : uint8_t {
                          // `b` of `logic a, b [2];` (the macro, when one spells the name:
                          // `` logic `CAT(a, _q); ``)
     InitializerAssign,   // the `=` before a declarator's initializer: `int c = 2;`
+    ConnectionOpen,      // the `(` of a named connection or parameter override: `.a(x)`, `#(.W(8))`
+                         // -- not one of `.a` or `.*`
 };
 
 // A token that indents what follows until its ScopeClose: a ScopeOpen, or a

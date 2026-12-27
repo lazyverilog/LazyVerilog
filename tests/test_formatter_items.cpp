@@ -889,6 +889,7 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     // What declares neither has none.
     for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));",
                              "always_comb begin x = 1; y[2] <= z; end", "typedef enum { A = 1, B } e_t;",
+                             "enum { A, B } x;", "static enum { A, B } x = A;",
                              "typedef logic [3:0] n_t;", "function int f(int p = 1); return p; endfunction"}) {
         INFO(body);
         CHECK(names(body).empty());
@@ -1003,6 +1004,27 @@ TEST_CASE("items: a modport's directions", "[formatter][items]") {
     CHECK(tok(v, ".").role == TokenRole::NamedItemDot);
     CHECK(tok(v, "`P").role == TokenRole::None);
     CHECK(tok(v, "input", 1).role == TokenRole::None);
+}
+
+TEST_CASE("items: an instance's named connections", "[formatter][items]") {
+    using svfmt::TokenRole;
+    const auto v = items("module m;\nsub #(.W(1), .X) u (.a(f(x)), `PORTS .b(2), (* k *) .c(3) .e(7), .d, .*);\n"
+                         "sub v (x.f(4), (5));\ncls #(.T(6)) c = new;\nendmodule\n");
+    // The token before the first one spelled `text`.
+    const auto before = [&](const std::string& text) { return (&tok(v, text) - 1)->role; };
+    for (const char* inside : {"1", "f", "2", "3", "7"})
+        CHECK(before(inside) == TokenRole::ConnectionOpen);
+    for (const char* inside : {"x", "4", "5", "6"})
+        CHECK(before(inside) != TokenRole::ConnectionOpen);
+    // No comma before the `.` that the parser sees: two chains that exclude
+    // each other, and a format-off region that holds it.
+    for (const char* list : {"`ifdef A\n.clk\n`endif\n`ifdef B\n.clkb (z)\n`endif\n",
+                             ".b\n// verilog_format: off\n,\n// verilog_format: on\n.a (z)",
+                             "`PORTS\n`ifdef A\n.b (z)\n`endif\n"}) {
+        INFO(list);
+        const auto w = items("module m;\nsub u (" + std::string(list) + ");\nendmodule\n");
+        CHECK((&tok(w, "z") - 1)->role == TokenRole::ConnectionOpen);
+    }
 }
 
 TEST_CASE("items: a header import stands one level past its header", "[formatter][items][block-level]") {

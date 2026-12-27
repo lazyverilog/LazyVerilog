@@ -8787,6 +8787,21 @@ TEST_CASE("formatter: alignment gives way in a bounded number of rounds", "[form
             groups(4, kLines, already_long), groups(1, kLines * 4, already_long), o);
 }
 
+TEST_CASE("formatter: members without a `;` align in linear time", "[formatter][scaling]") {
+    // `struct { logic a } s;` -- while it is typed.  The search for the
+    // member's `;` ends with the braces it is in, not with the file.
+    const auto lines = [](const std::string& line) {
+        std::string s = "module m;\n";
+        for (int i = 0; i < 4000; ++i)
+            s += line;
+        return s + "endmodule\n";
+    };
+    FormatOptions o;
+    o.var_declaration.align = true;
+    check_format_scales("alignment, members without a `;`", 2.0, lines("struct { logic a; } s;\n"),
+                        lines("struct { logic a } s;\n"), o);
+}
+
 TEST_CASE("formatter: a statement of many chained instances formats in linear time", "[formatter][scaling]") {
     // `sub u1 (...), u2 (...), ...;` -- the instance and gate predicates
     // (now the item parser's) asked each instance about the one before it,
@@ -13400,6 +13415,156 @@ TEST_CASE("align by item: a connection with a format-off region inside has no wi
     }
 }
 
+TEST_CASE("align by item: an attribute before a modport's direction moves no column", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.modport.align = true;
+    opts.modport.direction_min_width = 0;
+    opts.modport.signal_min_width = 0;
+    opts.modport.align_adaptive = false;
+    const std::string input = "interface i;\n"
+                              "  modport m (\n"
+                              "    (* k = 1 *) input a,\n"
+                              "    output bbbb,\n"
+                              "    inout  ccc\n"
+                              "  );\n"
+                              "endinterface\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align by item: a connection after a macro that ends with its own comma is aligned", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 0;
+    opts.instance.instance_port_between_paren_width = 0;
+    opts.instance.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "    .aaaa (a),\n"
+                              "    `PORTS\n"
+                              "`ifdef X\n"
+                              "    .b    (y),\n"
+                              "`endif\n"
+                              "    .ccc  (d)\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align by item: a connection with no comma before it is aligned", "[formatter][regression][align]") {
+    // The two chains exclude each other, which the list's text cannot say.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 10;
+    opts.instance.instance_port_between_paren_width = 4;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "`ifdef FPGA\n"
+                              "    .clk\n"
+                              "`endif\n"
+                              "`ifdef ASIC\n"
+                              "    .clkb     (c   )\n"
+                              "`endif\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align: declarations after an unclosed call keep their columns", "[formatter][regression][align]") {
+    // While `f(x, y);` is being typed: the initializer without its `)` runs
+    // on, and must not take the columns of the lines below it.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    const std::string out = format_stable("module m;\n"
+                                          "  int h = f(x, // z\n"
+                                          "  initial begin\n"
+                                          "    int a;\n"
+                                          "    longint bbb = 1;\n"
+                                          "  end\n"
+                                          "endmodule\n",
+                                          opts);
+    INFO("formatted:\n" << out);
+    CHECK(out.find("    int     a      ;\n    longint bbb = 1;\n") != std::string::npos);
+}
+
+TEST_CASE("align by item: a connection whose `.` stands above its name gives way", "[formatter][regression][align]") {
+    // The line past the limit is the name's, not the `.`'s.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 40;
+    opts.instance.align = true;
+    opts.instance.instance_port_name_width = 0;
+    opts.instance.instance_port_between_paren_width = 0;
+    opts.instance.align_adaptive = false;
+    const std::string input = "module m;\n"
+                              "  sub u (\n"
+                              "    .// first\n"
+                              "        aaaaaaaaaa(bbbbbbbbbbbbbbbbbb),\n"
+                              "    .c (ddddddddddddddddddddddd)\n"
+                              "  );\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
+TEST_CASE("align by item: of a comment over lines inside a header port's type the last line counts",
+          "[formatter][regression][align]") {
+    // The port has no direction, so its type is what stands before the name.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module m (\ninput c,\n/* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n";
+    opts.port_declaration.align_adaptive = false;
+    CHECK(format_stable(input, opts) ==
+          "module m(\n  input          c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+    opts.port_declaration.align_adaptive = true;
+    CHECK(format_stable(input, opts) ==
+          "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+}
+
+TEST_CASE("align by item: a format-off region inside an element is lines of its own", "[formatter][regression][align]") {
+    const std::string region = "// verilog_format: off\n// verilog_format: on\n";
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 8;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    // The port with the region is no row, and widens no column.
+    CHECK(format_stable("module m (\ninput clk,\noutput my_long_t\n" + region + "x,\ninput b\n);\nendmodule\n", opts) ==
+          "module m(\n"
+          "  input   clk,\n"
+          "  output my_long_t\n" + region +
+          "  x,\n"
+          "  input   b\n"
+          ");\nendmodule\n");
+    // Neither has a connection with one: its `)` is on another line.
+    opts.instance.align = true;
+    opts.instance.align_adaptive = false;
+    opts.instance.instance_port_name_width = 0;
+    CHECK(format_stable("module m;\nsub u (\n.a(bbbbbb),\n.cc(\n" + region + "f),\n.g(h)\n);\nendmodule\n", opts) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .a  (bbbbbb),\n"
+          "    .cc (\n" + region +
+          "  f),\n"
+          "    .g  (h     )\n"
+          "  );\nendmodule\n");
+}
+
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
     // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.
@@ -13473,4 +13638,24 @@ TEST_CASE("align by item: a comma before a format-off region is not on the conne
           "    .long_name (c)\n"
           "`endif\n"
           "  );\nendmodule\n");
+}
+
+TEST_CASE("align by item: a type ending in a comment over lines is measured from its port's indent",
+          "[formatter][regression][align]") {
+    // After a macro line the name's own indent is another than its port's.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    CHECK(format_stable("module m (\n`PORTS\ninterface /* one\n   two */ z [2]\n);\nendmodule\n", opts) ==
+          "module m(\n"
+          "  `PORTS\n"
+          "  interface /* one\n"
+          "   two */ z [2]\n"
+          ");\nendmodule\n");
 }

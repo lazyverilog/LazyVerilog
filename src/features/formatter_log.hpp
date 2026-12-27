@@ -148,6 +148,7 @@ inline const char* token_role_name(TokenRole role) {
     case TokenRole::ModportDirection: return "ModportDirection";
     case TokenRole::DeclaratorName: return "DeclaratorName";
     case TokenRole::InitializerAssign: return "InitializerAssign";
+    case TokenRole::ConnectionOpen: return "ConnectionOpen";
     }
     return "<unknown-token-role>";
 }
