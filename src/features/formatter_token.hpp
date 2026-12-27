@@ -477,8 +477,9 @@ enum class TokenRole : uint8_t {
     ModportDirection,    // what a modport's list element starts with, past attributes: `input a`,
                          // `import f`, `clocking cb` -- not the `.b(x)` or `c` that goes on with
                          // the direction before it
-    DeclaratorName,      // the name of each of its declarators: the `a` and `b` of `logic a, b [2];`
-                         // (the macro, when one spells the name: `` logic `CAT(a, _q); ``)
+    DeclaratorName,      // the name of each of its declarators, and of a port in a header: the `a` and
+                         // `b` of `logic a, b [2];` (the macro, when one spells the name:
+                         // `` logic `CAT(a, _q); ``)
     InitializerAssign,   // the `=` before a declarator's initializer: `int c = 2;`
 };
 

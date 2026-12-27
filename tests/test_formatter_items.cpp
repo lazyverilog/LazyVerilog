@@ -870,6 +870,22 @@ TEST_CASE("items: a declaration's declarators and initializers", "[formatter][it
     CHECK(names("output (* k = {a, b} *) reg q [2] = '{0, 1};") == "q");
     CHECK(assigns("output reg a = 1, b, c = f(d, e);") == 2);
     CHECK(names("clocking cb @(posedge c); input v, w; endclocking").empty());
+    // A header's, too, but for an explicit port's and a non-ANSI name.
+    auto ports = [&](const std::string& list, TokenRole role) {
+        return roles(items("module m (" + list + ");\nendmodule\n"), role);
+    };
+    CHECK(ports("input logic [1:0] a = {x, y}, b, bus_if.master c [2]", TokenRole::DeclaratorName) == "a b c");
+    CHECK(ports("input a = 1, .b(c[1]), output .d(e), my_t f", TokenRole::DeclaratorName) == "a f");
+    CHECK(ports("input a,\n`PORTS\noutput b", TokenRole::DeclaratorName) == "a b");
+    CHECK(ports("input a = 1\n`PORTS\noutput b", TokenRole::DeclaratorName) == "a b");
+    // A bare macro that ends its line keeps that role; the type before it is
+    // no name.
+    CHECK(ports("input my_t `NM\n`ifdef W\n[7:0]\n`endif\n, b", TokenRole::DeclaratorName) == "b");
+    CHECK(ports("input my_t `NM(a)\n`ifdef W\n[7:0]\n`endif\n, b", TokenRole::DeclaratorName) == "`NM b");
+    CHECK(ports("a = '{1, 2}, b", TokenRole::DeclaratorName) == "a b");
+    CHECK(ports("input [1:0] a = f(x, y), b = c == d", TokenRole::InitializerAssign) == "= =");
+    CHECK(ports("a, b", TokenRole::DeclaratorName).empty());
+    CHECK(ports("{a, b}, bb", TokenRole::DeclaratorName).empty());
     // What declares neither has none.
     for (const char* body : {"assign a = b;", "localparam P = 1;", "sub u (.a(b));",
                              "always_comb begin x = 1; y[2] <= z; end", "typedef enum { A = 1, B } e_t;",

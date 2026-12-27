@@ -8644,6 +8644,23 @@ TEST_CASE("formatter: a file of many broken statements formats in linear time", 
     check_format_scales("broken statements", 2.0, file(2500, 20), file(25000, 2));
 }
 
+TEST_CASE("formatter: a header of many macro lines without a comma formats in linear time", "[formatter][scaling]") {
+    // Each macro line ends an element (header_ports()); the search for the
+    // next `,` started over after each, up to the header's `)`.  One header
+    // against the same lines in headers of 250.
+    auto headers = [](int count, int lines) {
+        std::string s;
+        for (int c = 0; c < count; ++c) {
+            s += "module m (\n";
+            for (int i = 0; i < lines; ++i)
+                s += "  `M\n  input a\n";
+            s += ");\nendmodule\n";
+        }
+        return s;
+    };
+    check_format_scales("macro lines in a header", 3.0, headers(64, 250), headers(1, 16000));
+}
+
 TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
     // Chains side by side share their branch runs (branch_runs()): 200
     // `ifdef/`else chains take two layout runs, not 2^200.  The runs are
@@ -13283,5 +13300,102 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         opts.port_declaration.section5_min_width = c.minimums ? 5 : 0;
         CHECK(format_stable("module m (\n" + std::string(c.ports) + ");\nendmodule\n", opts) ==
               "module m(\n" + std::string(c.expected) + "endmodule\n");
+    }
+}
+
+TEST_CASE("align by item: a header port's name is its declarator's", "[formatter][regression][align]") {
+    struct Case {
+        const char* ports;
+        bool adaptive;
+        const char* expected;
+    };
+    // What stands right before a directive is a type, not a name.
+    const char* directive = "input clk,\n"
+                            "output p::cfg_t\n"
+                            "`ifdef WIDE\n"
+                            "[7:0]\n"
+                            "`endif\n"
+                            "cfg,\n"
+                            "input my_bus_t\n"
+                            "`ifdef WIDE\n"
+                            "[7:0]\n"
+                            "`endif\n"
+                            "bus,\n"
+                            "input logic [3:0] data\n";
+    // A `[` inside a default or a macro call is no dimension.
+    const char* brackets = "input logic a = f(x[1]),\n"
+                           "output logic [7:0] bb,\n"
+                           "input wire dd [2],\n"
+                           "output logic `CAT(q[1], r) [2]\n";
+    const Case cases[] = {
+        {directive, false,
+         "  input             clk,\n"
+         "  output p::cfg_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  cfg,\n"
+         "  input my_bus_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  bus,\n"
+         "  input logic [3:0] data\n"},
+        {directive, true,
+         "  input clk,\n"
+         "  output p::cfg_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  cfg,\n"
+         "  input my_bus_t\n"
+         "`ifdef WIDE\n"
+         "  [7:0]\n"
+         "`endif\n"
+         "  bus,\n"
+         "  input logic [3:0] data\n"},
+        {brackets, false,
+         "  input  logic       a = f(x[1]),\n"
+         "  output logic [7:0] bb,\n"
+         "  input  wire        dd         [2],\n"
+         "  output logic       `CAT(q[1], r)[2]\n"},
+        {brackets, true,
+         "  input logic a = f(x[1]),\n"
+         "  output logic [7:0] bb,\n"
+         "  input wire dd [2],\n"
+         "  output logic `CAT(q[1], r)[2]\n"},
+    };
+    for (const Case& c : cases) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.port_declaration.align = true;
+        opts.port_declaration.align_adaptive = c.adaptive;
+        opts.port_declaration.section1_min_width = 0;
+        opts.port_declaration.section2_min_width = 0;
+        opts.port_declaration.section3_min_width = 0;
+        opts.port_declaration.section4_min_width = 0;
+        opts.port_declaration.section5_min_width = 0;
+        CHECK(format_stable("module m (\n" + std::string(c.ports) + ");\nendmodule\n", opts) ==
+              "module m(\n" + std::string(c.expected) + ");\nendmodule\n");
+    }
+}
+
+TEST_CASE("align by item: a connection with a format-off region inside has no width", "[formatter][regression][align]") {
+    // Its `)` is on another line than its `(`.
+    const std::string region = "// verilog_format: off\n// verilog_format: on\n";
+    for (bool adaptive : {false, true}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.instance.align = true;
+        opts.instance.align_adaptive = adaptive;
+        opts.instance.instance_port_name_width = 0;
+        CHECK(format_stable("module m;\nsub u (\n.a(bbbbbb),\n.cc(\n" + region + "f),\n.g(h)\n);\nendmodule\n", opts) ==
+              "module m;\n"
+              "  sub u (\n"
+              + std::string(adaptive ? "    .a (bbbbbb),\n" : "    .a  (bbbbbb),\n") +
+              "    .cc (\n" + region +
+              "  f),\n"
+              + std::string(adaptive ? "    .g (h)\n" : "    .g  (h     )\n") +
+              "  );\nendmodule\n");
     }
 }
