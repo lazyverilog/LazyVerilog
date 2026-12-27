@@ -119,11 +119,20 @@ TEST_CASE("align engine: a delimiter and the value before it", "[formatter][alig
 TEST_CASE("align engine: every row leaves room for the group's blank", "[formatter][align-engine]") {
     // `abcd` / `ab [3]`: the row without a dimension does, too.
     AlignerSpec spec;
-    spec.cells = {cell(0, 1), cell(0, 0)};
+    spec.cells = {cell(0, 0), cell(0, 0)};
     AlignRow bare = row(0, {4, 0});
     bare.cells[0].anchor = npos;
-    const std::vector<AlignRow> rows = {bare, row(1, {2, 3})};
+    const std::vector<AlignRow> rows = {bare, row(1, {2, 3}, 1)};
     CHECK(columns(spec, rows) == Columns{{at(0, 1), 8}, {at(1, 0), 5}, {at(1, 1), 8}});
+    // It comes on top of a minimum for the text, on an adaptive row where that
+    // has the anchor; with a blank of the spec's on every row.
+    spec.cells[0].min_text = 6;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 10}, {at(1, 0), 7}, {at(1, 1), 10}});
+    CHECK(columns(spec, {bare}) == Columns{{at(0, 1), 6}});
+    spec.cells[0].adaptive = spec.cells[1].adaptive = true;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 6}, {at(1, 0), 7}, {at(1, 1), 10}});
+    spec.cells[0].gap = 1;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 7}, {at(1, 0), 7}, {at(1, 1), 10}});
 }
 
 TEST_CASE("align engine: fixed sections", "[formatter][align-engine]") {

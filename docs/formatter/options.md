@@ -1688,7 +1688,9 @@ typedef enum logic [1:0] {
 
 ### `enum_name_min_width`
 
-Minimum character width for the enum member name column.
+Minimum character width for an enum member's name. The blank before `=` comes on top of it: on every member
+once one of the group has a value or `enum_value_min_width` is set, and with `align_adaptive` and no
+`enum_value_min_width` only on the members with a value.
 
 Default: `1`.
 

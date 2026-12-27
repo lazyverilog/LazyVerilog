@@ -4460,6 +4460,29 @@ TEST_CASE("formatter regression: every row leaves room for the blank before a va
     CHECK(format_stable(broken, opts) == broken);
 }
 
+TEST_CASE("formatter regression: an enum's name minimum is the name's alone", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = opts.enum_declaration.align_adaptive = true;
+    opts.enum_declaration.enum_name_min_width = 8;
+    opts.enum_declaration.enum_value_min_width = 0;
+    const auto in_module = [](const std::string& body) { return "module m;\n  enum {\n" + body + "  } e;\nendmodule\n"; };
+    // The blank before `=` comes on top of it only where there is a `=`.
+    const std::string own = in_module("    FIFO_ERR = 0,\n    FIFO_BAD,\n    A,\n    B        = 1\n");
+    CHECK(format_stable(own, opts) == in_module("    FIFO_ERR = 0,\n    FIFO_BAD,\n    A       ,\n    B        = 1\n"));
+    // A minimum for the value is a column every member has, and so the blank:
+    // whatever the name's minimum, with a value in the list or none.
+    opts.enum_declaration.enum_value_min_width = 2;
+    CHECK(format_stable(own, opts) ==
+          in_module("    FIFO_ERR = 0 ,\n    FIFO_BAD     ,\n    A            ,\n    B        = 1\n"));
+    opts.enum_declaration.align_adaptive = false;
+    for (int name_min : {0, 2, 3}) {
+        opts.enum_declaration.enum_name_min_width = name_min;
+        CHECK(format_stable(in_module("    BBB,\n    A,\n    C\n"), opts) ==
+              in_module("    BBB     ,\n    A       ,\n    C\n"));
+    }
+}
+
 TEST_CASE("formatter regression: the last element's trailing comment follows the column in every list", "[formatter][regression]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;

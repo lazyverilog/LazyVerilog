@@ -42,7 +42,11 @@ struct CellSpec {
     // The field's least width, the blank before the anchor counted.  0 is no
     // minimum, as for every option.
     int min_width{0};
-    // The least blank the field leaves before the anchor; a delimiter has none.
+    // The least width of the field's text: the blank comes on top of it where
+    // the field leaves one.
+    int min_text{0};
+    // The blank every row's field leaves before the anchor, whether or not a
+    // row has it.
     int gap{0};
     // The column stands at the minimum instead of after the widest field, and
     // a row's longer field moves only the columns it runs into.
@@ -247,6 +251,12 @@ private:
 
     int snapped(int width) const { return snap_to_grid(width, spec_.grid); }
 
+    // The least width of field `k` where it leaves `blank` before the anchor.
+    int minimum(size_t k, int blank) const {
+        const CellSpec& cell = spec_.cells[k];
+        return std::max(cell.min_width, cell.min_text > 0 ? cell.min_text + blank : 0);
+    }
+
     // Where the row starts, past the start of the group's columns.
     int lead(const AlignRow& row) const { return row.indent + row.lead - origin_; }
 
@@ -321,11 +331,12 @@ private:
             const CellSpec& cell = spec_.cells[k];
             const int* const most = asked.data() + k * ask_count;
             // Once a row of the group has the anchor, every field leaves the
-            // blank before it.  Not before the last, the delimiter: there only
-            // an escaped name needs one, for itself.
-            room_[k] = k + 1 < cells ? std::max(0, most[AskBlank]) : 0;
+            // blank before it.  Not before a delimiter, the last: there only an
+            // escaped name needs one, for itself.
+            room_[k] = std::max(cell.gap, k + 1 < cells ? most[AskBlank] : 0);
             const int text = std::max({0, most[AskOpen], most[AskText] + room_[k]});
-            fields_.push_back({std::max({cell.min_width, most[AskPrefix] + cell.min_width, text}), text});
+            const int least = minimum(k, room_[k]);
+            fields_.push_back({std::max({least, most[AskPrefix] + least, text}), text});
         }
         stretch_ = 0;
         spanning_.assign(cells, 0);
@@ -345,7 +356,7 @@ private:
     // The width of field `k` for a row that shares it.
     int shared(size_t k) const {
         const CellSpec& cell = spec_.cells[k];
-        return snapped(cell.adaptive ? cell.min_width : fields_[k].widest);
+        return snapped(cell.adaptive ? minimum(k, cell.gap) : fields_[k].widest);
     }
     int shared_text(size_t k) const { return spec_.cells[k].adaptive ? 0 : fields_[k].text; }
     // The room field `k` has on the row.  An adaptive one has its minimum on
@@ -355,7 +366,7 @@ private:
         const CellSpec& cell = spec_.cells[k];
         if (!cell.adaptive)
             return shared(k) + (k == spec_.stretch ? stretch_ : 0);
-        return snapped(row.cells[k].prefix + cell.min_width);
+        return snapped(row.cells[k].prefix + minimum(k, blank(row, k)));
     }
 
     // Where the row's anchor `k` stands when `text` columns come before it: on
@@ -369,7 +380,7 @@ private:
         return cell.span > 1 && std::any_of(first, first + static_cast<std::ptrdiff_t>(cell.span),
                                             [](const CellSpec& c) { return c.adaptive; });
     }
-    int least(size_t k) const { return snapped(spec_.cells[k].min_width); }
+    int least(size_t k) const { return snapped(minimum(k, spec_.cells[k].gap)); }
 
     // Where the text of the row's cell `k` ends when it starts at `text`; the
     // row's indent is at `indent`.

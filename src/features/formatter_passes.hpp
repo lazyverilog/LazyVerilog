@@ -4608,7 +4608,7 @@ private:
         AlignerSpec spec;
         // The target takes the same lhs_min_width after a label or `assign`:
         // the prefix is no part of the field, but of its row's extent.
-        spec.cells = {{.min_width = options.lhs_min_width + op_gap,
+        spec.cells = {{.min_text = options.lhs_min_width,
                        .gap = op_gap,
                        .adaptive = options.align_adaptive}};
         spec.ends_at = BreakComment | BreakDirective | BreakForeign | BreakIndent;
@@ -4715,8 +4715,8 @@ private:
         // too: `mem [D]` could take an initializer, and its `=` would stand
         // in this column.
         spec.cells = {
-            {.min_width = options.section1_min_width, .gap = 1, .adaptive = adaptive},
-            {.min_width = options.section2_min_width, .gap = 1, .adaptive = adaptive},
+            {.min_width = options.section1_min_width, .adaptive = adaptive},
+            {.min_width = options.section2_min_width, .adaptive = adaptive},
             {.min_width = options.section3_min_width, .adaptive = adaptive},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
         // Not a comment line or a directive, nor the later lines of a broken
@@ -4814,7 +4814,7 @@ private:
     AlignerSpec port_spec() const {
         const auto& options = opts_.port_declaration;
         const auto section = [&](int min_width) {
-            return CellSpec{.min_width = min_width, .gap = 1, .adaptive = options.align_adaptive};
+            return CellSpec{.min_width = min_width, .adaptive = options.align_adaptive};
         };
         AlignerSpec spec;
         spec.cells = {section(options.section1_min_width), section(options.section2_min_width),
@@ -5188,7 +5188,7 @@ private:
             return;
         auto align = [&](WrapListKind kind, int name_min, int between_paren_min) {
             AlignerSpec spec;
-            spec.cells = {{.min_width = name_min, .gap = 1, .adaptive = options.align_adaptive},
+            spec.cells = {{.min_width = name_min, .adaptive = options.align_adaptive},
                           {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive}};
             spec.to_comment = 3; // `), `
             spec.grid = grid();
@@ -5241,26 +5241,14 @@ private:
         if (!options.align)
             return;
         for_each_list(tokens, WrapListKind::EnumBody, [&](size_t open, const std::vector<ListItem>& items) {
-            // The gaps around `=` follow assignment_operator_spacing: the
-            // first valued member's.
-            int eq_gap = 1, value_gap = 1;
-            bool value_column = options.enum_value_min_width > 0;
-            for (const ListItem& item : items) {
-                const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
-                const size_t value = eq == npos ? npos : layout_next(tokens, eq + 1, item.last + 1);
-                if (value != npos) {
-                    value_column = true;
-                    eq_gap = tokens[eq].mutable_.space.spaces_before;
-                    value_gap = tokens[value].mutable_.space.spaces_before;
-                    break;
-                }
-            }
-            AlignerSpec spec;
-            // The minimum is the name's, so the blank before `=` comes on top
-            // where there is a value column; 1 is none, every name has that.
-            const int name_min = options.enum_name_min_width > 1 ? options.enum_name_min_width : 0;
+            // A minimum for the value sets a column every member has, and so
+            // the blank before it.
             const int value_min = options.enum_value_min_width;
-            spec.cells = {{.min_width = name_min > 0 && value_column ? name_min + eq_gap : name_min,
+            const int value_gap = wants_after(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
+            const int eq_gap = wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
+            AlignerSpec spec;
+            spec.cells = {{.min_text = options.enum_name_min_width,
+                           .gap = value_min > 0 ? eq_gap : 0,
                            .adaptive = options.align_adaptive},
                           {.min_width = value_min > 0 ? 1 + value_gap + value_min : 0,
                            .adaptive = options.align_adaptive}};
@@ -5279,7 +5267,7 @@ private:
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0].width = rendered_width(tokens, first, name_end);
                 row.cells[0].anchor = eq;
-                row.cells[0].gap = eq == npos ? 0 : eq_gap;
+                row.cells[0].gap = eq == npos ? 0 : tokens[eq].mutable_.space.spaces_before;
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.
