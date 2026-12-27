@@ -4722,7 +4722,7 @@ private:
         spec.cells = {
             {.min_width = options.section1_min_width, .gap = 1, .adaptive = adaptive, .snap = GridSnap::Own},
             {.min_width = options.section2_min_width, .gap = 1, .adaptive = adaptive, .snap = GridSnap::Own},
-            {.min_width = options.section3_min_width, .adaptive = adaptive, .room = GapRoom::Group},
+            {.min_width = options.section3_min_width, .adaptive = adaptive},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
         // Not a comment line or a directive, nor the later lines of a broken
         // declaration: a group is the same before and after WrapPass breaks an
@@ -5250,10 +5250,12 @@ private:
             // The gaps around `=` follow assignment_operator_spacing: the
             // first valued member's.
             int eq_gap = 1, value_gap = 1;
+            bool value_column = options.enum_value_min_width > 0;
             for (const ListItem& item : items) {
                 const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
                 const size_t value = eq == npos ? npos : layout_next(tokens, eq + 1, item.last + 1);
                 if (value != npos) {
+                    value_column = true;
                     eq_gap = tokens[eq].mutable_.space.spaces_before;
                     value_gap = tokens[value].mutable_.space.spaces_before;
                     break;
@@ -5261,13 +5263,15 @@ private:
             }
             const int name_gap = opts_.tab_align ? 1 : eq_gap;
             AlignerSpec spec;
-            // A member without a value keeps its `,` at the name while no
-            // member of the group reaches a value column.  tab_align puts the
-            // comma just before a grid column, one indent past the value.
-            spec.cells = {{.min_width = option_width(options.enum_name_min_width, opts_) + name_gap,
-                           .gap = name_gap,
+            // The minimum is the name's, so the blank before `=` comes on top
+            // where there is a value column; 1 is none, every name has that.
+            // tab_align puts the comma just before a grid column, one indent
+            // past the value.
+            spec.cells = {{.min_width = options.enum_name_min_width > 1
+                                            ? option_width(options.enum_name_min_width, opts_) +
+                                                  (value_column ? name_gap : 0)
+                                            : 0,
                            .adaptive = options.align_adaptive,
-                           .room = GapRoom::Filled,
                            .snap = GridSnap::Own},
                           {.min_width = options.enum_value_min_width > 0
                                             ? 1 + value_gap + option_width(options.enum_value_min_width, opts_)
@@ -5290,7 +5294,7 @@ private:
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0].width = rendered_width(tokens, first, name_end);
                 row.cells[0].anchor = eq;
-                row.cells[0].gap = eq == npos ? 0 : eq_gap;
+                row.cells[0].gap = eq == npos ? 0 : name_gap;
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.

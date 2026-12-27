@@ -484,15 +484,16 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         const size_t list = list_of(run.start);
         return list != svfmt::npos && list_of(line) == list;
     };
-    // Is that section the last on `line`, ending exactly at the column?
-    // With nothing of its own after it, it keeps no blank before the column.
+    // Is that section the last on `line`, ending exactly at the column or
+    // where the column's members keep their blanks?
     auto last_section_ends_at = [&](int line, const Run& run) {
         if (widest_target[line] >= run.target || !shares_section(line, run))
             return false;
         const auto& toks = line_tokens[line];
         for (size_t n = 0; n < toks.size(); ++n) {
             const size_t i = toks[n];
-            if (r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text) != run.target)
+            const int end = r.trace.column[i] + svfmt::text_columns(r.tokens[i].lex.text);
+            if (end != run.target && end != run.target - run.gap)
                 continue;
             const auto next = n + 1 < toks.size() ? r.tokens[toks[n + 1]].lex.kind : svfmt::TK::Semicolon;
             return next == svfmt::TK::Comma || next == svfmt::TK::Semicolon;
