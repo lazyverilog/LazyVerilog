@@ -44,15 +44,12 @@ owner whether to go on with the bugs; do not start `case (s) inside` or sections
 
 1. ~~#303 macro-role code action~~ done: merged as 96ed77f, all platforms green (2026-12-24).
 2. ~~#304 line-breaker backlog~~ done: merged as b957237, all platforms green, independent re-review READY (2026-12-24).
-3. (in progress, local branch part-b; refactor merged as #305; #306-#309 and #311-#313 merged; next: a macro before `:` in a chained ternary, comment runs, the line-end fact, the break after a leading comment, then the held multi-line comment search (16c6047), and the dist fix (6ae50c4, held until a list in a macro argument kept as text can break at the limit); the rest follows specs/2026-12-25-formatter-comment-layout-design.md and its review) Part B, comment break API (B1: delete CommentPass and `force_own_line`); include the modport `),`
-   past a trailing comment case (~formatter_passes.hpp 3596) with a failing test first; fold in
-   "break before an inline `/* */` like clang" if it fits.
+3. Part B, comment break API: merged as #305-#309, #311-#313, #317-#325 and later small PRs. **One part is parked:** "break before an
+   inline `/* */`, not after it" with whose-comment-is-it as one fact (10 commits, `wip/comment-lines.patch`, never passed its review;
+   design and review: `specs/2026-12-25-formatter-comment-layout-design.md`). It goes with the bugs, after the owner's answer.
 4. (merged as #314, 2019789, all platforms green, 2026-12-25; six small parser fixes follow, one PR each: statement label #316 and UDP table comments #315 merged) Part C, block indent from items (C1, C2).
-5. Part A, one alignment engine (A1, A2, A3; remove the second ANSI port column writer; resolve
-   `classify_named()` vs `declares_variable()` (`my_if.mp ifp;`); AlignPass's copies of the parser's
-   declaration walks `var_decl_semicolon`, `previous_decl_name`, `first_top_level_delim`).
-   Note: the A draft says "blank lines break nothing"; owner decision A2 overrides it (a group ends at a
-   comment line and at a blank line).
+5. **Part A, one alignment engine: in its last stretch.** State and what is left: `STATUS.md`. (A label ends no group: #316. A1 #375,
+   A3 #376, second ANSI writer #374. A2 is dropped, see section 4.)
 6. `case (s) inside`: parser role for `inside`.
 7. Then sections 2-5 below.
 
@@ -239,8 +236,9 @@ Not ready. The model in it: a line end after a comment is a fact of the comment,
 - Packed-dimension column: **keep the fixed sections** (dimension column after the widest type, as
   the docs say); do not switch to ibex style. Update the alignment invariant so `align-loose` does not
   flag this shape, and say so in `.claude/skills/formatter-alignment-rules`.
-- Alignment groups at conditional directive lines: **keep** breaking there (clang does the same with
-  `#ifdef`).
+- What ends an aligned group (owner, 2026-12-27, **replaces** the older answers, A2 included): a comment line and a conditional
+  directive end a group of **statements only**; a blank line ends nothing; a line of another kind or indent ends statements,
+  declarations and body ports. Built in #378.
 - Struct body holding only macros: **indent it** like any body (one level, same as a body with fields).
 - #303 macro role: **approved** as built (it proposes a role for multi-line defines too; it skips only
   macros listed in `whitespace_sensitive`). Update the #303 spec text to match.

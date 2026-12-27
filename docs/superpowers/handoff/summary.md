@@ -31,7 +31,7 @@ Findings: two writers set ANSI port columns (5412-5448, then 5649-5836). Possibl
 ## OWNER DECISIONS (2026-12-24, "모두추천대로")
 - Order B → C → A.
 - A1: s5 = 0 aligns ANSI port commas too (0 = no minimum only).
-- A2: every aligner ends a group at a comment line AND a blank line (clang default AcrossEmptyLines/AcrossComments false). Output change for align users accepted.
+- (DROPPED by the owner on 2026-12-27, see ALL-OPEN section 4) A2: every aligner ends a group at a comment line AND a blank line (clang default AcrossEmptyLines/AcrossComments false). Output change for align users accepted.
 - A3: drop the loop-begin-body exception; statements in loop bodies align like any block.
 - B1: delete CommentPass and CommentMetadata::force_own_line.
 - C1: parser writes `in_outer_unit`; IndentPass applies default_indent_level_inside_outmost_block.

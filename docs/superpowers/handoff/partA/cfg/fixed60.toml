@@ -1,0 +1,20 @@
+[format]
+column_limit = 60
+[format.statement]
+align = true
+align_adaptive = false
+[format.port_declaration]
+align = true
+align_adaptive = false
+[format.var_declaration]
+align = true
+align_adaptive = false
+[format.instance]
+align = true
+align_adaptive = false
+[format.enum_declaration]
+align = true
+align_adaptive = false
+[format.modport]
+align = true
+align_adaptive = false

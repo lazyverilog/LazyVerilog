@@ -1,0 +1,31 @@
+[format]
+[format.statement]
+align = true
+align_adaptive = false
+lhs_min_width = 0
+[format.port_declaration]
+align = true
+align_adaptive = false
+section1_min_width = 0
+section2_min_width = 0
+section3_min_width = 0
+section4_min_width = 0
+section5_min_width = 0
+[format.var_declaration]
+align = true
+align_adaptive = false
+section1_min_width = 0
+section2_min_width = 0
+section3_min_width = 0
+section4_min_width = 0
+[format.instance]
+align = true
+align_adaptive = false
+instance_port_name_width = 0
+[format.enum_declaration]
+align = true
+align_adaptive = false
+enum_name_min_width = 14
+[format.modport]
+align = true
+align_adaptive = false

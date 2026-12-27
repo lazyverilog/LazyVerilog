@@ -1,0 +1,15 @@
+# Every aligner on, a 100-column limit.
+[format]
+column_limit = 100
+[format.statement]
+align = true
+[format.port_declaration]
+align = true
+[format.var_declaration]
+align = true
+[format.instance]
+align = true
+[format.enum_declaration]
+align = true
+[format.modport]
+align = true

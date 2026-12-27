@@ -1,0 +1,19 @@
+[format]
+[format.statement]
+align = true
+align_adaptive = true
+[format.port_declaration]
+align = true
+align_adaptive = true
+[format.var_declaration]
+align = true
+align_adaptive = true
+[format.instance]
+align = true
+align_adaptive = true
+[format.enum_declaration]
+align = true
+align_adaptive = true
+[format.modport]
+align = true
+align_adaptive = true

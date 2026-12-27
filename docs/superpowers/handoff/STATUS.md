@@ -1,84 +1,135 @@
-# Status (2026-12-24 16:35 UTC)
+# Status, 2026-12-27: the start of the next session
 
-Read `README.md` here first (owner, rules, order of work). This file says where the
-first cloud session stopped. Its sub-agent, PR subscription and check-in are all stopped;
-nothing is running. `round3/` holds the probes and scripts named below; their
-absolute paths point at the old session's scratch folder, so change them.
+Read this file first. It is complete enough to go on without the rest; the other files are the details.
 
-## Done
+| File | What for |
+|---|---|
+| `STATUS.md` | where the work stands, what to do next, the owner's rules |
+| `partA-decisions.md` | each alignment rule with examples (all decided) |
+| `partA-findings.md` | bugs found on the way, recorded and not fixed |
+| `partA/implementer-notes.md` | the last implementer's notes: how to do what is left, traps |
+| `partA/reviews/`, `partA/pr-texts/` | the last reviews; PR texts that are ready |
+| `partA/setup.sh` | rebuilds the corpus, configs and measuring scripts |
+| `ALL-OPEN.md` | every other open item (for after the alignment work) |
+| `sweep/DONE.md` | what is done, one row per merged PR |
+| `partA/LEDGER-old-session.md` | the old session's log: history only, its orders are not current |
 
-- **#302** (AutoFunc layout): squash-merged as 7084dec, branch gone.
-- **#303, Neovim handler run** (nvim headless, real server, `round3/nvim_macro_role.lua`,
-  env `LAZYVERILOG_REPO`, `LAZYVERILOG_LSP`): all pass. Toml closed / empty / no final newline /
-  CRLF (kept) / existing array / open clean: saved, a second action adds no second section,
-  formatting then uses the role. Open with unsaved changes: not saved, warned. The VS Code
-  handler was never run.
+This branch only carries these files: never merge it.
 
-## In flight
+## 1. What the owner wants now
 
-### PR #303, `feat/macro-role-code-action`, head 125051e
-Every CI platform is green but `darwin-arm64`. That job was cancelled twice; the second
-time GitHub had no arm64 macOS runner ("job was not acquired"), not a code failure. Attempt 3 of run
-51613314515 was queued at handoff.
-**Left:** green, then squash-merge with the sha check. If cancelled again:
-`gh api -X POST repos/lazyverilog/lazyverilog/actions/runs/51613314515/rerun-failed-jobs`.
+1. Finish part A: the alignment rules below, one small PR each.
+2. **Then stop and ask the owner** whether to go back to the recorded bugs ("정렬정리까지 진행하고 버그들로 다시 돌아올지 그때
+   결정하자"). Do not start `ALL-OPEN.md` or `partA-findings.md` before that answer.
+3. A new bug is recorded, not fixed. Fixed at once is only what crashes or hangs the server, loses code or changes it wrongly.
 
-### Item 1, `fix/line-breaker-backlog`, head 64dfc3c (no PR yet)
-Rebased onto 7084dec. The old remote head is joined by an `-s ours` merge, so no
-force-push was needed; the tree is the rebased one.
+@@NEXT@@
 
-- 60fad0b: end of round 2, rebased. An independent re-review said **NEEDS_FIXES**:
-  `round3/findings.md` (C1, I1-I5, M1-M3). N3, N4 and the comment-column fix are confirmed;
-  N1 and N2 are fixed only in part.
-- 0255103: **WIP of fix round 3**, stopped before its author reported. Source only:
-  no fixtures, no docs.
+## 3. Decisions in force (do not ask again)
 
-What the WIP changes, read from its diff:
-- C1: a block directly in a broken block stands at its statement's indent.
-- I1, I2, I3, M1: SyntaxPass `operand_block()`; a `;` inside a `with {` block or a whole-argument `{`
-  no longer sets `holds_statements`. The raw-comma `separates` lambda is gone; a block is text if any
-  enclosing macro argument is kept.
-- I4: a `//`, an own-line comment or a directive inside a block breaks it;
-  `break_after_trailing_comments()` is shared with `break_block()`.
-- I5: conditional directives do not take the indent shift.
-- M2: a brace-less body in a broken block is searched as its own statement.
+**Alignment**
+- What ends an aligned group: a comment line and a conditional directive end groups of **statements only**. A blank line ends nothing.
+  A line of another kind or another indent ends statements, declarations and body ports. A `verilog_format: off` region counts as a
+  comment line.
+- `tab_align` on: **every section's column stands on the tab grid**, whoever decides it (the group, a minimum width, the row's own text
+  under `align_adaptive`), for a row alone too, and the `,` `;` `)` that end a section as well. Text that ends exactly on the grid has
+  its `,` right there. A statement's `;`, and the end of a last port without a `,`, close no section and stay at the text.
+- All points of `partA-decisions.md` as recommended there; points 3 and 7 are replaced by the rule above.
+- A statement label ends no group. Packed dimensions keep fixed sections.
 
-Evidence for the WIP, from its author's log files:
-- `[formatter]`: 4 shards, 732 cases, all pass. Full ctest not run.
-- Fuzz (`round3/fuzz/fz.py`): no non-idempotent case in the two last runs. They still list
-  "half" (half-broken) hits, some where main has none; not looked into, some may be detector noise.
-- Reviewer probes: no non-idempotent output. Over-limit lines remain at 40, not triaged.
-- Drift against main 7084dec: 38 files differ by default, 28 all_align, 41 limit 60. Its
-  refused / non-idempotent counts were not saved and the shapes were not reviewed: run it again.
+**Formatter in general**
+- Layout follows clang-format (LLVM style) unless the owner decided otherwise. Arguments of a broken call stay one level in from the call's
+  name ("함수호출 들여쓰기 바꾸지마"): final.
+- More in `ALL-OPEN.md`, section 4.
 
-**Left:**
-1. Check each finding against the WIP; triage the fuzz "half" hits.
-2. Add fixtures that fail on 60fad0b; update `docs/formatter/options.md` if the macro-argument text changed.
-3. `[line-breaker]`, `[formatter]`, full ctest; drift with `round3/drift.py`; group the shapes.
-4. Independent re-review of `60fad0b..HEAD`, PR (known differences: README item 1), CI, merge.
+**How to work**
+- "무조건 근본적인 해결방식을 찾아. 주먹구구 해결코드를 덕지덕지 바르지 말고." Name the one place that owns the wrong decision and change it
+  there. A condition for one shape is a sign that the design is wrong.
+- A refactor and a behaviour change never share a PR. One small PR per behaviour change.
+- A review finding blocks a merge only if **valid** code gets worse than on main. What main does too is recorded.
+- Do not wait for macOS CI ("macOS CI는 기다리지말고 쭉쭉 진행해"): merge when every other platform is green, look at macOS on main later. A real
+  macOS failure on main is fixed at once. "Cancelled" means that GitHub had no runner; that is no failure.
 
-The controller's rulings behind round 3 (reversible): clang's shape for M1 (the block
-breaks), and `holds_statements` decided once in SyntaxPass. No owner decision was made on M1.
+**The owner**
+- Reply in Korean, short, plain 해요체. The owner reads on a phone: short lines, no wide tables, narrow RTL examples (before and after).
+  End each reply with what was not checked and any risk. Show real output of the binary, not output written by hand.
+- Ask only what the owner has to decide, with an example and a recommendation. No status message for every small event.
+- Keep the owner's email out of everything public. No model names in commits or PRs.
 
-### Item 2, part B, `refactor/comment-break-api`, head 6378a78
-Design and plan only, no code. Plan:
-`docs/superpowers/plans/2026-12-25-formatter-comment-break-api.md` (4 tasks). It corrects the
-design: clang has two rules, not one `break_slot()`. A trailing comment stays on a statement's
-line, but a comment after a comma with code behind it leads the next item (checked with clang-format 23.1.8).
-The branch is stacked on item 1 at 60fad0b. **Left:** after item 1 is squash-merged, move only 0aa695a
-and 0c4cb3b onto main, then implement. Round 3 already touches the trailing-comment loop that task 2 replaces.
+## 4. How a change goes from idea to main
 
-### Items 3, 4, 5 (part C, part A, `case inside`)
-Not started. Drafts beside this file.
+1. An implementer (or you) writes a failing test, then the change, its docs (`docs/formatter/options.md`), the skill
+   `.claude/skills/formatter-alignment-rules` and the PR text. One commit per change.
+2. An independent reviewer that did not write it (a subagent with fresh context) gets the diff as a file and answers READY or NOT READY.
+   Ask it to run the corpus with settings the author did not use: that found most of the mistakes.
+3. The whole Linux suite on the commit that is merged: `full.sh`.
+4. PR to `main`, subscribe to it, wait for CI without macOS.
+5. Squash merge by REST with the head sha: `mg.sh N`. It needs `bodyN.txt` (the commit body) in the scratch folder.
+6. A row in `sweep/DONE.md`; commit and push this branch.
 
-## Next step
+Several finished changes are stacked, but their PRs go up one after the other: after a squash merge, make a new branch from `origin/main`,
+cherry-pick the next commit, and check that its tree is the same as the reviewed and tested one (`git diff --quiet OLD HEAD`). Then
+the suite need not run again.
 
-Merge #303 when green, and finish item 1's round 3 from 0255103.
+## 5. Setup
 
-## Setup notes
+```bash
+bash docs/superpowers/handoff/partA/setup.sh <your scratch folder>
+```
+It fetches the three corpora at the same commits (1376 files), the configs and the scripts, adds a worktree on `origin/main`, and prints the
+build commands. It replaces the old session's paths in the scripts. Baseline binaries (`fmt-...`) are not kept: build
+`lazyverilog-fmt` from the commit you compare with and copy it. `partA/chk.sh`, `check.sh` and `final.sh` name old baselines: set `BASE`.
 
-- Drift corpus: cva6, ibex and cv32e40p at depth 1 gave 1376 files (m8 had 1296), so file counts do
-  not compare with the older reports. `drift.py` expects `drift/<config>/{lazyverilog.toml,src/}` beside it.
-- Extra worktrees build faster with ccache and `-DFETCHCONTENT_SOURCE_DIR_<DEP>` pointing at
-  `build/_deps/<dep>-src` of the main checkout.
-- `gh api` refuses branch deletion (403). #302's branch was already gone when checked after the merge.
+- `tools/drift.py OLD NEW OUT cfg...`: corpus with two builds: files that differ, refused, not idempotent, lines past the limit.
+- `decide/run.py`, `run7.py`: small RTL examples with all aligners on; good for examples to show the owner.
+- `partA/corner/*.py`: random valid text per kind of list; compares two builds, checks that no code is lost and that a second run
+  changes nothing. `implementer-notes.md` says which one is for what.
+
+## 6. Traps (each one cost time)
+
+- **Test names:** an unmatched `[`, `]` or `;` in a `TEST_CASE` name makes ctest merge hundreds of tests into one. Check the count: about
+  2,330 tests on this stack.
+- **A failed build leaves the old binary**, and the tests pass on it. Stop when the build fails (`full.sh` does).
+- Do not build in a worktree while its ctest runs, and do not run two suites at once: `lint-cli-smoke` uses one fixed temp file. Time tests
+  fail under load; scaling tests measure CPU time.
+- Windows has a 1 MB stack: run recursive code with `ulimit -s 1024` (`full.sh` does).
+- `column_limit`, `align_adaptive`, minimum widths and `tab_align` multiply. Test each aligner (port, variable, statement, connection, enum,
+  modport) with adaptive on and off, minimums zero and set, a name minimum without a value minimum, and with a limit.
+- The skill and `docs/formatter/options.md` state the rules: a change that leaves them false is not done.
+- `gh pr` does not work in cloud sessions; use `gh api`. Deleting a remote branch is refused (403): list the branches for the owner.
+- Do not run clang-format over `tests/*.cpp` or `src/analyzer.cpp`.
+
+## 7. Other sessions
+
+Another session works on renames that miss files and then splits `src/analyzer.cpp` (branch `claude/tender-pascal-vevkk5`, open PR #379).
+**Do not touch** `src/analyzer.*`, `src/server.cpp`, `src/find_references.cpp`, `src/unread_names.cpp`, `src/implicit_project.cpp`,
+`tools/implicit_project_smoke.py`, nor its branches and PRs. The server items of `ALL-OPEN.md` wait until it is done. Ask the owner
+whether it is, before you start one.
+
+## 8. Known problems
+
+- Bugs of the alignment work, valid code first: `partA-findings.md`. The first one to do: **24**, a port in an `` `else `` is far too deep,
+  with default settings.
+- The nightly fuzz run "Invariants" is red since #301 (rename, the other session's area).
+- In the engine: 55 of 800,000 random row sets give another layout after a split; never seen in formatted source.
+- Main's macOS CI is often cancelled for lack of runners. Last seen green on both: #384, on its PR.
+- Three tests still measure wall time: `test_inlay_hints.cpp`, `test_syntax_index.cpp`, `test_lsp_position_encoding.cpp`.
+
+## 9. Parked (not lost, not for now)
+
+- `wip/comment-lines.patch`: a break before an inline `/* */`, not after it (10 commits, its review did not pass).
+- `wip/statement-lines-block.patch`: a block that is an operand (dropped from its PR: worse than main for `a && b -> // c {`).
+- Branch `fix/timing-guards` (4947824): time tests on CPU time. Branch `test/tools-in-ctest` (3a6a64b): the Python tool tests in CTest; it
+  touches the other session's file.
+
+## 10. For the owner, at the end
+
+- **Decide:** go back to the recorded bugs, or release first?
+- **Before a release:** macOS green on main. The release notes must name the output changes, above all: with alignment on, many lines
+  change for users of `tab_align`, more with `align_adaptive` (up to 1,150 of the 1,376 corpus files); default settings: see
+  `ALL-OPEN.md`, section 9.
+- **Only the owner can:** install the Codecov app, run the VS Code extension's action once, run `tools/release.sh`, build #292 with
+  llvm-mingw on Windows.
+- **Branches that can be deleted** (merged or dropped): `feat/fixed-sections` (once #386 is merged), `fix/blank-line-continues-statement`,
+  `fix/dist-follows-block`, `fix/parser-small-items`, `fix/search-multiline-comment`, `refactor/comment-break-api`. After the new session is
+  done also `handoff/cloud-structure`.

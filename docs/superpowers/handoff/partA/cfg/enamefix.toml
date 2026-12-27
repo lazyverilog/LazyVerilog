@@ -1,0 +1,14 @@
+[format]
+[format.statement]
+align = true
+[format.port_declaration]
+align = true
+[format.var_declaration]
+align = true
+[format.instance]
+align = true
+[format.enum_declaration]
+enum_name_min_width = 14
+align = true
+[format.modport]
+align = true

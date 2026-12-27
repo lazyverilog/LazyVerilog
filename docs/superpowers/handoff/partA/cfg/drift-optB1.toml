@@ -1,0 +1,8 @@
+[format]
+blank_lines_between_items = 1
+[format.module]
+non_ansi_port_per_line_enabled = true
+non_ansi_port_per_line = 3
+[format.statement]
+begin_newline = true
+wrap_end_else_clauses = true

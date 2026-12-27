@@ -1,0 +1,38 @@
+[format]
+column_limit = 80
+[format.statement]
+align = true
+align_adaptive = true
+lhs_min_width = 11
+[format.port_declaration]
+align = true
+align_adaptive = true
+section1_min_width = 9
+section2_min_width = 13
+section3_min_width = 7
+section4_min_width = 11
+section5_min_width = 5
+[format.var_declaration]
+align = true
+align_adaptive = true
+section1_min_width = 10
+section2_min_width = 7
+section3_min_width = 13
+section4_min_width = 9
+[format.instance]
+align = true
+align_adaptive = true
+instance_port_name_width = 9
+instance_port_between_paren_width = 11
+instance_parameter_name_width = 7
+instance_parameter_between_paren_width = 5
+[format.enum_declaration]
+align = true
+align_adaptive = true
+enum_name_min_width = 9
+enum_value_min_width = 7
+[format.modport]
+align = true
+align_adaptive = true
+direction_min_width = 9
+signal_min_width = 11

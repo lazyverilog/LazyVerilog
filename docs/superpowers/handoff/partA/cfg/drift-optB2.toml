@@ -1,0 +1,9 @@
+[format]
+column_limit = 40
+[format.module]
+non_ansi_port_max_line_length_enabled = true
+non_ansi_port_max_line_length = 30
+[format.function_call]
+layout = "hanging"
+[format.function_declaration]
+layout = "hanging"

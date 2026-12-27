@@ -1,5 +1,8 @@
 # Handoff: lazyverilog formatter work, m8 → Claude Code cloud (2026-12-25)
 
+> **2026-12-27: read `STATUS.md` first; where the two differ, STATUS.md wins.** Items 1 to 3 below are done, item 4 (part A) is nearly
+> done. Its A2 is dropped. "CI green on all platforms" now means all but macOS (owner). The rest of this file is history.
+
 You continue work an m8 (Windows) session started. You do not have its
 conversation; everything you need is here, in git, and in the repo docs.
 This branch (`handoff/cloud-structure`) is a carrier only: never merge it.
