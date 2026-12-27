@@ -1653,7 +1653,7 @@ TEST_CASE("invariant: the alignment engine computes every column", "[formatter][
     const std::regex write("\\btarget_column\\s*([-+]?=)(?!=)|\\balign\\s*\\.\\s*enabled\\s*=(?!=)"
                            // All of it at once; `AlignMetadata{}` sets none.
                            "|\\.\\s*align\\s*=(?!=)(?!\\s*AlignMetadata\\s*\\{\\s*\\})");
-    const std::regex engine("\\b(AlignEngine|AlignField|AlignedColumn)\\b");
+    const std::regex engine("\\b(AlignEngine|AlignedColumn)\\b");
     std::vector<std::string> offenders;
     std::set<std::string> seen;
     int files = 0;

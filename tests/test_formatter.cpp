@@ -2456,7 +2456,7 @@ TEST_CASE("formatter: instance port name width is dot-to-paren field width", "[f
           "module m;\n"
           "mem u_mem (\n"
           "    .address  (addr      ),\n"
-          "    .read_write (rw        )\n"
+          "    .read_write (rw      )\n"
           ");\n"
           "endmodule\n");
 }
@@ -3044,7 +3044,7 @@ TEST_CASE("formatter: enum declaration alignment supports strict and adaptive mo
     CHECK(format_source("typedef enum {A=1,LONG_NAME=22,C=333333} e_t;\n", opts) ==
           "typedef enum {\n"
           "    A        = 1     ,\n"
-          "    LONG_NAME = 22    ,\n"
+          "    LONG_NAME = 22   ,\n"
           "    C        = 333333\n"
           "} e_t;\n");
 }

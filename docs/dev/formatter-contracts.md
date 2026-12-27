@@ -257,9 +257,8 @@ says, and the item parser should say it instead:
 - `add_header_port()`: what a port without a direction starts with;
 - `after_macro_line()`: where a port after a macro line starts.
 
-The options on which the aligners still differ (`GapRoom`, `GridSnap`,
-`fixed_sections`) keep each one's output as it was before the engine; they are
-not rules anyone chose.
+The options on which the aligners still differ (`GapRoom`, `GridSnap`) keep each one's
+output as it was before the engine; they are not rules anyone chose.
 
 `tests/test_formatter_align.cpp` tests the engine on hand-made rows, and
 `tests/test_formatter_regressions.cpp` the aligners on source text.

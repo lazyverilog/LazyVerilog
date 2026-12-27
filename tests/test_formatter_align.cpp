@@ -59,7 +59,6 @@ AlignerSpec declaration_like(bool adaptive) {
     AlignerSpec spec;
     spec.cells = {cell(0, 1, adaptive), cell(0, 1, adaptive), cell(0, 0, adaptive), cell(0, 0, adaptive)};
     spec.cells[2].room = GapRoom::Group;
-    spec.fixed_sections = true;
     return spec;
 }
 
@@ -73,17 +72,19 @@ TEST_CASE("align engine: the widest field, and an adaptive row's own", "[formatt
         r.indent = 4;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 12}, {at(1, 0), 12}, {at(2, 0), 12}});
     spec.cells[0].adaptive = true;
+    for (AlignRow& r : rows)
+        r.cells[0].gap = 1;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 8}, {at(1, 0), 12}, {at(2, 0), 10}});
 }
 
 TEST_CASE("align engine: the minimum counts the blank, and 0 is none", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(6, 1)};
-    const std::vector<AlignRow> rows = {row(0, {3}), row(1, {4})};
+    const std::vector<AlignRow> rows = {row(0, {3}, 1), row(1, {4}, 1)};
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 6}, {at(1, 0), 6}});
     spec.cells[0].adaptive = true;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 6}, {at(1, 0), 6}});
-    CHECK(columns(spec, {row(0, {9})}) == Columns{{at(0, 0), 10}});
+    CHECK(columns(spec, {row(0, {9}, 1)}) == Columns{{at(0, 0), 10}});
     spec.cells[0].min_width = 0;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 4}, {at(1, 0), 5}});
 }
@@ -103,7 +104,7 @@ TEST_CASE("align engine: a delimiter and the value before it", "[formatter][alig
     // column.
     AlignRow bare = row(0, {1, 0});
     bare.cells[0].anchor = npos;
-    const AlignRow valued = row(1, {4, 3});
+    const AlignRow valued = row(1, {4, 3}, 1);
     CHECK(columns(enum_like(false), {bare, valued}) == Columns{{at(0, 1), 8}, {at(1, 0), 5}, {at(1, 1), 8}});
     // Adaptive, and with no value in the group, it follows the name.
     CHECK(columns(enum_like(true), {bare, valued}) == Columns{{at(0, 1), 1}, {at(1, 0), 5}, {at(1, 1), 8}});
@@ -154,15 +155,11 @@ TEST_CASE("align engine: fixed sections", "[formatter][align-engine]") {
 }
 
 TEST_CASE("align engine: an adaptive row's columns", "[formatter][align-engine]") {
-    // Fixed sections stand at the minimums: a field past its own moves only
-    // the columns it runs into.
+    // They stand at the minimums: a field past its own moves only the columns
+    // it runs into, in every aligner.
     AlignerSpec spec;
     spec.cells = {cell(6, 1, true), cell(6, 0, true)};
-    spec.fixed_sections = true;
     CHECK(columns(spec, {row(0, {8, 2}, 1)}) == Columns{{at(0, 0), 9}, {at(0, 1), 12}});
-    // Else each field takes its width from where the one before it ended.
-    spec.fixed_sections = false;
-    CHECK(columns(spec, {row(0, {8, 2})}) == Columns{{at(0, 0), 9}, {at(0, 1), 15}});
 }
 
 TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
@@ -172,7 +169,7 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
     CHECK(columns(spec, {row(0, {5}), row(1, {2})}) == Columns{{at(0, 0), 8}, {at(1, 0), 8}});
     // Adaptive: only GridSnap::Own puts a row's own column on it.
     spec.cells[0].adaptive = true;
-    CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 6}});
+    CHECK(columns(spec, {row(0, {5}, 1)}) == Columns{{at(0, 0), 6}});
     spec.cells[0].snap = GridSnap::Own;
     CHECK(columns(spec, {row(0, {5})}) == Columns{{at(0, 0), 8}});
     // Minimum: a shared width stays off it.
@@ -190,10 +187,9 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
     // An adaptive row's minimum is on the grid whatever its own column is, and
     // so is a column a fixed section's text pushes.
     spec.cells = {cell(5, 1, true)};
-    CHECK(columns(spec, {row(0, {3}), row(1, {8})}) == Columns{{at(0, 0), 8}, {at(1, 0), 9}});
+    CHECK(columns(spec, {row(0, {3}, 1), row(1, {8}, 1)}) == Columns{{at(0, 0), 8}, {at(1, 0), 9}});
     spec.cells = {cell(4, 1, true)};
     spec.cells[0].snap = GridSnap::Own;
-    spec.fixed_sections = true;
     CHECK(columns(spec, {row(0, {6})}) == Columns{{at(0, 0), 8}});
     // A delimiter right after its row's text is not.
     spec = enum_like(true);
@@ -264,7 +260,6 @@ TEST_CASE("align engine: a field that starts right of its column widens nothing"
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 16}, {at(1, 1), 25}});
     // A field after a column the row is back on counts.
     spec.cells = {cell(0, 1), cell(8, 1), cell(0, 0)};
-    spec.fixed_sections = true;
     rows = {row(0, {4, 2, 2}), row(1, {4, 2, 9}, 1)};
     rows[1].lead = 3;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 13}, {at(0, 2), 22},
@@ -312,7 +307,6 @@ TEST_CASE("align engine: a field over several sections", "[formatter][align-engi
     CHECK(columns(spec, {row(0, {5, 5}), port}) == Columns{{at(0, 0), 8}, {at(0, 1), 20}, {at(1, 1), 20}});
     // An adaptive section takes nothing: the field moves its own row.
     spec.grid = 0;
-    spec.fixed_sections = true;
     spec.cells = {cell(6, 1, true), cell(6, 1, true)};
     port.cells[0].width = 13;
     port.cells[1].gap = 1;

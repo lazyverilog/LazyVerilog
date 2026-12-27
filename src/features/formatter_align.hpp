@@ -38,20 +38,6 @@ inline int snap_to_grid(int value, int indent_size) {
     return ((value + indent_size - 1) / indent_size) * indent_size;
 }
 
-// One column of an aligned group.  Members are measured with
-// rendered_width(); the column is at least `min_width` and, unless adaptive,
-// as wide as the widest member, so every row shares it.  It knows no grid:
-// what of a column goes on it is GridSnap's.
-struct AlignField {
-    int min_width;
-    bool adaptive;
-    int widest;
-    int text{0}; // the widest member alone
-    AlignField(int min, bool adaptive_) : min_width(min), adaptive(adaptive_), widest(min) {}
-    void add(int w) { widest = std::max(widest, w); }
-    int width(int own) const { return adaptive ? std::max(min_width, own) : widest; }
-};
-
 // Which rows' fields leave room for the blank before the cell's anchor.
 enum class GapRoom : uint8_t {
     Own,    // the rows that have the anchor
@@ -74,7 +60,8 @@ struct CellSpec {
     int min_width{0};
     // The least blank the field leaves before the anchor; a delimiter has none.
     int gap{0};
-    // Each row takes max(min_width, its own field) instead of the widest.
+    // The column stands at the minimum instead of after the widest field, and
+    // a row's longer field moves only the columns it runs into.
     bool adaptive{false};
     GapRoom room{GapRoom::Own};
     GridSnap snap{GridSnap::Shared};
@@ -92,17 +79,13 @@ enum RowBreak : uint8_t {
 
 constexpr size_t no_cell = static_cast<size_t>(-1);
 
-// GapRoom, GridSnap and fixed_sections exist because the aligners differ today,
-// not because each rule is wanted.
+// GapRoom and GridSnap exist because the aligners differ today, not because
+// each rule is wanted.
 struct AlignerSpec {
     std::vector<CellSpec> cells;
     // The RowBreaks that end a group.  A new scope and a row that gives way
     // always do.
     uint8_t ends_at{0};
-    // Fixed sections: an adaptive row's columns stand at the minimums before
-    // them, and a field past its minimum moves only the columns it runs into.
-    // Otherwise each column follows from the row's own fields before it.
-    bool fixed_sections{false};
     // The columns of the grid, 0 for none (`tab_align`).
     int grid{0};
     // The field that takes what a spanning field (RowCell::span) needs more.
@@ -301,18 +284,6 @@ private:
         return k;
     }
 
-    // The width the row's field `k` asks for, its blank included.  `closed`:
-    // as a row asks for it that has nothing between the field and a later
-    // anchor, so with no blank for the cell's own.
-    int need(const AlignRow& row, size_t k, bool closed) const {
-        const RowCell& cell = row.cells[k];
-        if (!cell.counted || cell.width == 0)
-            return 0;
-        const size_t next = next_anchor(row, k);
-        const int own = next < row.cells.size() && !(closed && next == k) ? blank(row, next) : 0;
-        return cell.width + (closed ? own : std::max(own, room_[k]));
-    }
-
     int min_width(size_t k, bool closed) const {
         return std::max(0, spec_.cells[k].min_width - (closed ? spec_.cells[k].gap : 0));
     }
@@ -367,6 +338,12 @@ private:
         }
     }
 
+    // A group's field: its minimum, and the width its rows share.
+    struct FieldWidth {
+        int least;
+        int widest;
+        int text; // the widest without the minimum
+    };
     // The widths of a group, from what its rows ask for.
     void set_widths(const std::vector<int>& asked) {
         const size_t cells = spec_.cells.size();
@@ -381,11 +358,8 @@ private:
             if (cell.room != GapRoom::Own)
                 room_[k] = std::max(room_[k], most[AskBlank]);
             const auto field = [&](bool closed, int widest) {
-                AlignField out(min_width(k, closed), cell.adaptive);
-                out.add(most[AskPrefix] + out.min_width);
-                out.add(widest);
-                out.text = std::max(0, widest);
-                return out;
+                const int least = min_width(k, closed);
+                return FieldWidth{least, std::max({least, most[AskPrefix] + least, widest}), std::max(0, widest)};
             };
             open_.push_back(field(false, std::max(most[AskOpen], most[AskText] + room_[k])));
             closed_.push_back(field(true, most[AskClosed]));
@@ -407,11 +381,11 @@ private:
 
     // The width of field `k` for a row that shares it.
     int shared(size_t k, bool closed) const {
-        const AlignField& field = (closed ? closed_ : open_)[k];
+        const FieldWidth& field = (closed ? closed_ : open_)[k];
         const CellSpec& cell = spec_.cells[k];
-        const int width = cell.adaptive ? field.min_width : field.widest;
+        const int width = cell.adaptive ? field.least : field.widest;
         switch (cell.snap) {
-        case GridSnap::Minimum: return std::max(snapped(field.min_width), width);
+        case GridSnap::Minimum: return std::max(snapped(field.least), width);
         case GridSnap::End: return on_end_grid(width, cell);
         default: return snapped(width);
         }
@@ -430,17 +404,17 @@ private:
         return width > 0 && spec_.grid > 0 ? snapped(width + cell.end_room) - 1 : width;
     }
 
+    // The room field `k` has on the row.  An adaptive one has its minimum on
+    // every row: a field past it moves only the columns it runs into, so those
+    // after it still line up.
     int width(const AlignRow& row, size_t k, bool closed) const {
         const CellSpec& cell = spec_.cells[k];
-        if (!cell.adaptive || spec_.fixed_sections)
+        if (!cell.adaptive)
             return shared(k, closed) + (k == spec_.stretch ? stretch_ : 0);
-        const AlignField& field = (closed ? closed_ : open_)[k];
-        const int own = row.cells[k].prefix + field.width(need(row, k, closed));
-        if (cell.snap == GridSnap::End)
-            return on_end_grid(own, cell);
-        // A delimiter right after the row's own text stays with it.
-        return cell.snap == GridSnap::Own && !closed ? snapped(own) : std::max(snapped(field.min_width), own);
+        const int least = row.cells[k].prefix + min_width(k, closed);
+        return cell.snap == GridSnap::End ? on_end_grid(least, cell) : snapped(least);
     }
+
     // Does the anchor after field `k` follow it with nothing between: the row
     // has none of the cell's own, and the cell after it is empty?  In
     // `A,` / `BBBB = 1,` that is `A` when each row takes its own widths.
@@ -451,8 +425,12 @@ private:
 
     // Where the row's anchor `k` stands when `text` columns come before it.
     int reach(const AlignRow& row, size_t k, int text) const {
+        const CellSpec& cell = spec_.cells[k];
         text += row.cells[k].gap;
-        return spec_.fixed_sections && spec_.cells[k].snap == GridSnap::Own ? snapped(text) : text;
+        if (cell.snap == GridSnap::Own)
+            return snapped(text);
+        // A delimiter right after the text of a cell before stays with it.
+        return cell.snap == GridSnap::End && row.cells[k].width > 0 ? on_end_grid(text, cell) : text;
     }
 
     // A field over several cells takes its own width where one of them is
@@ -462,7 +440,7 @@ private:
         return cell.span > 1 && std::any_of(first, first + static_cast<std::ptrdiff_t>(cell.span),
                                             [](const CellSpec& c) { return c.adaptive; });
     }
-    int least(size_t k) const { return snapped(open_[k].min_width); }
+    int least(size_t k) const { return snapped(open_[k].least); }
 
     // Where the text of the row's cell `k` ends when it starts at `text`; the
     // row's indent is at `indent`.
@@ -594,9 +572,6 @@ private:
             }
             add_cell(at, k, shared(k, false) + (k == spec_.stretch ? stretch_ : 0), shared_text(k, false));
             columns_.push_back(origin_ + at.column);
-            // Where each row has a width of its own, there is no column to be off.
-            if (spec_.cells[k].adaptive && !spec_.fixed_sections)
-                break;
         }
     }
     // Where the group's texts start: at its first row's indent, or after the
@@ -738,8 +713,8 @@ private:
     int start_{0};
     std::vector<int> columns_;
     std::vector<int> room_;
-    std::vector<AlignField> open_;
-    std::vector<AlignField> closed_;
+    std::vector<FieldWidth> open_;
+    std::vector<FieldWidth> closed_;
     // The width each cell's spanning field needs, 0 for none.
     std::vector<int> spanning_;
     int stretch_{0};
