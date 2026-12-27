@@ -1,5 +1,9 @@
 # Part A: where today's aligners disagree
 
+**Owner, 2026-12-27: "추천대로".** Every point below is decided as its "Rule" says. Point 4: fixed sections for all. Point 6: keep both.
+Point 9: the alternative (the comment follows the column only while the field is padded). Point 14: the code follows the docs.
+Point 19: F+W. The one thing still open is A2 itself (does a comment line end a group), and with it the format-off part of point 10.
+
 Each point is an option of the engine that exists only because two aligners do different things today. The refactor keeps
 all of them. Outputs are main's (tab width 4, minimums 0 unless said). "Rule" is the one I would keep.
 
