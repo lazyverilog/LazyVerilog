@@ -233,3 +233,7 @@ input my_t cccc,
 - A comment over lines right before a port (`/* a` / `b */ input x`) moves its own row only.
 - **Rule**: the last line moves its own row only and widens no group, in both kinds of port. One comment must not push out every
   port of the list. A comment on one line stays part of the type's width in both. Changes only such a port with no direction.
+
+16. `breaks_within()` counts a format-off region as lines of its own. Main left it out for connections only; fixed there first (e1cc73c).
+17. The comment after an element without a `,` is that element's own, for header ports as for enum members (main: fix/last-port-comment). One rule in `comment_without_comma()`.
+18. A bare macro as a header port's name, at the end of its line before a directive, has the macro's role and no DeclaratorName: the port is left as written (accepted).
