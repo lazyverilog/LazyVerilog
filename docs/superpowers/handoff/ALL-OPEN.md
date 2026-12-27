@@ -405,10 +405,7 @@ on main; fix what reproduces, grouped per feature, one PR per feature.
 - Review of the rename race fix: `Analyzer::stop()` does not wake a request that waits for a parse held back by the debounce; it sits out its limit (main too).
 - Windows has a 1 MB stack: 400 calls with blocks nested in each other end the server there with a column limit (#340 and the nested-blocks PR after #341 fix it).
   Before a PR on recursive code, run its tests with `ulimit -s 1024` on Linux.
-- The guard "completion: inherited identifier cost does not grow with project size" is too tight on macOS arm64 (2.16 on #363, 1.72 on main
 - Blocks nested hundreds deep in each other's calls still cost more than their number (800 blocks: 285 M instructions at depth 50, 1305 M at 800; not the indentation, as #341 says): `list_line_placement()` climbs every enclosing open for each line, then `read_lists()`, `forces_break_inside()`, `break_long_lines()`. Fix: carry the nearest broken list down instead of climbing to it.
-  a42922c, limit 2). The part after a publish times one request of 30-60 us. Best of 12 on Linux: 40 files 0.06 ms, 640 0.10, 2560 0.11,
-  10240 0.15: no scan, probably cold memory. Give both sides the same cold start, or take the limit from what a scan costs (up to 64 times).
 - Rename through a file that cannot be read with its macros (nested too deeply) is silently incomplete: it must refuse and name the file,
   as it does for names it cannot follow. The result "cannot be read" is stored since the PR above; refuse from it. Main too.
 - A changed include on disk: `refresh_changed_extra_files()` reads the reported file, not the closed files that include it. Main too.

@@ -54,3 +54,4 @@
 | the comment after a header's last port stood at another port's column when a port ends at a directive | #369 | independent review; green on every platform |
 | enum and instance aligners padded lines after a format-off region (each aligner had its own test for a line start) | #370 | independent review; macOS had no runner, the same code plus #366 was green there |
 | part A, step 1: the six column aligners are specs of one alignment engine (formatter_align.hpp) | #366 | three independent reviews; the merged tree was green on every platform; two rare one-blank changes named in the PR |
+| the completion guard after a publish failed on macOS arm64 (limit 2, healthy runs up to 2.2, the fault 12 to 37): limit 5 | #371 | independent review measured the same instruction count at 40 to 10,240 files; green on every platform but macOS x64 (no runner) |
