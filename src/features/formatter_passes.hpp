@@ -4863,15 +4863,13 @@ private:
                 rendered_width(tokens, unpacked, tokens[unpacked].immutable.syntax.matching_token + 1);
     }
 
-    // `input logic [1:0] a [2], b;` -- the ports a module's body or a
-    // subroutine's declares, a line each.  Each name after the first has
-    // columns of its own.
+    // `input logic [1:0] a [2];` -- the ports a module's body or a
+    // subroutine's declares, a line each.
     void align_body_ports(TokenStream& tokens, const std::vector<RenderedLine>& lines) {
         if (!opts_.port_declaration.align)
             return;
         AlignerSpec spec = port_spec();
         spec.ends_at = BreakForeign | BreakIndent;
-        spec.tail = 3;
         align_lines(tokens, spec, lines,
                     [&](const RenderedLine& line, AlignRow& row) { return body_port_row(tokens, line, row); });
     }
@@ -4881,43 +4879,36 @@ private:
         const size_t semi = declaration_semicolon(tokens, line.first, line.end);
         if (semi == line.end)
             return npos;
-        size_t dimension = npos, name = npos, eq = npos, delimiter = semi;
+        size_t dimension = npos, name = npos, eq = npos;
+        bool several = false;
         for (size_t k = line.first; k < semi; ++k) {
             const TokenRole role = tokens[k].immutable.syntax.role;
-            if (role == TokenRole::ItemComma) {
-                // The place between two commas has no name.
-                if (delimiter == semi)
-                    delimiter = k;
-                else
-                    row.tail.back().delimiter = k;
-                row.tail.push_back({.delimiter = semi});
-            } else if (role == TokenRole::DeclaratorName) {
-                (delimiter == semi ? name : row.tail.back().name) = k;
-            } else if (delimiter == semi && role == TokenRole::PackedDimensionOpen) {
+            several |= role == TokenRole::ItemComma;
+            if (several)
+                continue;
+            if (role == TokenRole::DeclaratorName)
+                name = k;
+            else if (role == TokenRole::PackedDimensionOpen)
                 dimension = k;
-            } else if (delimiter == semi && role == TokenRole::InitializerAssign) {
+            else if (role == TokenRole::InitializerAssign)
                 eq = k;
-            }
         }
         // A clocking block's `input v;` is a signal, no port.
         if (name == npos)
             return npos;
         row.cells.resize(5);
-        for (RowTail& t : row.tail)
-            if (t.name != npos)
-                t.width = rendered_width(tokens, t.name, t.delimiter) + escaped_name_gap(tokens, t.delimiter);
-        const size_t unpacked = unpacked_dimension(tokens, name, eq != npos ? eq : delimiter);
-        // A default rides in the name field, as in an ANSI port: `q = 1`, but
-        // not `m [2] = '{0, 1}`.
+        const size_t unpacked = several ? npos : unpacked_dimension(tokens, name, eq != npos ? eq : semi);
+        // The names after the first and a default ride in the name field, as in
+        // an ANSI port: `q = 1`, but not `m [2] = '{0, 1}`.
         size_t name_last = kind_is(tokens[name], TK::MacroUsage) ? macro_invocation_end(tokens, name) : name;
-        if (eq != npos && unpacked == npos)
-            name_last = layout_prev(tokens, delimiter);
+        if (several || (eq != npos && unpacked == npos))
+            name_last = layout_prev(tokens, semi);
         set_type_sections(tokens, line.first, dimension, name, row);
-        set_name_sections(tokens, name, name_last, unpacked, delimiter, row);
-        row.cells[4].anchor = delimiter;
+        set_name_sections(tokens, name, name_last, unpacked, semi, row);
+        row.cells[4].anchor = semi;
         if (unpacked != npos)
-            row.cells[4].rest = rendered_width(tokens, unpacked, delimiter) - row.cells[4].width +
-                                escaped_name_gap(tokens, delimiter);
+            row.cells[4].rest =
+                rendered_width(tokens, unpacked, semi) - row.cells[4].width + escaped_name_gap(tokens, semi);
         return line.end - 1;
     }
 
@@ -4952,11 +4943,6 @@ private:
         };
         for (const RowCell& cell : row.cells)
             add(cell.anchor);
-        for (const RowTail& t : row.tail) {
-            add(t.name);
-            if (t.name != npos)
-                add(t.delimiter);
-        }
         add(row.trailing);
         std::sort(on.begin(), on.end());
         on.erase(std::unique(on.begin(), on.end()), on.end());

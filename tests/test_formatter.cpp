@@ -2403,10 +2403,10 @@ TEST_CASE("formatter: non-ANSI port declarations keep five-section alignment", "
         "input                            i_dd22222                  ;\n"
         "input                            dd22222                    ;\n"
         "input                            i_d33333                   ;\n"
-        "input                            i_d44333                   , i_dd44321                  ;\n"
+        "input                            i_d44333, i_dd44321        ;\n"
         "input                            i_d44334                   ;\n"
-        "output    logic unsigned [0:0]   VDD                        , VSS                        ; // output\n"
-        "output    packet_tttttttttttttt [0:0] test                  , VSS                        ; /* output */ // test\n"
+        "output    logic unsigned [0:0]   VDD, VSS                   ; // output\n"
+        "output    packet_tttttttttttttt [0:0] test, VSS             ; /* output */ // test\n"
         "endmodule\n";
 
     std::string formatted;
