@@ -268,8 +268,6 @@ Not ready. The model in it: a line end after a comment is a fact of the comment,
   differs from `config_for` (cached resolver timing); auto-save edge cases rest on unrun TS.
 - Flaky test `definition: unresolvable identifier stays fast on a large project`
   (tests/test_definition.cpp ~899, absolute `mean_us < 160.0`): make it a ratio guard (CLAUDE.md).
-- Guard `alignment gives way in a bounded number of rounds` flaked under load (ratio 12.9, limit 12;
-  5 of 5 alone): more headroom without losing the check.
 - Data race on `background_publish_due_time_`: `background_index_loop()` passes the member by reference to `wait_until()`, which
   reads it after the mutex is released, while another thread writes it (ThreadSanitizer, 10 of 10 runs of
   `[sync],[includer-context],[arguments]`). Copy the time to a local first. Own PR.

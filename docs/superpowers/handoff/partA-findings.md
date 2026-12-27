@@ -204,3 +204,8 @@ not lines of a broken list, nor lines after a directive. Input `int data_q [$] =
 Expected: no column. A row should be the statement that starts on the line (`item_first` of the `=` on the line). Tried: one corpus
 file changes (tb_obi_atop_resolver.sv), and about one random text in ten. Not in the give-way PR; that one only sees to it that such
 a line stays within the limit.
+
+28. (main) A line that starts with `,` after a comment, in an enum or a declaration, is aligned as an assignment:
+    `, B                      = 2,` with `lhs_min_width = 24` and enum alignment off.
+29. (main) 8000 connections holding broken calls take 1.9 s with `indent_size = 3` and `tab_align`; one stack sample was in the check of the result.
+30. No test pins that the engine's walk (`stand()`) and the renderer do the same column arithmetic (review: they agree). Test gap.

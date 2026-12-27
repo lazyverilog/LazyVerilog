@@ -147,6 +147,9 @@ input logic bb   // b
 ```
 
 - **Rule**: ports' and enum's, for all. No option goes; instance and modport hand over the comment, too.
+- Seen with A1: with `align_adaptive = true` and no minimum nothing lines up, and the rule only adds a blank:
+  `input logic pop_i  // pop head` (62 corpus files with `section5_min_width = 0`; enum members do it today). Alternative: the comment
+  follows the column only while the field is padded, so an adaptive row past its minimum keeps one blank.
 
 ## 10. What ends a group (`ends_at`)
 
