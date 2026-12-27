@@ -6115,10 +6115,10 @@ TEST_CASE("formatter: ANSI port comma column starts right after the widest name"
     opts.port_declaration.align_adaptive = false;
     const std::string fixed = format_source(src, opts);
     INFO(fixed);
-    CHECK(fixed.find("input  a     ,\n") != std::string::npos);
-    CHECK(fixed.find("output bbb   ,\n") != std::string::npos);
-    CHECK(fixed.find("input  c  [2],\n") != std::string::npos);
-    CHECK(fixed.find("input  dd      // last\n") != std::string::npos);
+    CHECK(fixed.find("input  a      ,\n") != std::string::npos);
+    CHECK(fixed.find("output bbb    ,\n") != std::string::npos);
+    CHECK(fixed.find("input  c   [2],\n") != std::string::npos);
+    CHECK(fixed.find("input  dd       // last\n") != std::string::npos);
     CHECK(format_source(fixed, opts) == fixed);
     // A row that keeps its own widths has its comma attached.
     opts.port_declaration.align_adaptive = true;

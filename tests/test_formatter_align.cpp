@@ -49,8 +49,7 @@ CellSpec cell(int min_width, int gap, bool adaptive = false) {
 // `name` | `= value` | `,`, as an enum's members.
 AlignerSpec enum_like(bool adaptive) {
     AlignerSpec spec;
-    spec.cells = {cell(1, 1, adaptive), cell(0, 0, adaptive)};
-    spec.cells[0].room = GapRoom::Filled;
+    spec.cells = {cell(1, 0, adaptive), cell(0, 0, adaptive)};
     return spec;
 }
 
@@ -58,7 +57,6 @@ AlignerSpec enum_like(bool adaptive) {
 AlignerSpec declaration_like(bool adaptive) {
     AlignerSpec spec;
     spec.cells = {cell(0, 1, adaptive), cell(0, 1, adaptive), cell(0, 0, adaptive), cell(0, 0, adaptive)};
-    spec.cells[2].room = GapRoom::Group;
     return spec;
 }
 
@@ -112,30 +110,29 @@ TEST_CASE("align engine: a delimiter and the value before it", "[formatter][alig
     other.cells[0].anchor = npos;
     CHECK(columns(enum_like(false), {bare, other}) == Columns{{at(0, 1), 4}, {at(1, 1), 4}});
     // A value broken over lines has no width, and no `,` on this line.
-    AlignRow broken = row(1, {4, 30});
+    AlignRow broken = row(1, {4, 30}, 1);
     broken.cells[1].anchor = npos;
     broken.cells[1].counted = false;
-    CHECK(columns(enum_like(false), {bare, broken}) == Columns{{at(0, 1), 4}, {at(1, 0), 5}});
-    // Its minimum is the name's then, without the blank; with a value column
-    // the blank stays, though no row has an `=`.
-    AlignerSpec least = enum_like(false);
-    least.cells[0].min_width = 6;
-    CHECK(columns(least, {bare, other}) == Columns{{at(0, 1), 5}, {at(1, 1), 5}});
-    least = enum_like(false);
-    least.cells[1].min_width = 3;
-    CHECK(columns(least, {bare, other}) == Columns{{at(0, 1), 8}, {at(1, 1), 8}});
+    CHECK(columns(enum_like(false), {bare, broken}) == Columns{{at(0, 1), 5}, {at(1, 0), 5}});
 }
 
-TEST_CASE("align engine: which rows leave room for a blank", "[formatter][align-engine]") {
-    // `abcd` / `ab [3]`: only the row with a dimension needs the blank.
+TEST_CASE("align engine: every row leaves room for the group's blank", "[formatter][align-engine]") {
+    // `abcd` / `ab [3]`: the row without a dimension does, too.
     AlignerSpec spec;
-    spec.cells = {cell(0, 1), cell(0, 0)};
+    spec.cells = {cell(0, 0), cell(0, 0)};
     AlignRow bare = row(0, {4, 0});
     bare.cells[0].anchor = npos;
-    const std::vector<AlignRow> rows = {bare, row(1, {2, 3})};
-    CHECK(columns(spec, rows) == Columns{{at(0, 1), 7}, {at(1, 0), 4}, {at(1, 1), 7}});
-    spec.cells[0].room = GapRoom::Group;
+    const std::vector<AlignRow> rows = {bare, row(1, {2, 3}, 1)};
     CHECK(columns(spec, rows) == Columns{{at(0, 1), 8}, {at(1, 0), 5}, {at(1, 1), 8}});
+    // It comes on top of a minimum for the text, on an adaptive row where that
+    // has the anchor; with a blank of the spec's on every row.
+    spec.cells[0].min_text = 6;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 10}, {at(1, 0), 7}, {at(1, 1), 10}});
+    CHECK(columns(spec, {bare}) == Columns{{at(0, 1), 6}});
+    spec.cells[0].adaptive = spec.cells[1].adaptive = true;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 6}, {at(1, 0), 7}, {at(1, 1), 10}});
+    spec.cells[0].gap = 1;
+    CHECK(columns(spec, rows) == Columns{{at(0, 1), 7}, {at(1, 0), 7}, {at(1, 1), 10}});
 }
 
 TEST_CASE("align engine: fixed sections", "[formatter][align-engine]") {
@@ -246,7 +243,6 @@ TEST_CASE("align engine: a field that starts right of its column widens nothing"
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 11}, {at(1, 1), 20}});
     // Nor do the others leave room for its blanks.
     spec.cells = {cell(0, 1), cell(0, 0), cell(0, 0)};
-    spec.cells[1].room = GapRoom::Group;
     rows = {row(0, {4, 2, 0}), row(1, {4, 9, 3}, 1)};
     rows[0].cells[1].anchor = npos;
     rows[1].cells[1].gap = 1;

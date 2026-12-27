@@ -36,6 +36,9 @@ owner before changing any of them. Facts about the code are as of origin/main
 - **The last element's trailing comment**, with no `,` before it, stands where
   it would after one, in every list -- but right after the text where a row is
   past its own column (adaptive).
+- **The blank before `=` and before a port's `[2]`**: once one line of the group
+  has the `=` or the `[`, every name leaves room for the blank, in every aligner
+  (not with `align_adaptive`, where each line has its own).
 - **A line with a value** keeps its delimiter after the value column:
   `A       ,` / `BBBB = 1,`.
 - **`0` for a min width means only "no minimum"**, as for every option. It never
