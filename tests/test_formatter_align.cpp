@@ -305,30 +305,14 @@ TEST_CASE("align engine: a field over several sections", "[formatter][align-engi
     CHECK(columns(spec, {row(0, {3, 3}), port}) == Columns{{at(0, 0), 6}, {at(0, 1), 12}, {at(1, 1), 14}});
 }
 
-TEST_CASE("align engine: later declarators and a last element's comment", "[formatter][align-engine]") {
+TEST_CASE("align engine: a last element's comment", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(0, 0)};
-    spec.tail = 0;
-    AlignRow names = row(1, {2});
-    names.tail = {{100, 101, 3}, {102, 103, 6}};
-    // `abcd,` / `ab  , cde , fghijk;`
-    CHECK(columns(spec, {row(0, {4}), names}) ==
-          Columns{{at(0, 0), 4}, {at(1, 0), 4}, {100, 6}, {101, 10}, {102, 12}, {103, 18}});
     // The last element has no `,`: its comment stands where it would after one.
     AlignRow last = row(1, {2});
     last.cells[0].anchor = npos;
     last.trailing = 200;
     CHECK(columns(spec, {row(0, {4}), last}) == Columns{{at(0, 0), 4}, {200, 6}});
-    // A declarator with no name leaves its place empty.
-    names.tail = {{npos, 101, 0}, {102, 103, 6}};
-    CHECK(columns(spec, {row(0, {4}), names}) == Columns{{at(0, 0), 4}, {at(1, 0), 4}, {102, 12}, {103, 18}});
-    // The minimums after the name are on the grid.
-    spec.cells = {cell(0, 0), cell(3, 0)};
-    spec.grid = 4;
-    names = row(0, {2, 0});
-    names.cells[0].anchor = npos;
-    names.tail = {{100, 101, 1}};
-    CHECK(columns(spec, {names}) == Columns{{at(0, 1), 8}, {100, 10}, {101, 18}});
 }
 
 TEST_CASE("align engine: groups", "[formatter][align-engine]") {

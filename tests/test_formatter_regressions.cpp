@@ -5212,11 +5212,11 @@ module m(
   e,
   f
 );
-  input                               a                       , b                       ;
+  input                               a, b                    ;
   input                   [7:0]       c                       ;
   output                              d                       ;
   input       logic                   e                       ;
-  output      logic       [3:0]       f                       , g                       ;
+  output      logic       [3:0]       f, g                    ;
   wire [3:0]                         w                             ;
   function automatic int fn;
     input                   [3:0]       x                       ;
@@ -12948,9 +12948,8 @@ TEST_CASE("formatter regression: a declaration of any type name starts a line of
     CHECK(format_stable(call, opts) == call);
 }
 
-TEST_CASE("align by item: the names after an escaped one keep their minimum widths", "[formatter][regression][align]") {
-    // The blank an escaped name ends with belongs to it: what follows starts
-    // after it.
+TEST_CASE("align by item: an escaped name among several needs no blank but its own", "[formatter][regression][align]") {
+    // The names of a port are one field: nothing stands in a column but the `;`.
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
     opts.port_declaration.align = true;
@@ -12961,9 +12960,9 @@ TEST_CASE("align by item: the names after an escaped one keep their minimum widt
     opts.port_declaration.section4_min_width = 6;
     opts.port_declaration.section5_min_width = 0;
     const std::string input = "module m(\n  a\n);\n"
-                              "  input logic aaaaaaaa, b     , c     ;\n"
-                              "  input logic \\esc+aaaa , b     , c     ;\n"
-                              "  input logic a, \\esc+aaaa , c     ;\n"
+                              "  input logic aaaaaaaa, b, c;\n"
+                              "  input logic \\esc+aaaa , b, c;\n"
+                              "  input logic a, \\esc+aaaa , c;\n"
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
 }
@@ -13033,20 +13032,20 @@ TEST_CASE("align by item: a non-ANSI port's name is its declarator's", "[formatt
          "  output logic `CAT(a, b);\n  input        z         ;\n",
          "  output  logic           `CAT(a, b)                ;\n  input                   z                         ;\n"},
         {"output reg a = 1, b = {c, d};",
-         "  output reg a = 1, b = {c, d};\n  input      z    ;\n",
-         "  output  reg             a = 1                     , b = {c, d}                ;\n  input                   z                         ;\n"},
+         "  output reg a = 1, b = {c, d};\n  input      z                ;\n",
+         "  output  reg             a = 1, b = {c, d}         ;\n  input                   z                         ;\n"},
         {"output reg \\esc+a = 1;",
          "  output reg \\esc+a = 1;\n  input      z         ;\n",
          "  output  reg             \\esc+a = 1                ;\n  input                   z                         ;\n"},
         {"output reg \\esc+b , \\c+ = {e, f}, d;",
-         "  output reg \\esc+b , \\c+ = {e, f}, d      ;\n  input      z      ;\n",
-         "  output  reg             \\esc+b                    , \\c+ = {e, f}              , d                         ;\n  input                   z                         ;\n"},
+         "  output reg \\esc+b , \\c+ = {e, f}, d;\n  input      z                       ;\n",
+         "  output  reg             \\esc+b , \\c+ = {e, f}, d  ;\n  input                   z                         ;\n"},
         {"output reg v = \\esc+z ;",
          "  output reg v = \\esc+z ;\n  input      z          ;\n",
          "  output  reg             v = \\esc+z                ;\n  input                   z                         ;\n"},
         {"output reg s [2] = '{0, 1}, t;",
-         "  output reg s [2] = '{0, 1}, t ;\n  input      z    ;\n",
-         "  output  reg             s           [2] = '{0, 1} , t                         ;\n  input                   z                         ;\n"},
+         "  output reg s [2] = '{0, 1}, t;\n  input      z                 ;\n",
+         "  output  reg             s [2] = '{0, 1}, t        ;\n  input                   z                         ;\n"},
         {"output `T(a, b) l = 1;",
          "  output `T(a, b) l = 1;\n  input           z    ;\n",
          "  output  `T(a, b)        l = 1                     ;\n  input                   z                         ;\n"},
@@ -13088,9 +13087,9 @@ TEST_CASE("align by item: names after a non-ANSI port's second dimension have th
     opts.port_declaration.section4_min_width = 6;
     opts.port_declaration.section5_min_width = 0;
     const std::string input = "module m(\n  a\n);\n"
-                              "  output reg a [2], z     ;\n"
-                              "  output reg b [2][3], z     ;\n"
-                              "  output reg c [2] /* c */, z     ;\n"
+                              "  output reg a [2], z;\n"
+                              "  output reg b [2][3], z;\n"
+                              "  output reg c [2] /* c */, z;\n"
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
 }

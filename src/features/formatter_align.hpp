@@ -118,8 +118,6 @@ struct AlignerSpec {
     size_t pushed_off{no_cell};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
-    // The field the later declarators of a row (AlignRow::tail) repeat.
-    size_t tail{no_cell};
     // A smaller group is left as it is spaced.
     size_t min_rows{1};
 };
@@ -140,14 +138,6 @@ struct RowCell {
     size_t span{1};
     // False for a field that goes on past the line: it has no width here.
     bool counted{true};
-};
-
-// A later declarator on a row, after its delimiter: `, b [2]` / `;`.  No
-// name (npos) leaves its place empty.
-struct RowTail {
-    size_t name{npos};
-    size_t delimiter{npos};
-    int width{0};
 };
 
 // A line the row's columns move: one that holds a column, or one that moves
@@ -183,7 +173,6 @@ struct AlignRow {
     uint8_t before{0}; // RowBreak
     // One for each of the spec's cells, an empty one too.
     std::vector<RowCell> cells;
-    std::vector<RowTail> tail;
     // The trailing comment of a list's last element, which has no delimiter:
     // it goes where it would after one.
     size_t trailing{npos};
@@ -289,8 +278,8 @@ public:
     }
 
 private:
-    // The columns a comment after a delimiter, or the next declarator, stands
-    // right of it: the delimiter and a blank.
+    // The columns a comment after a delimiter stands right of it: the
+    // delimiter and a blank.
     static constexpr int past_delimiter = 2;
 
     bool ends_group(const AlignRow& above, const AlignRow& row) const {
@@ -462,10 +451,9 @@ private:
         return spec_.fixed_sections && spec_.cells[k].snap == GridSnap::Own ? snapped(text) : text;
     }
 
-    // Calls `put(k, column)` for the row's anchors, in order.  Returns where
-    // the last one stands.
+    // Calls `put(k, column)` for the row's anchors, in order.
     template <class Put>
-    int place(const AlignRow& row, Put put) const {
+    void place(const AlignRow& row, Put put) const {
         const bool shifts = spec_.lead == RowLead::Shifts;
         const int origin = indent_ + (shifts ? lead(row) : 0);
         int column = 0;                     // after the cells so far
@@ -480,7 +468,6 @@ private:
             text = std::max(column, reach(row, k, text));
             put(k, origin + text);
         }
-        return origin + text;
     }
 
     // Aligns one group, and what is left of it when rows leave.
@@ -631,28 +618,12 @@ private:
     }
 
     void write(const AlignRow& row, std::vector<AlignedColumn>& out) const {
-        const int end = place(row, [&](size_t k, int column) {
+        place(row, [&](size_t k, int column) {
             if (row.cells[k].anchor != npos)
                 out.push_back({row.cells[k].anchor, column});
             else
                 out.push_back({row.trailing, column + past_delimiter});
         });
-        if (row.tail.empty() || spec_.tail == no_cell)
-            return;
-        // The later declarators follow the delimiter before them: a name
-        // field as wide as the first's, and the minimums after it.
-        int step = shared(spec_.tail, false);
-        for (size_t k = spec_.tail + 1; k < spec_.cells.size(); ++k)
-            step += snapped(spec_.cells[k].min_width);
-        int name = end + past_delimiter;
-        for (const RowTail& t : row.tail) {
-            const int delimiter = name + std::max(step, t.width);
-            if (t.name != npos) {
-                out.push_back({t.name, name});
-                out.push_back({t.delimiter, delimiter});
-            }
-            name = delimiter + past_delimiter;
-        }
     }
 
     static constexpr int no_limit = std::numeric_limits<int>::max();

@@ -883,7 +883,7 @@ Port declarations are split into 5 sections:
 1. Direction (`input`, `output`, `inout`)
 2. Type + qualifier (`logic`, `wire signed`, etc.)
 3. Packed dimension (`[7:0]`)
-4. Port name
+4. Port name; the names of one declaration (`a, b`) share it
 5. Trailing (unpacked dimensions, `= default`, etc.)
 
 ### `align`
