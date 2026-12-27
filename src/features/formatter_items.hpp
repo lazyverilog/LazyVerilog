@@ -1096,6 +1096,50 @@ private:
             last = part;
         }
     }
+    // The last token of the net delay at `hash`: `#5`, `#(1, 2)`, `#pkg::D`.
+    size_t delay_end(size_t hash, size_t end) const {
+        const size_t value = next_code_before(hash + 1, end);
+        if (value == npos)
+            return hash;
+        if (kind(value) == TK::OpenParenthesis)
+            return match(value) < end ? match(value) : hash;
+        return is_identifier_like(t_[value]) ? type_name_end(value, end) : value;
+    }
+    // The last token before the declarators of the declaration or port at
+    // `first`, read up to `end`: the qualifiers, the direction and the net
+    // type with its strength (`rand`, `input wire`, `tri (strong0, weak1)
+    // vectored`), the type name (`pkg::t`, `my_if #(8).mp`) or a type keyword.
+    // One word alone after the first of those is the name
+    // (`input a`, `wire w`), and a word a macro follows is the type.
+    size_t declared_type_end(size_t first, size_t end) const {
+        const auto introduces_type = [&](size_t k) {
+            const TK w = kind(k);
+            return is_port_direction(w) || qualifier(k) || w == TK::VarKeyword || w == TK::InterfaceKeyword ||
+                   w == TK::WireKeyword || has_trait(w, NetType) || w == TK::VectoredKeyword ||
+                   w == TK::ScalaredKeyword;
+        };
+        size_t last = first;
+        size_t k = first;
+        for (; k != npos; k = next_code_before(last + 1, end)) {
+            if (introduces_type(k))
+                last = k;
+            else if (k != first && kind(k) == TK::OpenParenthesis && match(k) < end)
+                last = match(k); // a net's strength
+            else
+                break;
+        }
+        if (k == npos || kind(k) == TK::OpenBracket || kind(k) == TK::Hash)
+            return last;
+        size_t type = is_identifier_like(t_[k]) ? type_name_end(k, end) : k;
+        // `my_if.mp`, `interface.mp`: nothing else here has a `.`.
+        const size_t dot = kind(k) == TK::Dot ? k : next_code_before(type + 1, end);
+        if (dot != npos && kind(dot) == TK::Dot) {
+            const size_t modport = next_code_before(dot + 1, end);
+            if (modport != npos && kind(modport) == TK::Identifier)
+                type = modport;
+        }
+        return k != first && is_identifier_like(t_[k]) && declared_name(type + 1, end) == npos ? last : type;
+    }
     // Does the word at `word` take `next` as what it introduces, a macro of
     // attributes or the like between them?  A qualifier takes the item after
     // it, `bind` an instance after its target; a word that introduces a type
@@ -1635,30 +1679,28 @@ private:
         }
         return end;
     }
-    // The last top-level name in [begin, end), dimensions and groups skipped.
-    size_t last_top_level_name(size_t begin, size_t end) const {
-        for (size_t n = end; n > begin; --n) {
-            const size_t k = n - 1;
+    // The name of the declarator in [begin, end), past the type: the last
+    // word; dimensions, groups and a net's delay hold none.  A macro spells the
+    // name only where no word is one: in `` logic `W a `KEEP `` one stands for
+    // a range and one for an attribute.
+    size_t declared_name(size_t begin, size_t end) const {
+        size_t word = npos, macro = npos;
+        for (size_t k = begin; k < end; ++k) {
             if (!code(t_[k]))
                 continue;
-            const TK kk = kind(k);
-            if (kk == TK::CloseParenthesis || kk == TK::CloseBrace) {
-                const size_t open = match(k);
-                if (open == npos || open >= k || open < begin)
-                    return npos;
-                n = open + 1;
-                continue;
+            if (opens_group(kind(k))) {
+                k = close_before(k, end);
+                if (k == npos)
+                    break;
+            } else if (kind(k) == TK::Hash) {
+                k = delay_end(k, end);
+            } else if (kind(k) == TK::MacroUsage) {
+                macro = std::min(macro, k);
+            } else if (is_identifier_like(t_[k])) {
+                word = k;
             }
-            if (kk == TK::CloseBracket) {
-                const size_t open = match(k);
-                if (open != npos && open >= begin && open < k)
-                    n = open + 1;
-                continue;
-            }
-            if (is_identifier_like(t_[k]))
-                return k;
         }
-        return npos;
+        return word != npos ? word : macro;
     }
     // `input my_cls#(int, 3)::t [1:0] a = f(x, y), b;` -- a port declared in a
     // body, read up to `end`.  A clocking block's `input v;` is a signal.
@@ -1673,7 +1715,8 @@ private:
     // The first declarator of the port from `first` up to its `,`, or `end`;
     // `eq` as declaration_semicolon() gives it.
     bool read_port(size_t first, size_t end, size_t eq, VariableDeclaration& out) const {
-        const size_t name = last_top_level_name(first + 1, first_top_level_comma(first + 1, eq == npos ? end : eq));
+        const size_t stop = first_top_level_comma(first + 1, eq == npos ? end : eq);
+        const size_t name = declared_name(declared_type_end(first, stop) + 1, stop);
         if (name == npos)
             return false;
         size_t packed = npos;
@@ -1763,8 +1806,9 @@ private:
             }
         }
         const size_t first_delim = first_top_level_comma(first + 1, stop);
-        const size_t first_name = last_top_level_name(first + 1, first_delim);
-        if (first_name == npos || first_name <= type_last)
+        type_last = declared_type_end(first, first_delim);
+        const size_t first_name = declared_name(type_last + 1, first_delim);
+        if (first_name == npos)
             return false;
         // `memory u_mem();`, `sub u_c [3:0] (...)` -- a parenthesised tail
         // after the name instantiates; a macro named as the declarator

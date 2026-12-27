@@ -41,6 +41,9 @@ owner before changing any of them. Facts about the code are as of origin/main
   (not with `align_adaptive`, where each line has its own).
 - **A line with a value** keeps its delimiter after the value column:
   `A       ,` / `BBBB = 1,`.
+- **A macro after a name** (`` logic a `KEEP; ``) is text of the name's field, on
+  the first declarator as on a later one. With no word that can be the name, the
+  macro is it: `` my_t `NM; ``.
 - **`0` for a min width means only "no minimum"**, as for every option. It never
   selects a different mode.
 - **Fixed sections (verible style).** A declaration line is a fixed section

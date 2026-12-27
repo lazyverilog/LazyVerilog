@@ -205,7 +205,7 @@ that owns it, and these facts are compared with the grammar:
 | `role` `PatternKeyColon` | `:` after a key of an assignment or structure pattern |
 | `bracket` `ArgList`/`PortList`/`SubroutineFormals` | every `(` of an argument list is one (one way) |
 | `bracket` `ParamList` | every `(` of a parameter port list or value assignment is one (one way) |
-| `role` `DeclaratorName` | name of each declarator of a variable, net, genvar or member declaration without a type body, and of a port, header or body |
+| `role` `DeclaratorName` | name of each declarator of a variable, net, genvar or member declaration without a type body, and of a port, header or body; a macro only where no word past the type can be the name (`` my_t `NM ``, not `` logic a `KEEP ``) |
 | `role` `InitializerAssign` | `=` of such a declarator's initializer |
 | `role` `ConnectionOpen` | `(` of a named port connection, or of a named parameter override of an instance |
 | `block_level` (separate test, "block levels agree with slang's nesting") | how many blocks and brace-less bodies each source token stands in, on the branch slang compiled |
