@@ -5007,15 +5007,16 @@ private:
                 return k;
         return npos;
     }
-    // The columns `first` and what follows it take before `end` on the row.
+    // The columns `first` and what follows it take before `end` on the row at
+    // `indent`.
     // Only the last line of a comment is on it, so they can be negative.
-    static int lead_width(const TokenStream& tokens, size_t first, size_t end) {
+    static int lead_width(const TokenStream& tokens, size_t first, size_t end, int indent) {
         int width = 0;
         for (size_t k = first; k < end; ++k) {
             const std::string_view text = tokens[k].lex.text;
             width = last_newline_offset(text) == std::string_view::npos
                         ? width + token_width(tokens[k])
-                        : last_line_columns(text) - tokens[end].mutable_.indent.base_indent;
+                        : last_line_columns(text) - indent;
             width += tokens[k + 1].mutable_.space.spaces_before;
         }
         return width;
@@ -5164,7 +5165,7 @@ private:
         size_t before = port.first;
         while (before > open + 1 && !starts_line(tokens, before) && is_block_comment(tokens[before - 1]))
             --before;
-        row.lead = lead_width(tokens, before, port.first);
+        row.lead = lead_width(tokens, before, port.first, row.indent);
 
         // `input .named({a, b})` has no type and no dimension: from its `.` to
         // its `)` it is the name field.
@@ -5186,7 +5187,7 @@ private:
                 set_type_sections(tokens, port.first, find_role(tokens, port, TokenRole::PackedDimensionOpen), name, row);
             } else {
                 // Its type stands for the first three sections.
-                row.cells[0] = {.width = lead_width(tokens, before, name) - tokens[name].mutable_.space.spaces_before,
+                row.cells[0] = {.width = lead_width(tokens, before, name, row.indent) - tokens[name].mutable_.space.spaces_before,
                                 .span = 3};
                 row.lead = 0;
                 row.cells[2] = {.anchor = name, .gap = 1};
@@ -5250,9 +5251,9 @@ private:
         const size_t before = layout_prev(tokens, dot);
         if (before != npos && before > open && separates(tokens[before].immutable.syntax.role) &&
             !starts_line(tokens, first))
-            row.cells[0].width += lead_width(tokens, before, dot);
+            row.cells[0].width += lead_width(tokens, before, dot, row.indent);
         else
-            row.lead = lead_width(tokens, first, dot);
+            row.lead = lead_width(tokens, first, dot, row.indent);
         // Measured as it will render: the padding space_inside_parens puts
         // inside the parens is part of the field.  A connection broken over
         // lines has no width on this row, and its `)` is on another.

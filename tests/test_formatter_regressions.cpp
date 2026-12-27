@@ -13639,3 +13639,23 @@ TEST_CASE("align by item: a comma before a format-off region is not on the conne
           "`endif\n"
           "  );\nendmodule\n");
 }
+
+TEST_CASE("align by item: a type ending in a comment over lines is measured from its port's indent",
+          "[formatter][regression][align]") {
+    // After a macro line the name's own indent is another than its port's.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = true;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    CHECK(format_stable("module m (\n`PORTS\ninterface /* one\n   two */ z [2]\n);\nendmodule\n", opts) ==
+          "module m(\n"
+          "  `PORTS\n"
+          "  interface /* one\n"
+          "   two */ z [2]\n"
+          ");\nendmodule\n");
+}
