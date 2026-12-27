@@ -58,3 +58,4 @@
 | with a column limit, short lines lost their columns beside a too-long one, and groups of thousands of lines lost all of them: the alignment engine settles which lines leave a group, no rounds | #372 | independent review compared the widths with the printed text on 349,000 lines; green on every platform; 7 corpus results keep 1-2 lines less, named in the PR |
 | ports broken over lines had columns of their own: the older second writer of ANSI port columns is gone, one engine places all | #374 | independent review; green on every platform but macOS arm64 (no runner) |
 | the `,` of ANSI ports did not line up with `section5_min_width = 0` | #375 | independent review; green on every platform |
+| assignments in the `begin` of a `for`, `foreach`, `while` or `repeat` were not aligned (A3) | #376 | independent review; green on every platform but macOS (still running at the merge) |
