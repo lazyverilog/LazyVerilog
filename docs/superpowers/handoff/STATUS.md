@@ -25,9 +25,9 @@ This branch only carries these files: never merge it.
 
 ## 2. Next steps, in this order
 
-**Update, second session (this overrides the table below):** #387 is merged. The six open changes are folded and stacked, one commit
-each, on `next/align-rest` (from `origin/main` at #387): point 2, `tab_align`, point 11, point 14, point 10, point 19. The third commit has the
-tree of 06c5916e. Each goes up as its own PR, in that order (section 4). See `sweep/DONE.md` for what is merged.
+**Part A is nearly done** (second session): #387 to #392 are merged; #393, the last, is up and waits for CI (merge it when green). The rest of this section is history. **Next: the owner's
+answer to section 10.** New findings are at the end of `partA-findings.md`. #379 of the other session is merged, too; ask the owner whether that session is
+done before touching the files of section 7. `next/*` and `handoff/cloud-structure` can be deleted once the owner has decided.
 
 `next/align-points` is a stack on #387's commit; its tip passed the whole Linux suite (2,331 tests). `next/port-default` stands on that tip.
 

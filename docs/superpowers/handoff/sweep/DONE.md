@@ -70,3 +70,8 @@
 | adaptive columns past a minimum pushed the ones after them (point 4) | #386 | independent review; green on every platform but macOS arm64 (still running at the merge) |
 | the last element's trailing comment followed the column in two lists of four (point 9) | #387 | independent review; green on every platform but macOS arm64 (no runner) |
 | names left room for the group's `=` or `[` in one aligner of three (point 2) | #388 | independent review; green on every platform but macOS (no runner) |
+| `tab_align` put some columns off the grid (points 3 and 7) | #389 | independent review; green on every platform but macOS (no runner); its code was green there with #392 |
+| a macro after a first name was read as the name (point 11) | #390 | independent review; green on every platform but macOS (no runner); its code was green there with #392 |
+| a port's default was text of its name (point 14) | #391 | independent review; green on every platform but macOS (no runner); its code was green there with #392 |
+| a broken row's later lines and a format-off region ended no group (point 10) | #392 | independent review; green on every platform |
+| lines that fit in no group pushed others out of theirs (point 19) | #393 | open, waits for CI; independent review |
