@@ -4549,8 +4549,6 @@ private:
         std::vector<RenderedLine> lines;
         size_t first = npos;
         for (size_t i = 0; i < tokens.size(); ++i) {
-            if (is_passthrough(tokens[i]))
-                continue;
             if (first != npos && starts_line(tokens, i)) {
                 lines.push_back({first, i});
                 first = npos;
@@ -4566,6 +4564,13 @@ private:
     // it; npos when nothing else stands before `end`.
     static size_t item_start(const TokenStream& tokens, size_t first, size_t end) {
         return skip_attribute_instances(tokens, layout_next(tokens, first, end), end);
+    }
+    // What a line that starts with `t`, and is no row, ends.  A format-off
+    // region starts with a comment and counts as one.
+    static uint8_t break_of(const Tok& t) {
+        if (is_comment(t) || t.lex.is_disabled_region_body)
+            return BreakComment;
+        return t.lex.is_directive ? BreakDirective : BreakForeign;
     }
     // Aligns the lines that `read(line, row)` makes a row of, each from where
     // its item starts.  It returns the last token of what the row is a line of,
@@ -4584,11 +4589,9 @@ private:
             row.lead = first == npos ? 0 : lead_width(tokens, line.first, first, row.indent);
             const size_t last = first == npos ? npos : read({first, line.end}, row);
             if (last == npos) {
-                // The later lines of the row before end no group.
-                if (rows.empty() || line.first > covered)
-                    before |= is_comment(tokens[line.first])        ? BreakComment
-                              : tokens[line.first].lex.is_directive ? BreakDirective
-                                                                    : BreakForeign;
+                // A later line of the row before stands between the rows,
+                // whatever it starts with.
+                before |= !rows.empty() && line.first <= covered ? BreakForeign : break_of(tokens[line.first]);
                 continue;
             }
             row.before = before;
@@ -4719,9 +4722,7 @@ private:
             {.min_width = options.section2_min_width, .adaptive = adaptive},
             {.min_width = options.section3_min_width, .adaptive = adaptive},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
-        // Not a comment line or a directive, nor the later lines of a broken
-        // declaration: a group is the same before and after WrapPass breaks an
-        // initializer.
+        // Not a comment line or a directive.
         spec.ends_at = BreakForeign | BreakIndent;
         spec.grid = grid();
         align_lines(tokens, spec, lines,

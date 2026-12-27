@@ -356,8 +356,8 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
 // The lines of one list are one block, also across lines with no column of
 // their own (`.clk_i,` between `.d (d),` lines), up to a line of it still past
 // column_limit: that line gave way, and the aligners split the list there.
-// So are a statement and its later lines, whether an expression or a comment
-// goes on there.
+// Elsewhere a line of code between two rows ends the block, a later line of a
+// broken row included; one that a comment over lines ends on does not.
 //
 // Not seen: a split at a line that gave way and fits without its columns, or
 // at a nested struct.  The groups beside it count as one block, so a column
@@ -373,8 +373,8 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
     // A line holding only a comment does not end a run: `// .rst(rst),`
     // between two connections leaves them one column.
     std::vector<bool> code_line(r.lines.size(), false);
-    // The line goes on with a statement begun above it.
-    std::vector<bool> continues(r.lines.size(), false);
+    // A comment begun after code above ends on the line.
+    std::vector<bool> comment_goes_on(r.lines.size(), false);
     for (size_t i = 0; i < r.tokens.size(); ++i) {
         const int line = r.trace.line[i];
         if (line < 0)
@@ -387,11 +387,9 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         const std::string& text = r.tokens[i].lex.text;
         const int breaks = static_cast<int>(std::count(text.begin(), text.end(), '\n'));
         for (int k = line + 1; k <= line + breaks && k < line_count; ++k)
-            continues[k] = !line_tokens[line].empty();
+            comment_goes_on[k] = !line_tokens[line].empty();
         if (!svfmt::prints_inline(r.tokens[i]))
             continue;
-        if (line_tokens[line].empty() && r.tokens[i].mutable_.wrap.continuation)
-            continues[line] = true;
         line_tokens[line].push_back(i);
         const auto& a = r.tokens[i].mutable_.align;
         if (a.enabled && a.target_column >= 0 && !at_line_start(r, i)) {
@@ -412,13 +410,6 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
             const size_t last = line_tokens[line].back();
             gave_way[line] = r.trace.column[last] + svfmt::token_width(r.tokens[last]) > c.opts.line_limit();
         }
-    // Whether `line` only goes on with what a line from `from` on began: a
-    // later line of its expression, or of a list broken inside it.
-    auto belongs_to = [&](int from, int line) {
-        const size_t list = list_of(line);
-        return !code_line[line] || continues[line] ||
-               (list != svfmt::npos && !line_tokens[from].empty() && list >= line_tokens[from].front());
-    };
 
     // A column: where it stands, the lines holding it, the smallest slack on
     // them, and the blanks a member keeps before it.
@@ -431,7 +422,7 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
     std::vector<Run> done;
     auto adjacent = [&](int last, int line, size_t list) {
         for (int k = last + 1; k < line; ++k)
-            if ((gave_way[k] && list_of(k) == list) || (list == svfmt::npos && !belongs_to(last, k))) return false;
+            if ((gave_way[k] && list_of(k) == list) || (list == svfmt::npos && code_line[k] && !comment_goes_on[k])) return false;
         return true;
     };
     for (size_t i = 0; i < r.tokens.size(); ++i) {
@@ -518,7 +509,7 @@ void check_tightness(const Rendered& r, const CorpusFile& f, const RunConfig& c,
         const size_t list = list_of(run.start);
         for (int step : {-1, 1}) {
             for (int k = (step < 0 ? run.start : run.last) + step; k >= 0 && k < line_count; k += step) {
-                if (!code_line[k] || continues[k])
+                if (!code_line[k] || comment_goes_on[k])
                     continue;
                 const size_t other = list_of(k);
                 if (gave_way[k] && other == list)

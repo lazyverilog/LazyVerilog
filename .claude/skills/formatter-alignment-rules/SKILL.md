@@ -71,8 +71,10 @@ owner before changing any of them. Facts about the code are as of origin/main
   (`` `ifdef ``, `` `include ``) end a group of statements, but not of declarations,
   ports, connections, enum members or modport members. A blank line ends none.
   A line of another kind and another indent end statements, declarations and
-  body ports. The aligners do not see a `` `define `` over several lines or a
-  `verilog_format: off` region: neither ends a group.
+  body ports, and so do the later lines of a row broken over lines: the rows around
+  them are no neighbours. A `verilog_format: off` region counts as a comment line, a
+  `` `define `` over several lines as a directive. Nothing ends a list's group but
+  the list and a line that gives way.
 - **Alignment never breaks a line** (clang-format style). WrapPass measures
   every line unaligned; AlignPass then gives way at `column_limit`: the widest
   overflowing line of a group leaves it, and the rest realign, until every
