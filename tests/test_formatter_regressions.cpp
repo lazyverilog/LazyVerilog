@@ -8644,6 +8644,23 @@ TEST_CASE("formatter: a file of many broken statements formats in linear time", 
     check_format_scales("broken statements", 2.0, file(2500, 20), file(25000, 2));
 }
 
+TEST_CASE("formatter: a header of many macro lines without a comma formats in linear time", "[formatter][scaling]") {
+    // Each macro line ends an element (header_ports()); the search for the
+    // next `,` started over after each, up to the header's `)`.  One header
+    // against the same lines in headers of 250.
+    auto headers = [](int count, int lines) {
+        std::string s;
+        for (int c = 0; c < count; ++c) {
+            s += "module m (\n";
+            for (int i = 0; i < lines; ++i)
+                s += "  `M\n  input a\n";
+            s += ");\nendmodule\n";
+        }
+        return s;
+    };
+    check_format_scales("macro lines in a header", 3.0, headers(64, 250), headers(1, 16000));
+}
+
 TEST_CASE("formatter: a file of many conditional chains formats in two runs' time", "[formatter][scaling]") {
     // Chains side by side share their branch runs (branch_runs()): 200
     // `ifdef/`else chains take two layout runs, not 2^200.  The runs are

@@ -1482,8 +1482,11 @@ private:
             if (bracket(open) != BracketKind::PortList || close == npos || close < open)
                 continue;
             bool ansi = false;
+            size_t comma = open; // the next one, for the elements macros end before it, too
             for (size_t begin = open + 1, end = 0; begin < close; begin = end + 1) {
-                end = first_top_level_comma(begin, close);
+                if (comma < begin)
+                    comma = first_top_level_comma(begin, close);
+                end = comma;
                 size_t first = next_code_before(begin, end);
                 size_t macro = npos;
                 for (size_t k = begin; k < end && macro == npos; ++k)
