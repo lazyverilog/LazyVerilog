@@ -13155,8 +13155,8 @@ TEST_CASE("align by item: a macro on a line of its own is no part of the enum me
 
 TEST_CASE("align by item: a non-ANSI port's name is its declarator's", "[formatter][regression][align]") {
     // Not a word of its default, type or attribute, nor what a `,` inside
-    // `{...}` or `(...)` ends.  The default rides in the name field, as in an
-    // ANSI port.
+    // `{...}` or `(...)` ends.  A default stands in the trailing section, with
+    // the names after it.
     struct Shape {
         const char* port;
         const char* shared;   // align_adaptive = false, no minimum
@@ -13165,10 +13165,10 @@ TEST_CASE("align by item: a non-ANSI port's name is its declarator's", "[formatt
     const Shape shapes[] = {
         {"output reg q = DEF;",
          "  output reg q = DEF;\n  input      z      ;\n",
-         "  output  reg             q = DEF                   ;\n  input                   z                         ;\n"},
+         "  output  reg             q           = DEF         ;\n  input                   z                         ;\n"},
         {"output reg [1:0] r = {a, b};",
          "  output reg [1:0] r = {a, b};\n  input            z         ;\n",
-         "  output  reg     [1:0]   r = {a, b}                ;\n  input                   z                         ;\n"},
+         "  output  reg     [1:0]   r           = {a, b}      ;\n  input                   z                         ;\n"},
         {"input my_cls#(int, 3)::t x;",
          "  input my_cls #(int, 3)::t x;\n  input                     z;\n",
          "  input   my_cls #(int, 3)::t x                     ;\n  input                   z                         ;\n"},
@@ -13177,28 +13177,28 @@ TEST_CASE("align by item: a non-ANSI port's name is its declarator's", "[formatt
          "  output  logic           `CAT(a, b)                ;\n  input                   z                         ;\n"},
         {"output reg a = 1, b = {c, d};",
          "  output reg a = 1, b = {c, d};\n  input      z                ;\n",
-         "  output  reg             a = 1, b = {c, d}         ;\n  input                   z                         ;\n"},
+         "  output  reg             a           = 1, b = {c, d};\n  input                   z                         ;\n"},
         {"output reg \\esc+a = 1;",
          "  output reg \\esc+a = 1;\n  input      z         ;\n",
-         "  output  reg             \\esc+a = 1                ;\n  input                   z                         ;\n"},
+         "  output  reg             \\esc+a      = 1           ;\n  input                   z                         ;\n"},
         {"output reg \\esc+b , \\c+ = {e, f}, d;",
          "  output reg \\esc+b , \\c+ = {e, f}, d;\n  input      z                       ;\n",
          "  output  reg             \\esc+b , \\c+ = {e, f}, d  ;\n  input                   z                         ;\n"},
         {"output reg v = \\esc+z ;",
          "  output reg v = \\esc+z ;\n  input      z          ;\n",
-         "  output  reg             v = \\esc+z                ;\n  input                   z                         ;\n"},
+         "  output  reg             v           = \\esc+z      ;\n  input                   z                         ;\n"},
         {"output reg s [2] = '{0, 1}, t;",
          "  output reg s [2] = '{0, 1}, t;\n  input      z                 ;\n",
-         "  output  reg             s [2] = '{0, 1}, t        ;\n  input                   z                         ;\n"},
+         "  output  reg             s [2]       = '{0, 1}, t  ;\n  input                   z                         ;\n"},
         {"output `T(a, b) l = 1;",
          "  output `T(a, b) l = 1;\n  input           z    ;\n",
-         "  output  `T(a, b)        l = 1                     ;\n  input                   z                         ;\n"},
+         "  output  `T(a, b)        l           = 1           ;\n  input                   z                         ;\n"},
         {"output reg q /* c */ = 1 /* d */; // t",
          "  output reg q /* c */ = 1 /* d */; // t\n  input      z            ;\n",
-         "  output  reg             q /* c */ = 1 /* d */     ; // t\n  input                   z                         ;\n"},
+         "  output  reg             q /* c */   = 1 /* d */   ; // t\n  input                   z                         ;\n"},
         {"output (* k = {a, b} *) reg w = 1;",
          "  output (* k = {a, b} *) reg w = 1;\n  input                       z    ;\n",
-         "  output  (* k = {a, b} *) reg w = 1                ;\n  input                   z                         ;\n"},
+         "  output  (* k = {a, b} *) reg w      = 1           ;\n  input                   z                         ;\n"},
     };
     for (const Shape& shape : shapes) {
         for (const bool adaptive : {false, true}) {
@@ -13514,15 +13514,15 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
          "  bus,\n"
          "  input logic [3:0] data\n"},
         {brackets, false,
-         "  input  logic       a = f(x[1])    ,\n"
-         "  output logic [7:0] bb             ,\n"
-         "  input  wire        dd          [2],\n"
-         "  output logic       `CAT(q[1], r)[2]\n"},
+         "  input  logic       a             = f(x[1]),\n"
+         "  output logic [7:0] bb                     ,\n"
+         "  input  wire        dd            [2]      ,\n"
+         "  output logic       `CAT(q[1], r) [2]\n"},
         {brackets, true,
          "  input logic a = f(x[1]),\n"
          "  output logic [7:0] bb,\n"
          "  input wire dd [2],\n"
-         "  output logic `CAT(q[1], r)[2]\n"},
+         "  output logic `CAT(q[1], r) [2]\n"},
     };
     for (const Case& c : cases) {
         FormatOptions opts;
