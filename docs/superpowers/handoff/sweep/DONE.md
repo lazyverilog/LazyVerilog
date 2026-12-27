@@ -68,3 +68,4 @@
 | an attribute or comment before a row did four different things (points 1 and 15) | #384 | independent review; green on every platform |
 | a modport signal without a direction had no `,` column (point 12) | #385 | independent review; green on every platform but macOS (no runner) |
 | adaptive columns past a minimum pushed the ones after them (point 4) | #386 | independent review; green on every platform but macOS arm64 (still running at the merge) |
+| the last element's trailing comment followed the column in two lists of four (point 9) | #387 | independent review; green on every platform but macOS arm64 (no runner) |
