@@ -13426,3 +13426,51 @@ TEST_CASE("align by item: the comment after a header port without a comma is tha
               ");\nendmodule\n");
     }
 }
+
+TEST_CASE("align by item: an enum value that goes on past its `=` line has no width",
+          "[formatter][regression][align]") {
+    const std::string region = "// verilog_format: off\n// verilog_format: on\n";
+    for (bool adaptive : {false, true}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.enum_declaration.align = true;
+        opts.enum_declaration.align_adaptive = adaptive;
+        opts.enum_declaration.enum_name_min_width = 0;
+        opts.enum_declaration.enum_value_min_width = 0;
+        const std::string a = adaptive ? "    A = 1234567,\n" : "    A  = 1234567,\n";
+        // Its `,` is on another line than its `=`.
+        CHECK(format_stable("module m;\ntypedef enum {\nA = 1234567,\nBB =\n" + region + "1,\nC\n} e_t;\nendmodule\n",
+                            opts) ==
+              "module m;\n  typedef enum {\n" + a + "    BB =\n" + region +
+                  "  1,\n    C\n  } e_t;\nendmodule\n");
+        // The comment stands before the value, not after the member.
+        const std::string gap(adaptive ? 0 : 11, ' ');
+        CHECK(format_stable("module m;\ntypedef enum {\nA = 1234567,\nBB = // c\n`ifdef X\n8,\n`else\n1,\n`endif\n"
+                            "C\n} e_t;\nendmodule\n",
+                            opts) ==
+              "module m;\n  typedef enum {\n" + a + "    BB = // c\n`ifdef X\n    8" + gap + ",\n`else\n    1" +
+                  gap + ",\n`endif\n    C\n  } e_t;\nendmodule\n");
+    }
+}
+
+TEST_CASE("align by item: a comma before a format-off region is not on the connection's row",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.align_adaptive = false;
+    opts.instance.instance_port_name_width = 0;
+    CHECK(format_stable("module m;\nsub u (\n.a(b)\n`ifdef X\n,\n// verilog_format: off\n// verilog_format: on\n"
+                        ".long_name(c)\n`endif\n);\nendmodule\n",
+                        opts) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .a         (b)\n"
+          "`ifdef X\n"
+          "    ,\n"
+          "// verilog_format: off\n"
+          "// verilog_format: on\n"
+          "    .long_name (c)\n"
+          "`endif\n"
+          "  );\nendmodule\n");
+}
