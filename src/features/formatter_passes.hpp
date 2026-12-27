@@ -4744,6 +4744,16 @@ private:
         }
         return end;
     }
+    // `int a [2] = '{` / `0, 1};` -- a line that ends inside a brace has no
+    // columns.  Asked of the line's own `{`: a directive after it has the
+    // depth from before the conditional branch.
+    static bool ends_in_brace(const TokenStream& tokens, const RenderedLine& line) {
+        for (size_t k = line.first; k < line.end; ++k)
+            if ((kind_is(tokens[k], TK::OpenBrace) || kind_is(tokens[k], TK::ApostropheOpenBrace)) &&
+                tokens[k].immutable.syntax.matching_token >= line.end)
+                return true;
+        return false;
+    }
     // The row of the line a declaration starts.  One WrapPass broke past its
     // `=` still has its header aligned.
     static size_t variable_row(const TokenStream& tokens, const RenderedLine& line, AlignRow& row) {
@@ -4762,11 +4772,7 @@ private:
                 *anchor = k;
         }
         const bool broken = semi == line.end;
-        // `int a [2] = '{` / `0, 1};` -- a line that ends inside a brace has
-        // no columns.
-        if (name == npos ||
-            (broken && (eq == npos || line.end >= tokens.size() ||
-                        tokens[line.end].immutable.syntax.brace_depth != tokens[first].immutable.syntax.brace_depth)))
+        if (name == npos || (broken && (eq == npos || line.end >= tokens.size() || ends_in_brace(tokens, line))))
             return npos;
         // Where the type renders, past an attribute.
         row.lead = rendered_width(tokens, line.first, first + 1) - token_width(tokens[first]);
