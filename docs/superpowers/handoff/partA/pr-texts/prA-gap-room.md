@@ -10,6 +10,8 @@ Once one line of a group has a `=` or an unpacked dimension, every name leaves r
 
 **Change.** The documented rule, for all. The engine loses `GapRoom` and the second width it kept for each field. With `align_adaptive` a line without the `[` or `=` leaves no blank, as before.
 
+An enum's `enum_name_min_width` is now the name's alone (`CellSpec::min_text`), and the engine puts the blank on top of it. A minimum for the value (`enum_value_min_width`) is a column every member has, so every member leaves the blank before it, also in a list where none has a value.
+
 ## What gets worse
 In a port list with one unpacked dimension, every `,` moves right by one column. In the corpus this is the whole change with minimums 0.
 
@@ -23,13 +25,15 @@ In a port list with one unpacked dimension, every `,` moves right by one column.
 | default, all aligners on, adaptive | 0 | 0 | 0 | 0 |
 | minimums 0 | 39 | 0 | 1 | 1704 |
 | minimums 0, limit 60 | 28 | 2 | 2 | 492 |
+| minimums set | 28 | 0 | 0 | 1625 |
 | wide minimums, limit 80 | 19 | 5 | 0 | 427 |
-| `tab_align`, minimums 0 | 7 | 0 | 0 | 401 |
-| `tab_align`, minimums set | 33 | 0 | 0 | 536 |
+| adaptive, `enum_name_min_width = 14`, no value minimum | 0 | 0 | 0 | 0 |
+
+Measured with the enum fix, against the parent of this change. The lines that move with minimums set are nearly all ports of the same kind.
 
 ## Checked
-- A new test for ports, enums and declarations. Two older port expectations moved by one column, and the tightness check accepts the blank.
-- 500 random texts with a limit: no text changed, none newly unstable, no more lines past the limit.
+- New tests for ports, enums and declarations, and for the enum's name minimum. Two older port expectations moved by one column, and the tightness check accepts the blank.
+- 1500 random texts with a limit: no text changed, none newly unstable, no more lines past the limit.
 
 ## Not checked
 - Windows and macOS.

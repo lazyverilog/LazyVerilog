@@ -23,7 +23,44 @@ This branch only carries these files: never merge it.
    결정하자"). Do not start `ALL-OPEN.md` or `partA-findings.md` before that answer.
 3. A new bug is recorded, not fixed. Fixed at once is only what crashes or hangs the server, loses code or changes it wrongly.
 
-@@NEXT@@
+## 2. Next steps, in this order
+
+`next/align-points` is a stack on #387's commit; its tip passed the whole Linux suite (2,331 tests). `next/port-default` stands on that tip.
+
+| Commit | What | State |
+|---|---|---|
+| (PR #387) d3a39a59 | the last element's comment follows the column | reviewed READY, suite passed; its CI was running |
+| 1d7236c7 + 125349e0 | point 2: every name leaves room for the group's `=` or `[` | reviewed; one finding, mended by 0b8c66bf |
+| ef91cea5 | the `tab_align` rule | reviewed; one finding, mended by 06c5916e |
+| abe716b8 | point 11: a macro after a name belongs to the name | **not reviewed** |
+| 0b8c66bf | fix to point 2: an enum's name minimum is the name's alone | **not reviewed** |
+| 06c5916e | fix to `tab_align`: the grid counts from the left margin | **not reviewed** |
+| `next/port-default` e6bbd364 | wip point 14: a port's default gets its own section | formatter tests pass, suite **not run**, no PR text, **not reviewed** |
+
+1. **#387:** merge it when CI without macOS is green. Text for the merge: `partA/pr-texts/body387.txt`. If `origin/main` already has it, go on.
+2. **Fold the two fixes** so that each PR is right on its own. Never push 1d7236c7 without 125349e0 (a test name breaks the ctest list).
+   0b8c66bf does not apply on 125349e0: ef91cea5 lies between and rewrote the same lines. Do its small change by hand there (the
+   intent: `CellSpec::min_text`, no `value_column` in `align_enums()`). Then add `tab_align` with 06c5916e, then point 11. **Check:** the tree after
+   the last one must be the same as 06c5916e's. Only the middle commits then need their own test run.
+3. **Independent review** of the three, with the diffs. Ask it for these two in particular:
+   - A list of enum members without values, with `enum_value_min_width` set: the implementer says that names wider than the minimum push the `,`
+     one column further than main. In my own small example (minimums 8, adaptive on and off) main and the new build print the same. Find out
+     which is true on the corpus (setting `min`). If valid code gets worse, it is a finding; if it is a rule, show the owner an example.
+   - Point 11 cannot tell `` input a `KEEP `` from `` input my_t `NM ``.
+4. **Three PRs**, one after the other: `gap-room`, `tab-grid`, `macro-after-name` (texts in `partA/pr-texts/`).
+5. **Point 14** (`next/port-default`): suite, PR text, review, PR. Its output, which the owner knows only for the first two lines:
+   ```systemverilog
+   output reg q   = 1       ,
+   output reg abc           ,
+   output reg a   = 1, b = 2
+   ```
+   The third line does what variable declarations do. Name it when you report.
+6. **Point 10:** a format-off region counts as a comment line; the later lines of a broken row end the group. Not started. Two warnings from the
+   implementer: with a limit it may change a hundred files or more, so measure early and tell the owner; for lists (header ports,
+   connections, enums, modports) the owner's table says that nothing ends a group, so leave lists as they are.
+7. **Point 19:** at a column limit, the lines that would not even fit alone leave the group first. Not started.
+   How to do 6 and 7, with the places in the code: `partA/implementer-notes.md`.
+8. **Then stop and ask the owner** (section 1). Give a short summary: merged PRs, what users will see, section 10 below.
 
 ## 3. Decisions in force (do not ask again)
 

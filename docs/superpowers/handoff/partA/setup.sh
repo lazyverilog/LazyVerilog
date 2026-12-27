@@ -7,10 +7,12 @@ H=$(cd "$(dirname "$0")" && pwd); R=$(git -C "$H" rev-parse --show-toplevel); mk
 mkdir -p $S/tools/drift $S/partA/corner $S/partA/cfg $S/partA/t $S/decide $S/corpus
 cp $H/tools/{mg,full,quad}.sh $S/; cp $H/tools/{sweep,chk,check,ctq,final}.sh $S/partA/; cp $H/tools/drift.py $S/tools/
 cp $H/tools/examples.py $S/decide/run.py; cp $H/tools/compare_examples.py $S/decide/run7.py
+mkdir -p $S/partA/exp; cp $H/tools/exp/{cdiff,cmpc,kinds,red1,rnd0,rnd4}.py $S/partA/exp/; cp $H/tools/exp/gridchk.py $S/partA/t/
+cp $H/tools/exp/*.sh $H/tools/exp/{upd,prt,pick}.py $S/partA/
 cp $H/tools/random/*.py $S/partA/corner/; for f in $H/cfg/*.toml; do case $(basename $f) in drift-*) ;; *) cp $f $S/partA/cfg/;; esac; done
 grep -rl /tmp/claude-0/s/766661785213/scratchpad $S --include=*.py --include=*.sh | xargs sed -i "s#/tmp/claude-0/s/766661785213/scratchpad#$S#g"
 # One worktree here: the old scripts named several.
-sed -i -E "s#partA/wt-ansi#wt#g; s#/wt-(a|p1)([/ ]|$)#/wt\2#g" $S/*.sh $S/partA/*.sh $S/decide/*.py
+sed -i -E "s#partA/wt-ansi#wt#g; s#/wt-(a|p1)([/ ]|$)#/wt\2#g" $S/*.sh $S/partA/*.sh $S/partA/*.py $S/partA/exp/*.py $S/decide/*.py
 get() { [ -d $S/corpus/$1 ] && return; git init -q $S/corpus/$1; git -C $S/corpus/$1 fetch -q --depth 1 https://github.com/$2 $3; git -C $S/corpus/$1 checkout -q FETCH_HEAD; }
 get cva6 openhwgroup/cva6 bc70d82da186048a64b95060fb22f388895a2909
 get ibex lowRISC/ibex 35c95d7a1324bcb6cd0a89c4276949301e8b4823

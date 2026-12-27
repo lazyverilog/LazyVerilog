@@ -453,3 +453,5 @@ point 9: full suite ok 2326 (abf9) = up/lastc a5febccc, ready for PR after point
 #385 merged (macOS not waited for)
 #385 merged; PR #386 = point 4; next up/lastc a5febccc (prA-last-comment.md)
 OWNER 2026-12-27: moves to a NEW SESSION; hand off once abf9's two fixes are committed. Plan: stop agents, push branches, write docs/superpowers/handoff, cancel trigger, unsubscribe, prompt.
+#386 merged (macOS not waited for)
+#386 merged; PR #387 = point 9 (READY, 2326 ok)

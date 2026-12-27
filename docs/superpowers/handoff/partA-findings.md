@@ -219,3 +219,6 @@ formatted source, no line past the limit. Expected: the layout of the same rows 
 columns of the group they were set in; renewing them for each range measured would cost O(rows) per split.
 32. (main) A comment over several lines after a label is measured as if the label stood on the comment's last line, so two such lines do not
     line up (`l1: /* a` / `b */ y = 1;`). Root fix tried by the reviewer: `end_prefix()` measures the text up to the target once with `lead_width()`.
+33. **A modport line with several names has no `,` column**: `input   a, bb,` beside `output  c   ,`. By point 8's rule ("the names of one
+    declaration share one field") the last `,` of the line should stand in the group's column. It changes output without `tab_align`, too, so it is
+    not part of the `tab_align` commit. Where: `align_modports()` in src/features/formatter_passes.hpp.
