@@ -5054,14 +5054,9 @@ private:
 
     // `input logic [7:0] a [2],` -- the ports of a module's header.
     void align_header_ports(TokenStream& tokens) {
-        const auto& options = opts_.port_declaration;
-        if (!options.align)
+        if (!opts_.port_declaration.align)
             return;
         AlignerSpec spec = port_spec();
-        // Columns every row shares keep one for the direction and its blank
-        // where no port has a direction.
-        if (!options.align_adaptive)
-            spec.cells[0].min_width = std::max(1, options.section1_min_width);
         // An interface port's type takes what it needs more from the type
         // section.
         spec.stretch = 1;
