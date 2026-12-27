@@ -4397,6 +4397,71 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
+TEST_CASE("formatter regression: every row leaves room for the blank before a value or a dimension", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = opts.enum_declaration.align = opts.var_declaration.align = true;
+    opts.port_declaration.align_adaptive = opts.enum_declaration.align_adaptive = opts.var_declaration.align_adaptive =
+        false;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width =
+        opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width =
+            opts.port_declaration.section5_min_width = 0;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    opts.enum_declaration.enum_name_min_width = opts.enum_declaration.enum_value_min_width = 0;
+    const std::string input = "module m(\n"
+                              "  input logic aaaa    ,\n"
+                              "  input logic b    [2]\n"
+                              ");\n"
+                              "  enum {\n"
+                              "    AAAA    ,\n"
+                              "    B    = 1\n"
+                              "  } e;\n"
+                              "  int aaaa    ;\n"
+                              "  int b    = 1;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+    // Before a value broken over lines it is a column like any other.
+    opts.column_limit = 24;
+    const std::string broken = "module m;\n"
+                               "  int a    ;\n"
+                               "  int bbbb =\n"
+                               "      f(\n"
+                               "        aaaaaaaaaaaa,\n"
+                               "        bbbbbbbbbbbb\n"
+                               "      );\n"
+                               "  int cc   =\n"
+                               "      f(\n"
+                               "        aaaaaaaaaaaa,\n"
+                               "        bbbbbbbbbbbb\n"
+                               "      );\n"
+                               "endmodule\n";
+    CHECK(format_stable(broken, opts) == broken);
+}
+
+TEST_CASE("formatter regression: an enum's name minimum is the name's alone", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = opts.enum_declaration.align_adaptive = true;
+    opts.enum_declaration.enum_name_min_width = 8;
+    opts.enum_declaration.enum_value_min_width = 0;
+    const auto in_module = [](const std::string& body) { return "module m;\n  enum {\n" + body + "  } e;\nendmodule\n"; };
+    // The blank before `=` comes on top of it only where there is a `=`.
+    const std::string own = in_module("    FIFO_ERR = 0,\n    FIFO_BAD,\n    A,\n    B        = 1\n");
+    CHECK(format_stable(own, opts) == in_module("    FIFO_ERR = 0,\n    FIFO_BAD,\n    A       ,\n    B        = 1\n"));
+    // A minimum for the value is a column every member has, and so the blank:
+    // whatever the name's minimum, with a value in the list or none.
+    opts.enum_declaration.enum_value_min_width = 2;
+    CHECK(format_stable(own, opts) ==
+          in_module("    FIFO_ERR = 0 ,\n    FIFO_BAD     ,\n    A            ,\n    B        = 1\n"));
+    opts.enum_declaration.align_adaptive = false;
+    for (int name_min : {0, 2, 3}) {
+        opts.enum_declaration.enum_name_min_width = name_min;
+        CHECK(format_stable(in_module("    BBB,\n    A,\n    C\n"), opts) ==
+              in_module("    BBB     ,\n    A       ,\n    C\n"));
+    }
+}
+
 TEST_CASE("formatter regression: the last element's trailing comment follows the column in every list", "[formatter][regression]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
@@ -13302,12 +13367,12 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         {ports, false, false, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input  wire       a    ,\n"
+         "      input  wire       a     ,\n"
          "`endif\n"
-         "  output     reg  [1:0] bb   ,\n"
+         "  output     reg  [1:0] bb    ,\n"
          "  /* a comment */ output wire e,\n"
-         "  my_t                  c [2],\n"
-         "  my_long_type_t        d      // last\n"
+         "  my_t                  c  [2],\n"
+         "  my_long_type_t        d       // last\n"
          ");\n"},
         {ports, true, false, 0,
          "  `PORTS\n"
@@ -13428,9 +13493,9 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
          "  bus,\n"
          "  input logic [3:0] data\n"},
         {brackets, false,
-         "  input  logic       a = f(x[1])   ,\n"
-         "  output logic [7:0] bb            ,\n"
-         "  input  wire        dd         [2],\n"
+         "  input  logic       a = f(x[1])    ,\n"
+         "  output logic [7:0] bb             ,\n"
+         "  input  wire        dd          [2],\n"
          "  output logic       `CAT(q[1], r)[2]\n"},
         {brackets, true,
          "  input logic a = f(x[1]),\n"

@@ -4611,7 +4611,7 @@ private:
         AlignerSpec spec;
         // The target takes the same lhs_min_width after a label or `assign`:
         // the prefix is no part of the field, but of its row's extent.
-        spec.cells = {{.min_width = options.lhs_min_width + op_gap,
+        spec.cells = {{.min_text = options.lhs_min_width,
                        .gap = op_gap,
                        .adaptive = options.align_adaptive,
                        .snap = GridSnap::Own}};
@@ -4720,9 +4720,9 @@ private:
         // too: `mem [D]` could take an initializer, and its `=` would stand
         // in this column.
         spec.cells = {
-            {.min_width = options.section1_min_width, .gap = 1, .adaptive = adaptive, .snap = GridSnap::Own},
-            {.min_width = options.section2_min_width, .gap = 1, .adaptive = adaptive, .snap = GridSnap::Own},
-            {.min_width = options.section3_min_width, .adaptive = adaptive, .room = GapRoom::Group},
+            {.min_width = options.section1_min_width, .adaptive = adaptive, .snap = GridSnap::Own},
+            {.min_width = options.section2_min_width, .adaptive = adaptive, .snap = GridSnap::Own},
+            {.min_width = options.section3_min_width, .adaptive = adaptive},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
         // Not a comment line or a directive, nor the later lines of a broken
         // declaration: a group is the same before and after WrapPass breaks an
@@ -4819,7 +4819,7 @@ private:
     AlignerSpec port_spec() const {
         const auto& options = opts_.port_declaration;
         const auto section = [&](int min_width) {
-            return CellSpec{.min_width = min_width, .gap = 1, .adaptive = options.align_adaptive};
+            return CellSpec{.min_width = min_width, .adaptive = options.align_adaptive};
         };
         AlignerSpec spec;
         spec.cells = {section(options.section1_min_width), section(options.section2_min_width),
@@ -5194,7 +5194,7 @@ private:
             return;
         auto align = [&](WrapListKind kind, int name_min, int between_paren_min) {
             AlignerSpec spec;
-            spec.cells = {{.min_width = name_min, .gap = 1, .adaptive = options.align_adaptive, .snap = GridSnap::Own},
+            spec.cells = {{.min_width = name_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own},
                           {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own}};
             spec.to_comment = 3; // `), `
             spec.grid = grid();
@@ -5247,31 +5247,20 @@ private:
         if (!options.align)
             return;
         for_each_list(tokens, WrapListKind::EnumBody, [&](size_t open, const std::vector<ListItem>& items) {
-            // The gaps around `=` follow assignment_operator_spacing: the
-            // first valued member's.
-            int eq_gap = 1, value_gap = 1;
-            for (const ListItem& item : items) {
-                const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
-                const size_t value = eq == npos ? npos : layout_next(tokens, eq + 1, item.last + 1);
-                if (value != npos) {
-                    eq_gap = tokens[eq].mutable_.space.spaces_before;
-                    value_gap = tokens[value].mutable_.space.spaces_before;
-                    break;
-                }
-            }
-            const int name_gap = opts_.tab_align ? 1 : eq_gap;
+            // A minimum for the value sets a column every member has, and so
+            // the blank before it.
+            const int value_min = options.enum_value_min_width;
+            const int value_gap = wants_after(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
+            const int name_gap =
+                opts_.tab_align || wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
             AlignerSpec spec;
-            // A member without a value keeps its `,` at the name while no
-            // member of the group reaches a value column.  tab_align puts the
-            // comma just before a grid column, one indent past the value.
-            spec.cells = {{.min_width = option_width(options.enum_name_min_width, opts_) + name_gap,
-                           .gap = name_gap,
+            // tab_align puts the comma just before a grid column, one indent
+            // past the value.
+            spec.cells = {{.min_text = option_width(options.enum_name_min_width, opts_),
+                           .gap = value_min > 0 ? name_gap : 0,
                            .adaptive = options.align_adaptive,
-                           .room = GapRoom::Filled,
                            .snap = GridSnap::Own},
-                          {.min_width = options.enum_value_min_width > 0
-                                            ? 1 + value_gap + option_width(options.enum_value_min_width, opts_)
-                                            : 0,
+                          {.min_width = value_min > 0 ? 1 + value_gap + option_width(value_min, opts_) : 0,
                            .adaptive = options.align_adaptive,
                            .snap = GridSnap::End,
                            .end_room = 1 + std::max(0, opts_.indent_size - 2 - value_gap)}};
@@ -5290,7 +5279,7 @@ private:
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0].width = rendered_width(tokens, first, name_end);
                 row.cells[0].anchor = eq;
-                row.cells[0].gap = eq == npos ? 0 : eq_gap;
+                row.cells[0].gap = eq == npos ? 0 : name_gap;
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.
