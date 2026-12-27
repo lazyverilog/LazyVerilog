@@ -22,7 +22,7 @@ namespace svfmt {
 // A row is a run of cells.  A cell is a field of text and the anchor after
 // it, the token its column places:
 //
-//   assign y         = a;      lead `assign `, field `y`, anchor `=`
+//   assign y         = a;      prefix `assign `, field `y`, anchor `=`
 //   logic  [3:0] a   = 1;      fields `logic`, `[3:0]`, `a`, `= 1`;
 //                              anchors `[`, `a`, `=`, `;`
 //
@@ -81,14 +81,6 @@ struct CellSpec {
     int end_room{0};
 };
 
-// What the text before a row's first cell does.  It is never padded itself.
-enum class RowLead : uint8_t {
-    Pushes, // the columns stand where they would without it; it moves the
-            // ones it runs into
-    Shifts, // it moves its own row's columns, and widens nobody's
-    Counts, // it is part of the first column's width, its minimum aside
-};
-
 // What can stand between a row and the row before it.
 enum RowBreak : uint8_t {
     BreakComment = 1 << 0,   // an own-line comment
@@ -99,23 +91,19 @@ enum RowBreak : uint8_t {
 
 constexpr size_t no_cell = static_cast<size_t>(-1);
 
-// GapRoom, GridSnap, RowLead, fixed_sections and pushed_off exist because the
-// aligners differ today, not because each rule is wanted.
+// GapRoom, GridSnap and fixed_sections exist because the aligners differ today,
+// not because each rule is wanted.
 struct AlignerSpec {
     std::vector<CellSpec> cells;
     // The RowBreaks that end a group.  A new scope and a row that gives way
     // always do.
     uint8_t ends_at{0};
-    RowLead lead{RowLead::Pushes};
     // Fixed sections: an adaptive row's columns stand at the minimums before
     // them, and a field past its minimum moves only the columns it runs into.
     // Otherwise each column follows from the row's own fields before it.
     bool fixed_sections{false};
     // The columns of the grid, 0 for none (`tab_align`).
     int grid{0};
-    // The cell whose anchor a row may not be pushed past: one that is lands
-    // on no shared column, and widens the first field only.
-    size_t pushed_off{no_cell};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
     // A smaller group is left as it is spaced.
@@ -123,11 +111,19 @@ struct AlignerSpec {
 };
 
 struct RowCell {
+    static constexpr int no_end = std::numeric_limits<int>::min();
+
+    // Text that belongs to the row but not to the field, a label or `assign `:
+    // it is part of the column's width, on top of the minimum.
+    int prefix{0};
     // The field's text; 0 when the row has none.
     int width{0};
     // Text after the field and before the next anchor that widens no column:
     // a default value past a port's dimension.
     int rest{0};
+    // Where the text ends, past the row's indent, when a comment over lines
+    // stands in it: only the last line of that is on the row.
+    int ends{no_end};
     // The token the column places, npos when the row has none.
     size_t anchor{npos};
     // The blank SpacingPass put before the anchor: the one it keeps where the
@@ -165,8 +161,10 @@ struct RowLine {
 
 struct AlignRow {
     int indent{0};
-    // Where the first field starts, past the indent.  Negative when a
-    // comment's last line ends left of it.
+    // What stands before the row and is no part of it, an attribute or a
+    // comment: the columns are where they would be without it, and it moves the
+    // ones it runs into.  Negative when a comment's last line ends left of the
+    // indent.
     int lead{0};
     // The list the row is an element of, or npos.
     size_t scope{npos};
@@ -289,7 +287,7 @@ private:
 
     int snapped(int width) const { return snap_to_grid(width, spec_.grid); }
 
-    // Where the row's first field starts, past the group's indent.
+    // Where the row starts, past the group's indent.
     int lead(const AlignRow& row) const { return row.indent - indent_ + row.lead; }
 
     // The blank before the row's anchor `k`; its trailing comment stands in
@@ -317,15 +315,10 @@ private:
         return std::max(0, spec_.cells[k].min_width - (closed ? spec_.cells[k].gap : 0));
     }
 
-    int with_lead(const AlignRow& row, size_t k, int width) const {
-        return k == 0 && spec_.lead == RowLead::Counts ? lead(row) + width : width;
-    }
-
     // What a group's widths come from: the most any of its rows asks for in
-    // each cell.  The lead counts from column 0, for a group that splits
-    // measures it from another indent.
+    // each cell.
     enum Ask : size_t {
-        AskLead,     // the row's lead, where it counts
+        AskPrefix,   // the text before the field that belongs to the row
         AskText,     // and the field
         AskOpen,     // and the blank before the next anchor
         AskClosed,   // the same with no blank for the cell's own
@@ -334,45 +327,37 @@ private:
         AskSpanOpen, // and the blank after it
         ask_count,
     };
-    // The one after the cells': how far the row's own text pushes the
-    // `pushed_off` anchor.
-    size_t ask_push() const { return spec_.cells.size() * ask_count; }
+    // Those after the cells': how far the row's own text reaches to the anchor
+    // of a cell, from column 0.
+    size_t ask_reach(size_t k) const { return spec_.cells.size() * ask_count + k; }
 
-    // `pushed`: the row lands on no shared column, so it widens the first
-    // field only.
-    void ask(const AlignRow& row, bool pushed, int* out) const {
+    void ask(const AlignRow& row, int* out) const {
+        int text = row.indent + row.lead;
         for (size_t k = 0; k < spec_.cells.size(); ++k, out += ask_count) {
             const RowCell& cell = row.cells[k];
+            text = text_end(cell, text, row.indent);
+            if (cell.anchor != npos) {
+                text = reach(row, k, text);
+                out[ask_reach(k) - k * ask_count] = text;
+                out[AskBlank] = blank(row, k);
+            }
             const bool counted = cell.counted && cell.width > 0;
             const size_t next = next_anchor(row, k);
             const int own = next < row.cells.size() ? blank(row, next) : 0;
-            if (cell.span > 1 && counted) {
-                out[AskSpan] = cell.width;
-                out[AskSpanOpen] = cell.width + own;
+            if (cell.span > 1) {
+                if (counted) {
+                    out[AskSpan] = cell.width;
+                    out[AskSpanOpen] = cell.width + own;
+                }
+                continue;
             }
-            if (pushed && k > 0)
-                continue;
-            if (cell.anchor != npos)
-                out[AskBlank] = blank(row, k);
-            if (cell.span > 1)
-                continue;
-            const int before = k == 0 && spec_.lead == RowLead::Counts ? row.indent + row.lead : 0;
-            out[AskLead] = before;
+            out[AskPrefix] = cell.prefix;
             if (counted) {
-                out[AskText] = before + cell.width;
-                out[AskOpen] = before + cell.width + own;
-                out[AskClosed] = before + cell.width + (next == k ? 0 : own);
+                out[AskText] = cell.prefix + cell.width;
+                out[AskOpen] = cell.prefix + cell.width + own;
+                out[AskClosed] = cell.prefix + cell.width + (next == k ? 0 : own);
             }
         }
-    }
-    int own_push(const AlignRow& row) const {
-        int text = row.lead;
-        for (size_t k = 0; k <= spec_.pushed_off; ++k) {
-            text += row.cells[k].width + row.cells[k].rest;
-            if (row.cells[k].anchor != npos)
-                text = reach(row, k, text);
-        }
-        return row.cells[spec_.pushed_off].anchor != npos ? text : RowMaxima::none;
     }
 
     // The widths of a group, from what its rows ask for.
@@ -388,11 +373,10 @@ private:
                 room_[k] = cell.gap;
             if (cell.room != GapRoom::Own)
                 room_[k] = std::max(room_[k], most[AskBlank]);
-            const int from = k == 0 && spec_.lead == RowLead::Counts ? indent_ : 0;
             const auto field = [&](bool closed, int widest) {
                 AlignField out(min_width(k, closed), cell.adaptive);
-                out.add(most[AskLead] - from + out.min_width);
-                out.add(widest - from);
+                out.add(most[AskPrefix] + out.min_width);
+                out.add(widest);
                 return out;
             };
             open_.push_back(field(false, std::max(most[AskOpen], most[AskText] + room_[k])));
@@ -431,7 +415,7 @@ private:
         if (!cell.adaptive || spec_.fixed_sections)
             return shared(k, closed) + (k == spec_.stretch ? stretch_ : 0);
         const AlignField& field = (closed ? closed_ : open_)[k];
-        const int own = with_lead(row, k, field.width(need(row, k, closed)));
+        const int own = row.cells[k].prefix + field.width(need(row, k, closed));
         if (cell.snap == GridSnap::End)
             return on_end_grid(own, cell);
         // A delimiter right after the row's own text stays with it.
@@ -451,22 +435,26 @@ private:
         return spec_.fixed_sections && spec_.cells[k].snap == GridSnap::Own ? snapped(text) : text;
     }
 
+    // Where the text of the row's cell `k` ends when it starts at `text`; the
+    // row's indent is at `indent`.
+    static int text_end(const RowCell& cell, int text, int indent) {
+        return cell.ends != RowCell::no_end ? indent + cell.ends : text + cell.prefix + cell.width + cell.rest;
+    }
+
     // Calls `put(k, column)` for the row's anchors, in order.
     template <class Put>
     void place(const AlignRow& row, Put put) const {
-        const bool shifts = spec_.lead == RowLead::Shifts;
-        const int origin = indent_ + (shifts ? lead(row) : 0);
-        int column = 0;                     // after the cells so far
-        int text = shifts ? 0 : lead(row);  // the end of the row's text so far
+        int column = 0;       // after the cells so far
+        int text = lead(row); // the end of the row's text so far
         for (size_t k = 0; k < spec_.cells.size(); ++k) {
             const RowCell& cell = row.cells[k];
             column += width(row, k, closes_up(row, k));
-            text += cell.width + cell.rest;
+            text = text_end(cell, text, row.indent - indent_);
             const bool last = k + 1 == spec_.cells.size();
             if (cell.anchor == npos && !(last && row.trailing != npos))
                 continue;
             text = std::max(column, reach(row, k, text));
-            put(k, origin + text);
+            put(k, indent_ + text);
         }
     }
 
@@ -474,20 +462,16 @@ private:
     void align(const AlignRow* rows, size_t n, std::vector<AlignedColumn>& out) {
         rows_ = rows;
         const size_t cells = spec_.cells.size();
-        const bool pushes = spec_.pushed_off != no_cell;
-        asked_ = RowMaxima(n, cells * ask_count + pushes);
+        asked_ = RowMaxima(n, cells * (ask_count + 1));
         span_.assign(cells, 1);
         for (size_t i = 0; i < n; ++i) {
-            ask(rows[i], false, asked_.row(i));
-            if (pushes)
-                asked_.row(i)[ask_push()] = own_push(rows[i]);
+            ask(rows[i], asked_.row(i));
             for (size_t k = 0; k < cells; ++k) {
                 assert(rows[i].cells[k].span == 1 || span_[k] == 1 || span_[k] == rows[i].cells[k].span);
                 span_[k] = std::max(span_[k], rows[i].cells[k].span);
             }
         }
         asked_.build();
-        landed_ = pushes ? asked_ : RowMaxima();
         measured_ = {0, 0};
         const std::set<size_t> left = limit_ == no_limit ? std::set<size_t>{} : rows_that_leave(n);
         size_t first = 0;
@@ -515,21 +499,33 @@ private:
         measured_ = {first, end};
         indent_ = rows_[first].indent;
         set_widths(asked_.over(first, end));
-        if (spec_.pushed_off == no_cell)
-            return;
-        // A group only gets narrower as it splits: a row once pushed off its
-        // columns stays so.
-        int column = 0;
-        for (size_t k = 0; k <= spec_.pushed_off; ++k)
+        // A field that starts right of its column widens nothing: the row is on
+        // no column there.  From the left, for a column stands once those before
+        // it do.  A group only gets narrower as it splits: a row once off a
+        // column stays so.
+        int column = indent_;
+        for (size_t k = 0; k + 1 < spec_.cells.size(); ++k) {
             column += shared(k, false) + (k == spec_.stretch ? stretch_ : 0);
-        for (size_t i; (i = asked_.find_above(first, end, ask_push(), column)) != npos;) {
-            asked_.row(i)[ask_push()] = RowMaxima::none;
-            asked_.update(i);
-            std::fill_n(landed_.row(i), ask_push(), RowMaxima::none);
-            ask(rows_[i], true, landed_.row(i));
-            landed_.update(i);
+            // Where each row has a width of its own, there is no column to be off.
+            if (spec_.cells[k].adaptive && !spec_.fixed_sections)
+                break;
+            bool off = false;
+            for (size_t i; (i = asked_.find_above(first, end, ask_reach(k), column)) != npos; off = true) {
+                asked_.row(i)[ask_reach(k)] = RowMaxima::none;
+                std::fill_n(asked_.row(i) + (k + 1) * ask_count, size_t{ask_count}, RowMaxima::none);
+                asked_.update(i);
+            }
+            if (!off)
+                continue;
+            const int stretch = stretch_;
+            set_widths(asked_.over(first, end));
+            // A spanning field takes from its first cells what a later one no
+            // longer has: the columns before this one moved.
+            if (stretch_ != stretch) {
+                column = indent_;
+                k = npos;
+            }
         }
-        set_widths(landed_.over(first, end));
     }
 
     // The rows of the group that give way, by the one rule: of the lines the
@@ -631,12 +627,10 @@ private:
     AlignerSpec spec_;
     int limit_{no_limit};
     const std::vector<int>* stands_{nullptr};
-    // Of the group being aligned.  What its rows ask for, all of them and
-    // without the ones pushed off the columns; the cells a spanning field
-    // covers; the columns of the row being tested.
+    // Of the group being aligned: what its rows ask for; the cells a spanning
+    // field covers; the columns of the row being tested.
     const AlignRow* rows_{nullptr};
     RowMaxima asked_;
-    RowMaxima landed_;
     std::vector<size_t> span_;
     std::vector<AlignedColumn> placed_;
     // The tokens on lines of other rows that a row's line moves with, and how

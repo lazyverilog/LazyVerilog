@@ -207,48 +207,37 @@ TEST_CASE("align engine: the grid", "[formatter][align-engine]") {
 TEST_CASE("align engine: the text before the first field", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(3, 1)};
+    // `assign y` widens the column; the minimum is the field's.
     std::vector<AlignRow> rows = {row(0, {4}, 1), row(1, {1}, 1)};
-    rows[1].lead = 7;
-    // Counts: `assign y` widens the column; the minimum is the field's.
-    spec.lead = RowLead::Counts;
+    rows[1].cells[0].prefix = 7;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(1, 0), 10}});
     spec.cells[0].adaptive = true;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 10}});
     spec.cells[0].adaptive = false;
-    // Shifts: it moves its own row.
-    spec.lead = RowLead::Shifts;
-    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 12}});
-    // Pushes: it moves only what it runs into.
-    spec.lead = RowLead::Pushes;
+    // What is no part of the row moves only what it runs into.
+    rows[1].cells[0].prefix = 0;
+    rows[1].lead = 7;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 9}});
     // Past the columns the row's own blank stands, not the columns' gap.
     rows[1].cells[0].gap = 0;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 8}});
     rows[1].lead = 2;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(1, 0), 5}});
-    // It is no part of a later field.
-    spec.cells = {cell(0, 1), cell(0, 0)};
-    spec.lead = RowLead::Counts;
-    rows = {row(0, {4, 2}), row(1, {1, 2})};
-    rows[1].lead = 3;
-    rows[1].indent = 2;
-    CHECK(columns(spec, rows) == Columns{{at(0, 0), 7}, {at(0, 1), 9}, {at(1, 0), 7}, {at(1, 1), 9}});
     // The columns are the first row's: what a row is indented more leads it.
-    spec.lead = RowLead::Shifts;
-    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 10}, {at(1, 1), 12}});
+    spec.cells = {cell(0, 1), cell(0, 0)};
+    rows = {row(0, {4, 2}), row(1, {1, 2})};
+    rows[1].lead = 1;
+    rows[1].indent = 2;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 5}, {at(1, 1), 7}});
 }
 
-TEST_CASE("align engine: a row pushed off the columns widens the first field only", "[formatter][align-engine]") {
+TEST_CASE("align engine: a field that starts right of its column widens nothing", "[formatter][align-engine]") {
     AlignerSpec spec;
     spec.cells = {cell(0, 1), cell(0, 0)};
-    spec.pushed_off = 0;
     std::vector<AlignRow> rows = {row(0, {4, 2}), row(1, {4, 9}, 1)};
     rows[1].lead = 6;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 11}, {at(1, 1), 20}});
-    spec.pushed_off = no_cell;
-    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 14}, {at(1, 0), 11}, {at(1, 1), 20}});
     // Nor do the others leave room for its blanks.
-    spec.pushed_off = 0;
     spec.cells = {cell(0, 1), cell(0, 0), cell(0, 0)};
     spec.cells[1].room = GapRoom::Group;
     rows = {row(0, {4, 2, 0}), row(1, {4, 9, 3}, 1)};
@@ -259,18 +248,32 @@ TEST_CASE("align engine: a row pushed off the columns widens the first field onl
           Columns{{at(0, 0), 5}, {at(0, 2), 7}, {at(1, 0), 11}, {at(1, 1), 21}, {at(1, 2), 24}});
     // Its first field counts.
     spec.cells = {cell(0, 1), cell(0, 0)};
-    spec.pushed_off = 0;
     rows = {row(0, {4, 2}), row(1, {9, 9}, 1)};
     rows[1].lead = 6;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 10}, {at(0, 1), 12}, {at(1, 0), 16}, {at(1, 1), 25}});
-    // A row pushed past another anchor only is on the columns.
+    // So does each field after a column the row is back on.
     spec.cells = {cell(0, 1), cell(8, 1), cell(0, 0)};
     spec.fixed_sections = true;
-    spec.pushed_off = 1;
     rows = {row(0, {4, 2, 2}), row(1, {4, 2, 9}, 1)};
     rows[1].lead = 3;
     CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 13}, {at(0, 2), 22},
                                          {at(1, 0), 8}, {at(1, 1), 13}, {at(1, 2), 22}});
+    // The second row's wide field would hold the third on the next column, but
+    // it widens nothing itself.
+    spec.cells = {cell(0, 1), cell(0, 1), cell(0, 0)};
+    rows = {row(0, {4, 1, 1}), row(1, {4, 20, 1}, 1), row(2, {4, 0, 9})};
+    rows[1].lead = 2;
+    rows[2].lead = 6;
+    rows[2].cells[0].anchor = npos;
+    CHECK(columns(spec, rows)[at(0, 2)] == 8);
+    // Where only the last line of a comment stands on the row, the field is as
+    // wide as without it.
+    spec.cells = {cell(0, 1), cell(0, 0)};
+    rows = {row(0, {4, 2}), row(1, {3, 9}, 1)};
+    rows[1].cells[0].ends = 20;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 7}, {at(1, 0), 21}, {at(1, 1), 30}});
+    rows[1].cells[0].ends = 1;
+    CHECK(columns(spec, rows) == Columns{{at(0, 0), 5}, {at(0, 1), 14}, {at(1, 0), 5}, {at(1, 1), 14}});
 }
 
 TEST_CASE("align engine: text that widens no column still moves the next one", "[formatter][align-engine]") {

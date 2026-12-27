@@ -13117,11 +13117,11 @@ TEST_CASE("align by item: comments before a header port's name count as they ren
     };
     const Case cases[] = {
         {over_lines, false, false, 0,
-         "  input  logic [1:0] aaaa   ,\n"
+         "  input  logic [1:0] aaaa,\n"
          "  /* one\n"
-         "     two */ input    bb     ,\n"
+         "     two */ input    bb  ,\n"
          "  /* one\n"
-         "     two */ my_t     c      ,\n"
+         "     two */ my_t     c   ,\n"
          "  /* one\n"
          "two */ /* c */ output wire d [2]  // last\n"
          ");\n"},
@@ -13450,6 +13450,59 @@ TEST_CASE("align by item: an attribute before a modport's direction moves no col
     CHECK(format_stable(input, opts) == input);
 }
 
+TEST_CASE("align by item: an attribute or a comment before a row moves that row only", "[formatter][regression][align]") {
+    // Its first field counts; a field it pushes right of its column does not.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.statement.align = opts.var_declaration.align = opts.instance.align = opts.enum_declaration.align =
+        opts.modport.align = opts.port_declaration.align = true;
+    opts.statement.align_adaptive = opts.var_declaration.align_adaptive = opts.instance.align_adaptive =
+        opts.enum_declaration.align_adaptive = opts.modport.align_adaptive = opts.port_declaration.align_adaptive =
+            false;
+    opts.statement.lhs_min_width = 0;
+    opts.var_declaration.section1_min_width = opts.var_declaration.section2_min_width =
+        opts.var_declaration.section3_min_width = opts.var_declaration.section4_min_width = 0;
+    opts.port_declaration.section1_min_width = opts.port_declaration.section2_min_width =
+        opts.port_declaration.section3_min_width = opts.port_declaration.section4_min_width =
+            opts.port_declaration.section5_min_width = 0;
+    opts.instance.instance_port_name_width = opts.instance.instance_port_between_paren_width = 0;
+    opts.enum_declaration.enum_name_min_width = opts.enum_declaration.enum_value_min_width = 0;
+    opts.modport.direction_min_width = opts.modport.signal_min_width = 0;
+    const std::string input = "module m(\n"
+                              "  input  logic a ,\n"
+                              "  (* k *) output logic bbbbbb,\n"
+                              "  /* c */ output logic [3:0] cc,\n"
+                              "  input  my_t /* one\n"
+                              "                       two */ dd [2],\n"
+                              "  input  logic ee\n"
+                              ");\n"
+                              "  sub u (\n"
+                              "    .aa   (x ),\n"
+                              "    (* k *) .bbbb (yyyyyy),\n"
+                              "    .c    (zz),\n"
+                              "    .d    (e )\n"
+                              "  );\n"
+                              "  enum {\n"
+                              "    AA    = 1 ,\n"
+                              "    /* c */ BBBBB = 200,\n"
+                              "    CC    = 33\n"
+                              "  } e;\n"
+                              "  initial begin\n"
+                              "    l1: a     = 1;\n"
+                              "    (* k *) long_name = 3;\n"
+                              "    dd        = 4;\n"
+                              "  end\n"
+                              "endmodule\n"
+                              "interface i;\n"
+                              "  modport p (\n"
+                              "    input  a ,\n"
+                              "    /* c */ output bbbbbb,\n"
+                              "    input  cc\n"
+                              "  );\n"
+                              "endinterface\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
 TEST_CASE("align by item: a connection after a macro that ends with its own comma is aligned", "[formatter][regression][align]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
@@ -13544,7 +13597,7 @@ TEST_CASE("align by item: of a comment over lines inside a header port's type th
     const std::string input = "module m (\ninput c,\n/* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n";
     opts.port_declaration.align_adaptive = false;
     CHECK(format_stable(input, opts) ==
-          "module m(\n  input          c     ,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
+          "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
     opts.port_declaration.align_adaptive = true;
     CHECK(format_stable(input, opts) ==
           "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
