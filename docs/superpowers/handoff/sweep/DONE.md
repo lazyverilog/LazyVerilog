@@ -63,3 +63,4 @@
 | a directive between declarations or ports ended an aligned group (owner: only statements end there) | #378 | independent review; green on every platform but macOS (no runner) |
 | the names of one port declaration in a body had a column each (point 8) | #380 | independent review; green on every platform but macOS x64 (no runner) |
 | an escaped enum name's blank was counted only in enums without values (point 13) | #381 | independent review; green on every platform but macOS |
+| header ports with no direction kept a column for it (point 5) | #382 | independent review; CI green, macOS as listed at the merge |
