@@ -29,7 +29,10 @@ A minimum width counts from the line's indent, and the column is then rounded up
 
 ## Output changes in the corpus (1376 files)
 
-Nothing changes without `tab_align` (default, all aligners on, adaptive, minimums 0, adaptive with minimums 0: 0 files each).
+Without `tab_align` nothing changes in the corpus (default, all aligners on, adaptive, minimums 0, adaptive with minimums 0: 0 files each). Three rare forms do change without it:
+- A statement alone in its group, with `lhs_min_width = 0` and a comment over two lines before its `=`, gets padding after the comment. Other minimums did this already (a known bug: the comment's width counts as text).
+- An enum with an escaped name and `assignment_operator_spacing = "none"` keeps its blank.
+- An adaptive enum member whose `=` starts a line has one blank less before its `,`.
 
 | With `tab_align` | Files | Lines that lose padding | gain | move |
 | --- | --- | --- | --- | --- |
@@ -39,7 +42,7 @@ Nothing changes without `tab_align` (default, all aligners on, adaptive, minimum
 | minimums set | 159 | 32 | 8 | 4208 |
 | minimums set, adaptive | 664 | 291 | 79 | 7878 |
 
-The row "minimums set" holds the enum fix of the change before (21 files, 147 lines), too.
+Measured against the parent of this change.
 
 **What the 811 files are** (sorted by a script that looks at each line's text, so the numbers are approximate): 7976 of the 15108 changed lines are statements, and in 401 files nothing else changes. Most are a statement alone in its group: `x = 1;` becomes `x   = 1;`. The rest are enum members and other lines ending in `,` (3262), declarations (2069), ports (1292), parameters (492) and connections (17).
 
@@ -58,4 +61,4 @@ The row "minimums set" holds the enum fix of the change before (21 files, 147 li
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01SJpMDZk4v3TCQeZh9fkAYA
+https://claude.ai/code/session_01FgJFLnQfoeGEDsaZ3tzDYT

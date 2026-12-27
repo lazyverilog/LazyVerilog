@@ -222,3 +222,18 @@ columns of the group they were set in; renewing them for each range measured wou
 33. **A modport line with several names has no `,` column**: `input   a, bb,` beside `output  c   ,`. By point 8's rule ("the names of one
     declaration share one field") the last `,` of the line should stand in the group's column. It changes output without `tab_align`, too, so it is
     not part of the `tab_align` commit. Where: `align_modports()` in src/features/formatter_passes.hpp.
+
+## 28. An attribute after a port's direction splits a scoped type before a macro name (invalid text)
+`` input (* z *) pkg::t `NM `` with alignment gives `pkg:: t`. The LRM puts attributes first. Since point 11; main before it kept the type.
+
+## 29. At a limit, the line that leaves first can leave fewer lines aligned (point 19, owner's rule)
+Seen only with `section4_min_width` or `section5_min_width` alone set for ports (30, limit 60: 29 files, 33 lines lose padding, 22 gain). A last port
+without a `,` still fits while its dimension pushes the others out one by one. Weakness of "the widest leaves", as in the table of point 19.
+
+## 30. `/* verilog_format: off */` opens no region
+Only the `//` form does. All builds alike; not looked into whether that is meant.
+
+## 31. A mutant of `tools/mutate_formatter.py` more is out of date
+`decl-name-dimension` names `last_top_level_name()`, which point 11 removed (see 26).
+
+Findings 21 and 22 are mended by point 14 (reviewed).
