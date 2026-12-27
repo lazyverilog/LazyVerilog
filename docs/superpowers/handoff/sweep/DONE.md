@@ -65,3 +65,4 @@
 | an escaped enum name's blank was counted only in enums without values (point 13) | #381 | independent review; green on every platform but macOS |
 | header ports with no direction kept a column for it (point 5) | #382 | independent review; CI green, macOS as listed at the merge |
 | the alignment engine's scaling guard took wall time and failed under load | #383 | independent review; green on every platform but macOS x64 (no runner) |
+| an attribute or comment before a row did four different things (points 1 and 15) | #384 | independent review; green on every platform |
