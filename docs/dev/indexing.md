@@ -400,6 +400,22 @@ The scan runs on its own thread and is applied under `projects_mutex_` through
 `reload_all_projects()`, which folds explicit projects first and implicit roots
 after, in sorted order.  A folder past the scan's limits is given up rather
 than truncated: half a design indexes as a design with dangling instances.
+
+The file list is kept up to date by scanning again, never by editing the list: one
+copy of the rules, and the result is what a fresh start finds.  A scan that finds
+the same files, headers and include path (`ImplicitScan::same_project()`) changes
+nothing; any other goes through `reload_all_projects()`, which the shards make cheap
+(opentitan, 3992 files: 40-70 ms for the scan, 0.6 s until the index is back).  Headers count
+because a file may already `` `include `` one that appears.  Who asks for a scan:
+
+- `rescan_for_files()`, for a path that a watcher event or a `didSave` names and whose
+  presence on disk disagrees with the list.  A batch is one scan, and requests during a
+  scan are one more after it (`ScanWorker::requested` / `served`);
+- `refresh_implicit_projects_for_rename()`, which also waits for it.  Events are not
+  enough: Neovim on Linux offers no file watching, and a directory that is moved or
+  deleted has no event for each of its files;
+- `lazyverilog.rescan`, which rebuilds even when nothing came or went.
+
 When a `lazyverilog.toml` appears at or above an implicit root, the next
 `reload_all_projects()` drops the root and deletes its `i/<hash>` directory.
 

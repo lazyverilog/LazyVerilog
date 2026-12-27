@@ -7,6 +7,7 @@
 #include "index_cache.hpp"
 #include "project_root.hpp"
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -152,9 +153,23 @@ class LazyVerilogServer {
     /// `auto` mode: consider the VCS root above @p uri's file, which no toml
     /// and no implicit root governs.
     void consider_vcs_root_for(std::string_view uri);
+    /// Scan @p root, a normalized path that consider_implicit_root() took, on
+    /// its worker.  A scan that finds the project it had changes nothing,
+    /// unless @p rebuild.  Returns what `ScanWorker::served` reaches when a scan
+    /// that began after this call was applied.
+    uint64_t request_implicit_scan(const std::string& root, bool rebuild);
+    /// Scan again the implicit projects that one of @p paths, normalized, came
+    /// to or went from.  What the client says happened is not asked: the file is
+    /// there or not.
+    void rescan_for_files(const std::vector<std::filesystem::path>& paths);
+    /// Bring the implicit projects' file lists up to date with the disk and wait
+    /// for it, for a rename from @p path: a file the lists miss is one it would
+    /// leave behind.  Not every client reports new files (Neovim on Linux
+    /// reports none).  Throws RenameRefused when that cannot be had now.
+    void refresh_implicit_projects_for_rename(const std::filesystem::path& path);
     /// Register a finished scan and rebuild the projects.  Runs on the scan
     /// worker; over the limits it warns once and registers nothing.
-    void apply_implicit_scan(const std::string& root, ImplicitScan scan);
+    void apply_implicit_scan(const std::string& root, ImplicitScan scan, bool rebuild);
     /// The implicit half of reload_all_projects(): add each scan's files to the
     /// index and register its include path.  No defines, no compilation.
     void fold_implicit_root(const std::string& root, const ImplicitScan& scan);
@@ -235,16 +250,25 @@ class LazyVerilogServer {
     ImplicitScanConsent implicit_consent_;
     /// Directories whose VCS root `auto` mode has already looked for.
     std::set<std::string> vcs_checked_dirs_;
-    /// At most one scan worker per root.  A rescan that arrives while one runs
-    /// sets `again` instead of starting another; a finished worker sets `done`
-    /// and the next consider_implicit_root() joins and drops it, so repeated
-    /// `lazyverilog.rescan` does not pile up threads until shutdown.
+    /// At most one scan worker per root.  A request that arrives while one runs
+    /// raises `requested` instead of starting another, and the worker goes on
+    /// until `served` is there; a finished one sets `done` and the next
+    /// request_implicit_scan() joins and drops it, so repeated requests do not
+    /// pile up threads until shutdown.
     struct ScanWorker {
         std::thread thread;
-        bool again = false;
+        uint64_t requested = 0;
+        uint64_t served = 0;
+        bool rebuild = false; ///< the next scan's, see request_implicit_scan()
+        bool asking = false;  ///< waits for the user, however long
         bool done = false;
     };
     std::map<std::string, ScanWorker> scan_workers_;
+    /// Numbers the requests of all roots, so that one is never served by a
+    /// worker of the same root that ended before it.
+    uint64_t scan_requests_ = 0;
+    /// Under projects_mutex_: a worker's `served` or `asking` changed.
+    std::condition_variable_any scan_cv_;
     std::atomic<bool> stopping_{false};
     /// Guards every project accumulator above.  They were the dispatch
     /// thread's alone until a scan worker started applying its result; the

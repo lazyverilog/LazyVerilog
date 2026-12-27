@@ -128,6 +128,9 @@ private:
     mutable std::atomic<uint64_t> generation_{0};
 };
 
+/// Whether @p path is @p root or lies under it.  Both normalized.
+bool path_is_within(const std::filesystem::path& path, const std::filesystem::path& root);
+
 /// Whether @p root must never become an implicit project: a filesystem or
 /// drive root, the user's home directory or anything above it, or our own
 /// cache.  Scanning any of those indexes whatever the user keeps there rather

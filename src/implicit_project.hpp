@@ -65,6 +65,10 @@ struct ImplicitScan {
     std::vector<std::string> files;
     /// Byte size of each entry in `files`; a scheduling hint, as for a filelist.
     std::vector<uintmax_t> file_sizes;
+    /// `.svh` / `.vh` / `.svi` headers, normalized and sorted by path.  Not
+    /// indexed by themselves; one that appears can be what an `include in a
+    /// source already names.
+    std::vector<std::string> headers;
     /// Every directory holding a `.svh` / `.vh` / `.svi`, sorted.  The include
     /// path this project parses with.
     std::vector<std::string> include_dirs;
@@ -72,6 +76,12 @@ struct ImplicitScan {
     bool over_limit = false;
     /// Which limit, for the message the user sees.
     std::string over_limit_reason;
+
+    /// Whether @p path, normalized, is one of `files` or `headers`.
+    bool lists(const std::string& path) const;
+    /// Whether both scans found the same project: a second one that did
+    /// changes nothing.  Sizes are a hint and do not count.
+    bool same_project(const ImplicitScan& other) const;
 };
 
 /// Scan @p root for SystemVerilog sources.
@@ -85,6 +95,12 @@ struct ImplicitScan {
 ImplicitScan scan_implicit_root(const std::filesystem::path& root,
                                 const std::vector<std::string>& exclude = {},
                                 const ImplicitScanLimits& limits = {});
+
+/// Whether scan_implicit_root() leaves out @p relative, a file's '/'-separated
+/// path under the root, by its name or a directory's alone.  Only the disk says
+/// the rest (`.gitignore`, a lazyverilog.toml, links), so false means "scan and
+/// see".
+bool implicit_scan_skips(std::string_view relative, const std::vector<std::string>& exclude);
 
 /// The user's answer to "index this root past its limits?", by normalized
 /// root, for the session: asked once, never written to disk.  Thread-safe:

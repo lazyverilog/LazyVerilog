@@ -978,6 +978,13 @@ void LazyVerilogServer::consider_implicit_root(const std::filesystem::path& root
     }
     if (auto info = root_resolver_->project_info(normalized); info && !info->implicit)
         return; // a lazyverilog.toml at or above it already makes it a project
+    // Asked for again: rebuilt, whatever the scan finds.
+    request_implicit_scan(key, /*rebuild=*/true);
+}
+
+uint64_t LazyVerilogServer::request_implicit_scan(const std::string& key, bool rebuild) {
+    std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
+    const auto request = ++scan_requests_;
     // Join the workers that finished.  Each set `done` as its last act under
     // this lock, so the join does not wait on anything.
     for (auto it = scan_workers_.begin(); it != scan_workers_.end();) {
@@ -989,29 +996,110 @@ void LazyVerilogServer::consider_implicit_root(const std::filesystem::path& root
             it->second.thread.join();
         it = scan_workers_.erase(it);
     }
-    if (auto running = scan_workers_.find(key); running != scan_workers_.end()) {
-        running->second.again = true; // it scans once more when this pass ends
-        return;
-    }
-    auto& worker = scan_workers_[key];
+    const auto [entry, starts] = scan_workers_.try_emplace(key);
+    auto& worker = entry->second;
+    worker.requested = request;
+    worker.rebuild |= rebuild;
+    if (!starts)
+        return request; // it scans once more when this pass ends
     worker.thread = std::thread([this, key, exclude = implicit_exclude_] {
+        const auto set_asking = [this, &key](bool asking) {
+            std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
+            scan_workers_.at(key).asking = asking;
+            scan_cv_.notify_all();
+        };
         for (;;) {
             ImplicitScanLimits limits;
             limits.cancel = &stopping_;
-            apply_implicit_scan(key, scan_implicit_root_with_consent(
-                                         key, exclude, limits, implicit_consent_,
-                                         [this, &key](const std::string& reason) {
-                                             return ask_to_index_past_limit(key, reason);
-                                         }));
+            uint64_t serving = 0;
+            bool rebuild = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
+                auto& self = scan_workers_.at(key);
+                serving = self.requested;
+                rebuild = std::exchange(self.rebuild, false);
+                // The time limit is for a folder nobody knows.  This one is
+                // indexed already; a slow moment must not put the question.
+                if (implicit_scans_.contains(key))
+                    limits.max_time = std::chrono::hours(24);
+            }
+            apply_implicit_scan(key,
+                                scan_implicit_root_with_consent(
+                                    key, exclude, limits, implicit_consent_,
+                                    [&](const std::string& reason) {
+                                        set_asking(true);
+                                        auto answer = ask_to_index_past_limit(key, reason);
+                                        set_asking(false);
+                                        return answer;
+                                    }),
+                                rebuild);
             std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
             auto& self = scan_workers_.at(key);
-            if (!self.again || stopping_) {
-                self.done = true;
+            self.served = serving;
+            self.done = self.requested == serving || stopping_;
+            scan_cv_.notify_all();
+            if (self.done)
                 return;
-            }
-            self.again = false;
         }
     });
+    return request;
+}
+
+void LazyVerilogServer::rescan_for_files(const std::vector<std::filesystem::path>& paths) {
+    std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
+    std::set<std::string> roots;
+    for (const auto& path : paths) {
+        const auto info = root_resolver_->project_info(path, ProjectRootResolver::PathKind::File);
+        if (!info || !info->implicit)
+            continue;
+        const auto scan = implicit_scans_.find(info->source_root.string());
+        if (scan == implicit_scans_.end() || roots.contains(scan->first))
+            continue;
+        std::error_code ec;
+        const bool exists = std::filesystem::is_regular_file(path, ec);
+        if (exists == scan->second.lists(path.string()))
+            continue;
+        if (exists && implicit_scan_skips(path.lexically_relative(info->source_root).generic_string(),
+                                          implicit_exclude_))
+            continue;
+        roots.insert(scan->first);
+    }
+    for (const auto& root : roots)
+        request_implicit_scan(root, /*rebuild=*/false);
+}
+
+void LazyVerilogServer::refresh_implicit_projects_for_rename(const std::filesystem::path& path) {
+    constexpr std::chrono::seconds kLongest{30};
+    const auto normalized = normalize_filesystem_path(path);
+    std::unique_lock<std::recursive_mutex> lock(projects_mutex_);
+    // Every indexed folder, not only that of the file: what is renamed can be
+    // declared in another one, or be used there.
+    std::map<std::string, uint64_t> awaited;
+    for (const auto& [root, scan] : implicit_scans_)
+        awaited[root] = request_implicit_scan(root, /*rebuild=*/false);
+    // And one that is listed for the first time and will hold the file.
+    for (const auto& [root, worker] : scan_workers_)
+        if (!worker.done && !awaited.contains(root) &&
+            path_is_within(normalized, std::filesystem::path(root)))
+            awaited[root] = worker.requested;
+
+    const auto asked = [&](const auto& each) {
+        const auto worker = scan_workers_.find(each.first);
+        return worker != scan_workers_.end() && worker->second.asking;
+    };
+    const auto served = [&](const auto& each) {
+        const auto worker = scan_workers_.find(each.first);
+        return worker == scan_workers_.end() || worker->second.served >= each.second;
+    };
+    const bool settled = scan_cv_.wait_for(lock, kLongest, [&] {
+        return stopping_ || std::ranges::any_of(awaited, asked) ||
+               std::ranges::all_of(awaited, served);
+    });
+    if (const auto root = std::ranges::find_if(awaited, asked); root != awaited.end())
+        throw RenameRefused("whether to index " + root->first +
+                            " is still to be answered; not renaming before that");
+    if (!settled)
+        throw RenameRefused(Analyzer::kStillReading);
 }
 
 void LazyVerilogServer::consider_vcs_root_for(std::string_view uri) {
@@ -1024,7 +1112,8 @@ void LazyVerilogServer::consider_vcs_root_for(std::string_view uri) {
         consider_implicit_root(*vcs);
 }
 
-void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitScan scan) {
+void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitScan scan,
+                                            bool rebuild) {
     std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
     if (stopping_)
         return;
@@ -1042,6 +1131,12 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
             reload_all_projects();
         return;
     }
+    if (const auto known = implicit_scans_.find(root);
+        !rebuild && known != implicit_scans_.end() && known->second.same_project(scan))
+        return;
+    // Files came or went, perhaps unreported: see didChangeWatchedFiles.
+    invalidate_normalized_path_cache();
+    invalidate_include_dir_listings();
     std::cerr << "[lazyverilog] implicit project " << root << " (" << scan.files.size()
               << " files, " << scan.include_dirs.size() << " include dirs)\n";
     implicit_scans_[root] = std::move(scan);
@@ -1786,6 +1881,7 @@ void LazyVerilogServer::register_handlers() {
             changed_uris.reserve(note.params.changes.size());
             deleted_uris.reserve(note.params.changes.size());
 
+            std::vector<std::filesystem::path> reported;
             bool config_changed = false;
             bool tree_layout_changed = false;
             for (const auto& change : note.params.changes) {
@@ -1820,6 +1916,7 @@ void LazyVerilogServer::register_handlers() {
                     config_changed = true;
                     continue;
                 }
+                reported.push_back(normalized);
                 if (change.type == lsFileChangeType::Deleted)
                     deleted_uris.push_back(uri);
                 else
@@ -1858,6 +1955,7 @@ void LazyVerilogServer::register_handlers() {
             // are reparsed by the background indexer, while open files use their
             // current DocumentState when the worker reaches them.
             analyzer_.refresh_changed_extra_files(changed_uris, deleted_uris);
+            rescan_for_files(reported);
             for (const auto& uri : changed_uris)
                 analyzer_.clear_semantic_diagnostics(uri);
             for (const auto& uri : deleted_uris)
@@ -1954,7 +2052,9 @@ void LazyVerilogServer::register_handlers() {
     // watcher events says so here alone.
     ep.registerHandler([&](const Notify_TextDocumentDidSave::notify& note) {
         try {
-            note_include_dir_file(note.params.textDocument.uri.raw_uri_);
+            const auto& uri = note.params.textDocument.uri.raw_uri_;
+            note_include_dir_file(uri);
+            rescan_for_files({normalize_filesystem_path(path_from_file_uri(uri))});
         } catch (const std::exception& e) {
             std::cerr << "[lazyverilog] didSave error: " << e.what() << "\n";
         }
@@ -2196,9 +2296,10 @@ void LazyVerilogServer::register_handlers() {
         td_rename::response rsp;
         rsp.id = req.id;
         try {
-            const auto info = root_resolver_->project_info(
-                path_from_file_uri(req.params.textDocument.uri.raw_uri_),
-                ProjectRootResolver::PathKind::File);
+            const auto path = path_from_file_uri(req.params.textDocument.uri.raw_uri_);
+            refresh_implicit_projects_for_rename(path);
+            const auto info =
+                root_resolver_->project_info(path, ProjectRootResolver::PathKind::File);
             rsp.result = provide_rename(analyzer_, req.params, info && info->implicit);
         } catch (const std::exception& e) {
             // Answer with an error: the default response has no result, which
@@ -2672,9 +2773,9 @@ void LazyVerilogServer::register_handlers() {
             } else if (cmd == "lazyverilog.lintAll") {
                 lint_result_json(analyzer_.project_file_states_sync());
             } else if (cmd == "lazyverilog.rescan") {
-                // Scan every implicit root again: the way to pick up files
-                // created where no watcher reports them.  The previous scan
-                // stays in effect until the new one lands.
+                // Scan every implicit root again and read its files anew, for
+                // what no watcher reported.  The previous scan stays in effect
+                // until the new one lands.
                 std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
                 const auto roots = std::exchange(implicit_considered_, {});
                 for (const auto& root : roots)
