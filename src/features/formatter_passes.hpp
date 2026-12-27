@@ -4808,15 +4808,18 @@ class AlignPass final {
 public:
     explicit AlignPass(const FormatOptions& opts) : opts_(opts) {}
 
-    // The first token of the line `k` is on, by the breaks WrapPass decided.
+    // Is `k` the first token of its line, by the breaks WrapPass decided?  A
+    // format-off region ends its line, but carries no break.
+    static bool starts_line(const TokenStream& tokens, size_t k) {
+        return tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after ||
+               ends_verbatim_line(tokens[k - 1]);
+    }
+
+    // The first token of the line `k` is on.
     static std::vector<size_t> line_starts(const TokenStream& tokens) {
         std::vector<size_t> start(tokens.size(), 0);
-        for (size_t i = 1; i < tokens.size(); ++i) {
-            const Tok& p = tokens[i - 1];
-            start[i] = tokens[i].mutable_.wrap.must_break_before || p.mutable_.wrap.must_break_after ||
-                               ends_verbatim_line(p)
-                           ? i : start[i - 1];
-        }
+        for (size_t i = 1; i < tokens.size(); ++i)
+            start[i] = starts_line(tokens, i) ? i : start[i - 1];
         return start;
     }
 
@@ -5026,14 +5029,8 @@ public:
         for (size_t i = 0; i < tokens.size(); ++i) {
             auto& tok = tokens[i];
             if (is_passthrough(tok)) continue;
-            // A format-off region -- its body through the `verilog_format: on`
-            // line -- ends its line.  It is passthrough and carries no break,
-            // which folded the statement after it into the region's line.
-            if (i > 0 && (tok.mutable_.wrap.must_break_before ||
-                          tokens[i - 1].mutable_.wrap.must_break_after ||
-                          tokens[i - 1].lex.is_disabled_region_body)) {
+            if (i > 0 && starts_line(tokens, i))
                 push_line(i);
-            }
             if (cur_first == npos) cur_first = i;
         }
         if (cur_first != npos) push_line(tokens.size());
@@ -5585,9 +5582,7 @@ public:
                 // line is on the row.
                 auto row_width_through = [&](size_t first, size_t last) {
                     size_t row = first;
-                    while (row > 0 && !tokens[row].mutable_.wrap.must_break_before &&
-                           !tokens[row - 1].mutable_.wrap.must_break_after &&
-                           is_block_comment(tokens[row - 1]))
+                    while (row > 0 && !starts_line(tokens, row) && is_block_comment(tokens[row - 1]))
                         --row;
                     int w = 0;
                     for (size_t k = row; k <= last; ++k) {
@@ -5617,8 +5612,7 @@ public:
                         // the line break (`` `PORTS // c ``).
                         bool breaks = false;
                         for (size_t j = k; j < rest && !breaks; ++j)
-                            breaks = tokens[j].mutable_.wrap.must_break_after ||
-                                     tokens[j + 1].mutable_.wrap.must_break_before;
+                            breaks = starts_line(tokens, j + 1);
                         if (breaks)
                             item.first = rest;
                         break;
@@ -5648,8 +5642,7 @@ public:
                     // column measures text that is not on that line.
                     bool spans_lines = false;
                     for (size_t k = item.first + 1; k <= row_last && !spans_lines; ++k)
-                        spans_lines = tokens[k].mutable_.wrap.must_break_before ||
-                                      tokens[k - 1].mutable_.wrap.must_break_after;
+                        spans_lines = starts_line(tokens, k);
                     if (spans_lines)
                         continue;
                     // An interface port (`intf.mp bus`, `interface.slave b`) or
@@ -5954,16 +5947,13 @@ public:
                 // the row, so the name field starts that much later.
                 // `/* c */ .A(1)` -- a comment that leads the row shifts that
                 // row's fields and no other's.
-                auto starts_row = [&](size_t k) {
-                    return tokens[k].mutable_.wrap.must_break_before || tokens[k - 1].mutable_.wrap.must_break_after;
-                };
                 size_t row = dot;
-                while (row > open + 1 && !starts_row(row) &&
+                while (row > open + 1 && !starts_line(tokens, row) &&
                        is_comment(tokens[row - 1]))
                     --row;
                 const size_t lead = layout_prev(tokens, dot);
                 const bool after_comma = lead != npos && lead > open && kind_is(tokens[lead], TK::Comma) &&
-                                         !starts_row(row);
+                                         !starts_line(tokens, row);
                 // `, /* a */ .P1(1)` -- with the comments after that comma,
                 // measured as they render.
                 // Only the last line of a comment is on the row.
@@ -6005,8 +5995,7 @@ public:
                 // format-off region inside is lines of its own.
                 bool multiline = false;
                 for (size_t k = op + 1; k <= cl && !multiline; ++k)
-                    multiline = tokens[k].mutable_.wrap.must_break_before ||
-                                tokens[k - 1].mutable_.wrap.must_break_after;
+                    multiline = starts_line(tokens, k);
                 conns.push_back({name, op, cl, nw, sw, shift, multiline});
             }
             align_runs(conns, [&](const Conn& c) { return yields(c.name); }, [&](const std::vector<Conn>& conns) {
@@ -6066,8 +6055,7 @@ public:
                     size_t first = item.first;
                     const size_t name_end = eq == npos ? item.last + 1 : eq;
                     for (size_t k = first + 1; k < name_end; ++k)
-                        if (is_code_token(tokens[k]) && (tokens[k].mutable_.wrap.must_break_before ||
-                                                         tokens[k - 1].mutable_.wrap.must_break_after))
+                        if (is_code_token(tokens[k]) && starts_line(tokens, k))
                             first = k;
                     int nw = rendered_width(tokens, first, name_end);
                     int vw = eq == npos ? 0 : rendered_width(tokens, eq + 1, item.last + 1);
@@ -6084,8 +6072,7 @@ public:
                     // left on the line at all.
                     bool multiline = eq != npos && layout_next(tokens, eq + 1, item.last + 1) == npos;
                     for (size_t k = eq == npos ? item.last + 1 : eq + 1; k <= item.last && !multiline; ++k)
-                        multiline = tokens[k].mutable_.wrap.must_break_before ||
-                                    tokens[k - 1].mutable_.wrap.must_break_after;
+                        multiline = starts_line(tokens, k);
                     es.push_back({first, item.last, eq, item.comma, nw, vw, multiline});
                 }
                 int base = tokens[items.front().first].mutable_.indent.base_indent;
@@ -6174,8 +6161,7 @@ public:
                     // and it must not widen the column for the other items.
                     bool multi_line = false;
                     for (size_t k = sig + 1; k <= item.last && !multi_line; ++k)
-                        multi_line = tokens[k].mutable_.wrap.must_break_before ||
-                                     tokens[k - 1].mutable_.wrap.must_break_after;
+                        multi_line = starts_line(tokens, k);
                     // `output addr, wdata, valid,` -- names sharing the row
                     // are no column either; their commas stay with them.
                     const size_t n = static_cast<size_t>(&item - items.data());

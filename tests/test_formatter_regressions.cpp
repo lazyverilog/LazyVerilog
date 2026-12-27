@@ -13452,3 +13452,25 @@ TEST_CASE("align by item: an enum value that goes on past its `=` line has no wi
                   gap + ",\n`endif\n    C\n  } e_t;\nendmodule\n");
     }
 }
+
+TEST_CASE("align by item: a comma before a format-off region is not on the connection's row",
+          "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.instance.align = true;
+    opts.instance.align_adaptive = false;
+    opts.instance.instance_port_name_width = 0;
+    CHECK(format_stable("module m;\nsub u (\n.a(b)\n`ifdef X\n,\n// verilog_format: off\n// verilog_format: on\n"
+                        ".long_name(c)\n`endif\n);\nendmodule\n",
+                        opts) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .a         (b)\n"
+          "`ifdef X\n"
+          "    ,\n"
+          "// verilog_format: off\n"
+          "// verilog_format: on\n"
+          "    .long_name (c)\n"
+          "`endif\n"
+          "  );\nendmodule\n");
+}
