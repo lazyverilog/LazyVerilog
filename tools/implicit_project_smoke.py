@@ -347,7 +347,7 @@ def fresh(ws: Path) -> Path:
     return ws
 
 
-def run_moving_tree(binary: str, tmp: Path) -> list[str]:
+def run_moving_tree(binary: str, tmp: Path, timeout: float) -> list[str]:
     """What a scan of a folder that is indexed already must not lose."""
     failures = []
 
@@ -377,11 +377,13 @@ def run_moving_tree(binary: str, tmp: Path) -> list[str]:
         time.sleep(pause)
         late.write_text(use("late"))
         client.notify("workspace/didChangeWatchedFiles", {"changes": [{"uri": late.as_uri(), "type": 1}]})
-        deadline = time.monotonic() + 10
-        while "late.sv" not in (got := s.names("references")) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        client.wait_quiet(0.4, cap=10.0)
-        expect(f"back after {pause * 1000:.0f} ms", "late.sv" in s.names("references"), True)
+        # Found at first in the index from before, then not while it is replaced.
+        deadline = time.monotonic() + timeout
+        looks = []
+        while looks[-2:] != [True, True] and time.monotonic() < deadline:
+            time.sleep(0.4)
+            looks.append("late.sv" in s.names("references"))
+        expect(f"back after {pause * 1000:.0f} ms", looks[-1], True)
     s.end()
 
     # A lazyverilog.toml no event reports makes the folder an ordinary project.
@@ -523,7 +525,7 @@ def main() -> int:
         grown.mkdir()
         failures += run_new_files(args.binary, grown)
 
-        failures += run_moving_tree(args.binary, tmp)
+        failures += run_moving_tree(args.binary, tmp, args.timeout)
 
         big = tmp / "big"
         (big / "rtl").mkdir(parents=True)
