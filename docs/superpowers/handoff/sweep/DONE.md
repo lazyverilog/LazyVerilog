@@ -52,3 +52,4 @@
 | the guards of nested blocks are too tight for macOS arm64 (4.25 of 4 on main) | #367 | independent review; green on every platform; test only |
 | a header port whose type stands right before a directive is cut (`p::   cfg_t`); `[` inside parentheses as a dimension; a format-off region inside a connection pads its `)` | #368 | independent review; darwin-x64 green, darwin-arm64 had no runner |
 | the comment after a header's last port stood at another port's column when a port ends at a directive | #369 | independent review; green on every platform |
+| enum and instance aligners padded lines after a format-off region (each aligner had its own test for a line start) | #370 | independent review; macOS had no runner, the same code plus #366 was green there |
