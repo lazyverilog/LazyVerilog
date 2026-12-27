@@ -61,3 +61,4 @@
 | assignments in the `begin` of a `for`, `foreach`, `while` or `repeat` were not aligned (A3) | #376 | independent review; green on every platform but macOS (still running at the merge) |
 | a table whose `{` opens in an `ifdef branch took columns in one branch only | #377 | independent review; green on every platform but macOS (no runner) |
 | a directive between declarations or ports ended an aligned group (owner: only statements end there) | #378 | independent review; green on every platform but macOS (no runner) |
+| the names of one port declaration in a body had a column each (point 8) | #380 | independent review; green on every platform but macOS x64 (no runner) |
