@@ -1,10 +1,10 @@
 // The alignment engine (src/features/formatter_align.hpp) on hand-made rows:
 // widths and anchors in, columns out, no token read.
 
-#include <chrono>
 #include <catch2/catch_test_macros.hpp>
 
 #include "features/formatter_align.hpp"
+#include "scaling.hpp"
 
 #include <map>
 #include <vector>
@@ -443,19 +443,13 @@ TEST_CASE("align engine: a line that moves with a row counts for it", "[formatte
 
 TEST_CASE("align engine: thousands of rows leave one group one by one", "[formatter][align-engine][scaling]") {
     // Each row sets the column and pushes the next ones past the limit.
-    const auto seconds = [](int n) {
-        Limited t;
-        for (int i = 0; i < n; ++i)
-            t.add(1 + i * 40 / n, 45 - i * 40 / n);
-        double best = 1e9;
-        for (int k = 0; k < 5; ++k) {
-            const auto start = std::chrono::steady_clock::now();
-            CHECK(t.run(50).size() < static_cast<size_t>(n));
-            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        }
-        return best;
+    const auto running = [](int n) {
+        return [n] {
+            Limited t;
+            for (int i = 0; i < n; ++i)
+                t.add(1 + i * 40 / n, 45 - i * 40 / n);
+            return scaling::cost([&] { CHECK(t.run(50).size() < static_cast<size_t>(n)); });
+        };
     };
-    const double ratio = seconds(16000) / (8 * seconds(2000));
-    INFO("16000 rows against 8 x 2000: " << ratio);
-    CHECK(ratio < 4);
+    scaling::check("align engine, rows leaving one by one", 4.0, 8, running(2000), running(16000));
 }
