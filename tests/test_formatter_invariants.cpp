@@ -1641,7 +1641,9 @@ TEST_CASE("invariant: the alignment engine computes every column", "[formatter][
     // An aligner says which rows it owns and what its columns are
     // (formatter_align.hpp).  One that writes a column itself has a second
     // set of rules for widths, gaps and minimums, which drifts from the
-    // engine's: the six aligners the engine replaced each had one.
+    // engine's: the six aligners the engine replaced each had one.  The check
+    // is lexical: it knows a column's writer by the member's name, and does
+    // not see a write through a reference to the whole AlignMetadata.
     using namespace consumer_guard;
     // The functions that write AlignMetadata's columns, and why each may.
     const std::map<std::string, std::string> writers = {
@@ -1649,7 +1651,9 @@ TEST_CASE("invariant: the alignment engine computes every column", "[formatter][
         {"shift_column_anchored_lines", "moves them with the line they stand on"},
         {"align_header_port_types", "the older writer of header port columns, until it goes"},
     };
-    const std::regex write("\\btarget_column\\s*([-+]?=)(?!=)|\\balign\\s*\\.\\s*enabled\\s*=(?!=)");
+    const std::regex write("\\btarget_column\\s*([-+]?=)(?!=)|\\balign\\s*\\.\\s*enabled\\s*=(?!=)"
+                           // All of it at once; `AlignMetadata{}` sets none.
+                           "|\\.\\s*align\\s*=(?!=)(?!\\s*AlignMetadata\\s*\\{\\s*\\})");
     const std::regex engine("\\b(AlignEngine|AlignField|AlignedColumn)\\b");
     std::vector<std::string> offenders;
     std::set<std::string> seen;

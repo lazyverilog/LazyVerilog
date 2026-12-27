@@ -81,11 +81,10 @@ enum class RowLead : uint8_t {
 
 // What can stand between a row and the row before it.
 enum RowBreak : uint8_t {
-    BreakComment = 1 << 0,      // an own-line comment
-    BreakDirective = 1 << 1,    // a directive line
-    BreakContinuation = 1 << 2, // the later lines of the row before
-    BreakForeign = 1 << 3,      // a line that is no row of this aligner
-    BreakIndent = 1 << 4,       // the rows' indents differ (AlignRow::indent)
+    BreakComment = 1 << 0,   // an own-line comment
+    BreakDirective = 1 << 1, // a directive line
+    BreakForeign = 1 << 2,   // a line that is no row of this aligner
+    BreakIndent = 1 << 3,    // the rows' indents differ (AlignRow::indent)
 };
 
 constexpr size_t no_cell = static_cast<size_t>(-1);

@@ -243,7 +243,13 @@ construct needs, the model gets a field for it; the aligner computes no column
 itself. The invariant "the alignment engine computes every column" checks that:
 only the function that takes the engine's columns, the one that moves them with
 their line, and one older writer of header port columns may set a
-`target_column`. The options on which the aligners still differ (`GapRoom`,
+`target_column`. It is a check of the source text: it does not see a write
+through a reference to the whole `AlignMetadata`, and it says nothing about how
+a row reader reads its tokens. Three of them still decide more than a role
+says: `can_hold_assignment()` (which lines the statement aligner leaves alone),
+`loop_bodies()` (which `begin` is a loop's) and `add_header_port()` (what a port
+without a direction starts with). The item parser should say that instead. The
+options on which the aligners still differ (`GapRoom`,
 `GridSnap`, `RowLead`, `fixed_sections`, `pushed_off`) keep each one's output as
 it was before the engine; they are not rules anyone chose.
 
