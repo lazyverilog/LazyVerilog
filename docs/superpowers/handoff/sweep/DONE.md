@@ -53,3 +53,4 @@
 | a header port whose type stands right before a directive is cut (`p::   cfg_t`); `[` inside parentheses as a dimension; a format-off region inside a connection pads its `)` | #368 | independent review; darwin-x64 green, darwin-arm64 had no runner |
 | the comment after a header's last port stood at another port's column when a port ends at a directive | #369 | independent review; green on every platform |
 | enum and instance aligners padded lines after a format-off region (each aligner had its own test for a line start) | #370 | independent review; macOS had no runner, the same code plus #366 was green there |
+| part A, step 1: the six column aligners are specs of one alignment engine (formatter_align.hpp) | #366 | three independent reviews; the merged tree was green on every platform; two rare one-blank changes named in the PR |
