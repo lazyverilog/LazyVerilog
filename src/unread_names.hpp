@@ -35,6 +35,10 @@ std::string define_on(std::string_view text, int line);
 /// The macros the text of a `define calls.
 std::vector<std::string> macros_called(std::string_view text);
 
+/// The line, 1-based, where @p text first calls the macro @p name, defines it or
+/// asks for it (`ifdef), in whatever branch of a conditional; 0 if nowhere.
+int macro_written_on(std::string_view text, std::string_view name);
+
 /// @p text written so that a parse reads more of it, line for line.
 struct Rewritten {
     std::string text;

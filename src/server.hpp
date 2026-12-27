@@ -169,6 +169,11 @@ class LazyVerilogServer {
     /// reports none).  Throws RenameRefused when that cannot be had now.  A file
     /// of a project with a lazyverilog.toml has its filelist and waits for none.
     void refresh_implicit_projects_for_rename(const std::filesystem::path& path);
+    /// The files under every project's root that a rename has to look at because
+    /// the index may not hold them: headers nothing `include`s, and in a project
+    /// with a lazyverilog.toml, listed anew here, those its filelist leaves out.
+    /// Without what an implicit scan skips (`build`, `.gitignore`).
+    Analyzer::NotIndexed not_indexed_for_rename(const std::filesystem::path& path);
     /// Register a finished scan and rebuild the projects.  Runs on the scan
     /// worker; over the limits it warns once and registers nothing.
     void apply_implicit_scan(const std::string& root, ImplicitScan scan, bool rebuild);
@@ -247,6 +252,8 @@ class LazyVerilogServer {
     /// The scans that succeeded, by root.  Ordered: reload folds them in this
     /// order, after every explicit project.
     std::map<std::string, ImplicitScan> implicit_scans_;
+    /// Roots that crossed a limit and are not indexed, with which one.
+    std::map<std::string, std::string> implicit_over_limit_;
     /// The user's answers to "index this root past its limits?", for the
     /// session.  Survives `lazyverilog.rescan`.
     ImplicitScanConsent implicit_consent_;

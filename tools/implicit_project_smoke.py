@@ -18,7 +18,9 @@ window/showMessageRequest, whether to index it anyway: "Index anyway" indexes it
 (and a rescan does not ask again), a dismissed question indexes nothing.
 A rename reaches files that appeared after the server started, whether or not
 the client reports them (Neovim on Linux watches no files), and a batch of
-events lists the folder again once, not once per file.
+events lists the folder again once, not once per file.  One that would leave a use
+in a file nothing indexes (a header nobody includes, a file its filelist leaves
+out, a folder the user skipped) is refused and names it.
 Either way nothing may be written into the tree:
 shards go to the user cache, which this script points at a temporary directory.
 
@@ -424,6 +426,52 @@ def run_moving_tree(binary: str, tmp: Path, timeout: float) -> list[str]:
     return failures
 
 
+def run_not_indexed(binary: str, tmp: Path, timeout: float) -> list[str]:
+    """A rename that would leave a use in a file the index does not hold is refused and names it."""
+    failures = []
+
+    def expect(what: str, got: set[str], file: str | None):
+        ok = (len(got) == 1 and file in next(iter(got)) and "not renaming" in next(iter(got))
+              if file else got == {"pkg.sv", "top.sv"})
+        if not ok:
+            failures.append(f"{what}: {got}, want {'a refusal naming ' + file if file else 'a rename'}")
+
+    ws = fresh(tmp / "not-indexed")
+    s = Session(binary, ws, ws / "pkg.sv")
+    for name in ("debug.svh", "debug.svi", "debug.vp", "debug.inc"):
+        (ws / name).write_text(use("debug"))
+        expect(f"nothing includes {name}", s.names("rename"), name)
+        (ws / name).unlink()
+    for folder in ("build", "gen"):
+        (ws / folder).mkdir()
+        (ws / folder / "copy.svh").write_text(use("copy"))
+    (ws / ".gitignore").write_text("gen/\n")
+    (ws / "plain.svh").write_text("// depth\n")
+    expect("copies in skipped folders", s.names("rename"), None)
+    s.end()
+
+    ws = fresh(tmp / "not-listed")
+    (ws / "files.f").write_text("pkg.sv\ntop.sv\n")
+    (ws / "lazyverilog.toml").write_text('[design]\nvcode = "files.f"\n')
+    s = Session(binary, ws, ws / "pkg.sv")
+    expect("everything is listed", s.names("rename"), None)
+    (ws / "tb").mkdir()
+    (ws / "tb" / "tb.sv").write_text(use("tb"))
+    expect("not in the filelist", s.names("rename"), "tb.sv")
+    s.end()
+
+    # Skipped: nobody knows what is in it.
+    ws = tmp / "crossing"
+    s = Session(binary, ws, ws / "pkg.sv")
+    s.client.request_answers["window/showMessageRequest"] = lambda _: {"title": "Skip"}
+    deadline = time.monotonic() + timeout
+    while "still to be" in next(iter(got := s.names("rename"))) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    expect("a skipped folder", got, "is not indexed (more than")
+    s.end()
+    return failures
+
+
 def rename_before_answer(binary: str, ws: Path, timeout: float) -> list[str]:
     """Rename in a folder past the limit while the question about it is open."""
     top = ws / "rtl" / "top.sv"
@@ -526,6 +574,7 @@ def main() -> int:
         failures += run_new_files(args.binary, grown)
 
         failures += run_moving_tree(args.binary, tmp, args.timeout)
+        failures += run_not_indexed(args.binary, tmp, args.timeout)
 
         big = tmp / "big"
         (big / "rtl").mkdir(parents=True)

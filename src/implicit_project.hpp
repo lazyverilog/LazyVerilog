@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+struct DesignConfig;
+
 /// The implicit project: what a folder with no lazyverilog.toml is indexed as.
 ///
 /// A file no lazyverilog.toml governs still sits in a tree the user opened --
@@ -58,6 +60,9 @@ struct ImplicitScanLimits {
     /// Set from another thread to stop the scan (the server is exiting); the
     /// scan then gives up whatever the other limits say.
     const std::atomic<bool>* cancel = nullptr;
+    /// The root has a lazyverilog.toml with this [design]: its own marker does
+    /// not end the scan, and its extensions say what a file is.
+    const DesignConfig* explicit_root = nullptr;
 };
 
 struct ImplicitScan {
@@ -69,6 +74,9 @@ struct ImplicitScan {
     /// indexed by themselves; one that appears can be what an `include in a
     /// source already names.
     std::vector<std::string> headers;
+    /// Files that can hold SystemVerilog and are never indexed for their name:
+    /// `.inc`, `.vp`, `.svp`.  Sorted.  What a rename has to look at.
+    std::vector<std::string> others;
     /// Every directory holding a `.svh` / `.vh` / `.svi`, sorted.  The include
     /// path this project parses with.
     std::vector<std::string> include_dirs;

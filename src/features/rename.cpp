@@ -123,7 +123,7 @@ std::optional<std::string_view> text_in_range(std::string_view text, const lsRan
 } // namespace
 
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
-                               bool implicit_project) {
+                               bool implicit_project, const Analyzer::NotIndexed* not_indexed) {
     lsWorkspaceEdit workspace_edit;
     require_everything_read(analyzer);
     auto ident = analyzer.identifier_at(params.textDocument.uri.raw_uri_, params.position.line,
@@ -151,7 +151,8 @@ lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRenam
     std::string refusal;
     auto refs = analyzer.rename_locations(params.textDocument.uri.raw_uri_, params.position.line,
                                           params.position.character,
-                                          escaped ? new_name.substr(1) : new_name, refusal);
+                                          escaped ? new_name.substr(1) : new_name, refusal,
+                                          not_indexed);
     if (!refusal.empty())
         throw RenameRefused(refusal);
     if (escaped)

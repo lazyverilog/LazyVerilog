@@ -123,6 +123,32 @@ std::vector<std::string> macros_called(std::string_view text) {
     return found;
 }
 
+int macro_written_on(std::string_view text, std::string_view name) {
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        if (text[at] != '`') {
+            ++at;
+            continue;
+        }
+        auto start = at + 1;
+        at = past_word(text, start);
+        auto word = text.substr(start, at - start);
+        const auto kind = directive(word);
+        if (kind == Directive::If || kind == Directive::Name || kind == Directive::Define ||
+            word == "elsif") {
+            start = past_space(text, at);
+            at = past_word(text, start); // the text of a `define is looked at as well
+            word = text.substr(start, at - start);
+        }
+        if (word == name)
+            return 1 + int(std::ranges::count(text.substr(0, start), '\n'));
+    }
+    return 0;
+}
+
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                                      std::string_view only) {
     std::unordered_set<uint64_t> read;

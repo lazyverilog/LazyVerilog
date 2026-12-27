@@ -73,6 +73,19 @@ be the target, and the message gives the reason. Which files count is decided
 apart from the resolver (`ProjectFilter`): a file is of the project around it and
 of each project whose filelist names it or what `include`s it.
 
+A rename also asks about files the index does not hold (`Analyzer::left_behind()`): the
+server lists them (`not_indexed_for_rename()`), those that write the name, or declare a
+type it can be reached through, are parsed, and the resolver answers over the project
+with their graphs added. A use of the target there, or one in doubt, refuses the
+rename. What is renamed comes from the project without them: they only ever refuse.
+A name that no other file can reach (`Project::reach()`) skips all of it, and so does a
+name none of them writes, which costs a listing and a read of each. A macro has no
+graph; there the text decides (`names::macro_written_on()`).
+
+A file the parser gave up on with its macros keeps the graph of its text alone and the
+definitions it was tried with (`File::gave_up_with`): it stops a rename when either
+writes the name.
+
 ## Text the parse did not look at (`src/unread_names.hpp`)
 
 A tree has no names for a branch an `` `ifdef `` switched off, or for the

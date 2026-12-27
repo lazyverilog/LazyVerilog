@@ -416,6 +416,11 @@ because a file may already `` `include `` one that appears.  Who asks for a scan
   deleted has no event for each of its files;
 - `lazyverilog.rescan`, which rebuilds even when nothing came or went.
 
+What a scan sees and nothing indexes (`headers` no file includes, `others`: `.inc`, `.vp`,
+`.svp`) is what `not_indexed_for_rename()` hands to a rename. For a root with a
+`lazyverilog.toml` it lists the tree there and then, with the same function
+(`ImplicitScanLimits::explicit_root`), for the sources the filelist leaves out.
+
 When a `lazyverilog.toml` appears at or above an implicit root, the next
 `reload_all_projects()` drops the root and deletes its `i/<hash>` directory.
 
