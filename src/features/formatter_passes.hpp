@@ -5194,12 +5194,9 @@ private:
             rows.push_back(row);
             return;
         }
-        // Section 5 is what gives the `,` a column.
-        if (opts_.port_declaration.section5_min_width > 0) {
-            row.cells[4].anchor = last.comma;
-            if (last.comma == npos)
-                row.trailing = comment_without_comma(tokens, open, last);
-        }
+        row.cells[4].anchor = last.comma;
+        if (last.comma == npos)
+            row.trailing = comment_without_comma(tokens, open, last);
         rows.push_back(row);
     }
 
