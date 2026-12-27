@@ -13532,6 +13532,39 @@ TEST_CASE("align by item: of a comment over lines inside a header port's type th
           "module m(\n  input c,\n  /* c */ my_t /* a\n    last line */ bb [2]\n);\nendmodule\n");
 }
 
+TEST_CASE("align by item: a format-off region inside an element is lines of its own", "[formatter][regression][align]") {
+    const std::string region = "// verilog_format: off\n// verilog_format: on\n";
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 8;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 0;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    // The port with the region is no row, and widens no column.
+    CHECK(format_stable("module m (\ninput clk,\noutput my_long_t\n" + region + "x,\ninput b\n);\nendmodule\n", opts) ==
+          "module m(\n"
+          "  input   clk,\n"
+          "  output my_long_t\n" + region +
+          "  x,\n"
+          "  input   b\n"
+          ");\nendmodule\n");
+    // Neither has a connection with one: its `)` is on another line.
+    opts.instance.align = true;
+    opts.instance.align_adaptive = false;
+    opts.instance.instance_port_name_width = 0;
+    CHECK(format_stable("module m;\nsub u (\n.a(bbbbbb),\n.cc(\n" + region + "f),\n.g(h)\n);\nendmodule\n", opts) ==
+          "module m;\n"
+          "  sub u (\n"
+          "    .a  (bbbbbb),\n"
+          "    .cc (\n" + region +
+          "  f),\n"
+          "    .g  (h     )\n"
+          "  );\nendmodule\n");
+}
+
 TEST_CASE("align by item: the comment after a header port without a comma is that port's",
           "[formatter][regression][align]") {
     // `a` ends at a directive, `b` at the `)`; `b` spans lines and is no row.

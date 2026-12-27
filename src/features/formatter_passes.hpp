@@ -4605,11 +4605,12 @@ private:
             const bool gives_way = yields(line.first);
             const size_t last = gives_way ? npos : read(line, row);
             if (last == npos) {
-                before |= gives_way                                ? BreakForeign
-                          : line.first <= covered && !rows.empty() ? BreakContinuation
-                          : is_comment(tokens[line.first])         ? BreakComment
-                          : tokens[line.first].lex.is_directive    ? BreakDirective
-                                                                   : BreakForeign;
+                // The later lines of the row before end no group.
+                if (gives_way || rows.empty() || line.first > covered)
+                    before |= gives_way                             ? BreakForeign
+                              : is_comment(tokens[line.first])      ? BreakComment
+                              : tokens[line.first].lex.is_directive ? BreakDirective
+                                                                    : BreakForeign;
                 continue;
             }
             row.indent = tokens[line.first].mutable_.indent.base_indent;
