@@ -38,14 +38,6 @@ inline int snap_to_grid(int value, int indent_size) {
     return ((value + indent_size - 1) / indent_size) * indent_size;
 }
 
-// What `tab_align` puts on the grid.
-enum class GridSnap : uint8_t {
-    Minimum, // the configured minimum only
-    Shared,  // the width the group shares, too
-    Own,     // and the column one row's own text decides
-    End,     // the column after the anchor, a one-column delimiter
-};
-
 struct CellSpec {
     // The field's least width, the blank before the anchor counted.  0 is no
     // minimum, as for every option.
@@ -59,9 +51,6 @@ struct CellSpec {
     // The column stands at the minimum instead of after the widest field, and
     // a row's longer field moves only the columns it runs into.
     bool adaptive{false};
-    GridSnap snap{GridSnap::Shared};
-    // GridSnap::End: the least room between the field and that grid column.
-    int end_room{0};
 };
 
 // What can stand between a row and the row before it.
@@ -74,8 +63,6 @@ enum RowBreak : uint8_t {
 
 constexpr size_t no_cell = static_cast<size_t>(-1);
 
-// GridSnap exists because the aligners differ today, not because each rule is
-// wanted.
 struct AlignerSpec {
     std::vector<CellSpec> cells;
     // The RowBreaks that end a group.  A new scope and a row that gives way
@@ -88,8 +75,6 @@ struct AlignerSpec {
     int to_comment{2};
     // The field that takes what a spanning field (RowCell::span) needs more.
     size_t stretch{no_cell};
-    // A smaller group is left as it is spaced.
-    size_t min_rows{1};
 };
 
 struct RowCell {
@@ -144,7 +129,7 @@ struct RowLine {
 struct AlignRow {
     int indent{0};
     // What stands before the row's text and is no part of it, an attribute or a
-    // comment, also after a label.  The columns count from the indent, the
+    // comment, also after a label.  The widths count from the indent, the
     // group's texts from after the shortest of these; a longer one moves the
     // columns it runs into.  Negative when a comment's last line ends left of
     // the indent.
@@ -252,8 +237,7 @@ public:
             size_t end = i + 1;
             while (end < rows.size() && !ends_group(rows[end - 1], rows[end]))
                 ++end;
-            if (end - i >= spec_.min_rows)
-                align(rows.data() + i, end - i, out);
+            align(rows.data() + i, end - i, out);
             i = end;
         }
         return out;
@@ -363,7 +347,7 @@ private:
             int more = std::max({0, most[AskSpanOpen], most[AskSpan] + room_[k + span_[k] - 1]});
             spanning_[k] = more;
             for (size_t s = k; s < std::min(cells, k + span_[k]); ++s)
-                more -= shared(s);
+                more -= snapped(shared(s));
             stretch_ = std::max(stretch_, more);
         }
         stretch_ = snapped(stretch_);
@@ -372,25 +356,9 @@ private:
     // The width of field `k` for a row that shares it.
     int shared(size_t k) const {
         const CellSpec& cell = spec_.cells[k];
-        const int least = cell.adaptive ? minimum(k, cell.gap) : fields_[k].widest;
-        switch (cell.snap) {
-        case GridSnap::Minimum: return std::max(snapped(minimum(k, cell.gap)), least);
-        case GridSnap::End: return on_end_grid(least, cell);
-        default: return snapped(least);
-        }
+        return cell.adaptive ? minimum(k, cell.gap) : fields_[k].widest;
     }
     int shared_text(size_t k) const { return spec_.cells[k].adaptive ? 0 : fields_[k].text; }
-    // The column where a field that all rows share ends.
-    int end_on_grid(size_t k, int column) const {
-        const CellSpec& cell = spec_.cells[k];
-        return cell.snap == GridSnap::Minimum ? column
-               : cell.snap == GridSnap::End   ? on_end_grid(column, cell)
-                                              : snapped(column);
-    }
-    int on_end_grid(int width, const CellSpec& cell) const {
-        return width > 0 && spec_.grid > 0 ? snapped(width + cell.end_room) - 1 : width;
-    }
-
     // The room field `k` has on the row.  An adaptive one has its minimum on
     // every row: a field past it moves only the columns it runs into, so those
     // after it still line up.
@@ -398,19 +366,12 @@ private:
         const CellSpec& cell = spec_.cells[k];
         if (!cell.adaptive)
             return shared(k) + (k == spec_.stretch ? stretch_ : 0);
-        const int least = row.cells[k].prefix + minimum(k, blank(row, k));
-        return cell.snap == GridSnap::End ? on_end_grid(least, cell) : snapped(least);
+        return row.cells[k].prefix + minimum(k, blank(row, k));
     }
 
-    // Where the row's anchor `k` stands when `text` columns come before it.
-    int reach(const AlignRow& row, size_t k, int text) const {
-        const CellSpec& cell = spec_.cells[k];
-        text += row.cells[k].gap;
-        if (cell.snap == GridSnap::Own)
-            return snapped(text);
-        // A delimiter right after the text of a cell before stays with it.
-        return cell.snap == GridSnap::End && row.cells[k].width > 0 ? on_end_grid(text, cell) : text;
-    }
+    // Where the row's anchor `k` stands when `text` columns come before it: on
+    // the grid, like every column.
+    int reach(const AlignRow& row, size_t k, int text) const { return snapped(text + row.cells[k].gap); }
 
     // A field over several cells takes its own width where one of them is
     // adaptive: it is as wide as their minimums.
@@ -419,7 +380,7 @@ private:
         return cell.span > 1 && std::any_of(first, first + static_cast<std::ptrdiff_t>(cell.span),
                                             [](const CellSpec& c) { return c.adaptive; });
     }
-    int least(size_t k) const { return snapped(minimum(k, spec_.cells[k].gap)); }
+    int least(size_t k) const { return minimum(k, spec_.cells[k].gap); }
 
     // Where the text of the row's cell `k` ends when it starts at `text`; the
     // row's indent is at `indent`.
@@ -427,7 +388,8 @@ private:
         return cell.ends != RowCell::no_end ? indent + cell.ends : text + cell.prefix + cell.width + cell.rest;
     }
 
-    // The end of the cells so far, from the indent.  A column stands where the
+    // The end of the cells so far, from the origin.  The widths start at the
+    // indent, and each end is rounded up to the grid.  A column stands where the
     // widths before it put it, minimums included, or further right where the
     // group's texts, which start after the shortest text before its rows, need
     // it.
@@ -439,22 +401,23 @@ private:
         size_t span_end{0};
         int span_lead{0};
     };
-    Reached start() const { return {.column = start_ - origin_}; }
+    Reached start() const { return {.widths = rows_[measured_.first].indent - origin_, .column = start_ - origin_}; }
     // `text`: what the texts of field `k` that share its column need.
     void add_cell(Reached& at, size_t k, int width, int text) const {
         if (spanning_[k] > 0) {
             int room = stretch_ - spanning_[k];
             for (size_t s = k; s < k + span_[k]; ++s)
-                room += shared(s);
+                room += snapped(shared(s));
             at.span_end = k + span_[k];
             at.span_lead = at.column - at.widths - room;
         }
-        at.widths += width;
+        if (width > 0)
+            at.widths = snapped(at.widths + width);
         int column = std::max(at.widths, at.column);
         if (text > 0)
-            column = std::max(column, end_on_grid(k, at.column + text));
+            column = std::max(column, snapped(at.column + text));
         if (k < at.span_end)
-            column = std::max(column, end_on_grid(k, at.widths + at.span_lead));
+            column = std::max(column, snapped(at.widths + at.span_lead));
         at.column = column;
     }
 
@@ -504,7 +467,7 @@ private:
         const std::set<size_t> left = limit_ == no_limit ? std::set<size_t>{} : rows_that_leave(n);
         size_t first = 0;
         const auto write_group = [&](size_t end) {
-            if (end - first >= std::max<size_t>(1, spec_.min_rows)) {
+            if (end > first) {
                 measure(first, end);
                 for (size_t i = first; i < end; ++i) {
                     write(rows[i], out);
@@ -527,6 +490,10 @@ private:
         measured_ = {first, end};
         const std::vector<int> asked = asked_.over(first, end);
         origin_ = rows_[first].indent;
+        // The grid counts from the left margin, also under an indent that is no
+        // column of it: a hanging list's.
+        if (spec_.grid > 0)
+            origin_ -= origin_ % spec_.grid;
         start_ = text_start(first, asked);
         set_widths(asked);
         // A field counts for a column only from where the column starts: one
@@ -597,8 +564,6 @@ private:
                 continue;
             const size_t end = next == left.end() ? n : *next;
             const size_t first = next == left.begin() ? 0 : *std::prev(next) + 1;
-            if (end - first < spec_.min_rows)
-                continue;
             measure(first, end);
             if (!past_limit(rows_[at.row], rows_[at.row].lines[at.line]))
                 continue;

@@ -535,9 +535,6 @@ inline bool follows_coverpoint_expression(const TokenStream& tokens, size_t keyw
            !kind_is(tokens[before], TK::Colon) && !is_binary_op(tokens[before].lex.kind);
 }
 
-inline int option_width(int value, const FormatOptions& opts) {
-    return opts.tab_align ? snap_to_grid(value, opts.indent_size) : value;
-}
 
 // A token printed on the line it shares with its neighbours: code, or a
 // block comment that keeps its place.  A line comment ends its line.
@@ -4613,11 +4610,9 @@ private:
         // the prefix is no part of the field, but of its row's extent.
         spec.cells = {{.min_text = options.lhs_min_width,
                        .gap = op_gap,
-                       .adaptive = options.align_adaptive,
-                       .snap = GridSnap::Own}};
+                       .adaptive = options.align_adaptive}};
         spec.ends_at = BreakComment | BreakDirective | BreakForeign | BreakIndent;
         spec.grid = grid();
-        spec.min_rows = options.lhs_min_width > 0 ? 1 : 2;
         align_lines(tokens, spec, lines, [&](const RenderedLine& line, AlignRow& row) {
             return can_hold_assignment(tokens, line) ? assignment_row(tokens, line, op_gap, row) : npos;
         });
@@ -4720,8 +4715,8 @@ private:
         // too: `mem [D]` could take an initializer, and its `=` would stand
         // in this column.
         spec.cells = {
-            {.min_width = options.section1_min_width, .adaptive = adaptive, .snap = GridSnap::Own},
-            {.min_width = options.section2_min_width, .adaptive = adaptive, .snap = GridSnap::Own},
+            {.min_width = options.section1_min_width, .adaptive = adaptive},
+            {.min_width = options.section2_min_width, .adaptive = adaptive},
             {.min_width = options.section3_min_width, .adaptive = adaptive},
             {.min_width = options.section4_min_width, .adaptive = adaptive}};
         // Not a comment line or a directive, nor the later lines of a broken
@@ -4825,8 +4820,7 @@ private:
         spec.cells = {section(options.section1_min_width), section(options.section2_min_width),
                       section(options.section3_min_width), section(options.section4_min_width),
                       {.min_width = options.section5_min_width,
-                       .adaptive = options.align_adaptive,
-                       .snap = GridSnap::Minimum}};
+                       .adaptive = options.align_adaptive}};
         spec.grid = grid();
         return spec;
     }
@@ -5194,8 +5188,8 @@ private:
             return;
         auto align = [&](WrapListKind kind, int name_min, int between_paren_min) {
             AlignerSpec spec;
-            spec.cells = {{.min_width = name_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own},
-                          {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive, .snap = GridSnap::Own}};
+            spec.cells = {{.min_width = name_min, .adaptive = options.align_adaptive},
+                          {.min_width = 1 + between_paren_min, .adaptive = options.align_adaptive}};
             spec.to_comment = 3; // `), `
             spec.grid = grid();
             for_each_list(tokens, kind, [&](size_t open, const std::vector<ListItem>& items) {
@@ -5251,19 +5245,13 @@ private:
             // the blank before it.
             const int value_min = options.enum_value_min_width;
             const int value_gap = wants_after(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
-            const int name_gap =
-                opts_.tab_align || wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
+            const int eq_gap = wants_before(opts_.spacing.assignment_operator_spacing) ? 1 : 0;
             AlignerSpec spec;
-            // tab_align puts the comma just before a grid column, one indent
-            // past the value.
-            spec.cells = {{.min_text = option_width(options.enum_name_min_width, opts_),
-                           .gap = value_min > 0 ? name_gap : 0,
-                           .adaptive = options.align_adaptive,
-                           .snap = GridSnap::Own},
-                          {.min_width = value_min > 0 ? 1 + value_gap + option_width(value_min, opts_) : 0,
-                           .adaptive = options.align_adaptive,
-                           .snap = GridSnap::End,
-                           .end_room = 1 + std::max(0, opts_.indent_size - 2 - value_gap)}};
+            spec.cells = {{.min_text = options.enum_name_min_width,
+                           .gap = value_min > 0 ? eq_gap : 0,
+                           .adaptive = options.align_adaptive},
+                          {.min_width = value_min > 0 ? 1 + value_gap + value_min : 0,
+                           .adaptive = options.align_adaptive}};
             spec.grid = grid();
             std::vector<AlignRow> rows;
             for (const ListItem& item : items) {
@@ -5279,7 +5267,7 @@ private:
                 AlignRow row = element_row(tokens, open, item, first, 2);
                 row.cells[0].width = rendered_width(tokens, first, name_end);
                 row.cells[0].anchor = eq;
-                row.cells[0].gap = eq == npos ? 0 : name_gap;
+                row.cells[0].gap = eq == npos ? 0 : tokens[eq].mutable_.space.spaces_before;
                 // `Name =` / `long_value,` -- a value that goes on past the
                 // line, or stands past a directive, has no width here, and
                 // its comma is on another line.

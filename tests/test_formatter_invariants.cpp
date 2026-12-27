@@ -324,6 +324,12 @@ void check_alignment(const Rendered& r, const CorpusFile& f, const RunConfig& c,
             rep.add("align-miss", f, c, r.trace.line[i],
                     "`" + r.tokens[i].lex.text + "` at column " + std::to_string(r.trace.column[i]) +
                         ", target " + std::to_string(a.target_column) + ": " + r.lines[r.trace.line[i]]);
+        // tab_align: every column stands on the grid.  A comment that follows
+        // a column is none.
+        if (c.opts.tab_align && c.opts.indent_size > 0 && svfmt::is_code_token(r.tokens[i]) &&
+            a.target_column % c.opts.indent_size != 0)
+            rep.add("align-off-grid", f, c, r.trace.line[i],
+                    "`" + r.tokens[i].lex.text + "` at column " + std::to_string(a.target_column) + ": " + r.lines[r.trace.line[i]]);
     }
 }
 
