@@ -2,6 +2,7 @@
 
 **Owner, 2026-12-27: "추천대로".** Every point below is decided as its "Rule" says. Point 4: fixed sections for all. Point 6: keep both.
 Point 9: the alternative (the comment follows the column only while the field is padded). Point 14: the code follows the docs.
+**Points 3 and 7 are replaced (owner, 2026-12-27):** with `tab_align` every section's column stands on the grid, whoever decides it (group, minimum, the row's own text under `align_adaptive`), also for a row alone, and the `,` `;` `)` that end a section too.
 Point 19: F+W. A2 is DROPPED (owner, 2026-12-27): a comment line and a directive end a group
 of statements only; blank lines end nothing. New: a directive no longer ends a group of declarations. A format-off region (point 10) counts
 as a comment line.

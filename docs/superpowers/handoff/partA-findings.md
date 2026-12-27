@@ -211,3 +211,11 @@ a line stays within the limit.
 30. No test pins that the engine's walk (`stand()`) and the renderer do the same column arithmetic (review: they agree). Test gap.
 31. (main, every setting) A `/* */` comment that starts the line of a connection moves up to the end of the line before:
     `/* out */ .bb(zzz)` becomes `.long_name(yy), /* out */` and `.bb(zzz)`, so it describes the wrong connection. Parameter lists keep it in front.
+
+## A split group can keep "off its column" marks that are no longer true
+A row marked off its column in the wide group can be on it again after a split, when an interface port's type (`stretch`) moves a
+column right. Found by the reviewer in the engine with random rows (51 differences in 800000, all port-like with a limit); never seen in
+formatted source, no line past the limit. Expected: the layout of the same rows as a group of their own. The marks depend on the
+columns of the group they were set in; renewing them for each range measured would cost O(rows) per split.
+32. (main) A comment over several lines after a label is measured as if the label stood on the comment's last line, so two such lines do not
+    line up (`l1: /* a` / `b */ y = 1;`). Root fix tried by the reviewer: `end_prefix()` measures the text up to the target once with `lead_width()`.
