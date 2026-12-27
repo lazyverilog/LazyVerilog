@@ -51,3 +51,4 @@
 | header ports measured differently from how they print (comment over several lines, comment before the name, rows at different indents) | #365 | independent review; one macOS green, the other was still running at the merge |
 | the guards of nested blocks are too tight for macOS arm64 (4.25 of 4 on main) | #367 | independent review; green on every platform; test only |
 | a header port whose type stands right before a directive is cut (`p::   cfg_t`); `[` inside parentheses as a dimension; a format-off region inside a connection pads its `)` | #368 | independent review; darwin-x64 green, darwin-arm64 had no runner |
+| the comment after a header's last port stood at another port's column when a port ends at a directive | #369 | independent review; green on every platform |
