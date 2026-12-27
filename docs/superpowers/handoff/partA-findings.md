@@ -230,9 +230,6 @@ columns of the group they were set in; renewing them for each range measured wou
 Seen only with `section4_min_width` or `section5_min_width` alone set for ports (30, limit 60: 29 files, 33 lines lose padding, 22 gain). A last port
 without a `,` still fits while its dimension pushes the others out one by one. Weakness of "the widest leaves", as in the table of point 19.
 
-## 30. `/* verilog_format: off */` opens no region
-Only the `//` form does. All builds alike; not looked into whether that is meant.
-
 ## 31. A mutant of `tools/mutate_formatter.py` more is out of date
 `decl-name-dimension` names `last_top_level_name()`, which point 11 removed (see 26).
 
