@@ -241,3 +241,4 @@ input my_t cccc,
    That is not always the line that widens the columns, so a line can leave for nothing. Corpus at 4 settings with a limit, fixed
    widths: 433 files keep more aligned lines than before, 7 fewer, 6 as many; 58 more were not sorted. A large group may also reach
    the 16 rounds after which every line past the limit leaves (not measured yet).
+20. An enum that starts with a macro line and a directive: the last member's comment is measured from the member's own indent (two blanks), not the macro's (one blank). Accepted in the refactor and named in its PR text.

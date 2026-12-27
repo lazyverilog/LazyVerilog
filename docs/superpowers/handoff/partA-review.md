@@ -336,3 +336,29 @@ Nothing lost, nothing newly unstable, no code newly past the limit. 12000 broken
 **Speed.** About 50 long or broken shapes: as main within noise, unclosed braces too. 1 MB stack: no crash.
 **Text.** 842 and 397 are right. "No output changes" is not, see 1 and 2. "Three row readers" is short: `assignment_row()` (the operator), `after_macro_line()` and `unpacked_dimension()` read tokens as well, partA-findings.md lists them.
 Not checked: Windows, macOS, and what the author ran.
+
+# fix/region-in-enum, e0bc6da on 8218123
+
+**READY.** Every valid difference has a format-off region in it, or is a comment right after an `=` whose value a directive cuts off. None is worse than main.
+
+1. `starts_line()`: `k - 1` is always valid (every caller starts at `first + 1`, `op + 1`, `> open + 1`, or checks `> 0`). In `statement_lines()` the set is the same in practice: passthrough tokens are skipped, so the token before is the region's last one, and a lone marker is a `//` comment that breaks anyway. The header port, macro-line and modport loops change nothing: 0 of 14000 headers, 4000 modports differ. Connections and enums change as the PR says.
+2. Comment after a cut-off `=`: right. The rules file does not mention it. The code's own rule for `BB = // c` / `8,` with no directive already leaves that comment alone on main; now both agree. Not worse: it stands before the value, not after the member.
+3. Random texts: enums 16000 (8000 at default minimums): 106 valid differ, all with a region. Instances 23000: 9. Statement/declaration texts 5000: 4, all enums. Body ports 4000, headers 14000, modports 4000: 0. Nothing lost, nothing newly unstable, no code newly past the limit.
+4. PR text true. It leaves out one shape: a region inside an enum member's NAME (`NAME` / region / `[2] = 3`), where the row now starts at the line after the region.
+Not checked: Windows, macOS, corpus and ctest (author ran them), the sentence that the engine prints the same.
+
+# Alignment engine, 8e30fce against e0bc6da
+
+**READY once the PR text names one more shape** (or it is accepted as is). It is one blank, tip is the more regular of the two.
+
+    enum {
+      `M
+    `ifdef X
+          A // a            tip: `A  // a`
+    `else ...
+An enum that starts with a macro row, a directive next, and a last member with a comment and no `,`. That member stands one step deeper than the first element. Main measures its comment column from the FIRST element's indent, so the column falls inside the text and one blank is left; the engine measures from the member's own indent and leaves the two blanks every other last member has. Seen with `align_adaptive = true`, or with an escaped name at any setting. 1 of 28000 random enum texts.
+
+- Random texts, comments/directives/regions between any two tokens: enums 28000: 1 (above). Instances 30000, statements/declarations 11000, body ports 4000, modports 3000: 0. Headers 16000: 4, all the accepted blank. My two enum shapes and the instance text print like e0bc6da. Broken 8000: nothing lost.
+- Range-diff: every changed commit only takes over `starts_line()` and the cut-off value rule. One rule each. The enum rule stands in `align_enums()` once.
+- Text: 830 and 397 are right, the seven row readers exist and are described right. The sentence in #370 holds for its shapes. "No output changes ... but for one blank in one rare shape" needs the shape above.
+Not checked: Windows, macOS, corpus and ctest (author ran them).
