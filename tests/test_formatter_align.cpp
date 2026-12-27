@@ -405,6 +405,35 @@ TEST_CASE("align engine: a row past the limit leaves its group", "[formatter][al
     CHECK(deeper.run(13) == Columns{{anchor(1), 10}});
 }
 
+TEST_CASE("align engine: a row that fits in no group leaves first", "[formatter][align-engine]") {
+    // `aa  bbbbbb;` / `aaaaa b;` -- the field before `b` is 4 wide at least,
+    // and the first row does not fit behind that.  The second is the widest
+    // of those past the limit, but only for the first one's `bbbbbb`.
+    AlignerSpec spec;
+    spec.cells = {cell(4, 0), cell(0, 0)};
+    std::vector<AlignRow> rows = {row(1, {2, 6}, 1), row(2, {8, 1}, 1)};
+    std::vector<int> stands(at(3, 0), 0);
+    const int widths[] = {10, 11};
+    for (size_t r : {0, 1}) {
+        const size_t name = at(r + 1, 0), end = at(r + 1, 1);
+        stands[name] = rows[r].cells[0].width + 1;
+        stands[end] = widths[r] - 1;
+        rows[r].lines = {{.first = name - 1, .last = end, .width = widths[r]}};
+    }
+    const auto run = [&](int limit) {
+        Columns out;
+        for (const AlignedColumn& c : AlignEngine(spec, limit, stands).run(rows))
+            CHECK(out.emplace(c.token, c.column).second);
+        return out;
+    };
+    CHECK(run(16) == Columns{{at(1, 0), 9}, {at(1, 1), 15}, {at(2, 0), 9}, {at(2, 1), 15}});
+    // The widest leaves where the other fits alone.
+    CHECK(run(11) == Columns{{at(1, 0), 4}, {at(1, 1), 10}});
+    // Where it does not, it leaves, and the widest stays.
+    spec.cells[0].min_width = 6;
+    CHECK(run(11) == Columns{{at(2, 0), 9}, {at(2, 1), 10}});
+}
+
 TEST_CASE("align engine: the columns start later once the row at the indent has left", "[formatter][align-engine]") {
     // The others all have text before them.  Beside the first they widen
     // nothing; without it they have columns of their own.

@@ -322,7 +322,8 @@ limit):
 
 Alignment never breaks a line. Lines are broken first, as if nothing were aligned; then a line that
 alignment would push past `column_limit` leaves its group and is printed unaligned, and the lines before
-and after it align as two groups. The widest such line leaves first, so the others may still fit. A line
+and after it align as two groups. Lines that would not fit even in a group of their own leave first, then the
+widest one, so the others may still fit. A line
 that is past the limit even unaligned leaves too. A trailing `//` comment does not count toward the
 width here, unlike when lines are broken.
 

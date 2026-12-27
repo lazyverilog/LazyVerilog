@@ -13430,8 +13430,8 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "`ifdef X\n"
          "      input wire a,\n"
          "`endif\n"
-         "  output reg [1:0] bb,\n"
-         "  /* a comment */ output wire e,\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e  ,\n"
          "  my_t                c     [2]  ,\n"
          "  my_long_type_t      d            // last\n"
          ");\n"},
@@ -13440,8 +13440,8 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
          "`ifdef X\n"
          "      input wire a,\n"
          "`endif\n"
-         "  output reg [1:0] bb,\n"
-         "  /* a comment */ output wire e,\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e  ,\n"
          "  my_t                c     [2]  ,\n"
          "  my_long_type_t      d            // last\n"
          ");\n"},
@@ -14284,6 +14284,26 @@ TEST_CASE("align by item: a format-off region and a broken row's later lines end
     // A comment over several lines breaks no row.
     const std::string comment = "module m;\n  logic a    = 1; /* a\n  b */\n  my_t  bbbb    ;\nendmodule\n";
     CHECK(format_stable(comment, opts) == comment);
+}
+
+TEST_CASE("align by item: lines that fit in no group leave before the widest one", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.column_limit = 30;
+    opts.var_declaration.align = true;
+    opts.var_declaration.align_adaptive = false;
+    opts.var_declaration.section1_min_width = 16;
+    opts.var_declaration.section2_min_width = opts.var_declaration.section3_min_width = 0;
+    opts.var_declaration.section4_min_width = 0;
+    // `a_longer_name` does not fit behind a type 16 wide.  While it stayed it
+    // held the `;` so far right that the widest line left as well.
+    const std::string expected = "module m;\n"
+                                 "  logic a_longer_name;\n"
+                                 "  bus_t              a;\n"
+                                 "  much_longer_type_t a;\n"
+                                 "endmodule\n";
+    CHECK(format_stable("module m;\nlogic a_longer_name;\nbus_t a;\nmuch_longer_type_t a;\nendmodule\n", opts) ==
+          expected);
 }
 
 TEST_CASE("align by item: the blank that ends an escaped name counts in every enum", "[formatter][regression][align]") {

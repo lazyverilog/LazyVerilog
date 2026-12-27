@@ -76,9 +76,10 @@ owner before changing any of them. Facts about the code are as of origin/main
   `` `define `` over several lines as a directive. Nothing ends a list's group but
   the list and a line that gives way.
 - **Alignment never breaks a line** (clang-format style). WrapPass measures
-  every line unaligned; AlignPass then gives way at `column_limit`: the widest
-  overflowing line of a group leaves it, and the rest realign, until every
-  line fits (`AlignEngine::rows_that_leave()`). Do not reintroduce padding
+  every line unaligned; AlignPass then gives way at `column_limit`: the
+  lines that would not fit even in a group of their own leave first, all at once
+  (owner, 2026-12-27), then the widest overflowing line of the group, and the rest
+  realign, until every line fits (`AlignEngine::rows_that_leave()`). Do not reintroduce padding
   prediction in WrapPass. `column_limit = 0` (the default) is no limit.
 
 ## What each aligner owns
