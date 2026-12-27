@@ -209,3 +209,5 @@ a line stays within the limit.
     `, B                      = 2,` with `lhs_min_width = 24` and enum alignment off.
 29. (main) 8000 connections holding broken calls take 1.9 s with `indent_size = 3` and `tab_align`; one stack sample was in the check of the result.
 30. No test pins that the engine's walk (`stand()`) and the renderer do the same column arithmetic (review: they agree). Test gap.
+31. (main, every setting) A `/* */` comment that starts the line of a connection moves up to the end of the line before:
+    `/* out */ .bb(zzz)` becomes `.long_name(yy), /* out */` and `.bb(zzz)`, so it describes the wrong connection. Parameter lists keep it in front.
