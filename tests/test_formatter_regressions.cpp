@@ -13531,6 +13531,16 @@ TEST_CASE("align by item: an attribute or a comment before a row moves that row 
                              "  end\n"
                              "endmodule\n";
     CHECK(format_stable(wide, opts) == wide);
+    // Where every line has one the lines share a column, after a label too.
+    const std::string decoder = "module m;\n"
+                                "  always_comb\n"
+                                "    case (op)\n"
+                                "      4'h0: /* NOP */ y     = 1;\n"
+                                "      4'h1: /* ADD */ carry = 2;\n"
+                                "      4'h2: /* SUB */ zz    = 3;\n"
+                                "    endcase\n"
+                                "endmodule\n";
+    CHECK(format_stable(decoder, opts) == decoder);
 }
 
 TEST_CASE("align by item: columns after attributes count from the indent", "[formatter][regression][align]") {

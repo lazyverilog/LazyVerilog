@@ -4655,14 +4655,14 @@ private:
         // The line's prefix is no part of the target: labels, a case item's
         // and a statement's (`4'h12: y = 5;`, `l1: y = 5;`), then `assign`.
         size_t target = line.first;
-        int prefix = 0, skipped = 0;
+        int prefix = 0;
         const auto end_prefix = [&](size_t last) {
             const size_t after = item_start(tokens, last + 1, line.end);
             if (after == npos)
                 return;
             prefix += rendered_width(tokens, target, last + 1) + 1;
             // `l1: (* k *) y = 5;` -- no part of the row here either.
-            skipped += rendered_width(tokens, last + 1, after + 1) - token_width(tokens[after]);
+            row.lead += rendered_width(tokens, last + 1, after + 1) - token_width(tokens[after]);
             target = after;
         };
         for (size_t k = line.first; k < line.end; ++k) {
@@ -4699,7 +4699,7 @@ private:
         }
         if (op == npos)
             return npos;
-        row.cells = {{.prefix = prefix, .width = rendered_width(tokens, target, op), .rest = skipped, .anchor = op, .gap = op_gap, .counted = skipped == 0}};
+        row.cells = {{.prefix = prefix, .width = rendered_width(tokens, target, op), .anchor = op, .gap = op_gap}};
         // A comment or an escaped name keeps a blank before the operator
         // whatever assignment_operator_spacing says; the blank is part of the
         // field, as in escaped_name_gap().  Not after a comment spanning

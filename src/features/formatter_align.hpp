@@ -133,8 +133,7 @@ struct RowCell {
     // The cells the field covers when it is no section of its own: an
     // interface port's type stands for direction, type and dimension.
     size_t span{1};
-    // False for a field that asks for no width: it goes on past the line, or
-    // text that is no part of the row stands right before it.
+    // False for a field that asks for no width: it goes on past the line.
     bool counted{true};
 };
 
@@ -163,10 +162,11 @@ struct RowLine {
 
 struct AlignRow {
     int indent{0};
-    // What stands before the row and is no part of it, an attribute or a
-    // comment.  The columns count from the indent, the group's texts from after
-    // the shortest of these; a longer one moves the columns it runs into.
-    // Negative when a comment's last line ends left of the indent.
+    // What stands before the row's text and is no part of it, an attribute or a
+    // comment, also after a label.  The columns count from the indent, the
+    // group's texts from after the shortest of these; a longer one moves the
+    // columns it runs into.  Negative when a comment's last line ends left of
+    // the indent.
     int lead{0};
     // The list the row is an element of, or npos.
     size_t scope{npos};
@@ -422,7 +422,9 @@ private:
     // The column where a field that all rows share ends.
     int end_on_grid(size_t k, int column) const {
         const CellSpec& cell = spec_.cells[k];
-        return cell.snap == GridSnap::Minimum ? column : cell.snap == GridSnap::End ? on_end_grid(column, cell) : snapped(column);
+        return cell.snap == GridSnap::Minimum ? column
+               : cell.snap == GridSnap::End   ? on_end_grid(column, cell)
+                                              : snapped(column);
     }
     int on_end_grid(int width, const CellSpec& cell) const {
         return width > 0 && spec_.grid > 0 ? snapped(width + cell.end_room) - 1 : width;
