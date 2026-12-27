@@ -25,7 +25,7 @@ This branch only carries these files: never merge it.
 
 ## 2. Next steps, in this order
 
-**Part A is nearly done** (second session): #387 to #392 are merged; #393, the last, is up and waits for CI (merge it when green). The rest of this section is history. **Next: the owner's
+**Part A is done** (second session): #387 to #393 are merged, all on `sweep/DONE.md`. The rest of this section is history. **Next: the owner's
 answer to section 10.** New findings are at the end of `partA-findings.md`. #379 of the other session is merged, too; ask the owner whether that session is
 done before touching the files of section 7. `next/*` and `handoff/cloud-structure` can be deleted once the owner has decided.
 

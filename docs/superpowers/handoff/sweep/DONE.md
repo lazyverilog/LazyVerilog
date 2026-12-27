@@ -74,4 +74,4 @@
 | a macro after a first name was read as the name (point 11) | #390 | independent review; green on every platform but macOS (no runner); its code was green there with #392 |
 | a port's default was text of its name (point 14) | #391 | independent review; green on every platform but macOS (no runner); its code was green there with #392 |
 | a broken row's later lines and a format-off region ended no group (point 10) | #392 | independent review; green on every platform |
-| lines that fit in no group pushed others out of theirs (point 19) | #393 | open, waits for CI; independent review |
+| lines that fit in no group pushed others out of theirs (point 19) | #393 | independent review; see the PR for macOS |
