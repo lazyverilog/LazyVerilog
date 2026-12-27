@@ -4397,7 +4397,7 @@ endmodule
     CHECK(format_stable(input, opts) == expected);
 }
 
-TEST_CASE("formatter regression: every row leaves room for the blank before the group's `=` or `[`", "[formatter][regression]") {
+TEST_CASE("formatter regression: every row leaves room for the blank before a value or a dimension", "[formatter][regression]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 1;
     opts.port_declaration.align = opts.enum_declaration.align = opts.var_declaration.align = true;
