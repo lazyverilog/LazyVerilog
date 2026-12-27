@@ -13395,6 +13395,24 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
     }
 }
 
+TEST_CASE("align by item: header ports with no direction have no column for it", "[formatter][regression][align]") {
+    // The type fills section 3's minimum; there is nothing before it.
+    FormatOptions opts;
+    opts.port_declaration.align = true;
+    opts.port_declaration.align_adaptive = false;
+    opts.port_declaration.section1_min_width = 0;
+    opts.port_declaration.section2_min_width = 0;
+    opts.port_declaration.section3_min_width = 5;
+    opts.port_declaration.section4_min_width = 0;
+    opts.port_declaration.section5_min_width = 0;
+    const std::string input = "module m(\n"
+                              "  my_t x ,\n"
+                              "  bb_t yy\n"
+                              ");\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
+
 TEST_CASE("align by item: a connection with a format-off region inside has no width", "[formatter][regression][align]") {
     // Its `)` is on another line than its `(`.
     const std::string region = "// verilog_format: off\n// verilog_format: on\n";
