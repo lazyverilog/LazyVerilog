@@ -43,9 +43,9 @@ This branch only carries these files: never merge it.
    intent: `CellSpec::min_text`, no `value_column` in `align_enums()`). Then add `tab_align` with 06c5916e, then point 11. **Check:** the tree after
    the last one must be the same as 06c5916e's. Only the middle commits then need their own test run.
 3. **Independent review** of the three, with the diffs. Ask it for these two in particular:
-   - A list of enum members without values, with `enum_value_min_width` set: the implementer says that names wider than the minimum push the `,`
-     one column further than main. In my own small example (minimums 8, adaptive on and off) main and the new build print the same. Find out
-     which is true on the corpus (setting `min`). If valid code gets worse, it is a finding; if it is a rule, show the owner an example.
+   - Point 2 with minimum widths set. The implementer's "76 enum files" compares with a commit in the middle of the stack. Measured at the
+     handoff against #387's commit (setting `min`): 28 files, 1,612 port lines one column wider by the documented rule, and 10 lines in
+     enums or lists. Look at those 10.
    - Point 11 cannot tell `` input a `KEEP `` from `` input my_t `NM ``.
 4. **Three PRs**, one after the other: `gap-room`, `tab-grid`, `macro-after-name` (texts in `partA/pr-texts/`).
 5. **Point 14** (`next/port-default`): suite, PR text, review, PR. Its output, which the owner knows only for the first two lines:
@@ -118,6 +118,8 @@ build commands. It replaces the old session's paths in the scripts. Baseline bin
 `lazyverilog-fmt` from the commit you compare with and copy it. `partA/chk.sh`, `check.sh` and `final.sh` name old baselines: set `BASE`.
 
 - `tools/drift.py OLD NEW OUT cfg...`: corpus with two builds: files that differ, refused, not idempotent, lines past the limit.
+- `partA/exp/cmpc.py A B CFG`, then `kinds.py` and `cdiff.py`: corpus differences by kind. A and B are names: the binaries are `partA/fmt-A`,
+  `partA/fmt-B`. Tried in a fresh folder at the handoff, as were `rnd4.py` and `drift.py`.
 - `decide/run.py`, `run7.py`: small RTL examples with all aligners on; good for examples to show the owner.
 - `partA/corner/*.py`: random valid text per kind of list; compares two builds, checks that no code is lost and that a second run
   changes nothing. `implementer-notes.md` says which one is for what.
@@ -169,4 +171,4 @@ whether it is, before you start one.
   llvm-mingw on Windows.
 - **Branches that can be deleted** (merged or dropped): `feat/fixed-sections` (once #386 is merged), `fix/blank-line-continues-statement`,
   `fix/dist-follows-block`, `fix/parser-small-items`, `fix/search-multiline-comment`, `refactor/comment-break-api`. After the new session is
-  done also `handoff/cloud-structure`.
+  done also `handoff/cloud-structure` and `next/*`.
