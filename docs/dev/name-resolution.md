@@ -83,7 +83,8 @@ then answers over the project with their graphs added. A use of the target it di
 before, or one in doubt, refuses the rename, also in an indexed file whose type only such
 a file declares. A file that nothing includes says nothing of where it goes, so uses in it
 outside any module or package are asked about once more as if the scope that declares the
-target `include`d it (`LeftOut::if_included()`). What is renamed comes from the project without them: they only ever
+target `include`d it (`LeftOut::if_included()`): each such file by itself, and all of
+them together, as one can need what another declares. What is renamed comes from the project without them: they only ever
 refuse. A name that no other file can reach (`Project::reach()`) skips the reading. A
 macro has no graph; there the text decides (`names::macro_written_on()`).
 

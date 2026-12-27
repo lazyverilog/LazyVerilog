@@ -1,6 +1,7 @@
 // A rename edits every use of a symbol, or says why it does not.  Each case
 // marks in the source what has to change, applies the edits, and has slang
 // elaborate the result.
+#include "unread_names.hpp"
 #include "analyzer.hpp"
 #include "features/references.hpp"
 #include "features/rename.hpp"
@@ -2702,6 +2703,24 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
                              {"x.svh", "function void f(holder h);\n  h.c.depth = 1;\nendfunction\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:2"));
 
+    // What one declares does not hide the name from another.
+    const std::string top = "module top(input logic clk, input logic <req_i>);\nendmodule\n";
+    const std::string sva = "a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);\n";
+    for (const std::string other : {"logic req_i;\n", "function bit req_i();\nendfunction\n"})
+        CHECK_THAT(why("req_i", {{"top.sv", top}, {"a.svh", sva}, {"b.svh", other}}),
+                   Catch::Matchers::ContainsSubstring("a.svh:1"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"old.svh", "class cfg_c;\n  int depth;\nendclass\n"},
+                             {"x.svh", "class env;\n  cfg_c c;\n  function void f();\n    c.depth = 1;\n"
+                                       "  endfunction\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:4"));
+    // They include each other, or one of them the other.
+    CHECK_THAT(why("req_i", {{"top.sv", top}, {"a.svh", "`include \"b.svh\"\n" + sva},
+                             {"b.svh", "`include \"a.svh\"\n"}}),
+               Catch::Matchers::ContainsSubstring("a.svh:2"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"a.svh", "`include \"b.svh\"\n"},
+                             {"b.svh", "constraint c1 { depth > 0; }\n"}}),
+               Catch::Matchers::ContainsSubstring("b.svh:1"));
+
     // Something else wherever it goes.
     const auto renamed = [&](const std::string& name, const std::string& first,
                              const std::string& text) {
@@ -2712,6 +2731,13 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
     renamed("depth", pkg, "function void f();\n  int depth;\n  depth = 1;\nendfunction\n");
     renamed("depth", pkg, "localparam int depth = 1;\nlogic [depth-1:0] q;\n");
     renamed("depth", pkg, "module m;\n  int depth;\n  initial depth = 1;\nendmodule\n");
+    renamed("data", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n",
+            "task t();\n  data = 1;\nendtask\n");
+    renamed("start", "module top(input logic <start>);\nendmodule\n",
+            "class sq extends uvm_sequence;\n  task body();\n    start(null);\n    start.raise();\n  endtask\nendclass\n");
+    CHECK_THAT(why("data", {{"pkg.sv", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n"},
+                            {"x.svh", "function void f(bus_t b);\n  b.data = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
     renamed("depth", pkg, "class b extends uvm_test;\n  function void f();\n    depth = 1;\n"
                           "  endfunction\nendclass\n"); // of the library
     CHECK(why("depth", {{"pkg.sv", pkg},
@@ -2725,15 +2751,38 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
 
 TEST_CASE("an open buffer that no project holds stops a rename like the closed file",
           "[rename-complete][not-indexed]") {
+    const std::string use = "function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n";
     const Project project("depth", {{"pkg.sv", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n"},
-                                    {"x.svh", "function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n"}});
-    Analyzer analyzer;
-    project.load(analyzer, "pkg.sv", false);
-    analyzer.open(project.uri("x.svh"), project.files.back().text);
-    analyzer.get_parsed_state(project.uri("x.svh"), std::chrono::seconds(10));
-    const Analyzer::NotIndexed rest{{(project.dir / "x.svh").string()}, {}};
-    CHECK_THROWS_AS(provide_rename(analyzer, rename_params(project.uri("pkg.sv"), {2, 8}), false, &rest),
-                    RenameRefused);
+                                    {"a.svh", "`include \"x.svh\"\n"},
+                                    {"x.svh", use}});
+    const std::vector<std::vector<std::string>> all{{"x.svh"}, {"a.svh"}, {"a.svh", "x.svh"}};
+    for (const auto& open : all) {
+        CAPTURE(open);
+        Analyzer analyzer;
+        project.load(analyzer, "pkg.sv", false);
+        for (const auto& file : project.files)
+            if (std::ranges::find(open, file.name) != open.end()) {
+                analyzer.open(project.uri(file.name), file.text);
+                analyzer.get_parsed_state(project.uri(file.name), std::chrono::seconds(10));
+            }
+        const Analyzer::NotIndexed rest{
+            {(project.dir / "a.svh").string(), (project.dir / "x.svh").string()}, {}};
+        CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("pkg.sv"), {2, 8}), false, &rest),
+                          Catch::Matchers::ContainsSubstring("x.svh:2"));
+    }
+}
+
+TEST_CASE("what a macro pastes, as far as its text tells", "[rename-complete][not-indexed]") {
+    const auto made = [](const std::string& text) {
+        std::vector<std::string> all;
+        names::pasted_names(text, [&](std::string each) { all.push_back(std::move(each)); });
+        return all;
+    };
+    using Names = std::vector<std::string>;
+    CHECK(made("`define A(T) class uvm_``T``_imp; x T y\n") == Names{"uvm_*_imp"});
+    CHECK(made("`define A(a, b) a``b + c.de``b \\\n  - a``_i\nx``y\n") == Names{"*", "de*", "*_i"});
+    CHECK(made("`define A(a) a `` _q `X``_d a``_`X\n`define B b\n") == Names{"*_q", "*_"});
+    CHECK(made("`define A(a) `\"a``.b`\" ``a``; `B(a)``_c\n") == Names{"*_c"});
 }
 
 TEST_CASE("a macro writes the name in a file that the index does not hold",
@@ -2836,6 +2885,9 @@ TEST_CASE("a port and a macro used in a file the index does not hold stop a rena
     CHECK(macro("module tb;\n  int w = `WIDTH;\nendmodule\n"));
     CHECK(macro("`ifdef NEVER\n  int w = `WIDTH;\n`endif\n"));
     CHECK(macro("`ifndef WIDTH\n`endif\n"));
+    CHECK(macro("`define WIDTH 8\n`undef WIDTH\nint w = `WIDTH;\n"));
+    CHECK(macro("`define WIDTH 8\n`undef WIDTH\n`define WIDTH 9\n"));
+    CHECK(macro("`define WIDTH 8\n`ifdef NEVER\n`undef WIDTH\n`endif\n"));
     CHECK(macro("`define WIDTH 8\n")); // it can be what another branch includes
     CHECK(macro("`define WIDTH 8\nint w = `WIDTH;\n`undef WIDTH\n").value_or("") == "");
     CHECK(macro("// `WIDTH\nmodule tb;\n  int WIDTH;\nendmodule\n").value_or("") == "");

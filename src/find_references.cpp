@@ -2,6 +2,7 @@
 // means, and where else that is written.  See docs/dev/name-resolution.md.
 
 #include "analyzer.hpp"
+#include "implicit_project.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
 #include "project_names.hpp"
@@ -1351,7 +1352,8 @@ class Analyzer::LeftOut {
         std::vector<size_t> words;                 ///< hashes of its identifiers, sorted
         std::vector<size_t> declares;              ///< and of what it can declare, see may_declare()
         bool failed{true};                         ///< until it is read
-        bool pastes{false}; ///< with ``, which can make a name that is in no text
+        /// What its macros paste, see pasted_names(): a name that is in no text.
+        std::vector<std::string> pastes;
         std::shared_ptr<const names::Graph> graph; ///< once it is parsed
         std::shared_ptr<const SyntaxIndex> macros; ///< that it defines
         bool writes(size_t word) const { return std::ranges::binary_search(words, word); }
@@ -1359,29 +1361,51 @@ class Analyzer::LeftOut {
     static size_t hash(std::string_view word) { return std::hash<std::string_view>{}(word); }
 
     /// Of @p where the files that neither @p states nor @p extra have read.
-    LeftOut(const NotIndexed& where, const std::vector<std::shared_ptr<const DocumentState>>& states,
+    LeftOut(const NotIndexed& where, const std::unordered_set<std::string>& listed,
+            const std::vector<std::shared_ptr<const DocumentState>>& states,
             const std::vector<ExtraIndexInfo>& extra) {
         std::unordered_map<std::string, std::string> left; // by key(), the path
         for (const auto& path : where.files)
             left.emplace(key(uri_from_path(path)), path);
-        const auto is_read = [&](const std::string& uri, const SyntaxIndex& index) {
-            left.erase(key(uri));
-            for (const auto& each : index.source_files)
-                left.erase(key(each));
-            for (const auto& each : index.include_dependencies)
-                left.erase(key(each));
+        // What a shard or a buffer read, by key().  Either can be of one of these
+        // files as well: a buffer of one, and what that includes.
+        std::unordered_map<std::string, std::vector<const std::vector<std::string>*>> reads;
+        std::vector<std::string> todo;
+        const auto add = [&](const std::string& uri, auto... lists) {
+            auto& all = reads[key(uri)];
+            (all.push_back(lists), ...);
+            if (listed.contains(path_from_file_uri(uri)))
+                todo.push_back(key(uri));
         };
         for (const auto& each : extra)
-            is_read(each.uri, each.index_ref());
-        std::vector<std::string> buffers;
-        for (const auto& state : states) {
-            for (const auto& each : state->include_dependencies)
-                left.erase(key(each));
-            buffers.push_back(uri_from_path(state->normalized_path));
+            add(each.uri, &each.index_ref().source_files, &each.index_ref().include_dependencies);
+        for (const auto& state : states)
+            add(uri_from_path(state->normalized_path), &state->include_dependencies);
+        // Only what a listed file reads, at any depth, is of the project.
+        std::unordered_set<std::string> seen(todo.begin(), todo.end());
+        while (!todo.empty()) {
+            const auto at = std::move(todo.back());
+            todo.pop_back();
+            left.erase(at);
+            if (const auto it = reads.find(at); it != reads.end())
+                for (const auto* list : it->second)
+                    for (const auto& each : *list)
+                        if (auto next = key(each); seen.insert(next).second)
+                            todo.push_back(std::move(next));
         }
-        for (const auto& uri : buffers)
-            if (left.erase(key(uri)) != 0)
-                open.push_back(uri);
+        std::set<std::string> graphs;
+        for (const auto& [at, lists] : reads)
+            if (left.contains(at)) {
+                graphs.insert(at);
+                for (const auto* list : lists)
+                    for (const auto& each : *list)
+                        graphs.insert(key(each));
+            }
+        for (const auto& at : graphs)
+            if (const auto it = left.find(at); it != left.end()) {
+                read.push_back(uri_from_path(it->second));
+                left.erase(it);
+            }
         for (const auto& [uri, path] : left)
             files.push_back({path, uri_from_path(path)});
         std::ranges::sort(files, {}, &File::path);
@@ -1393,7 +1417,9 @@ class Analyzer::LeftOut {
                 return;
             }
             files[i].words = words_of(*text);
-            files[i].pastes = text->find("``") != std::string::npos;
+            names::pasted_names(*text, [&](std::string made) {
+                files[i].pastes.push_back(std::move(made));
+            });
             names::may_declare(*text, [&](std::string_view word) {
                 files[i].declares.push_back(hash(word));
             });
@@ -1410,7 +1436,8 @@ class Analyzer::LeftOut {
     }
 
     std::vector<File> files;
-    std::vector<std::string> open; ///< uris of the buffers that are such files
+    /// Uris of such files whose graph is there: a buffer, or what one includes.
+    std::vector<std::string> read;
 
     /// @p family of @p known, a second reading or not, in @p project, where a shard
     /// has another number and a file can have another graph.
@@ -1439,7 +1466,7 @@ class Analyzer::LeftOut {
     /// could mean it if that file were `include`d where @p found is declared.
     /// Nothing `include`s them, so nothing says where they go.
     static std::optional<std::pair<std::string, int>>
-    if_included(const ProjectNames& standing, const names::Resolver::References& found,
+    if_included(ProjectNames& standing, const names::Resolver::References& found,
                 const std::unordered_set<std::string_view>& uris,
                 const std::function<bool(const names::File&, const names::Use&)>& asks);
 
@@ -1456,69 +1483,107 @@ class Analyzer::LeftOut {
 
 std::optional<std::pair<std::string, int>>
 Analyzer::LeftOut::if_included(
-    const ProjectNames& standing, const names::Resolver::References& found,
+    ProjectNames& standing, const names::Resolver::References& found,
     const std::unordered_set<std::string_view>& uris,
     const std::function<bool(const names::File&, const names::Use&)>& asks) {
     using names::ScopeKind;
     const auto& project = standing.project;
     const std::string name(project.name(*found.family.begin()));
+    const auto is_in = [](const names::Graph& graph, names::Id scope, auto... kinds) {
+        for (; scope != names::kNone; scope = graph.scopes[scope].parent)
+            if (((graph.scopes[scope].kind == kinds) || ...))
+                return true;
+        return false;
+    };
     // A module is not written inside of another file's: what it does not see where
     // it stands it does not see at all.
-    const auto open_text = [](const names::Graph& graph, names::Id scope) {
-        for (; scope != names::kNone; scope = graph.scopes[scope].parent)
-            if (const auto kind = graph.scopes[scope].kind;
-                kind == ScopeKind::Module || kind == ScopeKind::Interface ||
-                kind == ScopeKind::Package)
-                return false;
-        return true;
+    const auto can_ask = [&](const names::File& file, const names::Use& use) {
+        return !is_in(*file.graph, use.scope, ScopeKind::Module, ScopeKind::Interface,
+                      ScopeKind::Package) &&
+               asks(file, use);
     };
-    const auto files = project.files();
-    std::set<std::string_view> included;
-    bool any = false;
-    for (const auto& file : files) {
+    const auto top = [&](uint32_t shard) {
+        while (project.shards()[shard].scope != names::kNone)
+            shard = project.shards()[shard].by;
+        return shard;
+    };
+    // By file, the places whose use means what the file itself, what `include`s it
+    // or a file that is indexed declares: that is so wherever the file goes.
+    using Place = std::tuple<std::string_view, int, int>;
+    std::set<Place> open;
+    std::set<std::string_view> asked, included;
+    for (const auto& file : project.files())
         for (const auto& each : file.graph->includes)
             included.insert(file.graph->files[each.file]);
-        if (!uris.contains(file.uri))
-            continue;
-        const auto id = file.graph->find(name);
+    for (uint32_t shard = 0; shard < project.shards().size(); ++shard) {
+        const auto& file = project.file(shard);
+        const auto id = uris.contains(file.uri) ? file.graph->find(name) : names::kNone;
         if (id == names::kNone)
             continue;
         const auto [first, last] = file.graph->used(id);
-        any |= std::any_of(first, last, [&](const auto& use) {
-            return open_text(*file.graph, use.scope) && asks(file, use);
-        });
+        for (const auto* use = first; use != last; ++use) {
+            if (!can_ask(file, *use))
+                continue;
+            const auto answer = standing.resolver.resolve(shard, *use);
+            if (answer.kind == names::Meaning::Found &&
+                std::ranges::all_of(answer.decls, [&](const auto& decl) {
+                    return top(decl.shard) == top(shard) || !uris.contains(project.uri(decl));
+                }))
+                continue;
+            open.emplace(file.uri, use->line, use->col);
+            asked.insert(file.uri);
+        }
     }
-    if (!any)
+    if (open.empty())
         return std::nullopt;
 
-    // Those that nothing includes, a second time and in a scope of their own, in
-    // each that declares the name: what they declare must not get in its way.  For
-    // a member also beside its class, as a class is not written inside of another.
-    constexpr std::string_view kInClass = "#in-class", kThere = "#included";
+    // Each of them a second time, by itself in a scope of its own where the name is
+    // declared; and those that nothing includes also together in one, as they can
+    // need each other.  What one declares must not hide the name from another.
+    constexpr std::string_view kInClass = "#in-class", kAlone = "#alone", kThere = "#included";
+    const auto& files = project.files();
     auto all = files;
-    std::vector<std::string> in_class, there;
-    for (const auto& file : files)
+    std::vector<std::string> in_class, alone, there;
+    const auto copy = [&](const names::File& file, std::string_view suffix, auto& list) {
+        list.push_back(file.uri + std::string(suffix));
+        all.push_back(file);
+        all.back().uri = list.back();
+        if (suffix != kThere && !file.graph->includes.empty()) {
+            auto graph = std::make_shared<names::Graph>(*file.graph);
+            graph->includes.clear();
+            all.back().graph = std::move(graph);
+        }
+    };
+    for (const auto& file : files) {
+        if (asked.contains(file.uri)) {
+            copy(file, kInClass, in_class);
+            copy(file, kAlone, alone);
+        }
         if (uris.contains(file.uri) && !included.contains(file.uri))
-            for (const auto& [suffix, list] :
-                 {std::pair{kInClass, &in_class}, std::pair{kThere, &there}}) {
-                list->push_back(file.uri + std::string(suffix));
-                all.push_back(file);
-                all.back().uri = list->back();
-                // What it `include`s would not know that it is in a class here.
-                if (list == &in_class && !file.graph->includes.empty()) {
-                    auto graph = std::make_shared<names::Graph>(*file.graph);
-                    graph->includes.clear();
-                    all.back().graph = std::move(graph);
-                }
-            }
-    std::map<uint32_t, std::map<names::Id, const std::vector<std::string>*>> scopes; // by file
+            copy(file, kThere, there);
+    }
+    std::map<uint32_t, std::map<names::Id, bool>> scopes; // by file; whether it is a class
+    bool in_module = false;
+    // Where the scope takes the text of a file; whether to go on around it, where
+    // the type that has the name is seen.
     const auto add = [&](names::ScopeRef scope) {
-        const auto kind = project.scope(scope).kind;
-        // Not in the unit, where they stand, and not in a body, which is short.
-        if (kind != ScopeKind::Unit && kind != ScopeKind::Subroutine && kind != ScopeKind::Block)
-            scopes[project.shards()[scope.shard].file].emplace(
-                scope.scope, kind == ScopeKind::Class ? &in_class : &there);
-        return kind == ScopeKind::Class;
+        switch (const auto kind = project.scope(scope).kind) {
+        case ScopeKind::Struct:
+        case ScopeKind::Covergroup:
+        case ScopeKind::Coverpoint:
+        case ScopeKind::Clocking:
+        case ScopeKind::Modport:
+            return true;
+        case ScopeKind::Unit: // where they stand
+        case ScopeKind::Subroutine:
+        case ScopeKind::Block:
+            return false;
+        default:
+            scopes[project.shards()[scope.shard].file].emplace(scope.scope,
+                                                               kind == ScopeKind::Class);
+            in_module |= kind != ScopeKind::Class && kind != ScopeKind::Package;
+            return kind == ScopeKind::Class;
+        }
     };
     for (const auto& ref : found.family)
         for (auto scope = project.whole({ref.shard, project.decl(ref).scope}); add(scope);)
@@ -1527,36 +1592,49 @@ Analyzer::LeftOut::if_included(
         return std::nullopt;
     for (const auto& [file, of] : scopes) {
         auto graph = std::make_shared<names::Graph>(*files[file].graph);
-        for (const auto& [scope, copies] : of) {
-            const auto inner = names::Id(graph->scopes.size());
-            graph->scopes.push_back({.kind = ScopeKind::Generate, .parent = scope});
-            for (const auto& each : *copies) {
-                graph->includes.push_back({uint32_t(graph->files.size()), inner});
-                graph->files.push_back(each);
-            }
+        const auto open_scope = [&](names::Id in) {
+            graph->scopes.push_back({.kind = ScopeKind::Generate, .parent = in});
+            return names::Id(graph->scopes.size() - 1);
+        };
+        const auto include = [&](const std::string& uri, names::Id in) {
+            graph->includes.push_back({uint32_t(graph->files.size()), in});
+            graph->files.push_back(uri);
+        };
+        for (const auto& [scope, is_class] : of) {
+            for (const auto& uri : is_class ? in_class : alone)
+                include(uri, open_scope(scope));
+            if (is_class) // a class is not written inside of another
+                continue;
+            const auto shared = open_scope(scope);
+            for (const auto& uri : there)
+                include(uri, shared);
         }
         all[file].graph = std::move(graph);
     }
     ProjectNames names(std::move(all), standing);
-    const auto meant = same_in(names.project, project, found.family);
-    const auto answer = names.resolver.references(meant);
+    const auto answer =
+        names.resolver.references(same_in(names.project, project, found.family));
     const auto use_at = [&](uint32_t shard,
                             const names::Use* use) -> std::optional<std::pair<std::string, int>> {
+        if (!use)
+            return std::nullopt;
         const auto& file = names.project.file(shard);
         auto uri = file.uri;
-        if (uri.ends_with(kInClass)) {
-            for (auto at = use ? use->scope : names::kNone; at != names::kNone;
-                 at = file.graph->scopes[at].parent)
-                if (file.graph->scopes[at].kind == ScopeKind::Class)
-                    return std::nullopt;
-            uri.resize(uri.size() - kInClass.size());
-        } else if (uri.ends_with(kThere)) {
-            uri.resize(uri.size() - kThere.size());
-        }
-        if (use && uris.contains(uri) && open_text(*file.graph, use->scope) &&
-            asks({uri, file.graph}, *use))
-            return std::pair(uri, use->line);
-        return std::nullopt;
+        for (const auto suffix : {kInClass, kAlone, kThere})
+            if (uri.ends_with(suffix)) {
+                uri.resize(uri.size() - suffix.size());
+                break;
+            }
+        if (!open.contains({uri, use->line, use->col}))
+            return std::nullopt;
+        if (is_in(*file.graph, use->scope, ScopeKind::Class) &&
+            (file.uri.ends_with(kInClass) ||
+             // What a class of a library has comes before what is around the class.
+             (in_module &&
+              (use->role == names::Role::Plain || use->role == names::Role::Path) &&
+              names.resolver.has_library_base(shard, use->scope))))
+            return std::nullopt;
+        return std::pair(uri, use->line);
     };
     for (const auto& each : answer.places)
         if (auto at = use_at(each.shard, each.use))
@@ -1589,9 +1667,11 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         projects = target->projects;
     }
     std::shared_ptr<const ProjectParseInputs> inputs;
+    std::unordered_set<std::string> listed;
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         inputs = parse_inputs_;
+        listed = extra_file_set_;
     }
     const names::Project no_files{std::vector<names::File>{}};
     ProjectFilter homes(inputs, target ? target->names->project : no_files);
@@ -1603,10 +1683,10 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             return why + "; not renaming `" + name +
                    "`, because uses in files nobody read would be left behind";
 
-    LeftOut left(where, states, extra);
+    LeftOut left(where, listed, states, extra);
     std::erase_if(left.files, [&](const auto& file) { return !homes.admits(file.uri, projects); });
-    std::erase_if(left.open, [&](const auto& uri) { return !homes.admits(uri, projects); });
-    if (left.files.empty() && left.open.empty())
+    std::erase_if(left.read, [&](const auto& uri) { return !homes.admits(uri, projects); });
+    if (left.files.empty() && left.read.empty())
         return {};
     const std::string add_it = ", which is not indexed; not renaming it.  Add the file to the "
                                "project, or `include` it";
@@ -1632,11 +1712,16 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     struct Macro {
         const MacroEntry* macro;
         std::vector<size_t> words;
+        std::vector<std::string> pastes;
     };
     std::vector<Macro> bodies;
     const auto add_bodies = [&](const SyntaxIndex& index) {
-        for (const auto& each : index.macros)
-            bodies.push_back({&each, LeftOut::words_of(each.body)});
+        for (const auto& each : index.macros) {
+            bodies.push_back({&each, LeftOut::words_of(each.body), {}});
+            names::pasted_names(each.body, each.params, [&](std::string made) {
+                bodies.back().pastes.push_back(std::move(made));
+            });
+        }
     };
     for (const auto& each : extra)
         add_bodies(each.index_ref());
@@ -1645,6 +1730,33 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     std::set<size_t> wanted; // hashes of the names, and of the macros that write them
     for (const auto& each : changed)
         wanted.insert(LeftOut::hash(each.first));
+    // A paste makes a name of parts: is there something it can begin with, and end?
+    const auto written = [&](std::string_view part) {
+        return std::ranges::any_of(left.files, [&](const auto& file) {
+            return file.writes(LeftOut::hash(part));
+        });
+    };
+    std::set<std::string> any_paste; // that can be made of parts nobody knows
+    for (const auto& [whole, found] : changed) {
+        bool begins = false, ends = false;
+        for (size_t at = 1; at < whole.size(); ++at) {
+            begins = begins || written(std::string_view(whole).substr(0, at));
+            // A number is no word, see each_word().
+            ends = ends || (whole[at] >= '0' && whole[at] <= '9') ||
+                   written(std::string_view(whole).substr(at));
+        }
+        if (begins && ends)
+            any_paste.insert(whole);
+    }
+    const auto can_make = [&](const std::string& made) {
+        return made == "*" ? !any_paste.empty()
+                           : std::ranges::any_of(changed, [&](const auto& each) {
+                                 return implicit_glob_match(made, each.first);
+                             });
+    };
+    const auto can_paste = [&](const std::vector<std::string>& pastes) {
+        return std::ranges::any_of(pastes, can_make);
+    };
     std::set<std::string> macros;
     const auto hit = [](const std::vector<size_t>& words, const std::set<size_t>& of) {
         return std::ranges::any_of(words, [&](size_t word) { return of.contains(word); });
@@ -1687,9 +1799,9 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     for (;;) {
         for (bool again = true; again;) {
             again = false;
-            for (const auto& [macro, words] : bodies)
-                // One that pastes can make the name of parts.
-                if ((hit(words, wanted) || macro->body.find("``") != std::string::npos) &&
+            for (const auto& [macro, words, pastes] : bodies)
+                if ((hit(words, wanted) ||
+                     can_paste(pastes)) &&
                     wanted.insert(LeftOut::hash(macro->name)).second) {
                     macros.insert(macro->name);
                     again = true;
@@ -1697,7 +1809,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
         }
         std::vector<LeftOut::File*> now;
         for (auto& file : left.files)
-            if (!file.graph && (file.pastes || hit(file.words, wanted)))
+            if (!file.graph && (can_paste(file.pastes) || hit(file.words, wanted)))
                 now.push_back(&file);
         if (now.empty())
             break;
@@ -1781,9 +1893,9 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             if (file.macros)
                 all_extra.push_back({file.path, file.uri, file.macros});
         }
-    if (outside.empty() && left.open.empty())
+    if (outside.empty() && left.read.empty())
         return {};
-    outside_uris.insert(left.open.begin(), left.open.end());
+    outside_uris.insert(left.read.begin(), left.read.end());
     std::set<std::string> defined_outside;
     for (const auto& file : left.files)
         if (file.macros)

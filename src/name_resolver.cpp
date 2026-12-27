@@ -1745,6 +1745,25 @@ std::vector<Resolver::Type> Resolver::possible(DeclRef parameter) {
     return types;
 }
 
+bool Resolver::has_library_base(uint32_t shard, Id scope) {
+    for (; scope != kNone; scope = project_.graph(shard).scopes[scope].parent) {
+        ScopeRef cls{shard, scope};
+        for (int depth = 0; depth < kMaxDepth && project_.scope(cls).kind == ScopeKind::Class;
+             ++depth) {
+            const auto base = project_.scope(cls).base;
+            if (base == kNone)
+                break;
+            const auto of = type({cls.shard, cls.scope, nullptr, 0, 0, true}, base);
+            if (of.kind == Type::Outside)
+                return true;
+            if (of.kind != Type::Class)
+                break;
+            cls = of.scope;
+        }
+    }
+    return false;
+}
+
 bool Resolver::undeclared(const Context& at, Id expr) {
     while (expr != kNone) {
         const auto& each = project_.graph(at.shard).exprs[expr];

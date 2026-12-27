@@ -169,24 +169,99 @@ void may_declare(std::string_view text, const std::function<void(std::string_vie
     }
 }
 
-/// Whether @p text has an `undef of @p name.
-static bool undefines(std::string_view text, std::string_view name) {
-    for (size_t at = 0; at < text.size();) {
+/// Past the `undef of @p name in @p text from @p at on, or npos.  One in a
+/// conditional that starts there does not count: it may not be read.
+static size_t past_undef(std::string_view text, size_t at, std::string_view name) {
+    int depth = 0;
+    while (at < text.size()) {
         if (const auto past = past_quiet(text, at); past != at) {
             at = past;
-        } else if (text[at] == '`') {
-            const auto end = past_word(text, at + 1);
-            if (text.substr(at + 1, end - at - 1) == "undef") {
-                const auto start = past_space(text, end);
-                if (text.substr(start, past_word(text, start) - start) == name)
-                    return true;
-            }
-            at = std::max(end, at + 1);
-        } else {
+            continue;
+        }
+        if (text[at] != '`') {
             ++at;
+            continue;
+        }
+        const auto end = past_word(text, at + 1);
+        const auto word = text.substr(at + 1, end - at - 1);
+        depth += directive(word) == Directive::If;
+        depth -= directive(word) == Directive::End;
+        at = std::max(end, at + 1);
+        if (word == "undef" && depth <= 0) {
+            const auto start = past_space(text, end);
+            if (at = past_word(text, start); text.substr(start, at - start) == name)
+                return at;
         }
     }
-    return false;
+    return std::string_view::npos;
+}
+
+void pasted_names(std::string_view body, const std::vector<std::string>& params,
+                  const std::function<void(std::string)>& f) {
+    const auto is_paste = [&](size_t at) { return body.substr(at, 2) == "``"; };
+    std::string made;
+    int pieces = 0;
+    bool macro_name = false;
+    const auto add = [&](std::string_view piece) {
+        ++pieces;
+        if (piece != "*" || !made.ends_with('*'))
+            made += piece;
+    };
+    for (size_t at = 0; at < body.size();) {
+        if (is_paste(at)) {
+            if (made.empty() && at > 0 && body[at - 1] == ')') // a macro's call
+                add("*");
+            at += 2;
+        } else if (is_word(body[at]) || body[at] == '`') {
+            const bool macro = body[at] == '`';
+            const auto start = at;
+            at = std::max(past_word(body, at + macro), at + 1);
+            const auto word = body.substr(start, at - start);
+            macro_name |= macro && pieces == 0;
+            add(macro || std::ranges::find(params, word) != params.end() ? "*" : word);
+        } else {
+            ++at;
+            continue;
+        }
+        // The next piece is behind a paste, before or after blanks.
+        auto next = at;
+        while (next < body.size() && (body[next] == ' ' || body[next] == '\t'))
+            ++next;
+        const bool joined = at >= 2 && is_paste(at - 2);
+        if (next < body.size() &&
+            (is_paste(next) || (joined && (is_word(body[next]) || body[next] == '`')))) {
+            at = next;
+            continue;
+        }
+        // What is pasted to an operator stays as it is, and `a_``b is a macro's name.
+        if (pieces > 1 && !macro_name)
+            f(std::move(made));
+        made.clear();
+        pieces = 0;
+        macro_name = false;
+    }
+}
+
+void pasted_names(std::string_view text, const std::function<void(std::string)>& f) {
+    for (auto at = text.find("`define"); at != text.npos; at = text.find("`define", at)) {
+        auto end = at;
+        do // a line that ends in a backslash goes on
+            end = std::min(text.find('\n', end), text.size() - 1) + 1;
+        while (end < text.size() && (text.substr(0, end).ends_with("\\\n") ||
+                                     text.substr(0, end).ends_with("\\\r\n")));
+        auto body = text.substr(at, end - at);
+        at = end;
+        if (body.find("``") == body.npos)
+            continue;
+        const auto name = past_space(body, std::string_view("`define").size());
+        body.remove_prefix(past_word(body, name));
+        std::vector<std::string> params;
+        if (body.starts_with('('))
+            // With the words of the defaults: more is taken to be not known.
+            each_word(body.substr(0, body.find(')')),
+                      [&](std::string_view word) { params.emplace_back(word); });
+        pasted_names(body, params, f);
+    }
 }
 
 int macro_written_on(std::string_view text, std::string_view name) {
@@ -209,8 +284,11 @@ int macro_written_on(std::string_view text, std::string_view name) {
             at = past_word(text, start); // the text of a `define is looked at as well
             word = text.substr(start, at - start);
         }
-        if (word == name && kind == Directive::Define && undefines(text.substr(at), name))
-            return 0;
+        if (word == name && kind == Directive::Define)
+            if (const auto past = past_undef(text, at, name); past != std::string_view::npos) {
+                at = past;
+                continue;
+            }
         if (word == name)
             return 1 + int(std::ranges::count(text.substr(0, start), '\n'));
     }

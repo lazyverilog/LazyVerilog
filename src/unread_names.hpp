@@ -66,10 +66,16 @@ template <typename F> void each_word(std::string_view text, F&& f) {
 /// declares.  To find a declaration without a parse of every file.
 void may_declare(std::string_view text, const std::function<void(std::string_view)>& f);
 
+/// Calls @p f with what each `` in @p body makes, `*` for what is not known: a
+/// parameter, one of @p params, or another macro.  `uvm_``T``_imp` is `uvm_*_imp`.
+void pasted_names(std::string_view body, const std::vector<std::string>& params,
+                  const std::function<void(std::string)>& f);
+/// That of every `define in @p text.
+void pasted_names(std::string_view text, const std::function<void(std::string)>& f);
+
 /// The line, 1-based, where @p text first calls the macro @p name, defines it or
 /// asks for it (`ifdef), in whatever branch of a conditional; 0 if
-/// nowhere, or if it defines a macro of that name before and ends that with an
-/// `undef: that one is its own.
+/// nowhere.  From a `define of that name to its `undef the macro is its own.
 int macro_written_on(std::string_view text, std::string_view name);
 
 /// @p text written so that a parse reads more of it, line for line.
