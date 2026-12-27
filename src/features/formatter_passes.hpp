@@ -6002,12 +6002,12 @@ public:
                 // `.a({` / `x, // hi` / `y` / `})` -- a connection WrapPass
                 // has broken over lines has no width on this row to align.
                 // Measured as if it were flat, it widened every other row's
-                // field and padded its own `)`, which is on another line.
+                // field and padded its own `)`, which is on another line.  A
+                // format-off region inside is lines of its own.
                 bool multiline = false;
                 for (size_t k = op + 1; k <= cl && !multiline; ++k)
-                    multiline = !is_passthrough(tokens[k]) &&
-                                (tokens[k].mutable_.wrap.must_break_before ||
-                                 tokens[k - 1].mutable_.wrap.must_break_after);
+                    multiline = tokens[k].mutable_.wrap.must_break_before ||
+                                tokens[k - 1].mutable_.wrap.must_break_after;
                 conns.push_back({name, op, cl, nw, sw, shift, multiline});
             }
             align_runs(conns, [&](const Conn& c) { return yields(c.name); }, [&](const std::vector<Conn>& conns) {

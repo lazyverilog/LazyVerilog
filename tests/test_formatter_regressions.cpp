@@ -13360,3 +13360,23 @@ TEST_CASE("align by item: a header port's name is its declarator's", "[formatter
               "module m(\n" + std::string(c.expected) + ");\nendmodule\n");
     }
 }
+
+TEST_CASE("align by item: a connection with a format-off region inside has no width", "[formatter][regression][align]") {
+    // Its `)` is on another line than its `(`.
+    const std::string region = "// verilog_format: off\n// verilog_format: on\n";
+    for (bool adaptive : {false, true}) {
+        FormatOptions opts;
+        opts.default_indent_level_inside_outmost_block = 1;
+        opts.instance.align = true;
+        opts.instance.align_adaptive = adaptive;
+        opts.instance.instance_port_name_width = 0;
+        CHECK(format_stable("module m;\nsub u (\n.a(bbbbbb),\n.cc(\n" + region + "f),\n.g(h)\n);\nendmodule\n", opts) ==
+              "module m;\n"
+              "  sub u (\n"
+              + std::string(adaptive ? "    .a (bbbbbb),\n" : "    .a  (bbbbbb),\n") +
+              "    .cc (\n" + region +
+              "  f),\n"
+              + std::string(adaptive ? "    .g (h)\n" : "    .g  (h     )\n") +
+              "  );\nendmodule\n");
+    }
+}
