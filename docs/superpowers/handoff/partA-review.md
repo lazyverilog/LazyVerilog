@@ -294,3 +294,11 @@ Windows, macOS, the full 2295 tests, whether the mutation tool's new snippets fa
 
 Formatter tests of the commit pass (807 cases); corpus 1376 files at 7 settings: 0 different.
 Not checked: Windows, macOS, the other 7 settings, the full test suite, over-limit counts for instances.
+
+# 7c43103 and 3a4326a
+
+**Both READY.**
+- **7c43103**: 9000 random headers (many macros, regions, directives) and 5000 broken ones: 0 different from e1cc73c. The kept comma cannot be stale: it is searched again as soon as `begin` is past it, a macro that ends an element is outside any group and before the comma, and a macro right before the comma leaves an empty element, as before. The quadratic text is linear again (16000 pairs 0.12 s, as on main).
+- **3a4326a**: `last == d.last` is right. 18 hand-written headers (several names on a row, `/* */` last, `/* x */ // last`, `.o(y[1])`, `my_if.mp bus`, macro after or as the last port, default, dimension, attribute, branches) print the same at minimums 0 and 8, adaptive or not. 14000 random headers, most with a comment at the end: 11 valid ones differ. In all 11 the last port is no row (it spans lines, starts with `logic`, has a macro after it) and another port that ended at a directive had placed the comment. None loses a column of its own.
+- PR text of 3a4326a still has the word SWEEP where the corpus result belongs.
+- Corpus, 1376 files, 5 settings, e1cc73c against 3a4326a: 0 different. Not checked: other settings, Windows, macOS, the test suite on these two commits.
