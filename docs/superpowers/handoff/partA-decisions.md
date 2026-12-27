@@ -123,6 +123,7 @@ a = 1;                                // statement: left alone
 
 - Docs: "consecutive assignment lines" for statements only.
 - **Rule**: a row alone is a group of one, for all. Seen with `tab_align` only. Goes: `min_rows`.
+- Review of A2: since groups end at blank lines, many more statements are alone, so the rule shows more (443 lines in 152 corpus files with `tab_align`).
 
 ## 8. Several names on a row (`tail`)
 
