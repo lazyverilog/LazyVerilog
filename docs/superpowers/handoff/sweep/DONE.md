@@ -59,3 +59,4 @@
 | ports broken over lines had columns of their own: the older second writer of ANSI port columns is gone, one engine places all | #374 | independent review; green on every platform but macOS arm64 (no runner) |
 | the `,` of ANSI ports did not line up with `section5_min_width = 0` | #375 | independent review; green on every platform |
 | assignments in the `begin` of a `for`, `foreach`, `while` or `repeat` were not aligned (A3) | #376 | independent review; green on every platform but macOS (still running at the merge) |
+| a table whose `{` opens in an `ifdef branch took columns in one branch only | #377 | independent review; green on every platform but macOS (no runner) |

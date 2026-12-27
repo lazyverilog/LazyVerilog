@@ -131,6 +131,10 @@ a = 1;                                // statement: left alone
 - **Rule**: a row alone is a group of one, for all. Seen with `tab_align` only. Goes: `min_rows`.
 - Review of A2: since groups end at blank lines, many more statements are alone, so the rule shows more (443 lines in 152 corpus files with `tab_align`).
 
+- **Not built (2026-12-27).** Tried: with `tab_align` 800 of 1376 corpus files change and 9378 single statements gain blanks that line
+  up with nothing: `shuffle_result  = operand_a_i;`, `assign SHUFFLE_MASK_NOT[i]  = ...`. That is common code made worse.
+  The other way round (a row alone is left alone in every aligner) is one rule too; also `tab_align` only. To decide.
+
 ## 8. Several names on a row (`tail`)
 
 ```systemverilog
