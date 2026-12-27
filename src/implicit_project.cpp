@@ -104,10 +104,17 @@ bool is_skipped_directory(const std::string& relative, const std::vector<std::st
            is_excluded(exclude, relative + "/");
 }
 
-/// What @p path is by its name.  No toml, so the built-in [design] extensions.
-HdlFileKind kind_of(const fs::path& path) {
+/// What @p path is by its name.  No toml: the built-in [design] extensions.
+HdlFileKind kind_of(const fs::path& path, const DesignConfig* design = nullptr) {
     static const DesignConfig defaults;
-    return classify_hdl_path(path, defaults);
+    return classify_hdl_path(path, design ? *design : defaults);
+}
+
+bool is_other_hdl(const fs::path& path) {
+    static const std::vector<std::string> extensions{".inc", ".vp", ".svp"};
+    const auto kind = kind_of(path);
+    return kind == HdlFileKind::Source || kind == HdlFileKind::Header ||
+           has_any_extension(path, extensions);
 }
 
 /// What the `.gitignore` files from the root down to one directory exclude.
@@ -205,9 +212,9 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     std::vector<Pending> stack{{normalize_filesystem_path(root), {},
                                 std::make_shared<const IgnoreRules>()}};
     std::vector<std::pair<std::string, uintmax_t>> sources;
-    std::vector<std::string> headers;
+    std::vector<std::string> headers, others;
     std::set<std::string> header_dirs;
-    std::string unreadable;
+    std::string unreadable, denied;
     size_t entries = 0;
     // Directories already listed, by directory_identity().  A link is not
     // followed (below), but MinGW's libstdc++ reports a symlink or junction as
@@ -232,7 +239,7 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
         bool has_marker = false;
         bool has_gitignore = false;
         std::error_code ec;
-        fs::directory_iterator it(current.dir, fs::directory_options::skip_permission_denied, ec);
+        fs::directory_iterator it(current.dir, ec);
         const fs::directory_iterator done;
         for (; !ec && it != done; it.increment(ec)) {
             if (++entries > limits.max_dir_entries && !limits.unbounded)
@@ -266,9 +273,11 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
                 files.push_back(entry);
         }
         // One that is gone by now holds nothing; any other error hides files.
-        if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory)
+        if (ec == std::errc::permission_denied)
+            denied = current.dir.string();
+        else if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory)
             unreadable = current.dir.string();
-        if (has_marker)
+        if (has_marker && !(limits.explicit_root && current.relative.empty()))
             continue;
 
         std::vector<std::string> anchored;
@@ -281,14 +290,19 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
         };
 
         for (const auto& entry : files) {
-            const auto kind = kind_of(entry.path());
+            const auto kind = kind_of(entry.path(), limits.explicit_root);
             const bool source = kind == HdlFileKind::Source;
-            if (!source && kind != HdlFileKind::Header)
+            const bool other = kind == HdlFileKind::Other && is_other_hdl(entry.path());
+            if (!source && !other && kind != HdlFileKind::Header)
                 continue;
             // Case-folded on Windows, as classify_hdl_path is.
             if (has_any_extension(entry.path(), rules->extensions) ||
                 is_excluded(exclude, relative_of(entry)))
                 continue;
+            if (other) {
+                others.push_back(normalize_filesystem_path(entry.path()).string());
+                continue;
+            }
             if (!source) {
                 headers.push_back(normalize_filesystem_path(entry.path()).string());
                 header_dirs.insert(normalize_filesystem_path(current.dir).string());
@@ -303,6 +317,8 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
                                " source files");
         }
 
+        if (limits.top_only)
+            break;
         for (const auto& entry : subdirs) {
             const auto name = entry.path().filename().string();
             auto relative = relative_of(entry);
@@ -317,9 +333,12 @@ ImplicitScan scan_implicit_root(const fs::path& root, const std::vector<std::str
     // include path's order both reach a digest, and neither may depend on it.
     std::sort(sources.begin(), sources.end());
     std::sort(headers.begin(), headers.end());
+    std::sort(others.begin(), others.end());
     ImplicitScan scan;
+    scan.others = std::move(others);
     scan.headers = std::move(headers);
     scan.unreadable = std::move(unreadable);
+    scan.denied = std::move(denied);
     scan.files.reserve(sources.size());
     scan.file_sizes.reserve(sources.size());
     for (auto& [path, size] : sources) {

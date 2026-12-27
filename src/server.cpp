@@ -82,6 +82,8 @@
 #include <filesystem>
 #include <thread>
 #include <iostream>
+#include <limits>
+#include <ranges>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1118,6 +1120,77 @@ void LazyVerilogServer::refresh_implicit_projects_for_rename(const std::filesyst
                                 "; not renaming, because uses there would be left behind");
 }
 
+Analyzer::NotIndexed
+LazyVerilogServer::not_indexed_for_rename(const std::filesystem::path& path) {
+    Analyzer::NotIndexed result;
+    const auto normalized = normalize_filesystem_path(path);
+    const auto add = [&](const std::vector<std::string>& files) {
+        result.files.insert(result.files.end(), files.begin(), files.end());
+    };
+    std::set<std::string> explicit_roots, beside;
+    std::vector<std::string> exclude;
+    {
+        std::lock_guard<std::recursive_mutex> lock(projects_mutex_);
+        for (const auto& [root, scan] : implicit_scans_) {
+            add(scan.files); // one the parser gave up on has no index
+            add(scan.headers);
+            add(scan.others);
+            if (!scan.denied.empty())
+                result.unlisted.emplace_back(root, "cannot read the directory " + scan.denied);
+        }
+        const auto info =
+            root_resolver_->project_info(normalized, ProjectRootResolver::PathKind::File);
+        if (!info)
+            for (const auto& [root, reason] : implicit_over_limit_)
+                if (path_is_within(normalized, std::filesystem::path(root)))
+                    result.unlisted.emplace_back("", root + " is not indexed (" + reason + ")");
+        explicit_roots = discovered_roots_;
+        // A filelist can name files and folders to include from beside its
+        // project's folder.  Of those only
+        // the folders themselves: what is under one can be anything, up to a home.
+        exclude = implicit_exclude_;
+        const auto add_beside = [&](const std::filesystem::path& dir) {
+            if (beside.contains(dir.string()))
+                return;
+            const auto within = [&](const auto& root) {
+                return path_is_within(dir, std::filesystem::path(root));
+            };
+            if (std::ranges::none_of(explicit_roots, within) &&
+                std::ranges::none_of(implicit_scans_ | std::views::keys, within))
+                beside.insert(dir.string());
+        };
+        for (const auto& file : project_files_)
+            add_beside(std::filesystem::path(file).parent_path());
+        for (const auto& dir : resolve_include_dirs(project_include_dirs_))
+            add_beside(dir);
+    }
+    const auto list = [&](const std::string& root, const DesignConfig* design) {
+        ImplicitScanLimits limits;
+        limits.cancel = &stopping_;
+        limits.explicit_root = design;
+        limits.top_only = !design;
+        // Only time ends it: a tree of any size may stand around a filelist.
+        limits.max_source_files = limits.max_dir_entries = std::numeric_limits<size_t>::max();
+        limits.max_time = std::chrono::seconds(30);
+        const auto scan = scan_implicit_root(root, design ? exclude : std::vector<std::string>{}, limits);
+        const auto& of = design ? root : std::string();
+        if (scan.over_limit)
+            result.unlisted.emplace_back(of, "cannot list " + root + " (" +
+                                                 scan.over_limit_reason + ")");
+        else if (const auto& dir = scan.denied.empty() ? scan.unreadable : scan.denied;
+                 !dir.empty())
+            result.unlisted.emplace_back(of, "cannot read the directory " + dir);
+        add(scan.files);
+        add(scan.headers);
+        add(scan.others);
+    };
+    for (const auto& root : explicit_roots)
+        list(root, &config_for_root(root)->design);
+    for (const auto& dir : beside)
+        list(dir, nullptr);
+    return result;
+}
+
 void LazyVerilogServer::consider_vcs_root_for(std::string_view uri) {
     if (implicit_mode_ != ImplicitProjectMode::Auto)
         return;
@@ -1142,15 +1215,20 @@ void LazyVerilogServer::apply_implicit_scan(const std::string& root, ImplicitSca
         // be asked again.
         std::cerr << "[lazyverilog] not indexing " << root << " as an implicit project ("
                   << scan.over_limit_reason << ")\n";
+        implicit_over_limit_[root] = scan.over_limit_reason;
         // A rescan that crossed a limit takes the earlier scan down with it.
         if (implicit_scans_.erase(root))
             reload_all_projects();
         return;
     }
+    implicit_over_limit_.erase(root);
     if (const auto known = implicit_scans_.find(root);
         !rebuild && known != implicit_scans_.end() &&
-        (!scan.unreadable.empty() || known->second.same_project(scan)))
+        (!scan.unreadable.empty() || known->second.same_project(scan))) {
+        known->second.others = std::move(scan.others);
+        known->second.denied = std::move(scan.denied);
         return;
+    }
     // Files came or went, perhaps unreported: see didChangeWatchedFiles.  One of
     // them can be a lazyverilog.toml, which the scan stops at.
     invalidate_config_cache();
@@ -1992,6 +2070,7 @@ void LazyVerilogServer::register_handlers() {
                 const auto key =
                     normalize_filesystem_path(path_from_file_uri(folder.uri.raw_uri_)).string();
                 implicit_considered_.erase(key);
+                implicit_over_limit_.erase(key);
                 removed_any |= implicit_scans_.erase(key) > 0;
             }
             if (removed_any)
@@ -2317,7 +2396,9 @@ void LazyVerilogServer::register_handlers() {
             refresh_implicit_projects_for_rename(path);
             const auto info =
                 root_resolver_->project_info(path, ProjectRootResolver::PathKind::File);
-            rsp.result = provide_rename(analyzer_, req.params, info && info->implicit);
+            const auto not_indexed = not_indexed_for_rename(path);
+            rsp.result =
+                provide_rename(analyzer_, req.params, info && info->implicit, &not_indexed);
         } catch (const std::exception& e) {
             // Answer with an error: the default response has no result, which
             // lspcpp cannot serialize, so the client got no reply at all.

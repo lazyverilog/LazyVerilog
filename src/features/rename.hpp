@@ -22,6 +22,8 @@ std::optional<PrepareRenameResult> prepare_rename(const Analyzer& analyzer,
 /// than once there would rewrite every copy, so it throws RenameRefused.
 ///
 /// Also refused: a rename that would leave a use as it is -- the one asked
-/// from, one a macro writes, or one whose owner cannot be told.
+/// from, one a macro writes, one in a file of @p not_indexed, or one whose
+/// owner cannot be told.
 lsWorkspaceEdit provide_rename(const Analyzer& analyzer, const TextDocumentRename::Params& params,
-                               bool implicit_project = false);
+                               bool implicit_project = false,
+                               const Analyzer::NotIndexed* not_indexed = nullptr);

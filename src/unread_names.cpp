@@ -114,13 +114,243 @@ std::string define_on(std::string_view text, int line) {
 std::vector<std::string> macros_called(std::string_view text) {
     std::vector<std::string> found;
     for (size_t at = text.find('`'); at < text.size(); at = text.find('`', at)) {
+        if (text.compare(at, 2, "``") == 0) { // in a```B the call is behind it
+            at += 2;
+            continue;
+        }
         const auto end = past_word(text, ++at);
-        if (at < 2 || text[at - 2] != '`') // not ``
-            if (end > at && directive(text.substr(at, end - at)) == Directive::None)
-                found.emplace_back(text.substr(at, end - at));
+        if (end > at && directive(text.substr(at, end - at)) == Directive::None)
+            found.emplace_back(text.substr(at, end - at));
         at = std::max(at, end);
     }
     return found;
+}
+
+void may_declare(std::string_view text, const std::function<void(std::string_view)>& f) {
+    static const std::unordered_set<std::string_view> opens{
+        "module", "macromodule", "interface", "program", "package", "class", "primitive"};
+    static const std::unordered_set<std::string_view> between{"automatic", "static", "virtual"};
+    bool next = false;     // a name follows
+    bool in_type = false;  // in a typedef, up to its `;`
+    size_t depth = 0;      // of its braces
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+        } else if (text[at] == '`') {
+            const auto end = past_word(text, at + 1);
+            if (text.substr(at + 1, end - at - 1) == "include") {
+                const auto line = text.substr(end, past_line(text, end) - end);
+                if (const auto first = line.find_first_of("\"<"); first != line.npos)
+                    if (const auto last = line.find_first_of("\">", first + 1); last != line.npos) {
+                        const auto path = line.substr(first + 1, last - first - 1);
+                        const auto slash = path.find_last_of("/\\");
+                        f(slash == path.npos ? path : path.substr(slash + 1));
+                    }
+            }
+            at = std::max(end, at + 1);
+        } else if (is_word(text[at])) {
+            const auto start = at;
+            at = past_word(text, at);
+            const auto word = text.substr(start, at - start);
+            if (opens.contains(word)) {
+                next = true;
+            } else if (word == "typedef") {
+                in_type = true;
+                depth = 0;
+            } else if ((next && !between.contains(word)) || (in_type && depth == 0)) {
+                f(word);
+                next = false;
+            }
+        } else {
+            if (in_type) {
+                depth += text[at] == '{';
+                depth -= text[at] == '}' && depth > 0;
+                in_type = text[at] != ';' || depth > 0;
+            }
+            ++at;
+        }
+    }
+}
+
+/// Past the `undef of @p name in @p text from @p at on, or npos.  One in a
+/// conditional that starts there does not count: it may not be read.  Nor does one
+/// behind the branch that @p at is in: without that branch nothing is defined.
+static size_t past_undef(std::string_view text, size_t at, std::string_view name) {
+    int depth = 0;
+    while (at < text.size()) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        if (text[at] != '`') {
+            ++at;
+            continue;
+        }
+        const auto end = past_word(text, at + 1);
+        const auto word = text.substr(at + 1, end - at - 1);
+        const auto kind = directive(word);
+        if (depth == 0 && (kind == Directive::Else || kind == Directive::End))
+            return std::string_view::npos;
+        depth += kind == Directive::If;
+        depth -= kind == Directive::End;
+        at = std::max(end, at + 1);
+        if (word == "undef" && depth == 0) {
+            const auto start = past_space(text, end);
+            if (at = past_word(text, start); text.substr(start, at - start) == name)
+                return at;
+        }
+    }
+    return std::string_view::npos;
+}
+
+/// Past the blanks, comments and ends of continued lines at @p at.
+static size_t past_gap(std::string_view text, size_t at) {
+    while (at < text.size()) {
+        auto past = past_space(text, at);
+        if (past < text.size() && text[past] == '/')
+            past = past_quiet(text, past);
+        else if (text.compare(past, 2, "\\\n") == 0 || text.compare(past, 3, "\\\r\n") == 0)
+            ++past;
+        if (past == at)
+            break;
+        at = past;
+    }
+    return at;
+}
+
+/// Past the parenthesis that ends the one at @p at, or the end of @p text.  Calls
+/// @p between at each comma of its own, and at that end.
+static size_t past_parentheses(std::string_view text, size_t at,
+                               const std::function<void(size_t)>& between = {}) {
+    int depth = 0;
+    while (at < text.size()) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        const char c = text[at];
+        depth += c == '(' || c == '[' || c == '{';
+        depth -= c == ')' || c == ']' || c == '}';
+        if (between && (depth == 0 || (depth == 1 && c == ',')))
+            between(at);
+        ++at;
+        if (depth == 0)
+            return at;
+    }
+    return at;
+}
+
+void each_define(std::string_view text, const std::function<void(const DefineText&)>& f) {
+    constexpr std::string_view kDefine = "`define";
+    for (auto at = text.find(kDefine); at != text.npos; at = text.find(kDefine, at)) {
+        const auto end = past_line(text, at);
+        const auto line = text.substr(at, end - at);
+        at = end;
+        const auto start = past_space(line, kDefine.size());
+        auto past = past_word(line, start);
+        if (past == start)
+            continue;
+        DefineText found{line.substr(start, past - start), {}, {}, {}};
+        if (line.compare(past, 1, "(") == 0) {
+            auto from = past + 1;
+            past = past_parentheses(line, past, [&](size_t to) {
+                const auto name = past_gap(line, from);
+                const auto name_end = std::min(past_word(line, name), to);
+                if (name < name_end) {
+                    found.params.push_back(line.substr(name, name_end - name));
+                    found.defaults.push_back(line.substr(name_end, to - name_end));
+                }
+                from = to + 1;
+            });
+        }
+        found.body = line.substr(past);
+        f(found);
+    }
+}
+
+void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f) {
+    for (auto at = text.find('`'); at < text.size(); at = text.find('`', at)) {
+        const auto end = past_word(text, at + 1);
+        if (end == at + 1) {
+            ++at;
+            continue;
+        }
+        // A `define takes no blank before it, a call does.
+        auto open = past_word(text, past_space(text, end));
+        if (text.substr(at, end - at) != "`define")
+            open = past_gap(text, end);
+        at = end;
+        if (text.compare(open, 1, "(") != 0)
+            continue;
+        at = past_parentheses(text, open); // with the calls in it
+        f(text.substr(open, at - open));
+    }
+}
+
+bool joins_words(std::string_view body) {
+    if (body.find('`') == body.npos)
+        return false;
+    if (body.find("``") != body.npos)
+        return true;
+    for (size_t at = 1; at < body.size(); ++at) {
+        const bool behind = is_word(body[at - 1]) || body[at - 1] == ')';
+        if ((behind && body[at] == '`') || (body[at - 1] == ')' && is_word(body[at])))
+            return true;
+    }
+    return false;
+}
+
+bool joins_a_call(std::string_view body) {
+    for (auto at = body.find('`'); at < body.size(); at = body.find('`', at)) {
+        const auto end = past_word(body, at + 1);
+        if (end > at + 1 && body.compare(end, 1, "`") == 0)
+            return true;
+        at = std::max(end, at + 1);
+    }
+    return false;
+}
+
+bool made_of(std::string_view name, const std::function<bool(std::string_view)>& has) {
+    std::vector<bool> reached(name.size() + 1);
+    reached[0] = true;
+    for (size_t at = 0; at < name.size(); ++at)
+        for (size_t end = at + 1; reached[at] && end <= name.size(); ++end)
+            // A number is no word, see each_word().
+            if (!reached[end] && ((name[at] >= '0' && name[at] <= '9') ||
+                                  has(name.substr(at, end - at))))
+                reached[end] = true;
+    return reached[name.size()];
+}
+
+int macro_written_on(std::string_view text, std::string_view name) {
+    for (size_t at = 0; at < text.size();) {
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        if (text[at] != '`') {
+            ++at;
+            continue;
+        }
+        auto start = at + 1;
+        at = past_word(text, start);
+        auto word = text.substr(start, at - start);
+        const auto kind = directive(word);
+        if (kind == Directive::If || kind == Directive::Name || kind == Directive::Define ||
+            word == "elsif") {
+            start = past_space(text, at);
+            at = past_word(text, start); // the text of a `define is looked at as well
+            word = text.substr(start, at - start);
+        }
+        if (word == name && kind == Directive::Define)
+            if (const auto past = past_undef(text, at, name); past != std::string_view::npos) {
+                at = past;
+                continue;
+            }
+        if (word == name)
+            return 1 + int(std::ranges::count(text.substr(0, start), '\n'));
+    }
+    return 0;
 }
 
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,

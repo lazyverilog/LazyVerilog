@@ -2,6 +2,7 @@
 
 #include "name_graph.hpp"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,61 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
 std::string define_on(std::string_view text, int line);
 /// The macros the text of a `define calls.
 std::vector<std::string> macros_called(std::string_view text);
+
+/// Calls @p f with every word of @p text that can be a name, also of comments and
+/// strings; with an escaped one whole as well.
+template <typename F> void each_word(std::string_view text, F&& f) {
+    const auto is_word = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '$';
+    };
+    for (size_t at = 0; at < text.size();) {
+        const auto start = at;
+        if (text[at] == '\\') {
+            while (++at < text.size() && text[at] > ' ')
+                ;
+            f(text.substr(start + 1, at - start - 1));
+            at = start + 1;
+        } else if (is_word(text[at])) {
+            while (++at < text.size() && is_word(text[at]))
+                ;
+            if (text[start] < '0' || text[start] > '9')
+                f(text.substr(start, at - start));
+        } else {
+            ++at;
+        }
+    }
+}
+
+/// Calls @p f with every design unit, class and type @p text can declare, some
+/// other words, and the name of every file it `include`s.  Not with what a macro
+/// declares.  To find a declaration without a parse of every file.
+void may_declare(std::string_view text, const std::function<void(std::string_view)>& f);
+
+/// A `define, as its text says.
+struct DefineText {
+    std::string_view name, body;
+    std::vector<std::string_view> params;   ///< their names
+    std::vector<std::string_view> defaults; ///< of those that have one
+};
+/// Calls @p f with every `define in @p text, whatever branch of a conditional or
+/// comment it is in.
+void each_define(std::string_view text, const std::function<void(const DefineText&)>& f);
+/// Calls @p f with what stands in the parentheses of every macro call in @p text,
+/// those of a call in it included, and what a `define has there.
+void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f);
+/// Whether a macro with this text can make one name of several words: with ``, or
+/// where a macro's call and a word touch.
+bool joins_words(std::string_view body);
+/// Whether it can so make the call of a macro: `get_``k is `get_x.
+bool joins_a_call(std::string_view body);
+/// Whether @p name can be put together of words that @p has: of a word, whole.
+bool made_of(std::string_view name, const std::function<bool(std::string_view)>& has);
+
+/// The line, 1-based, where @p text first calls the macro @p name, defines it or
+/// asks for it (`ifdef), in whatever branch of a conditional; 0 if
+/// nowhere.  From a `define of that name to its `undef the macro is its own.
+int macro_written_on(std::string_view text, std::string_view name);
 
 /// @p text written so that a parse reads more of it, line for line.
 struct Rewritten {

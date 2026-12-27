@@ -29,6 +29,9 @@ struct File {
     /// The projects whose filelist names it or a file that `include`s it, at any
     /// depth; sorted, and kept by whoever made this.
     std::vector<std::string_view> projects{};
+    /// The definitions of the macros it calls, when the parser gave up on the file
+    /// with them: `graph` is of the text without, and lacks what they write.
+    std::shared_ptr<const std::string> gave_up_with{};
     /// How near a declaration in @p other is, of several files that have one: a
     /// filelist both are in decides, then the path, as for go-to-definition.
     std::pair<bool, PathProximityScore> nearness(const File& other) const;

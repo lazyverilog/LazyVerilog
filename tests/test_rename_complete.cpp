@@ -1,6 +1,7 @@
 // A rename edits every use of a symbol, or says why it does not.  Each case
 // marks in the source what has to change, applies the edits, and has slang
 // elaborate the result.
+#include "unread_names.hpp"
 #include "analyzer.hpp"
 #include "features/references.hpp"
 #include "features/rename.hpp"
@@ -2542,4 +2543,531 @@ TEST_CASE("rename complete: a dot being written after a module's name connects n
     const auto found = analyzer.rename_locations(project.uri("sub.sv"), 0, 23, "ck", refusal);
     CHECK(refusal == "");
     CHECK(found.size() == 3);
+}
+
+namespace {
+
+/// A rename of @p project's symbol from its first mark, only the files of its
+/// filelist indexed.
+std::optional<std::string> refusal_with_the_rest(const Project& project) {
+    Analyzer::NotIndexed rest;
+    std::ranges::transform(project.files, std::back_inserter(rest.files), [&](const auto& each) {
+        return (project.dir / each.name).string();
+    });
+    const auto& file = *std::ranges::find_if(project.files, [](const auto& each) { return !each.marks.empty(); });
+    const auto at = Project::position(file.text, file.marks.front());
+    Analyzer analyzer;
+    project.load(analyzer, file.name, false);
+    // As an editor does: what is offered is kept, and the rename checks all the same.
+    CHECK(prepare_rename(analyzer, position_params(project.uri(file.name), at)));
+    try {
+        provide_rename(analyzer, rename_params(project.uri(file.name), at), false, &rest);
+    } catch (const RenameRefused& e) {
+        return e.what();
+    }
+    return std::nullopt;
+}
+
+/// `depth` of a class in a package; @p left_out is in no filelist.
+Project depth_and(const std::string& name, const std::string& left_out) {
+    return Project("depth", {{"pkg.sv", "package p;\n"
+                                        "  class cfg_c;\n"
+                                        "    int <depth>;\n"
+                                        "  endclass\n"
+                                        "endpackage\n"
+                                        "module fifo #(parameter W = 1) (input logic clk);\n"
+                                        "endmodule\n"},
+                             {"used.svh", "`define USED 1\n"},
+                             {"top.sv", "`include \"used.svh\"\n"
+                                        "module top;\n"
+                                        "  p::cfg_c c = new;\n"
+                                        "  initial c.<depth> = `USED;\n"
+                                        "endmodule\n"},
+                             {name, left_out}});
+}
+
+} // namespace
+
+TEST_CASE("a file the index does not hold and that uses the name stops a rename",
+          "[rename-complete][not-indexed]") {
+    using Catch::Matchers::ContainsSubstring;
+    const std::string used = "function void show(p::cfg_c c);\n  $display(c.depth);\nendfunction\n";
+    const auto refused = [](const std::string& name, const std::string& text) {
+        const auto why = refusal_with_the_rest(depth_and(name, text));
+        CAPTURE(name, text);
+        REQUIRE(why);
+        CHECK_THAT(*why, ContainsSubstring(fs::path(name).filename().string()));
+    };
+    refused("tb/debug_utils.svh", used);
+    refused("tb/debug.svh", "`ifdef NEVER\n" + used + "`endif\n");
+    refused("tb/member.svh", "  c.depth = 3;\n");
+    refused("tb/extends.svh", "class more_c extends p::cfg_c;\n"
+                              "  function int f(); return depth; endfunction\nendclass\n");
+}
+
+TEST_CASE("the type a file uses is declared in others that the index does not hold",
+          "[rename-complete][not-indexed]") {
+    const auto why = refusal_with_the_rest(
+        Project("depth", {{"pkg.sv", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\n"
+                                     "endpackage\n"},
+                          {"tb/more.svh", "class more_c extends p::cfg_c;\nendclass\n"},
+                          {"tb/most.svh", "class most_c extends more_c;\nendclass\n"},
+                          {"tb/show.svh", "function void f(most_c x);\n  x.depth = 1;\n"
+                                          "endfunction\n"}}));
+    REQUIRE(why);
+    CHECK_THAT(*why, Catch::Matchers::ContainsSubstring("show.svh:2"));
+}
+
+TEST_CASE("what leads to a name is declared in files that the index does not hold",
+          "[rename-complete][not-indexed]") {
+    using Files = std::vector<std::pair<std::string, std::string>>;
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const std::string str = "package p;\n  typedef struct packed {\n    logic [3:0] <depth>;\n"
+                            "  } cfg_t;\nendpackage\n";
+    const auto check = [](const std::string& name, const Files& files, const std::string& where) {
+        const auto why = refusal_with_the_rest(Project(name, files));
+        CAPTURE(where, why.value_or("renamed"));
+        REQUIRE(why);
+        CHECK_THAT(*why, Catch::Matchers::ContainsSubstring(where));
+    };
+    // Typedefs of a struct, an interface; a class with a member of that type.
+    check("depth", {{"pkg.sv", str},
+                    {"tb/types.svh", "package tp;\n  typedef p::cfg_t my_t;\nendpackage\n"},
+                    {"tb/x.svh", "module x;\n  tp::my_t v;\n  assign v.depth = 1;\nendmodule\n"}},
+          "x.svh:3");
+    check("depth", {{"pkg.sv", str},
+                    {"tb/types.svh", "class holder;\n  p::cfg_t c;\nendclass\n"},
+                    {"tb/x.svh", "function void f(holder v);\n  v.c.depth = 1;\nendfunction\n"}},
+          "x.svh:2");
+    check("sig", {{"my_if.sv", "interface my_if;\n  logic <sig>;\nendinterface\n"},
+                  {"tb/types.svh", "typedef virtual my_if my_t;\n"},
+                  {"tb/x.svh", "function void f(my_t v);\n  v.sig = 1;\nendfunction\n"}},
+          "x.svh:2");
+    // The class between is indexed.
+    check("depth", {{"pkg.sv", cls},
+                    {"hold.sv", "package h;\n  class holder;\n    p::cfg_c c;\n  endclass\nendpackage\n"},
+                    {"tb/more.svh", "class more_c extends h::holder;\nendclass\n"},
+                    {"tb/x.svh", "function void f(more_c v);\n  v.c.depth = 1;\nendfunction\n"}},
+          "x.svh:2");
+    // Scopes: an instance in a testbench nobody listed.
+    check("sig", {{"dut.sv", "module dut;\n  logic <sig>;\nendmodule\n"},
+                  {"tb/tb.svh", "module tb;\n  dut u_dut();\nendmodule\n"},
+                  {"tb/x.svh", "module x;\n  initial $display(tb.u_dut.sig);\nendmodule\n"}},
+          "x.svh:2");
+    // A class whose methods are in a file of their own.
+    check("depth", {{"pkg.sv", cls},
+                    {"tb/env.svh", "class env;\n  p::cfg_c c;\n  `include \"env_body.svh\"\nendclass\n"},
+                    {"tb/env_body.svh", "function void go();\n  c.depth = 1;\nendfunction\n"}},
+          "env_body.svh:2");
+    // The use is in a file that is indexed.
+    check("depth", {{"pkg.sv", cls},
+                    {"top.sv", "module top;\n  import vip::*;\n  more_c m = new;\n"
+                               "  initial m.depth = 2;\nendmodule\n"},
+                    {"vip.svh", "package vip;\n  class more_c extends p::cfg_c;\n  endclass\nendpackage\n"}},
+          "top.sv:4");
+}
+
+TEST_CASE("a file that nothing includes can go where the name is declared",
+          "[rename-complete][not-indexed]") {
+    const std::string pkg = "package p;\n  class cfg_c;\n    int <depth>;\n"
+                            "    extern function void go(int k);\n  endclass\nendpackage\n";
+    const auto why = [](const std::string& name,
+                        const std::vector<std::pair<std::string, std::string>>& files) {
+        return refusal_with_the_rest(Project(name, files)).value_or("renamed");
+    };
+    const auto refused = [&](const std::string& text, int line) {
+        CAPTURE(text);
+        CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"tb/x.svh", text}}),
+                   Catch::Matchers::ContainsSubstring("x.svh:" + std::to_string(line)));
+    };
+    refused("function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n", 2);
+    refused("class b extends uvm_test;\n  cfg_c c;\n  function void f();\n    c.depth = 1;\n"
+                       "  endfunction\nendclass\n", 4);
+    refused("class s extends cfg_c;\n  function void f();\n    depth = 1;\n"
+                          "  endfunction\nendclass\n", 3);
+    refused("function void cfg_c::go(int k);\n  depth = 1;\nendfunction\n", 2);
+
+    CHECK_THAT(why("cfg_c", {{"pkg.sv", "package p;\n  class <cfg_c>;\n  endclass\nendpackage\n"},
+                             {"x.svh", "class d extends cfg_c;\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    CHECK_THAT(why("req_i", {{"top.sv", "module top(input logic clk, input logic <req_i>);\n`ifdef FORMAL\n"
+                                        "`include \"sva.svh\"\n`endif\nendmodule\n"},
+                             {"sva.svh", "a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);\n"}}),
+               Catch::Matchers::ContainsSubstring("sva.svh:1"));
+    CHECK_THAT(why("W", {{"top.sv", "module top;\n  localparam int <W> = 4;\nendmodule\n"},
+                         {"x.svh", "logic [W-1:0] q;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    // Two of them: one has what the other needs.
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg},
+                             {"a.svh", "class holder;\n  cfg_c c;\nendclass\n"},
+                             {"x.svh", "function void f(holder h);\n  h.c.depth = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+
+    // What one declares does not hide the name from another.
+    const std::string top = "module top(input logic clk, input logic <req_i>);\nendmodule\n";
+    const std::string sva = "a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);\n";
+    for (const std::string other : {"logic req_i;\n", "function bit req_i();\nendfunction\n"})
+        CHECK_THAT(why("req_i", {{"top.sv", top}, {"a.svh", sva}, {"b.svh", other}}),
+                   Catch::Matchers::ContainsSubstring("a.svh:1"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"old.svh", "class cfg_c;\n  int depth;\nendclass\n"},
+                             {"x.svh", "class env;\n  cfg_c c;\n  function void f();\n    c.depth = 1;\n"
+                                       "  endfunction\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:4"));
+    // They include each other, or one of them the other.
+    CHECK_THAT(why("req_i", {{"top.sv", top}, {"a.svh", "`include \"b.svh\"\n" + sva},
+                             {"b.svh", "`include \"a.svh\"\n"}}),
+               Catch::Matchers::ContainsSubstring("a.svh:2"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"a.svh", "`include \"b.svh\"\n"},
+                             {"b.svh", "constraint c1 { depth > 0; }\n"}}),
+               Catch::Matchers::ContainsSubstring("b.svh:1"));
+
+    // Something else wherever it goes.
+    const auto renamed = [&](const std::string& name, const std::string& first,
+                             const std::string& text) {
+        CAPTURE(text);
+        CHECK(why(name, {{"first.sv", first}, {"x.svh", text}}) == "renamed");
+    };
+    renamed("depth", pkg, "function void f(vendor_c v);\n  v.depth = 1;\nendfunction\n");
+    renamed("depth", pkg, "function void f();\n  int depth;\n  depth = 1;\nendfunction\n");
+    renamed("depth", pkg, "localparam int depth = 1;\nlogic [depth-1:0] q;\n");
+    renamed("depth", pkg, "module m;\n  int depth;\n  initial depth = 1;\nendmodule\n");
+    renamed("data", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n",
+            "task t();\n  data = 1;\nendtask\n");
+    // Nobody knows whether the library's class has the name: this is how the driver
+    // of an interface is written.
+    CHECK_THAT(why("req", {{"bus.sv", "interface bus_if(input logic clk);\n  logic <req>;\nendinterface\n"},
+                           {"x.svh", "class bfm extends uvm_component;\n  task drive();\n"
+                                     "    @(posedge clk) req <= 1;\n  endtask\nendclass\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:3"));
+    // Something at the top of another file, or what the text imports, has the name
+    // or the type only where the scope that takes the text has not.
+    const std::string width = "module top #(parameter <WIDTH> = 8)(input logic [<WIDTH>-1:0] d);\nendmodule\n";
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "parameter WIDTH = 3;\n"},
+                             {"x.svh", "logic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:1"));
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                             {"x.svh", "import q::*;\nlogic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+    CHECK_THAT(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                             {"x.svh", "import q::*;\nfunction int g();\n  import q::WIDTH;\n"
+                                       "  return WIDTH;\nendfunction\nlogic [WIDTH-1:0] zz;\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:6"));
+    CHECK_THAT(why("depth", {{"pkg.sv", pkg}, {"q.sv", "class cfg_c;\n  int depth;\nendclass\n"},
+                             {"x.svh", "function void f(cfg_c c);\n  c.depth = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+    for (const std::string text : {"logic [q::WIDTH-1:0] zz;\n", "import q::WIDTH;\nlogic [WIDTH-1:0] zz;\n"})
+        CHECK(why("WIDTH", {{"top.sv", width}, {"q.sv", "package q;\nparameter WIDTH = 3;\nendpackage\n"},
+                            {"x.svh", text}}) == "renamed");
+    CHECK_THAT(why("data", {{"pkg.sv", "package p;\n  typedef struct packed {\n    logic [7:0] <data>;\n  } bus_t;\nendpackage\n"},
+                            {"x.svh", "function void f(bus_t b);\n  b.data = 1;\nendfunction\n"}}),
+               Catch::Matchers::ContainsSubstring("x.svh:2"));
+    renamed("depth", pkg, "class b extends uvm_test;\n  function void f();\n    depth = 1;\n"
+                          "  endfunction\nendclass\n"); // of the library
+    CHECK(why("depth", {{"pkg.sv", pkg},
+                        {"env.svh", "`include \"b.svh\"\n"},
+                        {"b.svh", "class b extends uvm_test;\n  function void f();\n    depth = 1;\n"
+                                  "  endfunction\nendclass\n"}}) == "renamed");
+    renamed("clk", "module top(input logic <clk>);\nendmodule\n",
+            "class t extends uvm_test;\n  virtual my_if vif;\n  task f();\n    @(posedge vif.clk);\n"
+            "  endtask\nendclass\n");
+}
+
+TEST_CASE("an open buffer that no project holds stops a rename like the closed file",
+          "[rename-complete][not-indexed]") {
+    const std::string use = "function void show(cfg_c c);\n  $display(c.depth);\nendfunction\n";
+    const Project project("depth", {{"pkg.sv", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n"},
+                                    {"a.svh", "`include \"x.svh\"\n"},
+                                    {"x.svh", use}});
+    const std::vector<std::vector<std::string>> all{{"x.svh"}, {"a.svh"}, {"a.svh", "x.svh"}};
+    for (const auto& open : all) {
+        CAPTURE(open);
+        Analyzer analyzer;
+        project.load(analyzer, "pkg.sv", false);
+        for (const auto& file : project.files)
+            if (std::ranges::find(open, file.name) != open.end()) {
+                analyzer.open(project.uri(file.name), file.text);
+                analyzer.get_parsed_state(project.uri(file.name), std::chrono::seconds(10));
+            }
+        const Analyzer::NotIndexed rest{
+            {(project.dir / "a.svh").string(), (project.dir / "x.svh").string()}, {}};
+        CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("pkg.sv"), {2, 8}), false, &rest),
+                          Catch::Matchers::ContainsSubstring("x.svh:2"));
+    }
+}
+
+TEST_CASE("the unsaved text of a file that is not indexed counts, however its uri is spelled",
+          "[rename-complete][not-indexed]") {
+    const auto check = [](const std::string& name, const std::string& first, const std::string& buffer,
+                          const std::string& other, const std::string& where) {
+        const Project project(name, {{"top.sv", first}, {"a+b.svh", "\n"}, {"x.svh", other}});
+        Analyzer analyzer;
+        project.load(analyzer, "top.sv", false);
+        auto uri = project.uri("a+b.svh");
+        if (const auto at = uri.find("a+b"); at != uri.npos)
+            uri.replace(at, 3, "a%2Bb"); // as some editors send it
+        REQUIRE(uri != project.uri("a+b.svh"));
+        analyzer.open(uri, buffer);
+        analyzer.get_parsed_state(uri, std::chrono::seconds(10));
+        const Analyzer::NotIndexed rest{
+            {(project.dir / "a+b.svh").string(), (project.dir / "x.svh").string()}, {}};
+        const auto& file = project.file("top.sv");
+        CHECK_THROWS_WITH(provide_rename(analyzer,
+                                         rename_params(project.uri("top.sv"),
+                                                       Project::position(file.text, file.marks[0])),
+                                         false, &rest),
+                          Catch::Matchers::ContainsSubstring(where));
+    };
+    check("W", "`define <W> 8\nmodule t;\n  logic [`<W>-1:0] x;\nendmodule\n", "int y = `W;\n", "\n",
+          "a+b.svh:1");
+    // A default is only in the text.
+    check("depth", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n",
+          "`define G(c, s = pth) c.de``s\n",
+          "function void f(p::cfg_c c);\n  `G(c) = 1;\nendfunction\n", "x.svh:2");
+}
+
+TEST_CASE("a name put together of words", "[rename-complete][not-indexed]") {
+    const auto made = [](std::string_view name, std::set<std::string_view> words) {
+        return names::made_of(name, [&](std::string_view word) { return words.contains(word); });
+    };
+    CHECK(made("depth", {"de", "pth"}));
+    CHECK(made("a_b_c", {"a", "_b", "_c"}));
+    CHECK(made("q_10", {"q_"})); // a number is no word
+    CHECK_FALSE(made("depth", {"de", "th"}));
+    CHECK_FALSE(made("depth", {"depths", "pth"}));
+
+    CHECK(names::joins_words("a``b"));
+    CHECK(names::joins_words("c.`J(s)pth")); // slang joins these, too
+    CHECK(names::joins_words("c.pre`J(s)"));
+    CHECK_FALSE(names::joins_words("`A(x) + b"));
+    CHECK_FALSE(names::joins_words("(a) b(c)"));
+
+    CHECK(names::joins_a_call("x + `get_``k"));
+    CHECK_FALSE(names::joins_a_call("a``b `A(x) `\"a`\""));
+
+    std::vector<std::string> all;
+    names::each_define("`define A(x = f(1, 2), y) x \\\n  y\n`define B\n`define",
+                       [&](const names::DefineText& each) {
+                           all.push_back(std::string(each.name) + "|" + std::string(each.body));
+                           for (size_t i = 0; i < each.params.size(); ++i)
+                               all.push_back(std::string(each.params[i]) + "|" +
+                                             std::string(each.defaults[i]));
+                       });
+    CHECK(all == std::vector<std::string>{"A| x \\\n  y", "x| = f(1, 2)", "y|", "B|"});
+    all.clear();
+    names::each_call_text("a(b) `C (d, `E(f)) g `H i `J(\")\", k", [&](std::string_view text) {
+        all.emplace_back(text);
+    });
+    CHECK(all == std::vector<std::string>{"(d, `E(f))", "(\")\", k"});
+}
+
+TEST_CASE("a rename sees what macros make of parts, wherever these are written",
+          "[rename-complete][not-indexed]") {
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const auto use = [](const std::string& access) {
+        return "function void f(p::cfg_c c);\n  " + access + " = 1;\nendfunction\n";
+    };
+    const auto rename = [](const std::string& macros_and_class,
+                           const std::vector<std::pair<std::string, std::string>>& rest) {
+        std::vector<std::pair<std::string, std::string>> files{{"pkg.sv", macros_and_class}};
+        files.insert(files.end(), rest.begin(), rest.end());
+        return refusal_with_the_rest(Project("depth", files)).value_or("renamed");
+    };
+    const std::string join = "`define JOIN(a, b) a``b\n";
+    // The macros, the use.
+    for (const auto& [macros, access] : std::vector<std::pair<std::string, std::string>>{
+             {"`define G(x) c.de``x\n", "`G(pth)"},
+             {join + "`define G(x) `JOIN(x, pth)\n", "c.`G(de)"},
+             {join + "`define G `JOIN(de, pth)\n", "c.`G"},
+             {join, "c.`JOIN(de, pth)"},
+             {"`define PRE de\n`define G(s) c.`PRE``s\n", "`G(pth)"},
+             {"`define get_x c.depth\n`define G(k) `get_``k\n", "`G(x)"},
+             {"`define G(a = $clog2(1), s = x) c.dep``s\n", "`G(, th)"},
+             {"`define G(s = th) c.dep``s\n", "`G()"},
+             {"`define G(c, /*suffix*/ s = pth) c.de``s\n", "`G(c)"},
+             {join, "c.`JOIN /*x*/ (de, pth)"},
+             {join, "c.`JOIN // x\n  (de, pth)"},
+             {"`define ID(x) x\n", "c.`ID(de``pth)"},
+             {"`define get_x(a) c.a``pth\n`define G(k, a) `get_``k(a)\n", "`G(x, de)"},
+             {"`define DEP depth\n`define AP(M) `M\n", "c.`AP(D``EP)"},
+             {"`define SUF pth\n`define G(x) c.de``x\n", "`G(`SUF)"},
+             {"`define SUF pth\n`define G(x) c.de``x\n`define H(x) `G(x)\n", "`H(`SUF)"},
+             {"`define SUF pth\n`define G c.de```SUF\n", "`G"},
+             {"`define G(c, f = depth) c.f\n", "`G(c)"},
+             {"`define J(a) a\n`define G(s) c.`J(s)pth\n", "`G(de)"}}) {
+        CAPTURE(macros);
+        // In a file that is indexed, or in one more that is not.
+        CHECK(rename(macros + cls, {{"x.svh", use(access)}}) != "renamed");
+        CHECK(rename(cls, {{"m.svh", macros}, {"x.svh", use(access)}}) != "renamed");
+        CHECK(rename(cls, {{"x.svh", macros + use(access)}}) != "renamed");
+    }
+    CHECK(rename(join + cls, {{"x.svh", use("c.`JOIN(wid, th)")}}) == "renamed");
+    // An indexed file calls an indexed macro that calls one which is not.
+    for (const auto& [macro, rest, access] : std::vector<std::array<std::string, 3>>{
+             {"`define A `GG\n", "`define GG c.depth\n", "`A"},
+             {"`define A(x) `GG(x)\n", "`define GG(x) c.de``x\n", "`A(pth)"},
+             {"\n", "`define ID(x) x\n", "c.`ID(de``pth)"},
+             {"\n", "`define SUF pth\n`define G(x) c.de``x\n", "`G(`SUF)"},
+             {"\n", "`define FLD depth\n`define G(x) c.x\n", "`G(`FLD)"},
+             {"\n", "`define GG(k) `get_``k\n`define get_x c.depth\n", "`GG(x)"}}) {
+        CAPTURE(access);
+        CHECK(rename(cls, {{"m.sv", macro}, {"g.svh", rest},
+                           {"q.sv", "module q;\n" + use(access) + "endmodule\n"}}) != "renamed");
+    }
+}
+
+TEST_CASE("a macro writes the name in a file that the index does not hold",
+          "[rename-complete][not-indexed]") {
+    const std::string cls = "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n";
+    const std::string get = "`define GET(c) c.depth\n`define GET2(c) `GET(c)\n";
+    const std::string tb = "module tb;\n  p::cfg_c c = new;\n  initial $display(`GET2(c));\nendmodule\n";
+    const auto refused = [](const std::string& name,
+                            const std::vector<std::pair<std::string, std::string>>& files,
+                            const std::string& where) {
+        const auto why = refusal_with_the_rest(Project(name, files));
+        CAPTURE(where, why.value_or("renamed"));
+        REQUIRE(why);
+        CHECK_THAT(*why, Catch::Matchers::ContainsSubstring(where));
+    };
+    refused("depth", {{"pkg.sv", cls}, {"tb/defs.svh", get}, {"tb/tb.svh", tb}}, "tb.svh:3");
+    refused("depth", {{"pkg.sv", cls},
+                      {"tb/tb.svh", "`define G(x) c.de``x\nmodule tb;\n  p::cfg_c c = new;\n"
+                                    "  initial $display(`G(pth));\nendmodule\n"}}, "tb.svh:4");
+    refused("depth", {{"defs.sv", get}, {"pkg.sv", cls}, {"tb/tb.svh", tb}}, "tb.svh:3");
+    refused("depth", {{"pkg.sv", cls}, {"tb.sv", tb}, {"tb/defs.svh", get}}, "tb.sv:3");
+    refused("fifo", {{"fifo.sv", "module <fifo>;\nendmodule\n"},
+                     {"tb/b.svh", "`define TOP fifo\n"},
+                     {"tb/c.svh", "module tb;\n  `TOP u();\nendmodule\n"}},
+            "c.svh:2");
+}
+
+TEST_CASE("a testbench that is not in the filelist lets a rename of what it does not use be",
+          "[rename-complete][not-indexed]") {
+    const auto rename = [](const std::string& tb) {
+        return refusal_with_the_rest(
+                   Project("clk", {{"fifo.sv", "module fifo(input logic <clk>);\n  wire c = <clk>;\nendmodule\n"},
+                                   {"tb/my_if.svh", "interface my_if;\n  logic clk;\nendinterface\n"},
+                                   {"tb/base.svh", "class base;\n  virtual my_if vif;\nendclass\n"},
+                                   {"tb/t.svh", tb}}))
+            .value_or("");
+    };
+    CHECK(rename("class t extends base;\n  task run();\n    @(posedge vif.clk);\n  endtask\nendclass\n") == "");
+    CHECK(rename("class t extends uvm_driver #(x);\n  task run();\n    @(posedge vif.clk);\n"
+                 "  endtask\nendclass\n") == "");
+}
+
+TEST_CASE("a file the index does not hold and that means something else lets a rename be",
+          "[rename-complete][not-indexed]") {
+    for (const std::string text :
+         {"function void f(vendor_c x);\n  x.depth = 1;\nendfunction\n",
+          "function int f();\n  int depth;\n  depth = 3;\n  return depth;\nendfunction\n",
+          "// depth\n", "module other(input logic depth);\nendmodule\n",
+          "class other_c;\n  int depth;\n  function int f(); return depth; endfunction\nendclass\n"
+          "function int g(other_c o);\n  return o.depth;\nendfunction\n"}) {
+        CAPTURE(text);
+        CHECK(refusal_with_the_rest(depth_and("tb/other.svh", text)).value_or("") == "");
+    }
+}
+
+TEST_CASE("a name only its file can use is renamed whatever the index misses",
+          "[rename-complete][not-indexed]") {
+    const Project project("i", {{"top.sv", "module top;\n"
+                                           "  initial begin\n"
+                                           "    int <i>;\n"
+                                           "    <i> = 1;\n"
+                                           "  end\n"
+                                           "endmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "top.sv", false);
+    Analyzer::NotIndexed unknown{{}, {{"", "/big is not indexed"}}};
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_NOTHROW(provide_rename(analyzer, rename_params(project.uri("top.sv"), at), false, &unknown));
+}
+
+TEST_CASE("a rename of what others can use is refused while files are not listed",
+          "[rename-complete][not-indexed]") {
+    const auto project = depth_and("tb/none.svh", "\n");
+    Analyzer analyzer;
+    project.load(analyzer, "pkg.sv", false);
+    Analyzer::NotIndexed unknown{{}, {{"", "/big is not indexed"}}};
+    const auto at = Project::position(project.file("pkg.sv").text, project.file("pkg.sv").marks[0]);
+    CHECK_THROWS_WITH(
+        provide_rename(analyzer, rename_params(project.uri("pkg.sv"), at), false, &unknown),
+        Catch::Matchers::ContainsSubstring("/big is not indexed"));
+}
+
+TEST_CASE("a rename through indexed files is not refused for being told of all files",
+          "[rename-complete][not-indexed]") {
+    // The server tells of every file in the folder, the indexed ones as well.
+    const auto rename = [](const std::string& name, const std::string& first,
+                           const std::string& second) {
+        const Project project(name, {{"a.sv", first}, {"sub/b.sv", second}, {"sub/used.svh", "// used\n"}});
+        CHECK(refusal_with_the_rest(project).value_or("") == "");
+    };
+    rename("depth", "package p;\n  class cfg_c;\n    int <depth>;\n  endclass\nendpackage\n",
+           "`include \"used.svh\"\nmodule b;\n  p::cfg_c c;\n  initial c.depth = 1;\nendmodule\n");
+    rename("clk", "module fifo(input logic <clk>);\nendmodule\n",
+           "`include \"used.svh\"\nmodule b;\n  logic c;\n  fifo u(.clk(c));\nendmodule\n");
+}
+
+TEST_CASE("a port and a macro used in a file the index does not hold stop a rename",
+          "[rename-complete][not-indexed]") {
+    const auto port = [](const std::string& unlisted) {
+        return refusal_with_the_rest(Project("clk", {{"fifo.sv", "module fifo(input logic <clk>);\nendmodule\n"},
+                                                     {"tb/tb.svh", unlisted}}));
+    };
+    CHECK(port("module tb;\n  logic c;\n  fifo u(.clk(c));\nendmodule\n"));
+    CHECK(port("module tb;\n  logic clk;\n  fifo u(.clk);\nendmodule\n"));
+    CHECK(port("module other(input logic clk);\nendmodule\n"
+               "module tb;\n  logic c;\n  other u(.clk(c));\nendmodule\n")
+              .value_or("") == "");
+
+    const auto macro = [](const std::string& unlisted) {
+        return refusal_with_the_rest(
+            Project("WIDTH", {{"a.sv", "`define <WIDTH> 4\nmodule a;\n  int w = `<WIDTH>;\nendmodule\n"},
+                              {"tb/tb.svh", unlisted}}));
+    };
+    CHECK(macro("module tb;\n  int w = `WIDTH;\nendmodule\n"));
+    CHECK(macro("`ifdef NEVER\n  int w = `WIDTH;\n`endif\n"));
+    CHECK(macro("`ifndef WIDTH\n`endif\n"));
+    CHECK(macro("`define WIDTH 8\n`undef WIDTH\nint w = `WIDTH;\n"));
+    CHECK(macro("`define WIDTH 8\n`undef WIDTH\n`define WIDTH 9\n"));
+    CHECK(macro("`define WIDTH 8\n`ifdef NEVER\n`undef WIDTH\n`endif\n"));
+    CHECK(macro("`ifdef FOO\n`define WIDTH 4\n`endif\nint w = `WIDTH;\n`undef WIDTH\n"));
+    CHECK(macro("`ifdef FOO\n`define WIDTH 4\n`else\nint w = `WIDTH;\n`endif\n`undef WIDTH\n"));
+    CHECK(macro("`define WIDTH 8\n")); // it can be what another branch includes
+    CHECK(macro("`define WIDTH 8\nint w = `WIDTH;\n`undef WIDTH\n").value_or("") == "");
+    CHECK(macro("// `WIDTH\nmodule tb;\n  int WIDTH;\nendmodule\n").value_or("") == "");
+}
+
+TEST_CASE("a file the parser gives up on stops a rename of what it can use", "[rename-complete]") {
+    using Catch::Matchers::ContainsSubstring;
+    const std::string nested = std::string(20000, '(') + "1" + std::string(20000, ')');
+    const std::string pkg = "package p;\n  class cfg_c;\n    int <depth>;\n    int other;\n"
+                            "  endclass\nendpackage\n";
+    const std::string macros = "`define DEEP(n) int n = " + nested + ";\n"
+                               "`define GET(c) c.depth\n`define TWICE(c) (`GET(c) * 2)\n";
+    const auto in_deep = [&](const std::string& body) {
+        return Project("depth", {{"defs.sv", macros},
+                                 {"pkg.sv", pkg},
+                                 {"deep.sv", "module t;\n  p::cfg_c c = new;\n  " + body +
+                                                 "\nendmodule\n"}});
+    };
+    const auto rename = [](const Project& project, const std::string& name) {
+        Analyzer analyzer;
+        project.load(analyzer, "pkg.sv", false);
+        const auto& text = project.file("pkg.sv").text;
+        return provide_rename(analyzer, rename_params(project.uri("pkg.sv"),
+                                                      Project::position(text, text.find(name))));
+    };
+    // Read with its macros, `GET is seen to write the name.
+    CHECK_THROWS_WITH(rename(in_deep("initial $display(`TWICE(c));"), "depth"),
+                      ContainsSubstring("writes `depth` itself"));
+    const auto unread = in_deep("`DEEP(a)\n  initial $display(`TWICE(c));");
+    CHECK_THROWS_WITH(rename(unread, "depth"), ContainsSubstring("deep.sv"));
+    CHECK_NOTHROW(rename(unread, "other"));
+    CHECK_NOTHROW(rename(in_deep("`DEEP(a)\n  int other;\n  initial other = 1;"), "other"));
+
+    // Without any macro.
+    CHECK_THROWS_WITH(rename(in_deep("int a = " + nested + ";\n  initial c.depth = 1;"), "depth"),
+                      ContainsSubstring("deep.sv"));
 }

@@ -35,7 +35,8 @@ list, is not indexed until you say so. The server asks once, with **Index anyway
 
 - **Index anyway** lists the whole folder with no limit and indexes it. A large tree can take a while
   and use a lot of memory (opentitan's 4000 sources peak at about 1 GB while they index).
-- **Skip**, or closing the question, leaves the folder unindexed. The server works on open files only.
+- **Skip**, or closing the question, leaves the folder unindexed. The server works on open files only,
+  and refuses to rename what another file could use.
 
 The answer holds until the editor restarts; `lazyverilog.rescan` does not ask again. An editor that
 cannot ask shows a message instead, and the folder is skipped. To avoid the question, add a
@@ -74,6 +75,69 @@ that is indexed, except by `lazyverilog.rescan`. While the server still waits fo
 VS Code reports new files, and so does Neovim on macOS and Windows. Neovim on Linux reports none: there,
 go to definition and references do not see a file made outside the editor until a rename, or the
 `lazyverilog.rescan` command, which also reads every file of the folder again.
+
+### Files a rename cannot change
+
+A rename changes only files that are indexed: the `.sv` and `.v` files of an implicit project or of
+your filelist, and what they `` `include ``. Before it edits anything, it also looks for the name in
+the files under the project folder that are **not** indexed:
+
+- a header that no indexed file includes,
+- a `.svi`, `.vp`, `.svp` or `.inc` file that no indexed file includes,
+- with a `lazyverilog.toml`, a source file that the filelist leaves out. For a file the filelist names
+  outside the project folder, or a `+incdir+` folder there, the other files in the same folder count too,
+  not those in its subfolders.
+
+When one of them uses the same thing, or the server cannot tell, the rename is refused and the message
+names the file:
+
+```systemverilog
+// rtl/pkg.sv
+package p;
+  class cfg_c;
+    int depth;           // rename this
+  endclass
+endpackage
+
+// tb/debug_utils.svh: nothing includes it
+function void show(p::cfg_c c);
+  $display("%0d", c.depth);
+endfunction
+```
+
+```text
+`depth` is also used at tb/debug_utils.svh:3, which is not indexed; not renaming it. ...
+```
+
+Nothing says where a header belongs that no file includes. When it uses the name without saying whose it
+is, as a list of assertions does with the signals of a module, the rename is refused if the file could
+belong where the name is declared:
+
+```systemverilog
+// rtl/top.sv
+module top(input logic clk, input logic req_i);   // rename req_i
+`ifdef FORMAL
+  `include "top_sva.svh"                           // not read: FORMAL is not defined
+`endif
+endmodule
+
+// rtl/top_sva.svh
+a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);
+```
+
+Add the file to the filelist, or `` `include `` it, and rename again. A file that uses the same word for
+something else does not stop the rename, and neither does a name that only its own block can use.
+
+The folders an implicit project skips (`build`, `out`, dot-directories, those in `.gitignore`, and the
+ones you exclude) are not looked at, in a project with a `lazyverilog.toml` either. A source you keep
+there is left as it is, without a message, unless the filelist names it.
+
+There is also no message when the server knows no project folder at all: `implicitProject` is `"off"`, or
+the file was opened outside a workspace and a git repository, and there is no `lazyverilog.toml`. Only
+the open files and what they include are renamed then.
+
+In a project with thousands of files that are not indexed, a name that many of them use takes a few
+seconds.
 
 ## Minimal example
 

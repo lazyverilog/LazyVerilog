@@ -1,3 +1,4 @@
+#include "config.hpp"
 #include "implicit_project.hpp"
 #include "scaling.hpp"
 #include "string_utils.hpp"
@@ -138,6 +139,35 @@ TEST_CASE("an implicit scan is the same project until a file comes or goes",
         fs::remove(tree.root / "rtl/a.sv");
     }
     CHECK_FALSE(before.same_project(scan_implicit_root(tree.root)));
+}
+
+TEST_CASE("a scan lists HDL files that are not indexed for their name", "[implicit-project]") {
+    const ScanTree tmp("others");
+    for (const auto* name : {"a.sv", "b.v", "c.svh", "d.vh", "e.svi", "f.inc", "g.vp", "h.svp",
+                             "i.txt", "j.vlog", "sub/k.inc"})
+        tmp.write(name, "");
+    const auto names = [](const std::vector<std::string>& paths) {
+        std::vector<std::string> result;
+        for (const auto& path : paths)
+            result.push_back(fs::path(path).filename().string());
+        std::ranges::sort(result);
+        return result;
+    };
+    using Names = std::vector<std::string>;
+    CHECK(names(scan_implicit_root(tmp.root).others) == Names{"f.inc", "g.vp", "h.svp", "k.inc"});
+
+    // A [design] with extensions of its own hides none of the usual ones.
+    DesignConfig design;
+    design.source_extensions = {".vlog"};
+    design.header_extensions = {".svh"};
+    ImplicitScanLimits limits;
+    limits.explicit_root = &design;
+    limits.top_only = true;
+    const auto scan = scan_implicit_root(tmp.root, {}, limits);
+    CHECK(names(scan.files) == Names{"j.vlog"});
+    CHECK(names(scan.headers) == Names{"c.svh"});
+    CHECK(names(scan.others) ==
+          Names{"a.sv", "b.v", "d.vh", "e.svi", "f.inc", "g.vp", "h.svp"});
 }
 
 TEST_CASE("what an implicit scan leaves out by name alone", "[implicit-project]") {

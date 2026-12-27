@@ -647,6 +647,16 @@ class Analyzer {
     /// What a rename is about, to ask whether a new name is free.
     struct RenameTarget;
 
+    /// What a rename has to know of the project that the index does not hold.
+    struct NotIndexed {
+        /// Files that can be part of it, as normalized paths.  One the index has
+        /// read after all does no harm.
+        std::vector<std::string> files;
+        /// Projects, by root, with others that nobody listed, and why.  Of all
+        /// of them where the root is empty.
+        std::vector<std::pair<std::string, std::string>> unlisted;
+    };
+
     /// Find references to the symbol under a position by walking SyntaxTrees and
     /// verifying candidate tokens resolve to the same definition.
     /// @p this_file_only skips every other file (documentHighlight).
@@ -668,15 +678,16 @@ class Analyzer {
 
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a
-    /// buffer or the index changes.
+    /// buffer or the index changes.  With @p not_indexed also refused when a
+    /// file in there uses the name for the same thing, or it cannot be told.
     std::vector<Location> rename_locations(const std::string& uri, int line, int col,
-                                           const std::string& new_name,
-                                           std::string& refusal) const;
+                                           const std::string& new_name, std::string& refusal,
+                                           const NotIndexed* not_indexed = nullptr) const;
     /// One attempt of rename_locations(); @p changed when a file was read again
     /// meanwhile, and the answer is not to be used.
     std::vector<Location> rename_locations_now(const std::string& uri, int line, int col,
-                                               const std::string& new_name,
-                                               std::string& refusal, bool& changed) const;
+                                               const std::string& new_name, std::string& refusal,
+                                               const NotIndexed* not_indexed, bool& changed) const;
 
     /// Call f(uri, state) for every open document snapshot.
     ///
@@ -1270,6 +1281,15 @@ class Analyzer {
     /// Why @p target cannot be called @p new_name, or nothing.
     static std::string clash(const RenameTarget* target, const std::string& name,
                              const std::string& new_name);
+    /// Why a rename of @p name would leave something behind in @p where, or
+    /// nothing.  @p target: what is renamed, or null for a macro.  @p states: the
+    /// buffers that have a tree.
+    std::string left_behind(const std::string& name, const DocumentState& asking,
+                            const RenameTarget* target,
+                            const std::vector<std::shared_ptr<const DocumentState>>& states,
+                            const std::vector<ExtraIndexInfo>& extra,
+                            const NotIndexed& where) const;
+    class LeftOut;
     /// What find_references() reads, kept until a buffer or the index changes.
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;
@@ -1301,6 +1321,7 @@ class Analyzer {
         std::weak_ptr<const names::Graph> of;
         std::string definitions;
         std::shared_ptr<const names::Graph> graph; ///< null when that adds nothing
+        std::shared_ptr<const std::string> gave_up_with{}; ///< see names::File
     };
     using ExpandedByUri = std::unordered_map<std::string, std::shared_ptr<const ExpandedNames>>;
     mutable ExpandedByUri expanded_names_; ///< under project_names_mutex_
