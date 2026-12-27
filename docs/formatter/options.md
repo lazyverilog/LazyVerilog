@@ -893,7 +893,7 @@ Port declarations are split into 5 sections:
 2. Type + qualifier (`logic`, `wire signed`, etc.)
 3. Packed dimension (`[7:0]`)
 4. Port name; the names of one declaration (`a, b`) share it
-5. Trailing (unpacked dimensions, `= default`, etc.)
+5. Trailing: the unpacked dimensions or the `= default`, up to the `,` or `;`
 
 ### `align`
 
@@ -912,6 +912,11 @@ output      logic                   valid
 // align = true, align_adaptive = false,
 // section1..4_min_width = 1, section5_min_width = 0
 input  logic [7:0] data ,
+output logic       valid
+
+// the same, with a default
+input  logic [7:0] data      ,
+input  logic       enable = 1,
 output logic       valid
 
 // align = false
