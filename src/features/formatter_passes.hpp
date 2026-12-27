@@ -4578,9 +4578,7 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (is_passthrough(tokens[i]))
                 continue;
-            // A format-off region -- its body through the `verilog_format: on`
-            // line -- ends its line, but carries no break.
-            if (first != npos && (starts_line(tokens, i) || tokens[i - 1].lex.is_disabled_region_body)) {
+            if (first != npos && starts_line(tokens, i)) {
                 lines.push_back({first, i});
                 first = npos;
             }

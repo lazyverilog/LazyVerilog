@@ -245,13 +245,20 @@ only the function that takes the engine's columns, the one that moves them with
 their line, and one older writer of header port columns may set a
 `target_column`. It is a check of the source text: it does not see a write
 through a reference to the whole `AlignMetadata`, and it says nothing about how
-a row reader reads its tokens. Three of them still decide more than a role
-says: `can_hold_assignment()` (which lines the statement aligner leaves alone),
-`loop_bodies()` (which `begin` is a loop's) and `add_header_port()` (what a port
-without a direction starts with). The item parser should say that instead. The
-options on which the aligners still differ (`GapRoom`,
-`GridSnap`, `RowLead`, `fixed_sections`, `pushed_off`) keep each one's output as
-it was before the engine; they are not rules anyone chose.
+a row reader reads its tokens. Seven functions still decide more than a role
+says, and the item parser should say it instead:
+
+- `can_hold_assignment()`: which lines the statement aligner leaves alone;
+- `loop_bodies()`: which `begin` is a loop's;
+- `assignment_row()`: which operator is the statement's;
+- `declaration_semicolon()`: which `;` ends a declaration;
+- `unpacked_dimension()`: which `[` after a port's name opens its dimension;
+- `add_header_port()`: what a port without a direction starts with;
+- `after_macro_line()`: where a port after a macro line starts.
+
+The options on which the aligners still differ (`GapRoom`, `GridSnap`,
+`RowLead`, `fixed_sections`, `pushed_off`) keep each one's output as it was
+before the engine; they are not rules anyone chose.
 
 `tests/test_formatter_align.cpp` tests the engine on hand-made rows, and
 `tests/test_formatter_regressions.cpp` the aligners on source text.
