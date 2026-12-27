@@ -244,9 +244,8 @@ aligner in AlignPass gives it two things:
 A new aligner is a spec and a row reader. When a row cannot say what a
 construct needs, the model gets a field for it; the aligner computes no column
 itself. The invariant "the alignment engine computes every column" checks that:
-only the function that takes the engine's columns, the one that moves them with
-their line, and one older writer of header port columns may set a
-`target_column`. It is a check of the source text: it does not see a write
+only the function that takes the engine's columns and the one that moves them
+with their line may set a `target_column`. It is a check of the source text: it does not see a write
 through a reference to the whole `AlignMetadata`, and it says nothing about how
 a row reader reads its tokens. Six functions still decide more than a role
 says, and the item parser should say it instead:
