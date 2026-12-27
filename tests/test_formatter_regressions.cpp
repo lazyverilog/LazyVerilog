@@ -13956,3 +13956,28 @@ TEST_CASE("align by item: what ends a group of statements, declarations and port
                              "endtask\n";
     CHECK(format_stable(body, opts) == body);
 }
+
+TEST_CASE("align by item: the blank that ends an escaped name counts in every enum", "[formatter][regression][align]") {
+    // It is the blank before what comes next, `=` or `,`, whether a member of
+    // the enum has a value or not.
+    FormatOptions opts;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.enum_declaration.align = true;
+    opts.enum_declaration.align_adaptive = false;
+    opts.enum_declaration.enum_name_min_width = 0;
+    opts.enum_declaration.enum_value_min_width = 0;
+    const std::string input = "module m;\n"
+                              "  enum {\n"
+                              "    \\escaped ,\n"
+                              "    bb       ,\n"
+                              "    c\n"
+                              "  } e;\n"
+                              "  enum {\n"
+                              "    \\escaped       ,\n"
+                              "    bb       = 1   ,\n"
+                              "    ccc      = \\zz ,\n"
+                              "    d\n"
+                              "  } f;\n"
+                              "endmodule\n";
+    CHECK(format_stable(input, opts) == input);
+}
