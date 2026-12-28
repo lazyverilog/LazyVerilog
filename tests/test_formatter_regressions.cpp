@@ -14728,3 +14728,17 @@ TEST_CASE("formatter: a declaration's later line has no statement column", "[for
                                  "endmodule\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+TEST_CASE("formatter: a prefix operator after several attributes or a scoped event", "[formatter][regression]") {
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    (* a *) (* b *) ++i;\n"
+                                 "    x = a (* k *) (* l *) + b;\n"
+                                 "    @p::e ++i;\n"
+                                 "    @p::c::e[3].f ++i;\n"
+                                 "    #p::D ++i;\n"
+                                 "    x = p::e[3] - c;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, two_space_options()) == expected);
+}

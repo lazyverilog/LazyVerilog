@@ -477,6 +477,7 @@ private:
         const size_t open = next_code(i + 1);
         return open != npos && kind(open) == TK::OpenParenthesis;
     }
+    static bool joins_name(TK k) { return k == TK::Dot || k == TK::DoubleColon; }
     // The last token of the timing control at `i`.
     size_t control_end(size_t i) const {
         const size_t x = next_code(i + 1);
@@ -494,14 +495,14 @@ private:
         if (k != TK::Identifier && k != TK::SystemIdentifier && k != TK::IntegerLiteral && k != TK::RealLiteral &&
             k != TK::TimeLiteral)
             return i;
-        // `@ev.triggered`, `@bus[3].ack`: a dotted name and its selects.
+        // `@ev.triggered`, `@bus[3].ack`, `@pkg::ev`: a name's parts and selects.
         size_t e = x;
         for (size_t next = k == TK::Identifier ? next_code(e + 1) : npos; next != npos; next = next_code(e + 1)) {
             if (kind(next) == TK::OpenBracket) {
                 e = past_group(next);
                 continue;
             }
-            const size_t name = kind(next) == TK::Dot ? next_code(next + 1) : npos;
+            const size_t name = joins_name(kind(next)) ? next_code(next + 1) : npos;
             if (name == npos || kind(name) != TK::Identifier)
                 break;
             e = name;
@@ -525,7 +526,7 @@ private:
                 before = x == npos ? npos : prev_code(x);
                 if (!part_of_name(before))
                     break;
-            } else if (before != npos && kind(before) == TK::Dot) {
+            } else if (before != npos && joins_name(kind(before))) {
                 before = prev_code(before);
                 if (!part_of_name(before))
                     return npos;
@@ -1981,6 +1982,8 @@ private:
     void operators() {
         bool assigned = false;
         size_t prev = npos;
+        size_t before_attribute = npos;
+        size_t attribute_end = npos;
         for (size_t i = 0; i < size(); ++i) {
             const TK k = kind(i);
             const auto no_left_operand = [&] {
@@ -2015,12 +2018,13 @@ private:
                 assigned = false;
             else if (depth0(i) && is_assignment_op(k))
                 assigned = true;
-            // An attribute is no operand: `(* k *) ++i`, `a (* k *) + b`.
-            prev = i;
-            if (k == TK::CloseParenthesis && t_[i].lex.in_attribute_instance && match(i) != npos &&
-                t_[match(i)].lex.in_attribute_instance && next_code(match(i) + 1) != npos &&
-                kind(next_code(match(i) + 1)) == TK::Star)
-                prev = prev_code(match(i));
+            // An attribute is no operand: `(* k *) (* l *) ++i`, `a (* k *) + b`.
+            if (k == TK::OpenParenthesis && t_[i].lex.in_attribute_instance && match(i) != npos &&
+                next_code(i + 1) != npos && kind(next_code(i + 1)) == TK::Star) {
+                before_attribute = prev;
+                attribute_end = match(i);
+            }
+            prev = i == attribute_end ? before_attribute : i;
         }
     }
 
