@@ -121,7 +121,8 @@ struct WrittenBy {
 WrittenBy written_by(const DefineText& define);
 /// @p text with its comments blanked, so that each_define() finds none in them.
 std::string without_comments(std::string_view text);
-/// The words that the `define`s in @p text write, defaults included.  Sorted.
+/// The words in the `define`s in @p text, but for comments: all that written_by() can
+/// find there, and its parameters and strings, which it tells apart.  Sorted.
 std::vector<std::string> macro_words(std::string_view text);
 /// The files that @p text `include`s, as it names them, in whatever branch of a
 /// conditional; without what leads out of a directory.  Sorted.

@@ -35,6 +35,9 @@ size_t past_line(std::string_view text, size_t at) {
 
 /// Past the comment or string at @p at, or @p at.
 size_t past_quiet(std::string_view text, size_t at) {
+    // Asked at every character of a file.
+    if (text[at] != '"' && text[at] != '/')
+        return at;
     if (text.compare(at, 3, "\"\"\"") == 0) {
         for (at += 3; at < text.size() && text.compare(at, 3, "\"\"\"") != 0; ++at)
             at += text[at] == '\\';
@@ -448,16 +451,28 @@ std::string without_comments(std::string_view text) {
 }
 
 std::vector<std::string> macro_words(std::string_view text) {
-    if (text.find("`define") == text.npos)
-        return {};
-    std::vector<std::string> words;
-    each_define(without_comments(text), [&](const DefineText& define) {
-        for (auto& each : written_by(define).words)
-            words.push_back(std::move(each.word));
-    });
+    constexpr std::string_view kDefine = "`define";
+    std::vector<std::string_view> words;
+    for (auto at = text.find(kDefine); at != text.npos; at = text.find(kDefine, at)) {
+        const auto end = past_line(text, at);
+        const auto line = text.substr(0, end);
+        for (at += kDefine.size(); at < end;) {
+            // A comment only: a macro in a string is called when it is of a `" `".
+            if (line[at] == '/') {
+                at = std::max(past_quiet(line, at), at + 1);
+                continue;
+            }
+            if (line[at] == '\\' && past_escaped(line, at + 1) > at + 1)
+                words.push_back(line.substr(at + 1, past_escaped(line, at + 1) - at - 1));
+            const auto past = past_word(line, at);
+            if (past > at && !std::isdigit(static_cast<unsigned char>(line[at])))
+                words.push_back(line.substr(at, past - at));
+            at = std::max(past, at + 1);
+        }
+    }
     std::ranges::sort(words);
     words.erase(std::ranges::unique(words).begin(), words.end());
-    return words;
+    return {words.begin(), words.end()};
 }
 
 std::vector<std::string> includes_in(std::string_view text) {
