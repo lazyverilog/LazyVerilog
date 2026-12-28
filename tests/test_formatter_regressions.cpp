@@ -14635,3 +14635,21 @@ TEST_CASE("formatter: a comment over lines after a label keeps the column", "[fo
                                  "endmodule\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+namespace {
+FormatOptions two_space_options() {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    return opts;
+}
+} // namespace
+
+// The blank after an escaped macro name ends it: `` `\a+b(c) `` is another name.
+TEST_CASE("formatter: an escaped macro name keeps the blank after it", "[formatter][regression]") {
+    const std::string expected = "module m;\n"
+                                 "  assign x = `\\a+b (a);\n"
+                                 "  assign y = `\\a+b ;\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, two_space_options()) == expected);
+}
