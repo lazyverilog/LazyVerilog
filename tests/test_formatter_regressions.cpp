@@ -14582,3 +14582,39 @@ TEST_CASE("formatter: a modport line of several names has the group's comma colu
                                  "endinterface\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+// An operator that starts a statement, a member or a property has no left
+// operand, whatever closes before it.
+TEST_CASE("formatter: an operator after a header is a prefix", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    if (a)\n"
+                                 "      ++i;\n"
+                                 "    for (;;)\n"
+                                 "      --i;\n"
+                                 "    wait(a) ++i;\n"
+                                 "    assert (a) ++i;\n"
+                                 "    x = (a) - 1;\n"
+                                 "    x = q.sum() with (item) - 1;\n"
+                                 "    x = {a} & z;\n"
+                                 "  end\n"
+                                 "  assert property (@(posedge clk) disable iff (r) |gnt);\n"
+                                 "  assert property (@(posedge clk) if (r) &gnt else |gnt);\n"
+                                 "  assert property (@(posedge clk) accept_on (r) |gnt);\n"
+                                 "  assert property (@(posedge clk iff (a) & b) a iff (b) | c);\n"
+                                 "endmodule\n"
+                                 "class c;\n"
+                                 "  constraint k {\n"
+                                 "    foreach (a[i]) {\n"
+                                 "      a[i] > 1;\n"
+                                 "    }\n"
+                                 "    &x == 1;\n"
+                                 "    if (a)\n"
+                                 "      -x < 1;\n"
+                                 "  }\n"
+                                 "endclass\n";
+    CHECK(format_source(expected, opts) == expected);
+}

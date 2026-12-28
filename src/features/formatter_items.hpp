@@ -1923,10 +1923,20 @@ private:
     }
     // Can the code token `p` end an operand?  A name, a literal, a closer,
     // a postfix `++`; not a macro that ends its item, nor the end of a timing
-    // control (`@(e) ++i;`, `##1 !b`).
+    // control (`@(e) ++i;`, `##1 !b`), a control header (`if (c) |a`) or a
+    // property's abort condition (`disable iff (r) |a`, `accept_on (r) |a`).
+    // Any other `iff` takes an expression: `@(e iff (a) & b)`.
     bool ends_operand(size_t p) const {
-        if (ends_item(p) || control_before(p) != npos)
+        if (ends_item(p) || control_before(p) != npos || bracket(p) == BracketKind::ControlHeader)
             return false;
+        if (kind(p) == TK::CloseParenthesis && match(p) != npos && match(p) < p)
+            if (const size_t owner = prev_code(match(p)); owner != npos) {
+                const TK o = kind(owner);
+                const size_t before = o == TK::IffKeyword ? prev_code(owner) : npos;
+                if ((before != npos && kind(before) == TK::DisableKeyword) || o == TK::AcceptOnKeyword ||
+                    o == TK::RejectOnKeyword || o == TK::SyncAcceptOnKeyword || o == TK::SyncRejectOnKeyword)
+                    return false;
+            }
         const TK k = kind(p);
         if (k == TK::DoublePlus || k == TK::DoubleMinus)
             return role(p) != TokenRole::PrefixOperator;
@@ -1941,9 +1951,9 @@ private:
     // one (`if (a <= b)`, `{a <= b}`) or after another (`y = a <= b;`,
     // `q <= a <= b;`) it compares.
     //
-    // An operator after nothing that can end an operand (`=`, `(`, `,`,
-    // `?`, another operator, a keyword, a macro that ends its item) has no
-    // left operand: a PrefixOperator -- `-a`, `&c`, `~^x`, `++i`, and a
+    // An operator that starts an item or a member, or after nothing that can
+    // end an operand (`=`, `(`, `,`, `?`, another operator, a keyword, a
+    // macro that ends its item) has no left operand: a PrefixOperator -- `-a`, `&c`, `~^x`, `++i`, and a
     // binary-only one (`@*`).  After an operand `-`, `&`, ... are binary and
     // `++`/`--` postfix.  A `<=` that would assign takes PrefixOperator there
     // too (`q = 1;` then `<= d;`, half-written): it still assigns, but
@@ -1955,15 +1965,18 @@ private:
         size_t prev = npos;
         for (size_t i = 0; i < size(); ++i) {
             const TK k = kind(i);
+            const auto no_left_operand = [&] {
+                return prev == npos || t_[i].immutable.syntax.starts_item || member_start(i) || !ends_operand(prev);
+            };
             if (k == TK::LessThanEquals) {
                 const SyntaxFacts& s = t_[i].immutable.syntax;
                 const bool nested = s.paren_depth > 0 || s.bracket_depth > 0 || s.brace_depth > 0;
-                const bool prefix = prev == npos || !ends_operand(prev);
+                const bool prefix = no_left_operand();
                 set_role(i, prefix             ? TokenRole::PrefixOperator
                             : nested || assigned ? TokenRole::RelationalLessEqual
                                                  : TokenRole::NonblockingAssign);
             } else if ((is_unary_op(k) || is_sign_or_reduction_op(k) || is_binary_op(k)) &&
-                       role(i) == TokenRole::None && (prev == npos || !ends_operand(prev))) {
+                       role(i) == TokenRole::None && no_left_operand()) {
                 set_role(i, TokenRole::PrefixOperator);
             }
             // The roles above go on every token of their kind, a directive's
