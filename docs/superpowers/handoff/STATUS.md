@@ -34,8 +34,9 @@ Seen fixed on main: findings 1, 2, 5, 6, 8, 10, 12, 13, 21, 22; 3 follows the po
 nested 6000 deep, `case (s) inside`, `initial ##1`, labels first in a block, `(* k *)` / `/* b */ module`, a macro-only struct body,
 `` foo #(3) `I(a) `` and own-line comments in one statement are no longer slow (8000 lines: 0.1 s), AutoFunc's column mix (rewritten).
 `x[a<1]` without blanks is index spacing, no bug.
-Open, a stack, merged in this order, all reviewed READY with the whole Linux suite passed: #404 an escaped macro name (17); #405 `++i` after
-`@a[3]`, `wait_order (...)`, `(* k *)` and a macro, `with {...}` in a production, `` a -> {`W} b < 3; ``; #406 a declaration's later line (27, 28).
+Merged since: #404 an escaped macro name (17); #405 `++i` after `@a[3]`, `wait_order (...)`, `(* k *)` and a macro, `with {...}` in a
+production, `` a -> {`W} b < 3; ``; #406 a declaration's later line (27, 28). Open: #407, test only, the self-check of the scaling helper (it
+failed in CI on Windows and macOS with nothing wrong; both causes are inferred from logs, its own CI run is the check).
 Still open, small: 14, 25, 26, 29; `++ i` after two attributes in a row and after `@p::e[3]`; later lines of `assign a = 1, // c`, `defparam` and
 `specparam` are padded as statements; the inner set of `` x -> { y -> {`W} } `` stays inline; an operator macro after a `with {...}` block.
 

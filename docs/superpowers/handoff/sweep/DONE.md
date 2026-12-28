@@ -83,3 +83,6 @@
 | several modport names on a line had no `,` column (33) | #400 | independent review; macOS not awaited |
 | `if (a) ++i;` became `++ i` | #401 | independent review; macOS not awaited |
 | a comment over lines after a label widened the column (32) | #402 | independent review; macOS not awaited |
+| an escaped macro name left the whole file unformatted (17) | #404 | independent review; darwin-arm64 failed in the scaling helper's self-check only (#407) |
+| `++i` after more controls, `with {...}` in a production, macro set in a constraint | #405 | independent review; green on every platform, Windows after one re-run (#407's test) |
+| a declaration's later line got the statement column (27, 28) | #406 | independent review; macOS cancelled |
