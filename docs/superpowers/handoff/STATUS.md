@@ -38,7 +38,9 @@ Merged since: #404 an escaped macro name (17); #405 `++i` after `@a[3]`, `wait_o
 production, `` a -> {`W} b < 3; ``; #406 a declaration's later line (27, 28). #407 the self-check of the scaling
 helper (its loop went through a volatile; the process's clock lags); #409 `++i` after several attributes and `@pkg::ev`; #410 a later line of a
 statement (`defparam`, `specparam`, `assign`, `b} = c;`) has no statement column (changes output with `tab_align`: 6 of 1376 corpus files).
-Still open, small: 14, 25, 26, 29; `@$unit::e++ i`, `@C #(3)::e++ i`, `@local::e++ i`; the inner set of `` x -> { y -> {`W} } `` stays inline; an
+14 is no bug: `docs/formatter/options.md` ("Alignment") leaves a trailing `//` comment out of the width. Reproduced on 1016080, a new layout and
+so for the owner: with a limit an event list never breaks at `or` or `,` (`always @(posedge a or negedge b ...)`); no `always` in the corpus is that long.
+Still open, small: 25, 26, 29; `@$unit::e++ i`, `@C #(3)::e++ i`, `@local::e++ i`; the inner set of `` x -> { y -> {`W} } `` stays inline; an
 operator macro after a `with {...}` block.
 
 **Part A is done** (second session): #387 to #393 are merged, all on `sweep/DONE.md`. The rest of this section is history. **Next: the owner's
