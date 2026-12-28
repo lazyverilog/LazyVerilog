@@ -3339,6 +3339,17 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
                         "endmodule\nmodule p(input logic <clk>);\n" + off + "endmodule\n"},
                {"f.svh", "`ifndef G\n`define G\nassert property (@(posedge clk) 1);\n`endif\n"}},
               "refused"},
+             // What is before it is no unit of its own.
+             {{{"p.sv", "module p(input logic <clk>);\n`ifdef FORMAL\n`include \"g.svh\"\n`endif\nendmodule\n"},
+               {"q.sv", "module q(input logic clk);\n`include \"f.svh\"\nendmodule\n"},
+               {"g.svh", "interface class ic; endclass\n`define TB module tb;\n`include \"f.svh\"\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 "},
+             // Twice, and the guard of it: each branch is read.
+             {{{"p.sv", "`ifdef A\n`include \"h.svh\"\n`endif\n`ifdef B\n`include \"h.svh\"\n`endif\n"
+                        "module p(input logic <clk>);\nendmodule\n"},
+               {"h.svh", "`ifndef H\n`define H\nclass hc; int clk; endclass\n`endif\n"}},
+              "p.sv:7 "},
              // None that is read: in a comment, in a macro nobody calls, of no file.
              {{{"p.sv", "module p(input logic <clk>);\n// `include \"f.svh\"\n/* `include \"f.svh\" */\n"
                         "`define INC `include \"f.svh\"\n`ifdef SIM\ninitial $display(clk);\n"
@@ -3426,24 +3437,51 @@ TEST_CASE("a file that nobody indexed is read with the switched-off include of i
 
 TEST_CASE("a package that nobody indexed stops a rename only if it can mean the name",
           "[rename-complete][off-include]") {
-    const auto refusal_with = [](const std::string& package) {
-        const Project project(
-            "name", {{"p.sv", "`ifdef UVM\n`include \"lib/u.svh\"\n`endif\npackage k;\nclass c;\nint <name>;\n"
-                              "endclass\nendpackage\n"},
-                     {"lib/u.svh", "package u;\n`include \"x.svh\"\nendpackage\n"},
-                     {"lib/x.svh", package}});
+    // Outside of the project, whose files the server does not list.
+    const auto why = [](const std::string& declaring, const std::string& package,
+                        const std::string& x) {
+        const std::vector<std::pair<std::string, std::string>> files{
+            {"k.sv", declaring},
+            {"p.sv", "`ifdef UVM\n`include \"lib/u.svh\"\n`endif\nmodule p; endmodule\n"},
+            {"lib/u.svh", package + "\n`include \"x.svh\"\nendclass endpackage\n"},
+            {"lib/x.svh", x}};
+        const Project project("name", files);
         Analyzer analyzer;
-        project.load(analyzer, "p.sv", false);
-        const auto& file = project.file("p.sv");
+        project.load(analyzer, "k.sv", false);
+        const auto& file = project.file("k.sv");
         const auto at = Project::position(file.text, file.marks.front());
         std::string refusal;
-        analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal);
+        const Analyzer::NotIndexed none;
+        analyzer.rename_locations(project.uri("k.sv"), at.line, at.character, "other", refusal, &none);
         return refusal;
     };
-    CHECK(refusal_with("class o; int name; function void f(o x); x.name = 1; endfunction endclass\n") ==
-          "");
-    CHECK_THAT(refusal_with("function void f(k::c x); x.name = 1; endfunction\n"),
-               Catch::Matchers::ContainsSubstring("x.svh, which is not indexed"));
+    const std::string k = "package k; class c; int <name>; endclass class d extends c; endclass endpackage\n";
+    const std::string own = "int name, u; function void print(); name = 1; endfunction\n";
+    CHECK(why(k, "package u; class o;", own) == "");
+    CHECK(why("module u; int <name>; initial name = 1; endmodule\n", "package u; class o;", own) == "");
+    CHECK(why("module m; function void print(); int <name>; name = 1; endfunction endmodule\n",
+              "package u; class o;", own) == "");
+    CHECK_THAT(why(k, "package u; import k::*; class o;", "function void f(d x); x.name = 1; endfunction\n"),
+               Catch::Matchers::ContainsSubstring("x.svh"));
+}
+
+TEST_CASE("a package that nobody indexed is read with the indexed file it includes",
+          "[rename-complete][off-include]") {
+    const Project project(
+        "fld", {{"k.sv", "package k; class c; int <fld>; endclass endpackage\n"},
+                {"p.sv", "`ifdef UVM\n`include \"u.svh\"\n`endif\nmodule p; endmodule\n"},
+                {"u.svh", "package u; class o extends k::c;\n`include \"x.svh\"\nendclass endpackage\n"},
+                {"x.svh", "function void f(); fld = 1; endfunction\n"},
+                {"q.sv", "class e; int fld;\n`include \"x.svh\"\nendclass\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "k.sv", false);
+    const auto& file = project.file("k.sv");
+    const auto at = Project::position(file.text, file.marks.front());
+    std::string refusal;
+    // k.sv, x.svh, and q.sv, whose `fld` that text means as well.
+    CHECK(analyzer.rename_locations(project.uri("k.sv"), at.line, at.character, "other", refusal)
+              .size() == 3);
+    CHECK(refusal == "");
 }
 
 TEST_CASE("a rename reads again what changed on the disk with no event", "[rename-complete][on-disk]") {

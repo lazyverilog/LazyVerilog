@@ -71,6 +71,9 @@ std::vector<UnreadName> unread_includes(std::string_view text, const Includes& w
 void only_not_taken(std::string_view text, const Graph& graph, std::vector<UnreadName>& places);
 /// Whether every branch of a conditional that has the offset @p a has @p b too.
 bool taken_with(std::string_view text, size_t a, size_t b);
+/// @p text with the branches of each conditional that has the offset @p at, and of any
+/// other the first with none of the offsets @p without.
+std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without);
 /// Whether the offset @p at is in a module, an interface, a package or a program.
 bool in_design_unit(std::string_view text, size_t at);
 

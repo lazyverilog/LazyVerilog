@@ -947,6 +947,12 @@ std::vector<UnreadName> unread_includes(std::string_view text, const Includes& w
 
 namespace {
 
+void blank(std::string& in, size_t start, size_t end) {
+    for (auto i = start; i < end; ++i)
+        if (in[i] != '\n' && in[i] != '\r')
+            in[i] = ' ';
+}
+
 struct Chain {
     std::vector<std::pair<size_t, size_t>> branches;
 };
@@ -1064,11 +1070,6 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
     };
 
     const auto [chains, directives] = conditionals(text);
-    const auto blank = [](std::string& in, size_t start, size_t end) {
-        for (auto i = start; i < end; ++i)
-            if (in[i] != '\n' && in[i] != '\r')
-                in[i] = ' ';
-    };
 
     if (calls.empty() && std::ranges::none_of(unread, [&](const auto& each) {
             return not_taken(text, chains, each, read);
@@ -1153,21 +1154,48 @@ bool taken_with(std::string_view text, size_t a, size_t b) {
     return true;
 }
 
+std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without) {
+    std::string result(text);
+    const auto [chains, directives] = conditionals(text);
+    for (const auto& [start, end] : directives)
+        blank(result, start, end);
+    for (const auto& chain : chains) {
+        const auto has = [](const auto& branch, size_t offset) {
+            return branch.first <= offset && offset < branch.second;
+        };
+        auto taken = std::ranges::find_if(
+            chain.branches, [&](const auto& branch) { return has(branch, at); });
+        if (taken == chain.branches.end())
+            taken = std::ranges::find_if(chain.branches, [&](const auto& branch) {
+                return std::ranges::none_of(without, [&](size_t each) { return has(branch, each); });
+            });
+        for (auto it = chain.branches.begin(); it != chain.branches.end(); ++it)
+            if (it != taken)
+                blank(result, it->first, it->second);
+    }
+    return result;
+}
+
 bool in_design_unit(std::string_view text, size_t at) {
     static const std::unordered_set<std::string_view> opens{"module", "macromodule", "package",
                                                             "interface", "program"};
     static const std::unordered_set<std::string_view> closes{"endmodule", "endpackage",
                                                              "endinterface", "endprogram"};
-    bool inside = false;
-    std::string_view before;
-    each_word(only_code(text.substr(0, at)), [&](std::string_view word) {
-        if (closes.contains(word))
-            inside = false;
-        else if (opens.contains(word) && before != "virtual" && before != "extern")
-            inside = true;
-        before = word == "virtual" ? "virtual" : word == "extern" ? "extern" : "";
+    auto code = only_code(text);
+    each_define(text, [&](const DefineText& define) {
+        blank(code, size_t(define.name.data() - text.data()),
+              size_t(define.body.data() - text.data()) + define.body.size());
     });
-    return inside;
+    std::optional<size_t> opened;
+    std::string_view before;
+    each_word(std::string_view(code).substr(0, at), [&](std::string_view word) {
+        if (closes.contains(word) || (word == "class" && before == "interface"))
+            opened.reset();
+        else if (opens.contains(word) && before != "virtual" && before != "extern")
+            opened = size_t(word.data() - code.data());
+        before = word;
+    });
+    return opened && taken_with(text, *opened, at);
 }
 
 std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
