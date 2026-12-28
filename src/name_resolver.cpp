@@ -140,8 +140,18 @@ Project::Reach Project::reach(DeclRef ref) const {
         return Reach::Never;
     if (kind == ScopeKind::Block || kind == ScopeKind::Subroutine)
         return Reach::Dotted;
-    return kind == ScopeKind::Module || kind == ScopeKind::Interface ? Reach::Bound
-                                                                     : Reach::Anywhere;
+    switch (kind) {
+    case ScopeKind::Struct:
+        return Reach::Member;
+    case ScopeKind::Module:
+    case ScopeKind::Interface:
+    case ScopeKind::Generate:
+        return Reach::Bound;
+    case ScopeKind::Class:
+        return Reach::Inherited;
+    default:
+        return Reach::Anywhere;
+    }
 }
 
 std::span<const DeclRef> Project::unit(std::string_view name) const {

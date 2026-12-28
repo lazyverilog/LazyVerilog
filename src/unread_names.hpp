@@ -23,8 +23,11 @@ struct UnreadName {
     size_t argument{0};
     size_t call{std::string_view::npos};
     bool dotted{false}; ///< after a `.` or a `::`
-    /// The macro whose own text can write the name, when this is the call of one.
+    /// The macro whose own text can write the name, when this is the call of one; and
+    /// what the file has where a name of elsewhere stands without a dot.
     std::string writer;
+    bool binds{false};    ///< a `bind`, or `task i.f();`: those of a module, an interface
+    bool inherits{false}; ///< a class, a `with`, or `function void c::f();`: of a class
 };
 /// What stands before a word in the text of a macro.
 enum class Before : uint8_t {
@@ -93,20 +96,33 @@ struct DefineText {
 /// Calls @p f with every `define in @p text, whatever branch of a conditional or
 /// comment it is in.
 void each_define(std::string_view text, const std::function<void(const DefineText&)>& f);
+/// Where a word stands in the text of a macro.
+struct Stands {
+    Before before{Before::Other};
+    /// Or first in an argument of a call of this macro, whose text tells what stands
+    /// before it; `before` is then of the call.
+    std::string macro{};
+    size_t argument{0};
+};
 /// A word the text of a `define writes itself: no parameter, comment or string.
 struct Written {
     std::string word;
     bool call{false}; ///< of a macro
-    Writes how;
+    Stands at;
+    int param{-1};           ///< as in Writes
     std::vector<bool> given; ///< of a call: whether it gives its first, second ... argument
 };
-std::vector<Written> written_by(const DefineText& define);
+struct WrittenBy {
+    std::vector<Written> words;
+    std::vector<std::vector<Stands>> params; ///< where each is used
+};
+WrittenBy written_by(const DefineText& define);
 /// @p text with its comments blanked, so that each_define() finds none in them.
 std::string without_comments(std::string_view text);
 /// The words that the `define`s in @p text write, defaults included.  Sorted.
 std::vector<std::string> macro_words(std::string_view text);
-/// The names, without their directories, of the files that @p text `include`s, in
-/// whatever branch of a conditional.
+/// The files that @p text `include`s, as it names them, in whatever branch of a
+/// conditional; without what leads out of a directory.  Sorted.
 std::vector<std::string> includes_in(std::string_view text);
 /// Calls @p f with what stands in the parentheses of every macro call in @p text,
 /// those of a call in it included, and what a `define has there.

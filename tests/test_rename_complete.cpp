@@ -3190,6 +3190,13 @@ TEST_CASE("how a macro writes the name tells whose it can be", "[rename-complete
              // What stands before the call.
              {branches("`define A clk", "`define A b"), "assign b = u.`A;", true, true},
              {branches("`define N clk\n`define A u.`N", "`define A b"), "assign b = `A;", true, true},
+             // In an argument, as the macro it is given to uses that.
+             {"`define H(s) u.s\n" + branches("`define A `H(clk)", "`define A b"), "assign b = `A;", true, true},
+             {"`define H(s) u.s\n" + branches("`define A(s = clk) `H(s)", "`define A(s = clk) b"),
+              "assign b = `A();", true, true},
+             {"`define H(s) !s\n" + branches("`define A `H(clk)", "`define A b"), "assign b = `A;", false, true},
+             {"`define H(i) u.\n" + branches("`define A `H(0) clk", "`define A b"), "assign b = `A;", true, true},
+             {branches("`define A(m) bind m q v(.c(clk));", "`define A(m)"), "`A(p)", true, true},
          }) {
         CAPTURE(each.defines, each.call);
         const Project project("clk", {{"m.svh", each.defines},
@@ -3207,6 +3214,65 @@ TEST_CASE("how a macro writes the name tells whose it can be", "[rename-complete
             CAPTURE(from, refusal);
             CHECK(refusal.empty() != (from == "p.sv" ? each.refused : each.refused_there));
         }
+    }
+}
+
+TEST_CASE("a bare name in a macro is no member, and is one of the module around it",
+          "[rename-complete][macro-rename]") {
+    const std::string header = "`ifdef SIM\n`define A(x) assert property (@(posedge clk) x);\n"
+                               "`define K '{clk: 1}\n`else\n`define A(x)\n`define K 0\n`endif\n";
+    struct Case {
+        std::string declares, uses;
+        bool refused;
+    };
+    const std::string around = "module t(input logic clk, a);\n  `A(a)\nendmodule\n";
+    for (const auto& each : std::vector<Case>{
+             {"package p; typedef struct packed {logic <clk>;} s_t; endpackage\n", around, false},
+             {"package p; typedef struct packed {logic <clk>;} s_t; endpackage\n",
+              "module t; p::s_t s = `K; endmodule\n", true},
+             {"class c; bit <clk>; endclass\n", around, false},
+             {"class c; bit <clk>; endclass\n",
+              "class d extends c; task f(bit a); `A(a) endtask endclass\n", true},
+             {"class c; bit <clk>; extern task f(); endclass\n", "task c::f(); `A(1) endtask\n", true},
+             // A fragment of the module, wherever it is `include`d.
+             {"module p(input logic <clk>);\n  if (1) begin : g\n`include \"f.svh\"\n  end\nendmodule\n", "", true},
+             {"module p(input logic <clk>);\n`ifdef OFF\n`include \"f.svh\"\n`endif\nendmodule\n", "", true},
+         }) {
+        CAPTURE(each.declares, each.uses);
+        const Project project("clk", {{"m.svh", header},
+                                      {"f.svh", "`A(1)\n"},
+                                      {"p.sv", "`include \"m.svh\"\n" + each.declares},
+                                      {"t.sv", "`include \"m.svh\"\n" + each.uses},
+                                      {"x.sv", "`include \"m.svh\"\nmodule x;\n`include \"f.svh\"\nendmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "p.sv", false);
+        const auto& file = project.file("p.sv");
+        const auto at = Project::position(file.text, file.marks.front());
+        std::string refusal;
+        analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal);
+        CAPTURE(refusal);
+        CHECK(refusal.empty() != each.refused);
+    }
+}
+
+TEST_CASE("macros that call each other many times over do not hold up a rename",
+          "[rename-complete][macro-rename]") {
+    std::string defines = "`ifdef OFF\n`define A0 c.fld +\n";
+    for (int i = 1; i <= 40; ++i) {
+        const auto before = "`A" + std::to_string(i - 1);
+        defines += "`define A" + std::to_string(i) + " " + before + " " + before + "\n";
+    }
+    defines += "`define L1 `L2\n`define L2 `L1 `A1\n`else\n`define A40 0 +\n`define L1 0 +\n`endif\n";
+    for (const std::string call : {"`A40", "`L1"}) {
+        const Project project("fld", {{"a.sv", "class C; int <fld>; endclass\n"},
+                                      {"b.sv", defines + "module m;\n  C c;\n  int a = " + call +
+                                                   " 0;\nendmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        std::string refusal;
+        analyzer.rename_locations(project.uri("a.sv"), 0, 13, "other", refusal);
+        CAPTURE(call, refusal);
+        CHECK(refusal.find("the macro `") != std::string::npos);
     }
 }
 

@@ -310,7 +310,7 @@ static std::vector<bool> given_at(std::string_view text, size_t at) {
     return given;
 }
 
-/// What stands before @p at in @p text, of a macro or a default.
+/// What stands before @p at in @p text, of a macro, a default or an argument.
 static Before before_in(std::string_view text, size_t at) {
     while (at > 0 && (std::isspace(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '\\'))
         --at;
@@ -318,19 +318,54 @@ static Before before_in(std::string_view text, size_t at) {
         return Before::Nothing;
     if (text[at - 1] == '.' || (at > 1 && text.substr(at - 2, 2) == "::"))
         return Before::Dot;
+    // Behind the call of a macro, which can end with a dot.
+    if (text[at - 1] == ')') {
+        for (size_t depth = 0; at > 0;) {
+            --at;
+            depth += text[at] == ')';
+            if (text[at] == '(' && --depth == 0)
+                break;
+        }
+        while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1])))
+            --at;
+    }
     const auto end = at;
     while (at > 0 && is_word(text[at - 1]))
         --at;
     return at < end && at > 0 && text[at - 1] == '`' ? Before::Dot : Before::Other;
 }
 
-std::vector<Written> written_by(const DefineText& define) {
-    std::vector<Written> found;
-    // How each parameter is used: its default stands there.
-    std::vector<Before> used(define.params.size(), Before::Other);
+WrittenBy written_by(const DefineText& define) {
+    WrittenBy found;
+    found.params.resize(define.params.size());
+    // The names of the module in a `bind` stand there without a dot.
+    bool binds = false;
+    each_word(define.body, [&](std::string_view word) { binds |= word == "bind"; });
     const auto read = [&](std::string_view text, int param) {
+        struct Open {
+            std::string_view macro;
+            Before before;
+            size_t depth, start, argument{0};
+        };
+        std::vector<Open> calls;
+        size_t depth = 0;
         bool in_string = false; // between `" and `"
+        const auto stands = [&](size_t at) -> Stands {
+            if (binds)
+                return {Before::Dot};
+            if (calls.empty())
+                return {before_in(text, at)};
+            const auto& in = calls.back();
+            const auto before = before_in(text.substr(in.start), at - in.start);
+            if (before != Before::Nothing)
+                return {before};
+            return {calls.size() > 1 ? Before::Dot : in.before, std::string(in.macro), in.argument};
+        };
         for (size_t at = 0; at < text.size();) {
+            if (text.compare(at, 4, "`\\`\"") == 0) {
+                at += 4;
+                continue;
+            }
             if (text.compare(at, 2, "`\"") == 0) {
                 in_string = !in_string;
                 at += 2;
@@ -340,8 +375,18 @@ std::vector<Written> written_by(const DefineText& define) {
                 at = past;
                 continue;
             }
-            const bool escaped = text[at] == '\\';
-            if (!escaped && !is_word(text[at])) {
+            const char c = text[at];
+            const bool escaped = c == '\\' && !in_string;
+            if (!escaped && !is_word(c)) {
+                depth += c == '(' || c == '[' || c == '{';
+                if (c == ')' || c == ']' || c == '}') {
+                    if (!calls.empty() && calls.back().depth == depth)
+                        calls.pop_back();
+                    depth -= depth > 0;
+                } else if (c == ',' && !calls.empty() && calls.back().depth == depth) {
+                    ++calls.back().argument;
+                    calls.back().start = at + 1;
+                }
                 ++at;
                 continue;
             }
@@ -353,29 +398,29 @@ std::vector<Written> written_by(const DefineText& define) {
             if (word.empty() || std::isdigit(static_cast<unsigned char>(word[0])) ||
                 (in_string && !call))
                 continue;
-            const auto before = before_in(text, start - (call || escaped));
+            const auto first = start - (call || escaped);
             if (const auto it = std::ranges::find(define.params, word);
                 it != define.params.end() && !call) {
-                auto& all = used[size_t(it - define.params.begin())];
-                all = std::max(all, before);
+                found.params[size_t(it - define.params.begin())].push_back(stands(first));
                 continue;
             }
-            found.push_back({std::string(word), call, {before, param},
-                             call ? given_at(text, at) : std::vector<bool>{}});
+            auto place = stands(first);
+            // `'{clk: 1}` is the member of a struct.
+            if (const auto next = past_gap(text, at);
+                !call && text.compare(next, 1, ":") == 0 && text.compare(next, 2, "::") != 0)
+                place = {Before::Dot};
+            found.words.push_back({std::string(word), call, std::move(place), param,
+                                   call ? given_at(text, at) : std::vector<bool>{}});
+            if (const auto open = past_gap(text, at); call && text.compare(open, 1, "(") == 0) {
+                calls.push_back({word, before_in(text, first), ++depth, open + 1});
+                at = open + 1;
+            }
         }
     };
     read(define.body, -1);
-    for (size_t i = 0; i < define.defaults.size(); ++i) {
-        auto text = define.defaults[i];
-        const auto equals = text.find('=');
-        if (equals == text.npos)
-            continue;
-        const auto first = found.size();
-        read(text.substr(equals + 1), int(i));
-        for (auto at = first; at < found.size(); ++at)
-            if (found[at].how.before == Before::Nothing)
-                found[at].how.before = used[i];
-    }
+    for (size_t i = 0; i < define.defaults.size(); ++i)
+        if (const auto equals = define.defaults[i].find('='); equals != std::string_view::npos)
+            read(define.defaults[i].substr(equals + 1), int(i));
     return found;
 }
 
@@ -406,7 +451,7 @@ std::vector<std::string> macro_words(std::string_view text) {
         return {};
     std::vector<std::string> words;
     each_define(without_comments(text), [&](const DefineText& define) {
-        for (auto& each : written_by(define))
+        for (auto& each : written_by(define).words)
             words.push_back(std::move(each.word));
     });
     std::ranges::sort(words);
@@ -424,8 +469,14 @@ std::vector<std::string> includes_in(std::string_view text) {
         const auto last = text.find_first_of("\">\n", first + 1);
         if (last == text.npos || text[last] == '\n')
             continue;
-        const auto path = text.substr(first + 1, last - first - 1);
-        found.emplace_back(path.substr(path.find_last_of("/\\") + 1)); // npos + 1 is 0
+        std::string path(text.substr(first + 1, last - first - 1));
+        std::ranges::replace(path, '\\', '/');
+        for (const std::string_view up : {"/../", "/./"})
+            if (const auto after = path.rfind(up); after != path.npos)
+                path.erase(0, after + up.size());
+        while (path.starts_with("../") || path.starts_with("./"))
+            path.erase(0, path.find('/') + 1);
+        found.push_back(std::move(path));
     }
     std::ranges::sort(found);
     found.erase(std::ranges::unique(found).begin(), found.end());
@@ -630,6 +681,22 @@ int macro_written_on(std::string_view text, std::string_view name) {
                : 1 + int(std::ranges::count(text.substr(0, found), '\n'));
 }
 
+/// UnreadName::binds and inherits, of a file.
+static std::pair<bool, bool> without_a_dot(std::string_view text) {
+    bool binds = false, inherits = false;
+    each_word(text, [&](std::string_view word) {
+        binds |= word == "bind";
+        inherits |= word == "class" || word == "with";
+        if (word != "function" && word != "task" && word != "constraint")
+            return;
+        const auto at = size_t(word.data() - text.data()) + word.size();
+        const auto head = text.substr(at, std::min(text.find_first_of("(;{", at), text.size()) - at);
+        inherits |= head.find("::") != head.npos;
+        binds |= head.find('.') != head.npos;
+    });
+    return {binds, inherits};
+}
+
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                                      std::string_view only, const Writers& writers) {
     std::unordered_set<uint64_t> read;
@@ -678,7 +745,7 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
         bool written{false}; ///< the name, by it or by what it is given
     };
     std::vector<Open> calls;
-    std::optional<bool> binds;
+    std::optional<std::pair<bool, bool>> context;
     /// The call at @p tick of the macro whose name ends at @p end.
     const auto called = [&](std::string_view macro, size_t tick, size_t end) {
         const auto col = place_of(tick);
@@ -690,21 +757,19 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
         if (it == writers.end() || written_here)
             return written_here;
         const auto given = given_at(text, end);
-        // The names of the module in a `bind` stand there without a dot.
-        if (!binds) {
-            binds = false;
-            each_word(text, [&](std::string_view word) { binds = *binds || word == "bind"; });
-        }
+        if (!context)
+            context = without_a_dot(text);
         const auto site = calls.empty() ? before_in(text, tick) : Before::Dot;
         UnreadName each{only, tick, line, col, {}};
         for (const auto& how : it->second) {
             if (how.param >= 0 && size_t(how.param) < given.size() && given[size_t(how.param)])
                 continue;
             each.writer = it->first;
-            each.dotted |= *binds || how.before == Before::Dot ||
+            each.dotted |= how.before == Before::Dot ||
                            (how.before == Before::Nothing && site == Before::Dot);
         }
         each.call = calls.empty() ? std::string_view::npos : calls.front().tick;
+        std::tie(each.binds, each.inherits) = *context;
         if (!each.writer.empty())
             found.push_back(std::move(each));
         return false;

@@ -216,7 +216,7 @@ class NameWriters {
                     if (!source.has(word))
                         continue;
                     for (const auto& define : source.defines())
-                        if (std::ranges::any_of(define.words, [&](const auto& each) {
+                        if (std::ranges::any_of(define.text.words, [&](const auto& each) {
                                 return each.word == word && (each.call || !calls);
                             }) &&
                             defined_.try_emplace(define.name).second)
@@ -229,7 +229,7 @@ class NameWriters {
         for (size_t i = 0; i < sources_.size(); ++i) {
             auto& source = sources_[i];
             by_uri_.emplace(source.uri, i);
-            by_name_[source.uri.substr(source.uri.rfind('/') + 1)].push_back(i);
+            by_name_[file_name(source.uri)].push_back(i);
             if (source.outside) {
                 for (auto& [macro, uris] : defined_)
                     if (source.has(macro) &&
@@ -275,7 +275,9 @@ class NameWriters {
             if (!reading)
                 reading.emplace(Reading{file, visible_from(file), {}, {}});
             if (outside && std::ranges::none_of(defined_.at(*call.macro), [&](const auto& uri) {
-                    return reading->visible.contains(uri) && sources_[by_uri_.at(uri)].outside;
+                    const auto at = by_uri_.find(uri);
+                    return reading->visible.contains(uri) && at != by_uri_.end() &&
+                           sources_[at->second].outside;
                 }))
                 continue;
             if (const auto& how = writes(*reading, *call.macro); !how.empty())
@@ -284,11 +286,22 @@ class NameWriters {
         return found;
     }
 
+    /// @p files and what they `include`, in any branch of a conditional.
+    std::unordered_set<std::string> included_by(const std::set<std::string_view>& files) {
+        std::unordered_set<std::string> found;
+        for (const auto file : files)
+            found.merge(visible_from({std::string(file), {}}));
+        return found;
+    }
+
   private:
     struct Define {
         std::string name;
-        std::vector<names::Written> words;
+        names::WrittenBy text;
     };
+    static std::string file_name(std::string_view path) {
+        return std::string(path.substr(path.rfind('/') + 1)); // npos + 1 is 0
+    }
     struct Source {
         std::string uri;
         const DocumentState* open;
@@ -337,7 +350,8 @@ class NameWriters {
         const names::File& file;
         std::unordered_set<std::string> visible;
         std::unordered_map<std::string, std::vector<names::Writes>> writes;
-        std::unordered_set<std::string> now; ///< being looked at
+        /// By macro and parameter.
+        std::map<std::pair<std::string, size_t>, names::Before> used;
     };
 
     names::File file_at(const std::string& uri) const {
@@ -367,7 +381,7 @@ class NameWriters {
             if (seen.insert(uri).second)
                 todo.push_back(uri);
         };
-        std::unordered_set<std::string> names; // that a parse found the file of
+        std::vector<std::string> read; // by a parse, or found for an `include`
         while (!todo.empty()) {
             const auto it = by_uri_.find(todo.back());
             todo.pop_back();
@@ -375,69 +389,145 @@ class NameWriters {
                 continue;
             auto& source = sources_[it->second];
             for (const auto& uri : source.dependencies()) {
-                names.insert(uri.substr(uri.rfind('/') + 1));
+                read.push_back(uri);
                 add(uri);
             }
-            for (const auto& name : source.includes()) {
-                const auto all = by_name_.find(name);
-                if (all == by_name_.end() || !names.insert(name).second)
+            for (const auto& path : source.includes()) {
+                const auto is = [&](const std::string& uri) { return uri.ends_with("/" + path); };
+                const auto all = by_name_.find(file_name(path));
+                if (all == by_name_.end() || std::ranges::any_of(read, is))
                     continue;
                 std::vector<std::string> uris;
                 for (const auto i : all->second)
-                    uris.push_back(sources_[i].uri);
-                add(*nearest(file, uris));
+                    if (is(sources_[i].uri))
+                        uris.push_back(sources_[i].uri);
+                if (const auto* uri = nearest(file, uris)) {
+                    read.push_back(*uri);
+                    add(*uri);
+                }
             }
         }
         return seen;
     }
-    /// How @p macro can write the name: as the definitions tell that the file can see,
-    /// or if there are none, those of the file it is read with.
-    std::vector<names::Writes> writes(Reading& in, const std::string& macro) {
+    /// The files that define @p macro.
+    const std::set<std::string>& definers(const std::string& macro) {
+        if (const auto it = defined_.find(macro); it != defined_.end())
+            return it->second;
+        const auto [it, added] = others_.try_emplace(macro);
+        if (!added)
+            return it->second;
+        for (auto& source : sources_) {
+            if (source.outside) {
+                if (source.has(macro) && std::ranges::count(source.defines(), macro, &Define::name))
+                    it->second.insert(source.uri);
+                continue;
+            }
+            const auto& index = source.open ? get_dynamic_index(*source.open) : *source.index;
+            for (const auto& each : index.macro_references)
+                if (each.defines && each.name == macro) {
+                    const auto at = index.source_uri(each.file_id);
+                    it->second.insert(at.empty() ? source.uri : at);
+                }
+        }
+        return it->second;
+    }
+    /// The definitions of @p macro that a file can see, or if there are none, those of
+    /// the file it is read with.
+    std::vector<const Define*> definitions(const Reading& in, const std::string& macro) {
+        std::vector<const Define*> found;
+        const auto look = [&](const std::string& uri) {
+            if (const auto at = by_uri_.find(uri); at != by_uri_.end())
+                for (const auto& define : sources_[at->second].defines())
+                    if (define.name == macro)
+                        found.push_back(&define);
+        };
+        const auto& uris = definers(macro);
+        for (const auto& uri : uris)
+            if (in.visible.contains(uri))
+                look(uri);
+        if (found.empty())
+            if (const auto* uri = nearest(in.file, uris))
+                look(*uri);
+        return found;
+    }
+    names::Before before(Reading& in, const names::Stands& at) {
+        if (at.macro.empty())
+            return at.before;
+        const auto now = used(in, at.macro, at.argument);
+        return now == names::Before::Nothing ? at.before : now;
+    }
+    /// What stands before the parameter @p param where the text of @p macro uses it.
+    names::Before used(Reading& in, const std::string& macro, size_t param) {
+        // Of one that ends up in itself nothing is known.
+        const auto [it, added] = in.used.try_emplace({macro, param}, names::Before::Dot);
+        if (!added)
+            return it->second;
+        const auto all = definitions(in, macro);
+        if (all.empty())
+            return it->second;
+        auto most = names::Before::Other;
+        for (const auto* define : all)
+            if (param < define->text.params.size())
+                for (const auto& at : define->text.params[param])
+                    most = std::max(most, before(in, at));
+        return it->second = most;
+    }
+    /// How @p macro can write the name.
+    const std::vector<names::Writes>& writes(Reading& in, const std::string& macro) {
         if (const auto it = in.writes.find(macro); it != in.writes.end())
             return it->second;
-        std::vector<names::Writes> found;
-        const auto it = defined_.find(macro);
-        if (it == defined_.end() || it->second.empty() || !in.now.insert(macro).second)
-            return found;
-        const auto add = [&](names::Writes how) {
-            if (std::ranges::find(found, how) == found.end())
-                found.push_back(how);
+        // Of it and all it calls at once: the text of each is looked at until none
+        // has more to say.
+        struct Text {
+            const std::string* macro;
+            const names::Written* word;
+            names::Before before;
         };
-        const auto look = [&](const std::string& uri) {
-            const auto at = by_uri_.find(uri);
-            if (at == by_uri_.end())
-                return;
-            for (const auto& define : sources_[at->second].defines()) {
-                if (define.name != macro)
-                    continue;
-                for (const auto& each : define.words) {
-                    if (!each.call) {
-                        if (each.word == name_)
-                            add(each.how);
+        std::vector<Text> texts;
+        std::vector<std::string> todo{macro};
+        std::unordered_set<std::string> now{macro};
+        while (!todo.empty()) {
+            const auto next = std::move(todo.back());
+            todo.pop_back();
+            const auto& name = *now.find(next);
+            for (const auto* define : definitions(in, next))
+                for (const auto& word : define->text.words) {
+                    if (word.call ? !defined_.contains(word.word) : word.word != name_)
                         continue;
+                    auto how = before(in, word.at);
+                    if (how == names::Before::Nothing && word.param >= 0)
+                        how = used(in, next, size_t(word.param));
+                    texts.push_back({&name, &word, how});
+                    if (word.call && !in.writes.contains(word.word) && now.insert(word.word).second)
+                        todo.push_back(word.word);
+                }
+        }
+        for (const auto& each : now)
+            in.writes.try_emplace(each);
+        for (bool again = true; again;) {
+            again = false;
+            for (const auto& [name, word, before] : texts) {
+                auto& all = in.writes.at(*name);
+                const auto add = [&](names::Before how) {
+                    const names::Writes each{how, word->param};
+                    if (std::ranges::find(all, each) == all.end()) {
+                        all.push_back(each);
+                        again = true;
                     }
-                    for (auto how : writes(in, each.word)) {
-                        const auto param = size_t(how.param);
-                        if (how.param >= 0 && param < each.given.size() && each.given[param])
-                            continue;
-                        add({how.before == names::Before::Nothing ? each.how.before : how.before,
-                             each.how.param});
-                    }
+                };
+                if (!word->call) {
+                    add(before);
+                    continue;
+                }
+                const auto called = in.writes.at(word->word); // `all` can be of the same
+                for (const auto& how : called) {
+                    const auto param = size_t(how.param);
+                    if (how.param < 0 || param >= word->given.size() || !word->given[param])
+                        add(how.before == names::Before::Nothing ? before : how.before);
                 }
             }
-        };
-        bool own = false;
-        for (const auto& uri : it->second)
-            if (in.visible.contains(uri)) {
-                own = true;
-                look(uri);
-            }
-        if (!own)
-            look(*nearest(in.file, it->second));
-        in.now.erase(macro);
-        if (in.now.empty()) // else it can lack what is being looked at
-            in.writes.emplace(macro, found);
-        return found;
+        }
+        return in.writes.at(macro);
     }
 
     struct Call {
@@ -451,6 +541,7 @@ class NameWriters {
     std::unordered_map<std::string, std::vector<size_t>> by_name_; ///< without directory
     /// The macros that can write it, and the files that define each.
     std::unordered_map<std::string, std::set<std::string>> defined_;
+    std::unordered_map<std::string, std::set<std::string>> others_; ///< see definers()
     std::unordered_map<std::string, std::vector<Call>> calls_;
 };
 
@@ -470,25 +561,33 @@ struct Unread {
 struct Seen {
     std::set<std::string_view> own_files;
     names::Project::Reach reach{names::Project::Reach::Never};
+    std::set<names::Project::Reach> each_reach;
+    /// What the files of its own `include`, in any branch, for from(UnreadName).
+    std::unordered_set<std::string> included;
 
     Seen(const names::Project& project, const std::set<names::DeclRef>& family) {
         for (const auto& ref : family) {
             const auto scope = project.whole({ref.shard, project.decl(ref).scope});
-            reach = std::max(reach, project.reach(ref));
+            each_reach.insert(project.reach(ref));
+            reach = *each_reach.rbegin();
             own_files.insert(project.uri(ref));
             for (const auto& part : project.parts(scope))
                 own_files.insert(project.file(part.shard).uri);
         }
     }
     bool from(std::string_view file, bool dotted) const {
-        return own_files.contains(file) || reach >= names::Project::Reach::Bound ||
+        return own_files.contains(file) || reach >= names::Project::Reach::Member ||
                (reach == names::Project::Reach::Dotted && dotted);
     }
     /// What nobody read, @p at of @p file.
     bool from(std::string_view file, const names::UnreadName& at) const {
-        if (!at.writer.empty() && !at.dotted && reach == names::Project::Reach::Bound)
-            return own_files.contains(file);
-        return from(file, at.dotted);
+        using Reach = names::Project::Reach;
+        if (at.writer.empty() || at.dotted)
+            return from(file, at.dotted);
+        return own_files.contains(file) || included.contains(std::string(file)) ||
+               each_reach.contains(Reach::Anywhere) ||
+               (at.binds && each_reach.contains(Reach::Bound)) ||
+               (at.inherits && each_reach.contains(Reach::Inherited));
     }
     bool from(std::string_view file, const names::Use& use) const {
         using names::Role;
@@ -1233,9 +1332,10 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
 
     // What the parse of a file did not look at is read again, another way.
     std::vector<Unread> unread, too_many;
+    const auto names_at_first = names_of_all; // which `writers` is of
+    std::optional<NameWriters> writers;
     const auto own_uri = uri_from_path(state->normalized_path);
     {
-        std::optional<NameWriters> writers;
         if (rename_refusal && !this_file_only)
             writers.emplace(name, names_of_all->project, states, *extra);
         const auto add = [&](const names::File& file) {
@@ -1492,7 +1592,12 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
         return seen;
     };
     if (rename_refusal && rename_refusal->empty()) {
-        const auto seen = rule_out(found, name);
+        auto seen = rule_out(found, name);
+        const auto by_macro = [](const Unread& each) {
+            return std::ranges::any_of(each.left, [](const auto& at) { return !at.writer.empty(); });
+        };
+        if (writers && (std::ranges::any_of(unread, by_macro) || std::ranges::any_of(too_many, by_macro)))
+            seen.included = writers->included_by(seen.own_files);
         for (const auto& each : unread) {
             if (!filter.admits(each.uri, projects))
                 continue;
@@ -2278,7 +2383,8 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
     if (std::ranges::any_of(left.files, [](const auto& file) { return !file.defines.empty(); }))
         for (const auto& [each, found] : changed) {
             NameWriters writers(each, known, states, extra, outside_files);
-            const Seen seen(known, found->family);
+            Seen seen(known, found->family);
+            seen.included = writers.included_by(seen.own_files);
             for (const auto& file : known.files()) {
                 if (file.again || !homes.admits(file.uri, projects))
                     continue;

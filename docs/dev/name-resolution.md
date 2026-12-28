@@ -135,9 +135,11 @@ such a name of is unread like the name itself: `` `SETF(c) `` in a branch that i
 or `` `V `` whose text writes the name in the other branch of its definition. Which
 definition a file has is told by the file and what it `include`s in any branch, else by
 the nearest. What stands before the name in that text counts: a bare `clk` is of the
-module around the call, only `u.clk` can be of another. So does a default of a parameter,
-which only a call without that argument writes. A name that such a macro puts together
-with ` `` ` is not looked for there.
+module around the call, only `u.clk` can be of another, and a member of a struct needs the
+dot. So does a default of a parameter, which only a call without that argument writes.
+
+Not looked for there: a name that such a macro puts together with ` `` `, the text of a
+macro that only the configuration defines, a header named by a macro (`` `include `HDR ``).
 
 A tool gives a file the macros of the files before it; the index parses each file
 alone. A file that calls such a macro is parsed again with the project's definition
