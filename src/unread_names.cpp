@@ -295,6 +295,46 @@ void each_define(std::string_view text, const std::function<void(const DefineTex
     }
 }
 
+void each_written(std::string_view text, const DefineText& of,
+                  const std::function<void(std::string_view, bool)>& f) {
+    for (size_t at = 0; at < text.size();) {
+        if (text.compare(at, 2, "`\"") == 0) { // what is between two of them can call a macro
+            at += 2;
+            continue;
+        }
+        if (const auto past = past_quiet(text, at); past != at) {
+            at = past;
+            continue;
+        }
+        const bool escaped = text[at] == '\\';
+        if (!escaped && !is_word(text[at])) {
+            ++at;
+            continue;
+        }
+        const auto start = at + escaped;
+        at = std::max(at + 1, escaped ? past_escaped(text, start) : past_word(text, start));
+        const auto word = text.substr(start, at - start);
+        const bool call = start > 0 && text[start - 1] == '`' &&
+                          (start < 2 || text[start - 2] != '`');
+        if (!word.empty() && !std::isdigit(static_cast<unsigned char>(word[0])) &&
+            std::ranges::find(of.params, word) == of.params.end())
+            f(word, call);
+    }
+}
+
+std::vector<std::string> macro_words(std::string_view text) {
+    std::unordered_set<std::string_view> words;
+    const auto add = [&](std::string_view word, bool) { words.insert(word); };
+    each_define(text, [&](const DefineText& define) {
+        each_written(define.body, define, add);
+        for (const auto& each : define.defaults)
+            each_written(each, define, add);
+    });
+    std::vector<std::string> sorted(words.begin(), words.end());
+    std::ranges::sort(sorted);
+    return sorted;
+}
+
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f) {
     for (auto at = text.find('`'); at < text.size(); at = text.find('`', at)) {
         const auto end = past_word(text, at + 1);
@@ -494,7 +534,7 @@ int macro_written_on(std::string_view text, std::string_view name) {
 }
 
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only) {
+                                     std::string_view only, const Writers& writers) {
     std::unordered_set<uint64_t> read;
     const auto key = [](int line, int col) {
         return (uint64_t(uint32_t(line)) << 32) | uint32_t(col);
@@ -511,6 +551,15 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
 
     for (const auto& at : graph.pasted)
         read.insert(key(at.line, at.col));
+    std::unordered_set<uint64_t> written; // by a macro that is called there
+    if (!writers.empty()) {
+        for (const auto& use : graph.uses)
+            if (use.macro != kNone && use.name == wanted)
+                written.insert(key(use.line, use.col));
+        for (const auto& decl : graph.decls)
+            if (decl.macro != kNone && decl.name == wanted)
+                written.insert(key(decl.call_line, decl.call_col));
+    }
 
     const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
         slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
@@ -523,15 +572,34 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
     std::vector<UnreadName> found;
     int line = 1;
     size_t line_start = 0, counted = 0;
-    const auto add = [&](std::string_view name, size_t start) {
-        if (!only.empty() && name != only)
-            return;
+    const auto place_of = [&](size_t start) {
         for (; counted < start; ++counted)
             if (text[counted] == '\n') {
                 ++line;
                 line_start = counted + 1;
             }
-        const auto col = lsp_column_width(text.substr(line_start, start - line_start));
+        return lsp_column_width(text.substr(line_start, start - line_start));
+    };
+    std::pair<size_t, bool> outermost{std::string_view::npos, false}; // a call, and if it wrote it
+    const auto called = [&](std::string_view macro, size_t tick) {
+        // What a call in the arguments of another writes has the place of that.
+        const auto whole = calls.empty() ? tick : calls.front().tick;
+        const auto col = place_of(tick);
+        if (whole == tick)
+            outermost = {tick, written.contains(key(line, col))};
+        const auto it = writers.find(std::string(macro));
+        if (it == writers.end() || (outermost.first == whole && outermost.second))
+            return;
+        UnreadName each{only, tick, line, col, {}};
+        each.call = calls.empty() ? std::string_view::npos : whole;
+        each.dotted = true; // it can write `a.` before it
+        each.writer = it->first;
+        found.push_back(std::move(each));
+    };
+    const auto add = [&](std::string_view name, size_t start) {
+        if (!only.empty() && name != only)
+            return;
+        const auto col = place_of(start);
         if (read.contains(key(line, col)))
             return;
         UnreadName each{name, start, line, col, {}};
@@ -576,6 +644,8 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                 at = past_line(text, at);
                 break;
             case Directive::None:
+                if (!writers.empty())
+                    called(name, tick);
                 if (const auto open = past_space(text, at);
                     open < text.size() && text[open] == '(') {
                     calls.push_back({name, tick, ++depth});

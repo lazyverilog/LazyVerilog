@@ -2015,7 +2015,7 @@ Resolver::Made Resolver::made(std::string_view name, const Changes& changes) {
     Made result;
     const auto declared = [&](DeclRef ref) {
         const auto& decl = project_.decl(ref);
-        return decl.call_line != 0 && changes(project_.file(ref.shard).uri, decl.call());
+        return decl.made && changes(project_.file(ref.shard).uri, decl.call());
     };
     const auto used = [&](uint32_t shard, const Use& use) {
         return use.made && changes(project_.file(shard).uri, {use.line, use.col});

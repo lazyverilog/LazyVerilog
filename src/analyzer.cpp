@@ -693,7 +693,7 @@ static void project_standalone_header(HeaderTextCache& header_texts,
                              header_directives_only(header_source_text(includer_sm, header_uri)));
 }
 
-/// Fills SyntaxIndex::unlisted_names of @p index, the shard of the file at
+/// Fills SyntaxIndex::unlisted_names and macro_words of @p index, the shard of the file at
 /// @p uri whose whole text is @p text.
 static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     std::vector<std::string> names;
@@ -704,6 +704,7 @@ static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     names.erase(std::ranges::unique(names).begin(), names.end());
     index.unlisted_names = std::move(names);
     index.lists_unlisted_names = true;
+    index.macro_words = names::macro_words(text);
 }
 
 /// Whether a file parsed on its own is read there as where it is `include`d, so

@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 /// Names a file writes where the parse did not look: switched off by an `ifdef,
@@ -22,13 +23,18 @@ struct UnreadName {
     size_t argument{0};
     size_t call{std::string_view::npos};
     bool dotted{false}; ///< after a `.` or a `::`
+    /// The macro whose own text can write the name, when this is the call of one.
+    std::string writer;
 };
+/// Macros whose text writes a name, and whether only a default of a parameter does.
+using Writers = std::unordered_map<std::string, bool>;
 
 /// The identifiers of @p text @p graph has no declaration or use of at their
 /// place, @p only that name if not empty.  Not those of comments, strings and
-/// directives, nor the text of a `define.
+/// directives, nor the text of a `define.  With @p writers of the name @p only also
+/// the calls of one that @p graph has no such name of.
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only = {});
+                                     std::string_view only = {}, const Writers& writers = {});
 
 /// The `define on line @p line of @p text, 1-based, with all lines it goes on for
 /// and what stands before it blanked; empty if there is none.
@@ -75,6 +81,12 @@ struct DefineText {
 /// Calls @p f with every `define in @p text, whatever branch of a conditional or
 /// comment it is in.
 void each_define(std::string_view text, const std::function<void(const DefineText&)>& f);
+/// Calls @p f with every word @p text, of the `define @p of, writes itself: not a
+/// parameter, a comment or a string.  And with whether it is the call of a macro.
+void each_written(std::string_view text, const DefineText& of,
+                  const std::function<void(std::string_view, bool)>& f);
+/// The words that the `define`s in @p text write, defaults included.  Sorted.
+std::vector<std::string> macro_words(std::string_view text);
 /// Calls @p f with what stands in the parentheses of every macro call in @p text,
 /// those of a call in it included, and what a `define has there.
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f);

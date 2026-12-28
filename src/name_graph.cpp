@@ -394,7 +394,8 @@ struct Builder : SyntaxVisitor<Builder> {
         if (kind == DeclKind::Formal)
             decl.place = formals_of[scope]++;
         decl.macro = macro_writing(token);
-        if (whole_of(token)) {
+        decl.made = whole_of(token).has_value();
+        if (decl.macro != kNone) {
             const auto call = sm.getFullyExpandedLoc(token.location());
             decl.call_line = int(sm.getFileLineNumber(call));
             decl.call_col = lsp_column(sm, call);

@@ -3098,6 +3098,61 @@ TEST_CASE("a macro whose parameter list goes on after a line continuation is rea
     check("T, n", "`DECL \\\n  (C, \\\n  c)");
 }
 
+TEST_CASE("a macro that writes the name where the parse did not look stops the rename",
+          "[rename-complete][macro-rename]") {
+    const std::string classes = "class C; int <fld>; endclass\nclass D; int fld; endclass\n";
+    struct Case {
+        std::string defines, body;
+        bool refused{true};
+        std::string by{"SETF"};
+    };
+    const std::string set = "`define SETF(o) o.fld = 1;\n";
+    const auto off = [](const std::string& text) { return "`ifdef OFF\n" + text + "\n`endif\n"; };
+    for (const auto& each : std::vector<Case>{
+             {set, off("  initial begin `SETF(c) end")},
+             {set, "`ifndef OFF\n`else\n  initial begin `SETF(c) end\n`endif\n"},
+             {set, off("  initial begin `SETF(d) end"), false}, // the other class
+             {set + "`define TWO(o) `SETF(o) `SETF(o)\n", off("  initial begin `TWO(c) end")},
+             {set + "`define ID(x) x\n", off("  initial begin `ID(`SETF(c)) end"), true, ""},
+             // Only the branch that is not read writes it.
+             {"`ifdef OFF\n`define V c.fld\n`else\n`define V 0\n`endif\n", "  int a = `V;\n", true, "V"},
+             // What the call leaves out, and what it gives.
+             {"`define V(o, x = c.fld) o = x;\n", off("  int a; initial begin `V(a) end"), true, "V"},
+             {"`define V(o, x = c.fld) o = x;\n", off("  int a; initial begin `V(a, 1) end"), false},
+             // What it writes is declared there.
+             {"`define V int fld;\n`define W `V\n",
+              "  function void f(); `V endfunction\n  function void g(); `W endfunction\n" + off("int a;"),
+              false},
+             // Not written.
+             {"`define V(fld) fld = 1;\n", off("  int a; initial begin `V(a) end"), false},
+             {"`define V(o) o = 1; /* fld */\n", off("  int a; initial begin `V(a) end"), false},
+             {set, "", false},
+         }) {
+        CAPTURE(each.defines, each.body);
+        const Project project("fld", {{"m.svh", each.defines},
+                                      {"a.sv", "`include \"m.svh\"\n" + classes},
+                                      {"b.sv", "`include \"m.svh\"\nmodule m;\n  C c;\n  D d;\n" +
+                                                   each.body + "endmodule\n"}});
+        for (const bool open : {false, true}) {
+            Analyzer analyzer;
+            project.load(analyzer, "a.sv", open);
+            const auto& file = project.file("a.sv");
+            const auto at = Project::position(file.text, file.marks.front());
+            std::string refusal;
+            const auto found = analyzer.rename_locations(project.uri("a.sv"), at.line, at.character,
+                                                         "other", refusal);
+            CAPTURE(open, refusal);
+            CHECK(refusal.empty() != each.refused);
+            if (each.refused) {
+                CHECK(refusal.find("the macro `" + each.by) != std::string::npos);
+                CHECK(refusal.find("b.sv:") != std::string::npos);
+            } else {
+                CHECK(found.size() == 1);
+            }
+        }
+    }
+}
+
 TEST_CASE("the rename of a macro reaches every place that names it", "[rename-complete][macro-rename]") {
     // m.sv is parsed without the macros of defs.sv, as every file is.
     const auto rename = [](const std::string& text) {

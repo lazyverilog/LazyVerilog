@@ -452,6 +452,9 @@ struct SyntaxIndex {
     std::vector<std::string> unlisted_names;
     /// False for an index of an open buffer, whose text is at hand.
     bool lists_unlisted_names{false};
+    /// The words the text of its macros writes, see names::macro_words(): a search
+    /// for a name reads the files whose macros can write it.
+    std::vector<std::string> macro_words;
 
     /// Build index from a parsed SyntaxTree.
     /// @param source  the text of the file @p tree was parsed from: with @p restrict_to_uri,

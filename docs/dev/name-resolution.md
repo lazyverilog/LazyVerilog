@@ -127,6 +127,14 @@ calls of a system task.
 The graphs of that go to the resolver as a second reading (`File::again`), and
 what is still unread stays a reason to refuse.
 
+A macro can write the name in its own text, and be called in such a branch, or have
+its text there. A shard lists the words of its `` `define `` texts as well
+(`SyntaxIndex::macro_words`). The macros that write the name, also by the macros they
+call, are found from it (`NameWriters`), and each of their calls that no reading has
+such a name of is unread like the name itself: `` `SETF(c) `` in a branch that is off,
+or `` `V `` whose text writes the name in the other branch of its definition. Which
+definition a file has is told by the file and what it `include`s, else by the nearest.
+
 A tool gives a file the macros of the files before it; the index parses each file
 alone. A file that calls such a macro is parsed again with the project's definition
 of it, the nearest by path, in front of its text (`Analyzer::expand_macros()`).
