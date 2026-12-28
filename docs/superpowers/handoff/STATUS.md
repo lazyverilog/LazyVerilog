@@ -25,13 +25,11 @@ This branch only carries these files: never merge it.
 
 ## 2. Next steps, in this order
 
-**Bug phase (the owner's answer, 2026-12-28: "버그로").** Merged PRs: end of `sweep/DONE.md`. Open, a stack, merged in this order, all
-reviewed READY with the whole Linux suite passed: #397 a comment that leads its line (findings 31, 23); #398 operators after a timing control,
-`interconnect` (7); #399 `with {...} && y`, instance arrays of several dimensions, `/* c */ .W`, `coverpoint ~{...}`; #400 the comma after
-several modport names (33; the owner may still say no); #401 `if (a) ++i;`; #402 a comment over
-lines after a label (32). Each head stands on the one before it. After a squash merge the
-next one shows a conflict: its tree is right as it is, so push a merge commit of main with that same tree (only when main's tree is the
-parent commit's tree). A PR in conflict starts no CI at all: give a new one the merge commit at once.
+**Bug phase (the owner's answer, 2026-12-28: "버그로").** Merged PRs: end of `sweep/DONE.md`. #395 to #402 are merged, no formatter PR is open.
+Tip for a stack: after a squash merge the next PR shows a conflict and starts no CI. Its tree is right as it is, so push a merge commit of
+main with that same tree, but only when main's tree is the tree of the commit it stands on. macOS was green for #396 to #398; for #399 one macOS
+job was cancelled, and for #400 to #402 not every macOS job was awaited: look at main's run before a release.
+Fixed by those PRs: findings 4, 7, 16, 18, 23, 24, 31, 32, 33.
 Seen fixed on main: findings 1, 2, 5, 6, 8, 10, 12, 13, 21, 22; 3 follows the point-2 rule; of `ALL-OPEN.md`: the crash of a macro
 nested 6000 deep, `case (s) inside`, `initial ##1`, labels first in a block, `(* k *)` / `/* b */ module`, a macro-only struct body,
 `` foo #(3) `I(a) `` and own-line comments in one statement are no longer slow (8000 lines: 0.1 s), AutoFunc's column mix (rewritten).

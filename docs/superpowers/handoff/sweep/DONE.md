@@ -77,3 +77,9 @@
 | lines that fit in no group pushed others out of theirs (point 19) | #393 | independent review; see the PR for macOS |
 | a port in an `` `else `` far too deep: `bit #(8)` in a header read as the parameter ports (finding 24) | #395 | independent review; green on every platform |
 | the element after a macro line was placed too deep or too shallow (findings 4, 16, 18) | #396 | independent review; green on every platform |
+| a comment that begins an element's line went up to the line before (31, 23) | #397 | independent review; `implicit-project-smoke` failed once in CI and passed on the re-run |
+| operator after a timing control was binary; `interconnect` is a net (7) | #398 | independent review; green on every platform |
+| `with {...} && y` split, instance arrays, `/* c */ .W`, `coverpoint ~{...}` | #399 | independent review; one macOS job cancelled |
+| several modport names on a line had no `,` column (33) | #400 | independent review; macOS not awaited |
+| `if (a) ++i;` became `++ i` | #401 | independent review; macOS not awaited |
+| a comment over lines after a label widened the column (32) | #402 | independent review; macOS not awaited |
