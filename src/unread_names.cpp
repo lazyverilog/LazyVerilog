@@ -35,9 +35,15 @@ size_t past_line(std::string_view text, size_t at) {
 
 /// Past the comment or string at @p at, or @p at.
 size_t past_quiet(std::string_view text, size_t at) {
+    if (text.compare(at, 3, "\"\"\"") == 0) {
+        for (at += 3; at < text.size() && text.compare(at, 3, "\"\"\"") != 0; ++at)
+            at += text[at] == '\\';
+        return std::min(at + 3, text.size());
+    }
     if (text[at] == '"') {
         for (++at; at < text.size() && text[at] != '"' && text[at] != '\n'; ++at)
-            at += text[at] == '\\';
+            if (text[at] == '\\')
+                at += text.compare(at + 1, 2, "\r\n") == 0 ? 2 : 1;
         return std::min(at + 1, text.size());
     }
     if (text.compare(at, 2, "//") == 0)
@@ -84,6 +90,12 @@ Directive directive(std::string_view word) {
 
 size_t past_word(std::string_view text, size_t at) {
     while (at < text.size() && is_word(text[at]))
+        ++at;
+    return at;
+}
+/// Past the escaped name whose text starts at @p at.
+size_t past_escaped(std::string_view text, size_t at) {
+    while (at < text.size() && !std::isspace(static_cast<unsigned char>(text[at])))
         ++at;
     return at;
 }
@@ -340,13 +352,14 @@ bool made_of(std::string_view name, const std::function<bool(std::string_view)>&
 void each_macro(std::string_view text, const std::function<size_t(const MacroPlace&)>& f) {
     std::vector<std::string_view> params; // of the `define that ends at `body_end`
     size_t body_end = 0;
+    bool in_string = false; // between `" and `"
     const auto is_param = [&](std::string_view word, size_t at) {
         return at < body_end && std::ranges::find(params, word) != params.end();
     };
     // Every file is read so when it is indexed: only these characters matter.
     static constexpr auto kStops = [] {
         std::array<bool, 256> stops{};
-        stops['`'] = stops['"'] = stops['/'] = true;
+        stops['`'] = stops['"'] = stops['/'] = stops['\\'] = true;
         return stops;
     }();
     const auto next_stop = [&](size_t at) {
@@ -357,6 +370,12 @@ void each_macro(std::string_view text, const std::function<size_t(const MacroPla
     if (text.find('`') == text.npos)
         return;
     for (size_t at = next_stop(0); at < text.size(); at = next_stop(at)) {
+        if (at >= body_end)
+            in_string = false;
+        if (text[at] == '\\') { // `\a//b ` is a name, not so the `\n` of a string
+            at = in_string ? at + 1 : past_escaped(text, at + 1);
+            continue;
+        }
         if (text[at] != '`') {
             at = std::max(past_quiet(text, at), at + 1);
             continue;
@@ -366,71 +385,96 @@ void each_macro(std::string_view text, const std::function<size_t(const MacroPla
             continue;
         }
         if (text.compare(at, 2, "``") == 0 || text.compare(at, 2, "`\"") == 0) {
+            in_string ^= text[at + 1] == '"';
             at += 2;
             continue;
         }
         auto start = at + 1;
         at = past_word(text, start);
-        auto word = text.substr(start, at - start);
-        const auto kind = directive(word);
-        if (kind == Directive::Define || kind == Directive::If || kind == Directive::Name ||
-            word == "elsif") {
-            start = past_gap(text, at);
-            at = past_word(text, start); // the text of a `define is looked at as well
-            word = text.substr(start, at - start);
-            if (kind == Directive::Define) {
-                body_end = past_line(text, start);
-                params.clear();
-                if (text.compare(at, 1, "(") == 0)
-                    params = params_at(text.substr(0, body_end), at).params;
-            }
-        } else if (kind != Directive::None || word.empty()) {
-            at = std::max(at, start);
+        const auto kind = directive(text.substr(start, at - start));
+        const bool asks = kind == Directive::If || text.substr(start, at - start) == "elsif";
+        const bool calls = kind == Directive::None;
+        if (!calls && !asks && kind != Directive::Define && kind != Directive::Name)
             continue;
-        } else {
-            // `get_``k and `a```B call what the words make together.
-            std::string made(is_param(word, start) ? "*" : word);
-            size_t parts = 1;
-            while (text.compare(at, 2, "``") == 0) {
-                const bool calls = text.compare(at + 2, 1, "`") == 0;
-                const auto from = at + 2 + calls;
-                const auto end = past_word(text, from);
-                if (end == from)
-                    break;
-                const auto part = text.substr(from, end - from);
-                made += "``";
-                made += calls || is_param(part, from) ? "*" : part;
-                ++parts;
-                at = end;
-            }
-            if (parts > 1 || made == "*") {
-                const auto next = f({made, start, false, true});
-                at = next ? next : at;
+        if (!calls) {
+            start = past_gap(text, at);
+            if (asks && text.compare(start, 1, "(") == 0) { // `ifdef (A && B)
+                at = past_parentheses(text, start);
+                each_word(text.substr(start, at - start), [&](std::string_view word) {
+                    f({word, size_t(word.data() - text.data()), false, false});
+                });
                 continue;
             }
+            at = past_word(text, start); // the text of a `define is looked at as well
         }
-        if (!word.empty()) {
-            const auto next = f({word, start, kind == Directive::Define, false});
-            at = next ? next : at;
+        if (at == start && text.compare(start, 1, "\\") == 0)
+            at = past_escaped(text, ++start);
+        const auto word = text.substr(start, at - start);
+        if (word.empty()) {
+            at = std::max(at, start);
+            continue;
         }
+        // `get_``k and `a```B name what the words make together.
+        std::string made(is_param(word, start) ? "*" : word);
+        size_t parts = 1;
+        while (text.compare(at, 2, "``") == 0) {
+            const bool a_call = text.compare(at + 2, 1, "`") == 0;
+            const auto from = at + 2 + a_call;
+            const auto end = past_word(text, from);
+            if (end == from)
+                break;
+            const auto part = text.substr(from, end - from);
+            made += "``";
+            made += a_call || is_param(part, from) ? "*" : part;
+            ++parts;
+            at = end;
+        }
+        if (kind == Directive::Define) {
+            if (start >= body_end) // not in the text of another
+                params.clear();
+            body_end = std::max(body_end, past_line(text, start));
+            if (text.compare(at, 1, "(") == 0)
+                std::ranges::move(params_at(text.substr(0, body_end), at).params,
+                                  std::back_inserter(params));
+        }
+        const bool is_made = parts > 1 || made == "*";
+        const auto next = f({is_made ? std::string_view(made) : word, start,
+                             kind == Directive::Define && !is_made, is_made});
+        at = next ? next : at;
     }
 }
 
 bool makes_macro(std::string_view made, std::string_view name,
                  const std::function<bool(std::string_view)>& can_be) {
-    const auto end = made.find("``");
-    const auto part = made.substr(0, end);
-    const auto rest = end == made.npos ? std::string_view{} : made.substr(end + 2);
-    if (part != "*")
-        return name.starts_with(part) &&
-               (end == made.npos ? name == part : makes_macro(rest, name.substr(part.size()), can_be));
-    for (size_t size = 0; size <= name.size(); ++size)
-        if ((end == made.npos ? size == name.size()
-                              : makes_macro(rest, name.substr(size), can_be)) &&
-            (size == 0 || can_be(name.substr(0, size))))
-            return true;
-    return false;
+    std::vector<bool> reached(name.size() + 1); // how much of the name the parts so far can be
+    reached[0] = true;
+    bool any = false; // the part before is a `*`, and what is made of two can be of one
+    for (size_t at = 0; at <= made.size();) {
+        const auto end = std::min(made.find("``", at), made.size());
+        const auto part = made.substr(at, end - at);
+        at = end + 2;
+        if (part == "*" && any)
+            continue;
+        any = part == "*";
+        std::vector<bool> next(reached.size());
+        for (size_t from = 0; from < reached.size(); ++from) {
+            if (!reached[from])
+                continue;
+            if (!any) {
+                if (name.substr(from).starts_with(part))
+                    next[from + part.size()] = true;
+                continue;
+            }
+            for (size_t to = from; to < next.size(); ++to)
+                if (!next[to] && (to == from || can_be(name.substr(from, to - from))))
+                    next[to] = true;
+        }
+        reached = std::move(next);
+    }
+    return reached[name.size()];
 }
+
+bool is_directive(std::string_view word) { return directive(word) != Directive::None; }
 
 int macro_written_on(std::string_view text, std::string_view name) {
     size_t found = std::string_view::npos;

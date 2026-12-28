@@ -1283,6 +1283,10 @@ class Analyzer {
     static std::string clash(const RenameTarget* target, const std::string& name,
                              const std::string& new_name);
     class LeftOut;
+    /// Why the macro @p name cannot be called @p new_name, or nothing.
+    static std::string macro_clash(const std::string& name, const std::string& new_name,
+                                   const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                   const std::vector<ExtraIndexInfo>& extra);
     /// Why the macro @p name cannot be renamed: another one puts its call together.
     static std::string made_call(const std::string& name,
                                  const std::vector<std::shared_ptr<const DocumentState>>& states,

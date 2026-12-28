@@ -3106,6 +3106,12 @@ TEST_CASE("the rename of a macro reaches every place that names it", "[rename-co
     rename("module m;\n  `FOO(`<WIDTH>, \"`WIDTH\") // `WIDTH\n  /* \u00e9 */ `FOO(/* \u00e9 */ `<WIDTH>)\nendmodule\n");
     rename("`define F(WIDTH) `WIDTH\nmodule WIDTH;\n  int a = `F(1);\nendmodule\n");
     rename("`define ID x``WIDTH\n`define JD x```<WIDTH>\n");
+    rename("`define SAY $display(`\"a\\n`<WIDTH>\\n`\", `<WIDTH>)\n");
+    rename("module m;\r\n  initial $display(\"abc \\\r\n def\", `<WIDTH>);\r\nendmodule\r\n");
+    rename("module m;\n  wire \\a//b = `<WIDTH>;\n  wire \\a\"b ;\n  int c = `<WIDTH>;\nendmodule\n");
+    rename("module m;\n  string s = \"\"\"a \" b\"\"\"; int a = `<WIDTH>;\nendmodule\n");
+    rename("`ifdef (<WIDTH> && FOO)\n`endif\n`ifdef /* */ <WIDTH>\n`endif\n");
+    rename("`define Q(WIDTH) `ifdef WIDTH a `endif\n");
 }
 
 TEST_CASE("the rename of a macro is refused where another one puts its call together",
@@ -3124,7 +3130,15 @@ TEST_CASE("the rename of a macro is refused where another one puts its call toge
                ContainsSubstring("m.sv:2"));
     CHECK_THAT(refused("`define CALL(m) `m\nint a = `CALL(SHOW_x);\n"), ContainsSubstring("m.sv:1"));
     CHECK_THAT(refused("`define CALL(m) `m``x\nint a = `CALL(SHOW_);\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define TWO(a, b) `a``b\nint a = `TWO(SHOW, _x);\n"),
+               ContainsSubstring("m.sv:1"));
     CHECK_THAT(refused("`define ALL `SHOW_``x\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define ASK(k) `ifdef SHOW_``k 1 `endif\nint a = `ASK(x);\n"),
+               ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define DROP(m) `undef m\n`DROP(SHOW_x)\n"), ContainsSubstring("m.sv:1"));
+    // Many parts take no longer than few.
+    CHECK(refused("`define C(a,b,c,d,e,f,g,h,i,j) `a``b``c``d``e``f``g``h``i``j``_t\n"
+                  "int x = `C(S,H,O,W,x,y,z,u,v,w);\n") == "");
     CHECK_THAT(refused("`define MORE `SHOW_x``_y\n"), ContainsSubstring("m.sv:1"));
     CHECK(refused("`define SHOW(k) `SHOW_``k\nint a = `SHOW(y);\n") == "");
     CHECK(refused("`define CALL(m) `m\nint a = `CALL(OTHER) + `CALL(`SHOW_x);\n") == "");
@@ -3145,6 +3159,49 @@ TEST_CASE("a macro is renamed where its definition is gone at the end of the fil
         REQUIRE(edit.changes);
         CHECK(edit.changes->at(project.uri("a.sv")).size() == project.files[0].marks.size());
     }
+}
+
+TEST_CASE("a macro is not given a name that means something", "[rename-complete][macro-rename]") {
+    const auto rename = [](const std::string& text, const std::string& to, bool ifdef = false) {
+        const Project project("WIDTH", {{"a.sv", "`define <WIDTH> 8\n`ifdef <WIDTH>\n`endif\n"},
+                                        {"b.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        auto params = rename_params(
+            project.uri("a.sv"),
+            Project::position(project.files[0].text, project.files[0].marks[ifdef ? 1 : 0]));
+        params.newName = to;
+        const auto edit = provide_rename(analyzer, params);
+        return edit.changes ? edit.changes->size() : 0;
+    };
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(rename("`ifndef TAKEN\n`endif\n", "TAKEN"), ContainsSubstring("b.sv:1"));
+    CHECK_THROWS_WITH(rename("`define F(taken) (taken + `WIDTH)\n", "taken"),
+                      ContainsSubstring("parameter"));
+    CHECK_THROWS_WITH(rename("\n", "resetall"), ContainsSubstring("directive"));
+    CHECK(rename("int a = `WIDTH;\n", "FREE") == 2);
+    CHECK(rename("int a = `WIDTH;\n", "FREE", true) == 2); // from the `ifdef
+}
+
+TEST_CASE("a macro that a project's configuration defines is not renamed",
+          "[rename-complete][macro-rename]") {
+    const Project project("WIDTH", {{"a/defs.sv", "`define <WIDTH> 8\n"},
+                                    {"b/m.sv", "`ifdef WIDTH\n`endif\n"}});
+    for (const std::string root : {"a", "b"})
+        std::ofstream(project.dir / root / "lazyverilog.toml") << "";
+    const auto rename = [&](const std::vector<std::string>& defines) {
+        Analyzer analyzer;
+        analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+        analyzer.set_parse_inputs_for_root(project.dir / "a", {}, {}, Analyzer::Reindex::Deferred);
+        analyzer.set_parse_inputs_for_root(project.dir / "b", defines, {},
+                                           Analyzer::Reindex::Deferred);
+        project.load(analyzer, "a/defs.sv", false);
+        const Analyzer::NotIndexed rest{};
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        return provide_rename(analyzer, rename_params(project.uri("a/defs.sv"), at), false, &rest);
+    };
+    CHECK(rename({"OTHER"}).changes->size() == 2);
+    CHECK_THROWS_WITH(rename({"WIDTH=2"}), Catch::Matchers::ContainsSubstring("m.sv defines"));
 }
 
 TEST_CASE("a macro that nothing in the project defines is not renamed",

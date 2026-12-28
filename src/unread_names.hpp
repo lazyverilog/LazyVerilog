@@ -88,7 +88,7 @@ bool made_of(std::string_view name, const std::function<bool(std::string_view)>&
 
 /// Where a text names a macro.
 struct MacroPlace {
-    /// As written, without the backtick.  Of a call whose name is put together, `made`,
+    /// As written, without the backtick.  Of one that is put together, `made`,
     /// its parts with `` between them: `*` for what only the use of the macro around
     /// it tells.
     std::string_view name;
@@ -100,6 +100,8 @@ struct MacroPlace {
 /// drops (`undef) a macro, in whatever branch of a conditional and in the text of a
 /// `define.  @p f returns where to go on, or 0 for behind it.
 void each_macro(std::string_view text, const std::function<size_t(const MacroPlace&)>& f);
+/// Whether the compiler has @p word for itself behind a backtick.
+bool is_directive(std::string_view word);
 /// Whether the call @p made, see MacroPlace, can be one of @p name.  @p can_be tells
 /// of a text whether it can stand for a `*`.
 bool makes_macro(std::string_view made, std::string_view name,

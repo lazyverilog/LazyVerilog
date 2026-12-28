@@ -105,12 +105,14 @@ is switched off, in a `` `define `` nothing uses, and of a macro that only anoth
 defines. Comments and strings do not count, nor does a `` `x `` whose `x` is a parameter
 of the `` `define `` around it.
 
-A call can be put together: `` `get_``k ``, or `` `m `` of a parameter `m`. It is kept as its
+A name can be put together: `` `get_``k ``, `` `m `` of a parameter `m`, or the same behind
+an `` `ifdef `` or `` `undef ``. It is kept as its
 parts, with `*` for what only a use tells. A rename is refused at such a call when
 `names::makes_macro()` can make the name with the words that calls are given; only then are
-the files read (`Analyzer::made_call()`). It is refused as well when only the configuration
-or nothing in the project defines the macro, and when a file that is not indexed names
-it (`names::macro_written_on()`).
+the files read (`Analyzer::made_call()`). It is refused as well when nothing in the project
+defines the macro, when the configuration of a project that names it does, when a file
+that is not indexed names it (`names::macro_written_on()`), and when the new name is a macro
+already or a parameter where the macro is called (`Analyzer::macro_clash()`).
 
 ## Text the parse did not look at (`src/unread_names.hpp`)
 

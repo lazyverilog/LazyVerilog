@@ -1293,13 +1293,16 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
     const auto rule_out = [&](const std::vector<Location>& locations, const RenameTarget* target) {
         if (refusal.empty())
             refusal = clash(target, name->name, new_name);
-        if (!refusal.empty() || !not_indexed || locations.empty())
+        if (!refusal.empty() || locations.empty())
             return;
         std::vector<std::shared_ptr<const DocumentState>> states;
         for (const auto& [open_uri, open_state] : open)
             if (open_state && open_state->tree)
                 states.push_back(open_state);
-        refusal = left_behind(name->name, *state, target, states, *extra, *not_indexed);
+        if (!target && new_name != name->name)
+            refusal = macro_clash(name->name, new_name, states, *extra);
+        if (refusal.empty() && not_indexed)
+            refusal = left_behind(name->name, *state, target, states, *extra, *not_indexed);
     };
     std::vector<Location> locations;
     std::shared_ptr<RenameTarget> target;
@@ -1368,10 +1371,13 @@ class Analyzer::LeftOut {
         std::vector<std::pair<std::string, int>> made; ///< see MacroPlace, and the line
         void read(std::string_view text) {
             words = words_of(text);
+            int line = 1;
+            size_t counted = 0;
             names::each_macro(text, [&](const names::MacroPlace& at) -> size_t {
+                line += int(std::ranges::count(text.substr(counted, at.offset - counted), '\n'));
+                counted = at.offset;
                 if (at.made)
-                    made.emplace_back(at.name, 1 + int(std::count(text.begin(),
-                                                                  text.begin() + at.offset, '\n')));
+                    made.emplace_back(at.name, line);
                 return 0;
             });
             defines = defines_in(text);
@@ -1740,6 +1746,33 @@ Analyzer::LeftOut::if_included(
     return std::nullopt;
 }
 
+std::string Analyzer::macro_clash(const std::string& name, const std::string& new_name,
+                                  const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                  const std::vector<ExtraIndexInfo>& extra) {
+    if (names::is_directive(new_name))
+        return "`" + new_name + "` is a directive; not renaming a macro to it";
+    std::string found;
+    const auto look = [&](const SyntaxIndex& index, const std::string& file) {
+        const auto place = [&](SourceFileID id, int line) {
+            const auto uri = index.source_uri(id);
+            return path_from_file_uri(uri.empty() ? file : uri) + ":" + std::to_string(line);
+        };
+        for (const auto& each : index.macro_references)
+            if (found.empty() && each.name == new_name)
+                found = "`" + new_name + "` already names a macro at " + place(each.file_id, each.line);
+        for (const auto& each : index.macros)
+            if (found.empty() && std::ranges::count(each.params, new_name) &&
+                std::ranges::count(names::macros_called(each.body), name))
+                found = "`" + new_name + "` names a parameter at " + place(each.file_id, each.line) +
+                        ", where the macro `" + name + "` is called";
+    };
+    for (const auto& state : states)
+        look(get_dynamic_index(*state), state->uri);
+    for (const auto& each : extra)
+        look(each.index_ref(), each.uri);
+    return found;
+}
+
 std::string Analyzer::made_call(const std::string& name,
                                 const std::vector<std::shared_ptr<const DocumentState>>& states,
                                 const std::vector<ExtraIndexInfo>& extra, const LeftOut& left) {
@@ -1852,10 +1885,27 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             return why + "; not renaming `" + name +
                    "`, because uses in files nobody read would be left behind";
 
-    if (!target && inputs)
-        for (const auto& define : inputs->for_path(asking.normalized_path).defines)
-            if (define.substr(0, define.find('=')) == name)
-                return "the configuration defines the macro `" + name + "`; not renaming it";
+    if (!target && inputs) {
+        const auto configured = [&](const std::string& path) {
+            return std::ranges::any_of(inputs->for_path(path).defines, [&](const std::string& each) {
+                return std::string_view(each).substr(0, each.find_first_of("=(")) == name;
+            });
+        };
+        std::string at;
+        const auto look = [&](const SyntaxIndex& index, const std::string& path) {
+            if (at.empty() &&
+                std::ranges::count(index.macro_references, name, &MacroReference::name) &&
+                configured(path))
+                at = path;
+        };
+        for (const auto& state : states)
+            look(get_dynamic_index(*state), state->normalized_path);
+        for (const auto& each : extra)
+            look(each.index_ref(), path_from_file_uri(each.uri));
+        if (!at.empty())
+            return "the configuration of " + at + " defines the macro `" + name +
+                   "`; not renaming it";
+    }
 
     LeftOut left(where, listed, states, extra);
     std::erase_if(left.files, [&](const auto& file) { return !homes.admits(file.uri, projects); });
