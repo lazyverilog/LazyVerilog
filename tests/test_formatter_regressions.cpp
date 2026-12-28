@@ -14781,3 +14781,38 @@ TEST_CASE("formatter: a prefix operator after several attributes or a scoped eve
                                  "endmodule\n";
     CHECK(format_source(expected, two_space_options()) == expected);
 }
+
+// A timing control's name may start with `$unit::`, `$root.`, `local::`,
+// `this.`, `super.` or a macro, and hold a `#(...)` before a `::`; all of it is
+// the control's, and the statement starts after it.
+TEST_CASE("a timing control reaches to the end of its event's name", "[formatter][regression]") {
+    for (const std::string name :
+         {"ev", "a.b", "pkg::ev", "$unit::ev", "$root.top.u[2].ev", "local::ev", "this.ev", "super.a[1].ev",
+          "C #(3)::ev", "pkg::C #(int)::D #(4)::ev", "`EV", "`P::ev", "`TB.ev", "a.`B"}) {
+        INFO(name);
+        const std::string text = "module m;\n"
+                                 "  always @" + name + " begin\n"
+                                 "    x = 1;\n"
+                                 "  end\n"
+                                 "  always_ff @" + name + "\n"
+                                 "    if (a)\n"
+                                 "      b <= 1;\n"
+                                 "    else\n"
+                                 "      b <= 2;\n"
+                                 "  initial begin\n"
+                                 "    @" + name + " ++count;\n"
+                                 "    @" + name + " @" + name + " --count;\n"
+                                 "    @" + name + " -> e2;\n"
+                                 "    @" + name + " #(3) x = 1;\n"
+                                 "    x = repeat (3) @" + name + " -y;\n"
+                                 "    #" + name + " ++count;\n"
+                                 "  end\n"
+                                 "  assert property (@" + name + " -a |-> b);\n"
+                                 "endmodule\n";
+        CHECK(format_source(text, FormatOptions{}) == text);
+    }
+    // Half a name is none, and nothing is lost of it.
+    for (const std::string text : {"module m;\n  initial @this;\nendmodule\n", "module m;\n  initial @C #(3) x = 1;\nendmodule\n"})
+        CHECK(format_source(format_source(text, FormatOptions{}), FormatOptions{}) ==
+              format_source(text, FormatOptions{}));
+}
