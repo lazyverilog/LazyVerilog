@@ -14618,3 +14618,20 @@ TEST_CASE("formatter: an operator after a header is a prefix", "[formatter][regr
                                  "endclass\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+// The label of `l1: /* a` / `b */ y = 1;` is not on the target's line.
+TEST_CASE("formatter: a comment over lines after a label keeps the column", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.statement.align = true;
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    l1: /* a\n"
+                                 "b */ yy = 1;\n"
+                                 "    long_label: /* a\n"
+                                 "b */ y  = 1;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}

@@ -4680,8 +4680,10 @@ private:
             if (after == npos)
                 return;
             prefix += rendered_width(tokens, target, last + 1) + 1;
-            // `l1: (* k *) y = 5;` -- no part of the row here either.
-            row.lead += rendered_width(tokens, last + 1, after + 1) - token_width(tokens[after]);
+            // A comment over several lines leaves the label on a line before.
+            for (size_t k = last + 1; k < after; ++k)
+                if (last_newline_offset(tokens[k].lex.text) != std::string_view::npos)
+                    prefix = 0;
             target = after;
         };
         for (size_t k = line.first; k < line.end; ++k) {
@@ -4695,6 +4697,10 @@ private:
         }
         if (kind_is(tokens[target], TK::AssignKeyword))
             end_prefix(target);
+        // What else stands before the target is no part of the row here
+        // either: `l1: (* k *) y = 5;`, `l1: /* c */ y = 5;`.
+        if (target != line.first)
+            row.lead += lead_width(tokens, line.first, target, row.indent + row.lead) - prefix;
         size_t op = npos;
         for (size_t k = target; k < line.end && op == npos; ++k) {
             const Tok& t = tokens[k];
