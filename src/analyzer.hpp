@@ -3,6 +3,7 @@
 #include "filelist.hpp"
 #include "index_cache.hpp"
 #include "index_cache_writer.hpp"
+#include "shard_store.hpp"
 #include "parse_inputs.hpp"
 #include "string_utils.hpp"
 #include "syntax_index.hpp"
@@ -18,7 +19,6 @@
 #include <mutex>
 #include <optional>
 #include <span>
-#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -357,7 +357,7 @@ struct ExtraFileInfo {
     // Shared pointer avoids deep-copying the SyntaxIndex when the snapshot
     // cache is rebuilt (e.g. on every didChange).  With 100+ project files the
     // copy cost is significant; sharing the immutable shard is safe because
-    // ExtraFileCacheEntry already owns the canonical shared_ptr.
+    // StoredShard already owns the canonical shared_ptr.
     std::shared_ptr<const SyntaxIndex> index;
     const SyntaxIndex& index_ref() const {
         static const SyntaxIndex empty{};
@@ -859,7 +859,7 @@ class Analyzer {
     /// document snapshots for whole-project commands such as :LintAll.
     ///
     /// This is intentionally not used by normal hot LSP request paths.  It may
-    /// be slow for large .f designs, but it does not mutate extra_cache_,
+    /// be slow for large .f designs, but it does not mutate shards_,
     /// ProjectIndexSnapshot, background queues, or open-buffer state.  Open
     /// project buffers are returned from their live DocumentState snapshots so
     /// unsaved edits participate in the command.
@@ -1032,17 +1032,6 @@ class Analyzer {
                         std::span<const ExtraFileInfo* const> ranked,
                         const std::string* skip_extra_uri = nullptr) const;
 
-    struct ExtraFileCacheEntry {
-        std::string path;
-        std::string uri;
-        std::shared_ptr<const SyntaxIndex> index;
-        /// Read from disk on its own with its own project's inputs, and a whole
-        /// file read that way.  A listed file that is `include`d too has a shard
-        /// in both maps; when both say this they are the same reading, and only
-        /// the one in extra_cache_ is kept.
-        bool own_reading{false};
-    };
-
     /// Queue every open buffer and project shard that `include`s @p uri for a
     /// background reparse.  Returns whether anything was queued; the caller
     /// bumps the generation and wakes the pool.
@@ -1127,25 +1116,12 @@ class Analyzer {
     /// only immutable shards, so it runs with map_mutex_ released.
     static std::shared_ptr<const ProjectIndexSnapshot>
     build_project_index_snapshot(ProjectIndexPublishInput input);
-    /// Record, for the next publish, @p next replacing @p previous (null if
-    /// none) under @p uri in extra_cache_ or (@p header) background_header_shards_.
-    void note_shard_replaced_locked(const std::string& uri, const ExtraFileCacheEntry* previous,
-                                    const ExtraFileCacheEntry& next, bool header) const;
-    /// Install a background_header_shards_ entry; the only writer besides
-    /// erase/clear, which mark project_index_layout_dirty_ themselves.
-    void put_header_shard_locked(const std::string& uri, ExtraFileCacheEntry entry) const;
+    /// Counts the first shard of the file at @p path, for files_unpublished().
+    void note_shard_stored_locked(const std::string& path) const;
+    /// Install a shard in `shards_`, and count it.  Require map_mutex_.
+    void put_header_shard_locked(const std::string& uri, StoredShard shard) const;
+    void put_file_shard_locked(const std::string& uri, StoredShard shard) const;
     void clear_project_index_snapshot_locked() const;
-    /// The entries of a shard map in a fixed order.
-    ///
-    /// Both shard maps are unordered, and every consumer of the snapshots built
-    /// from them resolves a name by taking the first match -- so without this
-    /// the answer was decided by whichever bucket order the last rehash
-    /// produced, and could change on any republish.  Path is the one key that
-    /// is unique per shard, already held, and the same from one launch to the
-    /// next.  Pointers, so nothing is copied.
-    static std::vector<const ExtraFileCacheEntry*>
-    sorted_by_path(const std::unordered_map<std::string, ExtraFileCacheEntry>& entries);
-
     void invalidate_extra_snapshots_locked() const;
     /// Narrower counterpart for a change to docs_ rather than to the shards.
     /// Requires map_mutex_.
@@ -1159,7 +1135,7 @@ class Analyzer {
     /// header is to be asked through it.  By its shard or its open buffer.
     /// Requires map_mutex_.
     bool includer_gained_outer_locked(const std::string& from, const std::string& header_uri) const;
-    /// Bumps include_graph_generation_ when @p uri's committed `include list
+    /// Bumps ShardStore::include_graph_generation() when @p uri's committed `include list
     /// differs from the last one seen.  Requires map_mutex_.
     void note_open_include_graph_locked(const std::string& uri) const;
     std::shared_ptr<const std::vector<ExtraFileInfo>> build_extra_file_snapshot_locked() const;
@@ -1167,14 +1143,6 @@ class Analyzer {
     /// Requires map_mutex_.
     std::shared_ptr<const std::vector<ExtraFileInfo>> extra_file_snapshot_locked() const;
     std::shared_ptr<const std::vector<ExtraIndexInfo>> build_extra_index_snapshot_locked() const;
-    /// Install, drop or empty an `extra_cache_` entry, keeping
-    /// `extra_cache_includers_` in step.  The map is the only reason these
-    /// exist; nothing else may touch `extra_cache_` directly.  Require
-    /// map_mutex_.
-    void put_extra_cache_locked(const std::string& uri, ExtraFileCacheEntry entry) const;
-    void erase_extra_cache_locked(const std::string& uri) const;
-    void clear_extra_cache_locked() const;
-
     void update_extra_cache_for_live_state_locked(std::shared_ptr<const DocumentState> state,
                                                   SyntaxIndex index) const;
 
@@ -1246,27 +1214,9 @@ class Analyzer {
     // source for iteration/background scheduling, while this set keeps the
     // didOpen/didChange critical section from scanning large filelists.
     mutable std::unordered_set<std::string> extra_file_set_;
-    mutable std::unordered_map<std::string, ExtraFileCacheEntry> extra_cache_;
-    /// Which shards `include a given file: header URI -> the URIs of the
-    /// entries of `extra_cache_` that list it.
-    ///
-    /// Answering "does anything include this file" used to be a walk of every
-    /// shard in the project, comparing against each one's dependency list.
-    /// That ran on *every* didChange, from queue_include_dependents_locked(),
-    /// under the lock every request handler and index worker contends for --
-    /// and for an ordinary .sv file, which nothing includes, it ran to
-    /// completion and found nothing every time.  It ran again per changed
-    /// header in refresh_changed_extra_files().
-    ///
-    /// Only entries that `include something appear, so a design of plain
-    /// sources costs nothing to keep, and maintaining it is one pass over a
-    /// dependency list the caller already holds.
-    mutable std::unordered_map<std::string, std::unordered_set<std::string>>
-        extra_cache_includers_;
-    /// Changes whenever a file could have started or stopped including another:
-    /// a shard with a new `include list, or an open buffer's.  A header with no
-    /// includer is looked for again only after it moves.  Guarded by map_mutex_.
-    mutable uint64_t include_graph_generation_{1};
+    /// The index shards.  Guarded by map_mutex_.
+    mutable ShardStore shards_;
+    /// ShardStore::include_graph_generation() of the last scan for includers.
     mutable uint64_t includer_scan_generation_{0};
     mutable std::unordered_map<std::string, std::vector<std::string>> open_include_graph_;
     mutable std::shared_ptr<const std::vector<ExtraFileInfo>> extra_file_snapshot_cache_;
@@ -1383,10 +1333,6 @@ class Analyzer {
     mutable uint64_t project_index_snapshot_epoch_{0};
     // The epoch of the publish that installed project_index_snapshot_cache_.
     mutable uint64_t project_index_installed_epoch_{0};
-    // Since the last publish gathered: a shard came, went or moved (forces a
-    // full gather), or replaced one in place (uri, is header shard).
-    mutable bool project_index_layout_dirty_{true};
-    mutable std::set<std::pair<std::string, bool>> project_index_changed_shards_;
     // Counts the shards stored of a file that the installed snapshot did not
     // have, and how many of them the installed one was gathered after:
     // files_unpublished() is whether some are missing.
@@ -1550,39 +1496,6 @@ private:
     // before it, for every header parsed on its own.
     std::shared_ptr<class IncluderWalkCache> includer_walks_;
 
-    /// Shards for `include`d headers, one per header rather than one per
-    /// including file.
-    ///
-    /// A header's declarations are identical no matter
-    /// which file pulled it in, so rebuilding them inside every dependent is pure
-    /// duplication: 60 modules sharing two large headers measured 7.9 s and
-    /// 1.8 GB where the unique work is ~2.0 s.  The first worker to parse a file
-    /// that includes a header claims it, builds its shard from a parse of the
-    /// header on its own, and every later dependent skips the header entirely.
-    /// The warmup gate above is what makes "every later dependent" mean all of
-    /// them rather than whichever ones the scheduler had not started yet.
-    ///
-    /// Both maps are guarded by map_mutex_ rather than a lock of their own.  The
-    /// claim has to be taken in the same critical section that commits a shard,
-    /// and HeaderTextCache's rule — never take its mutex under map_mutex_ —
-    /// exists precisely to avoid the nested-lock shape that a second mutex here
-    /// would reintroduce.  Both are cleared when the generation is bumped, so a
-    /// changed header is always re-indexed.
-    mutable std::unordered_map<std::string, ExtraFileCacheEntry> background_header_shards_;
-    mutable std::unordered_set<std::string> background_header_claims_;
-    /// Headers whose shard was built from a parse of the header on its own, so
-    /// that shard is the authoritative record of their declarations.  Only those
-    /// are safe to hand an open buffer as directives alone; see
-    /// header_directives_only() and preload_open_parse_headers().  Cleared with
-    /// the two maps above, so a re-indexed header re-earns its place.
-    mutable std::unordered_set<std::string> standalone_header_uris_;
-    /// Filelist entries whose own parse this generation stood alone (true) or
-    /// did not (false), keyed by URI and tagged with that generation.  A listed
-    /// file another file `include`s is otherwise parsed twice per burst: once
-    /// from the queue and once as a claimed header.  With this, an includer
-    /// leaves a standalone one to its own shard and skips the standalone parse
-    /// of a fragment; see background_index_loop().  Cleared with the maps above.
-    mutable std::unordered_map<std::string, std::pair<uint64_t, bool>> listed_parse_stands_alone_;
     mutable std::vector<std::thread> background_indexers_;
     mutable std::atomic<bool> background_stop_{false};
 

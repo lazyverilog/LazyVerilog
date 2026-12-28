@@ -7,7 +7,7 @@
 `background_pending_files_` with every filelist entry → a **pool** of
 `background_indexers_` threads pops paths concurrently → per file: fresh
 `SourceManager`, `SyntaxTree::fromFile`, `SyntaxIndex::build(Declarations)`,
-diagnostic collection → shard committed into `extra_cache_` → one debounced
+diagnostic collection → shard committed into `ShardStore::files()` → one debounced
 `ProjectIndexSnapshot` publish after the queue drains *and* every worker goes
 idle.
 

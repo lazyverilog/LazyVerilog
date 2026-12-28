@@ -728,7 +728,7 @@ struct BuiltHeaderShard {
     std::shared_ptr<const SyntaxIndex> index;
     /// Built from a parse of the header by itself, so the shard is the
     /// authoritative record of its declarations — the condition for serving an
-    /// includer its directives alone.  See standalone_header_uris_.
+    /// includer its directives alone.  See ShardStore::stands_alone().
     bool stands_alone{false};
     /// Built from an editor buffer's unsaved text rather than from the file.
     ///
@@ -1791,7 +1791,7 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         // What this buffer included last time is the candidate set for header
         // seeding below.  On didOpen there is no previous snapshot, so the first
         // parse reads from disk and every keystroke after it does not.
-        graph_generation = include_graph_generation_;
+        graph_generation = shards_.include_graph_generation();
         if (const auto it = docs_.find(uri); it != docs_.end() && it->second) {
             const auto& previous = *it->second;
             previous_dependencies = previous.include_dependencies;
@@ -1811,19 +1811,19 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
         }
         if (!includer_macros) {
             // Open includers are in the loop below; closed ones are their shards.
-            if (const auto it = extra_cache_includers_.find(uri); it != extra_cache_includers_.end()) {
-                for (const auto& includer_uri : it->second) {
-                    const auto entry = extra_cache_.find(includer_uri);
-                    if (includer_uri != uri && !docs_.contains(includer_uri) &&
-                        entry != extra_cache_.end() && entry->second.path != normalized_current_path)
-                        includers.push_back({{entry->second.path, nullptr, includer_uri}, {}});
+            if (const auto* closed = shards_.includers(uri)) {
+                for (const auto& includer_uri : *closed) {
+                    const auto* shard = shards_.file(includer_uri);
+                    if (includer_uri != uri && !docs_.contains(includer_uri) && shard &&
+                        shard->path != normalized_current_path)
+                        includers.push_back({{shard->path, nullptr, includer_uri}, {}});
                 }
             }
         }
         // Only the ones this buffer includes: the set is project-wide, and
         // copying all of it per keystroke would grow with the design.
         for (const auto& dependency_uri : previous_dependencies) {
-            if (standalone_header_uris_.contains(dependency_uri))
+            if (shards_.stands_alone(dependency_uri))
                 standalone_headers.insert(dependency_uri);
         }
         open_overlays.reserve(docs_.size());
@@ -1862,14 +1862,13 @@ std::shared_ptr<DocumentState> Analyzer::make_state(const std::string& uri,
                 open_includers.push_back(candidate);
         }
         for (auto& candidate : includers) {
-            if (const auto it = extra_cache_includers_.find(candidate.uri);
-                it != extra_cache_includers_.end()) {
-                for (const auto& outer_uri : it->second) {
-                    const auto entry = extra_cache_.find(outer_uri);
+            if (const auto* closed = shards_.includers(candidate.uri)) {
+                for (const auto& outer_uri : *closed) {
+                    const auto* shard = shards_.file(outer_uri);
                     if (outer_uri != candidate.uri && outer_uri != uri &&
-                        !docs_.contains(outer_uri) && entry != extra_cache_.end() &&
-                        entry->second.path != normalized_current_path)
-                        candidate.outers.push_back({entry->second.path, nullptr, outer_uri});
+                        !docs_.contains(outer_uri) && shard &&
+                        shard->path != normalized_current_path)
+                        candidate.outers.push_back({shard->path, nullptr, outer_uri});
                 }
             }
             for (const auto& open : open_includers) {
@@ -2140,11 +2139,10 @@ void Analyzer::reparse_open_documents_under(const std::filesystem::path& root) {
 bool Analyzer::has_includer_locked(const std::string& uri, const std::string& normalized_path) const {
     // The same candidates make_state() looks through, so a file this calls
     // "included" is one make_state() can find an includer for.
-    if (const auto it = extra_cache_includers_.find(uri); it != extra_cache_includers_.end()) {
-        for (const auto& includer_uri : it->second) {
-            const auto entry = extra_cache_.find(includer_uri);
-            if (includer_uri != uri && entry != extra_cache_.end() &&
-                entry->second.path != normalized_path)
+    if (const auto* includers = shards_.includers(uri)) {
+        for (const auto& includer_uri : *includers) {
+            const auto* shard = shards_.file(includer_uri);
+            if (includer_uri != uri && shard && shard->path != normalized_path)
                 return true;
         }
     }
@@ -2158,9 +2156,9 @@ bool Analyzer::includer_gained_outer_locked(const std::string& from,
                                             const std::string& header_uri) const {
     if (from.empty())
         return false;
-    if (const auto it = extra_cache_includers_.find(from); it != extra_cache_includers_.end()) {
-        for (const auto& outer_uri : it->second) {
-            if (outer_uri != from && outer_uri != header_uri && extra_cache_.contains(outer_uri))
+    if (const auto* includers = shards_.includers(from)) {
+        for (const auto& outer_uri : *includers) {
+            if (outer_uri != from && outer_uri != header_uri && shards_.file(outer_uri))
                 return true;
         }
     }
@@ -2174,13 +2172,13 @@ void Analyzer::note_open_include_graph_locked(const std::string& uri) const {
     const auto doc = docs_.find(uri);
     if (doc == docs_.end() || !doc->second) {
         if (open_include_graph_.erase(uri))
-            ++include_graph_generation_;
+            shards_.open_includes_changed();
         return;
     }
     auto& known = open_include_graph_[uri];
     if (known != doc->second->include_dependencies) {
         known = doc->second->include_dependencies;
-        ++include_graph_generation_;
+        shards_.open_includes_changed();
     }
 }
 
@@ -2190,12 +2188,12 @@ void Analyzer::reparse_open_headers_missing_includer() {
         std::lock_guard<std::mutex> lock(map_mutex_);
         // Once per include graph change, not per parse: a file nothing includes
         // is looked at again only when something could have started to.
-        if (includer_scan_generation_ == include_graph_generation_)
+        if (includer_scan_generation_ == shards_.include_graph_generation())
             return;
-        includer_scan_generation_ = include_graph_generation_;
+        includer_scan_generation_ = shards_.include_graph_generation();
         for (const auto& [uri, state] : docs_) {
             if (!state || (state->includer_macros &&
-                           state->includer_graph_generation == include_graph_generation_))
+                           state->includer_graph_generation == shards_.include_graph_generation()))
                 continue;
             // Macros from an includer that another file now includes are
             // looked for again: that one's shard arrived after this parse.
@@ -2606,7 +2604,7 @@ std::vector<std::shared_ptr<const DocumentState>> Analyzer::project_file_states_
         // Parse into a short-lived DocumentState so :LintAll can run the same
         // AST-based lint rules as an open buffer, then discard the AST after the
         // executeCommand response is built.  This deliberately does not update
-        // extra_cache_ or publish a ProjectIndexSnapshot; :LintAll is a manual
+        // shards_ or publish a ProjectIndexSnapshot; :LintAll is a manual
         // diagnostics command, not a hidden reindex operation.
         // This file's project decides how it preprocesses.  :LintAll walks the
         // merged filelist, which in a multi-project session spans them.
@@ -9128,7 +9126,7 @@ void Analyzer::set_parse_inputs_for_root(const std::filesystem::path& root,
     // reason: a cached snapshot built under different inputs is wrong, not
     // stale.  Invalidating is cheap and is done either way; only the burst it
     // would start is what a batching caller defers.
-    clear_extra_cache_locked();
+    shards_.clear_files();
     invalidate_extra_snapshots_locked();
     clear_project_index_snapshot_locked();
     if (reindex == Reindex::Now && !extra_files_.empty())
@@ -9143,7 +9141,7 @@ void Analyzer::set_include_dirs(const std::vector<std::string>& include_dirs) {
     // Include paths affect parsing every explicit filelist source.  Clear the
     // cache even if the filelist itself did not change, otherwise a newly added
     // UVM include directory would not be visible until the next source edit.
-    clear_extra_cache_locked();
+    shards_.clear_files();
     invalidate_extra_snapshots_locked();
     clear_project_index_snapshot_locked();
     if (!extra_files_.empty())
@@ -9236,7 +9234,7 @@ void Analyzer::set_extra_files(const std::vector<std::string>& paths,
     extra_file_set_.reserve(extra_files_.size());
     for (const auto& path : extra_files_)
         extra_file_set_.insert(path);
-    clear_extra_cache_locked();
+    shards_.clear_files();
     invalidate_extra_snapshots_locked();
     clear_project_index_snapshot_locked();
 
@@ -9292,7 +9290,7 @@ void Analyzer::set_project_config(const std::vector<std::string>& defines,
     // shard keyed on only one of them would be served after the other moved.
     index_cache_storage_ = std::move(cache_storage);
 
-    clear_extra_cache_locked();
+    shards_.clear_files();
     invalidate_extra_snapshots_locked();
     clear_project_index_snapshot_locked();
 
@@ -9554,7 +9552,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         std::shared_ptr<const SyntaxIndex> index;
         std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>> headers;
         bool stands_alone{false};
-        /// Per entry of `headers`: ExtraFileCacheEntry::own_reading.
+        /// Per entry of `headers`: StoredShard::own_reading.
         std::vector<bool> header_is_own_reading;
         /// Headers it pulled in that have no shard for this file's config; see
         /// check_one().
@@ -9821,26 +9819,26 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         // parse path: never let a cached shard replace one.
         if (const auto doc = docs_.find(hit.uri); doc != docs_.end() && doc->second)
             continue;
-        put_extra_cache_locked(hit.uri, ExtraFileCacheEntry{
-                                             .path = hit.path,
-                                             .uri = hit.uri,
-                                             .index = hit.index,
-                                             .own_reading = hit.stands_alone,
-                                         });
+        put_file_shard_locked(hit.uri, StoredShard{
+            .path = hit.path,
+            .uri = hit.uri,
+            .index = hit.index,
+            .own_reading = hit.stands_alone,
+        });
         if (hit.stands_alone)
-            listed_parse_stands_alone_[hit.uri] = {generation, true};
+            shards_.set_own_parse_stands_alone(hit.uri, generation, true);
         for (size_t i = 0; i < hit.headers.size(); ++i) {
             auto& [header_uri, header_index, stands_alone] = hit.headers[i];
             // Claimed as well as committed.  The claim is what stops a worker
             // that parses some other includer from rebuilding a header this
             // pass already has.
-            if (!background_header_claims_.insert(header_uri).second)
+            if (!shards_.claim(header_uri))
                 continue;
             // Restored too: it is what lets an open buffer be served this
             // header's directives alone instead of re-reading it per keystroke.
             if (stands_alone)
-                standalone_header_uris_.insert(header_uri);
-            put_header_shard_locked(header_uri, ExtraFileCacheEntry{
+                shards_.set_stands_alone(header_uri);
+            put_header_shard_locked(header_uri, StoredShard{
                 .path = path_from_file_uri(header_uri),
                 .uri = header_uri,
                 .index = header_index,
@@ -9873,46 +9871,19 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
 }
 
 bool Analyzer::forget_as_header_locked(const std::string& uri) const {
-    background_header_claims_.erase(uri);
-    standalone_header_uris_.erase(uri);
-    listed_parse_stands_alone_.erase(uri);
-    if (background_header_shards_.erase(uri) == 0)
+    if (!shards_.forget_as_header(uri))
         return false;
-    project_index_layout_dirty_ = true;
     invalidate_extra_snapshots_locked();
     return true;
 }
 
 bool Analyzer::read_as_header_again_locked(const std::string& uri) const {
-    forget_as_header_locked(uri);
-    const auto includers = extra_cache_includers_.find(uri);
-    if (includers == extra_cache_includers_.end())
-        return false;
-    // By lookup rather than by walking every shard's dependency list, which
-    // cost a full pass over the project per changed header.
-    std::unordered_set<std::string> read_with_it;
-    bool queued = false;
-    for (const auto& includer_uri : includers->second) {
-        const auto entry = extra_cache_.find(includer_uri);
-        if (entry == extra_cache_.end() || !entry->second.index)
-            continue;
-        queue_background_file_locked(entry->second.path, /*front=*/true);
-        queued = true;
-        read_with_it.insert(entry->second.index->include_dependencies.begin(),
-                            entry->second.index->include_dependencies.end());
-    }
-    // What the same trees gave of other headers: a fragment has its macros from
-    // them, and a header that takes this one itself may read differently now.
-    const auto takes_it = [&](const std::string& other) {
-        const auto shard = background_header_shards_.find(other);
-        return includers->second.contains(other) ||
-               (shard != background_header_shards_.end() && shard->second.index &&
-                std::ranges::count(shard->second.index->include_dependencies, uri) > 0);
-    };
-    for (const auto& other : read_with_it)
-        if (!standalone_header_uris_.contains(other) || takes_it(other))
-            forget_as_header_locked(other);
-    return queued;
+    const auto again = shards_.read_as_header_again(uri);
+    for (const auto& path : again.paths)
+        queue_background_file_locked(path, /*front=*/true);
+    if (again.dropped)
+        invalidate_extra_snapshots_locked();
+    return !again.paths.empty();
 }
 
 void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& changed_uris,
@@ -9961,7 +9932,7 @@ void Analyzer::refresh_changed_extra_files(const std::vector<std::string>& chang
             removed_deleted_file = true;
         if (!extra_file_set_.contains(path))
             continue;
-        erase_extra_cache_locked(uri_from_path(path));
+        shards_.erase_file(uri_from_path(path));
         invalidate_extra_snapshots_locked();
         removed_deleted_file = true;
     }
@@ -10107,7 +10078,7 @@ bool Analyzer::files_unread() const {
         const auto uri = uri_from_path(path);
         const auto open = docs_.find(uri);
         const bool has_tree = open != docs_.end() && open->second && open->second->tree;
-        return !has_tree && !extra_cache_.contains(uri);
+        return !has_tree && !shards_.file(uri);
     });
 }
 
@@ -10120,22 +10091,9 @@ bool Analyzer::files_unpublished() const {
            });
 }
 
-std::vector<const Analyzer::ExtraFileCacheEntry*>
-Analyzer::sorted_by_path(const std::unordered_map<std::string, ExtraFileCacheEntry>& entries) {
-    std::vector<const ExtraFileCacheEntry*> sorted;
-    sorted.reserve(entries.size());
-    for (const auto& [key, entry] : entries)
-        sorted.push_back(&entry);
-    std::sort(sorted.begin(), sorted.end(),
-              [](const ExtraFileCacheEntry* a, const ExtraFileCacheEntry* b) {
-                  return a->path < b->path;
-              });
-    return sorted;
-}
-
 void Analyzer::invalidate_extra_snapshots_locked() const {
-    // For a change to the *shards*: both snapshots summarize extra_cache_ and
-    // background_header_shards_, so both go.  Must only be called while
+    // For a change to the *shards*: both snapshots summarize files() and
+    // headers() of shards_, so both go.  Must only be called while
     // map_mutex_ is held by the mutating path.
     extra_file_snapshot_cache_.reset();
     extra_file_snapshot_stale_.clear();
@@ -10175,7 +10133,7 @@ void Analyzer::invalidate_open_file_snapshot_locked(const std::string& uri) cons
     // ranked_extra_files() re-sort by proximity: 5-6 ms per keystroke on
     // OpenTitan's 4031 files, under map_mutex_.  Record the entry instead;
     // extra_file_snapshot_locked() patches just it on the next read.
-    if (!extra_cache_.contains(uri) && !background_header_shards_.contains(uri))
+    if (!shards_.file(uri) && !shards_.header(uri))
         return;
     if (extra_file_snapshot_cache_)
         extra_file_snapshot_stale_.insert(uri);
@@ -10194,11 +10152,10 @@ std::shared_ptr<const std::vector<ExtraFileInfo>> Analyzer::extra_file_snapshot_
             const auto doc = docs_.find(info.uri);
             info.state = doc != docs_.end() ? doc->second : nullptr;
             // What build_extra_file_snapshot_locked() would read for it.
-            if (const auto it = extra_cache_.find(info.uri); it != extra_cache_.end())
-                info.index = it->second.index;
-            else if (const auto header = background_header_shards_.find(info.uri);
-                     header != background_header_shards_.end())
-                info.index = header->second.index;
+            if (const auto* shard = shards_.file(info.uri))
+                info.index = shard->index;
+            else if (const auto* header = shards_.header(info.uri))
+                info.index = header->index;
         }
         // Every stale entry is one the snapshot holds (only a shard change
         // adds or drops entries, and that resets the snapshot); rebuild if not.
@@ -10217,14 +10174,14 @@ std::shared_ptr<const std::vector<ExtraFileInfo>> Analyzer::extra_file_snapshot_
 std::shared_ptr<const std::vector<ExtraFileInfo>>
 Analyzer::build_extra_file_snapshot_locked() const {
     auto result = std::make_shared<std::vector<ExtraFileInfo>>();
-    result->reserve(extra_cache_.size() + background_header_shards_.size());
+    result->reserve(shards_.files().size() + shards_.headers().size());
     // Header shards belong here for the same reason they belong in the index
     // snapshot: a file's shard no longer carries what it `include`d, and an open
     // buffer past kDirectivesOnlySeedBytes does not carry it either.  Without
     // this, definition and every other feature reading this snapshot could only
     // find a header's declarations through some includer that happened to be
     // parsed before the projection was installed.
-    const auto append = [&](const ExtraFileCacheEntry& entry) {
+    const auto append = [&](const StoredShard& entry) {
         // Closed project files intentionally have no DocumentState here.  They
         // are represented only by the compact SyntaxIndex shard.  If the file
         // is open, attach the live state so AST-only features can inspect
@@ -10262,12 +10219,12 @@ Analyzer::build_extra_file_snapshot_locked() const {
     // still represented by its filelist shard, and which of the two is
     // authoritative for a header's declarations is the project index
     // snapshot's question, not this one's.
-    for (const auto* entry : sorted_by_path(extra_cache_))
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.files()))
         append(*entry);
-    for (const auto* entry : sorted_by_path(background_header_shards_)) {
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.headers())) {
         // A header that is also a filelist entry is already above; appending it
         // twice would give every by-name lookup two candidates for one file.
-        if (!extra_cache_.contains(entry->uri))
+        if (!shards_.file(entry->uri))
             append(*entry);
     }
     return result;
@@ -10276,8 +10233,8 @@ Analyzer::build_extra_file_snapshot_locked() const {
 std::shared_ptr<const std::vector<ExtraIndexInfo>>
 Analyzer::build_extra_index_snapshot_locked() const {
     auto result = std::make_shared<std::vector<ExtraIndexInfo>>();
-    result->reserve(extra_cache_.size() + background_header_shards_.size());
-    const auto append = [&result](const ExtraFileCacheEntry& entry) {
+    result->reserve(shards_.files().size() + shards_.headers().size());
+    const auto append = [&result](const StoredShard& entry) {
         result->push_back(ExtraIndexInfo{
             .path = entry.path,
             .uri = entry.uri,
@@ -10285,12 +10242,12 @@ Analyzer::build_extra_index_snapshot_locked() const {
         });
     };
     // By path within each group; see build_extra_file_snapshot_locked().
-    for (const auto* entry : sorted_by_path(extra_cache_))
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.files()))
         append(*entry);
     // A file's shard no longer carries what it `include`d, so header shards have
     // to appear here too or header declarations become invisible to every
     // feature reading this snapshot.
-    for (const auto* entry : sorted_by_path(background_header_shards_))
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.headers()))
         append(*entry);
     return result;
 }
@@ -10335,8 +10292,8 @@ Analyzer::ranked_extra_files(const DocumentState& state) const {
     {
         std::lock_guard<std::mutex> lock(map_mutex_);
         for (const auto& [uri, doc] : docs_) {
-            if (!doc || uri == state.uri || extra_cache_.contains(uri) ||
-                background_header_shards_.contains(uri))
+            if (!doc || uri == state.uri || shards_.file(uri) ||
+                shards_.header(uri))
                 continue;
             if (auto parsed = doc->tree ? doc : doc->previous_parsed)
                 unlisted.push_back(std::move(parsed));
@@ -10462,7 +10419,7 @@ void Analyzer::set_project_index_install_hook_for_testing(std::function<void()> 
 
 bool Analyzer::has_filelist_shard_for_testing(const std::string& uri) const {
     std::lock_guard<std::mutex> lock(map_mutex_);
-    return extra_cache_.contains(uri);
+    return shards_.file(uri) != nullptr;
 }
 
 std::shared_ptr<const std::vector<OpenIndexShard>>
@@ -10981,33 +10938,30 @@ bool Analyzer::queue_include_dependents_locked(const std::string& uri) const {
     // Dropping the claim is what makes the requeue rebuild the header rather
     // than serve the shard claimed under the previous text.  The old shard stays
     // in place until the new one commits, so the project index never has a gap.
-    background_header_claims_.erase(uri);
-    standalone_header_uris_.erase(uri);
+    shards_.reclaim_header(uri);
 
     // Straight to the shards that include this file.  This used to walk every
     // shard in the project and compare against each one's dependency list, on
     // *every* didChange and under the lock every request handler and index
     // worker contends for -- so an ordinary .sv file, which nothing includes,
-    // paid a full scan per keystroke to be told so.  extra_cache_includers_ is
-    // maintained alongside extra_cache_ and answers the same question by
-    // lookup.
-    const auto includers = extra_cache_includers_.find(uri);
-    if (includers != extra_cache_includers_.end()) {
+    // paid a full scan per keystroke to be told so.  ShardStore::includers()
+    // answers the same question by lookup.
+    if (const auto* includers = shards_.includers(uri)) {
         // The smallest path among them, not whichever the set yields first.
         // Only one closed includer is re-queued, and which one decides which
         // shard carries this header's declarations afterwards -- so leaving it
         // to hash order makes the project index differ between two runs over an
         // identical tree.  One pass over the includers of this one header, not
         // over the project.
-        const ExtraFileCacheEntry* chosen = nullptr;
-        for (const auto& includer_uri : includers->second) {
+        const StoredShard* chosen = nullptr;
+        for (const auto& includer_uri : *includers) {
             if (docs_.contains(includer_uri))
                 continue;
-            const auto entry = extra_cache_.find(includer_uri);
-            if (entry == extra_cache_.end())
+            const auto* shard = shards_.file(includer_uri);
+            if (!shard)
                 continue;
-            if (!chosen || entry->second.path < chosen->path)
-                chosen = &entry->second;
+            if (!chosen || shard->path < chosen->path)
+                chosen = shard;
         }
         if (chosen) {
             queue_background_file_locked(chosen->path, /*front=*/true);
@@ -11076,13 +11030,9 @@ void Analyzer::schedule_background_reindex_locked() const {
     background_pending_set_.clear();
     // Header shards belong to the generation that built them.  A changed header,
     // a changed define set and a changed filelist all land here, so dropping
-    // both maps is what guarantees a header is re-indexed rather than served
+    // them all is what guarantees a header is re-indexed rather than served
     // from the previous configuration.
-    background_header_shards_.clear();
-    project_index_layout_dirty_ = true;
-    background_header_claims_.clear();
-    standalone_header_uris_.clear();
-    listed_parse_stands_alone_.clear();
+    shards_.clear_headers();
     // This burst carries the whole filelist, so its preload is in a position to
     // say which shards are still referenced.  Only such a burst may sweep the
     // shard directory; see background_full_reindex_generation_.
@@ -11179,7 +11129,7 @@ void Analyzer::background_index_loop() const {
                 std::function<void()> publish_callback;
                 bool installed = false;
                 if (!snapshot) {
-                    project_index_layout_dirty_ = true;
+                    shards_.gather_all_again();
                     schedule_background_project_publish_locked();
                 } else if (epoch == project_index_snapshot_epoch_) {
                     // Otherwise a later publish or a clear moved the epoch while
@@ -11404,7 +11354,7 @@ void Analyzer::background_index_loop() const {
             const auto reindexed = background_full_reindex_generation_;
             if (reindexed == std::numeric_limits<uint64_t>::max() || reindexed <= generation) {
                 for (const auto& header_uri : claims)
-                    background_header_claims_.erase(header_uri);
+                    shards_.drop_claim(header_uri);
             }
             if (extra_file_set_.contains(path_string) || docs_.contains(uri))
                 queue_background_file_locked(path_string, /*front=*/true);
@@ -11456,7 +11406,7 @@ void Analyzer::background_index_loop() const {
                     // gap in the project index and the one case the edit path
                     // cannot serve as directives alone.
                     for (const auto& dependency : reparsed_live_doc->include_dependencies) {
-                        if (background_header_claims_.insert(dependency).second)
+                        if (shards_.claim(dependency))
                             headers_to_build.push_back(dependency);
                     }
                 } else {
@@ -11487,8 +11437,8 @@ void Analyzer::background_index_loop() const {
                 if (generation == background_generation_ && !built_headers.empty()) {
                     for (auto& header : built_headers) {
                         if (header.stands_alone)
-                            standalone_header_uris_.insert(header.uri);
-                        put_header_shard_locked(header.uri, ExtraFileCacheEntry{
+                            shards_.set_stands_alone(header.uri);
+                        put_header_shard_locked(header.uri, StoredShard{
                             .path = path_from_file_uri(header.uri),
                             .uri = header.uri,
                             .index = std::move(header.index),
@@ -11581,16 +11531,16 @@ void Analyzer::background_index_loop() const {
                 return doc != docs_.end() && doc->second;
             }();
             if (!opened_mid_parse) {
-                put_extra_cache_locked(uri, ExtraFileCacheEntry{
-                                                .path = path_string,
-                                                .uri = uri,
-                                                .index = committed_index,
-                                                .own_reading = own_stands_alone,
-                                            });
+                put_file_shard_locked(uri, StoredShard{
+                    .path = path_string,
+                    .uri = uri,
+                    .index = committed_index,
+                    .own_reading = own_stands_alone,
+                });
                 invalidate_extra_snapshots_locked();
                 shard_to_cache = std::move(committed_index);
             }
-            listed_parse_stands_alone_[uri] = {generation, own_stands_alone};
+            shards_.set_own_parse_stands_alone(uri, generation, own_stands_alone);
 
             // Claim the headers this parse pulled in.  Claiming inside the same
             // critical section that commits the shard is what keeps two workers
@@ -11611,19 +11561,18 @@ void Analyzer::background_index_loop() const {
             // from this file without retrying.  If it is still queued, it is
             // taken off the queue and the header build's parse becomes its own.
             for (const auto& dependency : state->include_dependencies) {
-                if (background_header_claims_.contains(dependency))
+                if (shards_.claimed(dependency))
                     continue;
                 const auto listed = std::find_if(
                     listed_dependencies.begin(), listed_dependencies.end(),
                     [&](const auto& entry) { return entry.first == dependency; });
                 if (listed != listed_dependencies.end() &&
                     extra_file_set_.contains(listed->second) && !docs_.contains(dependency)) {
-                    const auto known = listed_parse_stands_alone_.find(dependency);
-                    if (known != listed_parse_stands_alone_.end() &&
-                        known->second.first == generation) {
-                        if (known->second.second) {
-                            standalone_header_uris_.insert(dependency);
-                            background_header_claims_.insert(dependency);
+                    if (const auto alone =
+                            shards_.own_parse_stands_alone(dependency, generation)) {
+                        if (*alone) {
+                            shards_.set_stands_alone(dependency);
+                            shards_.claim(dependency);
                             served_by_own_shard.push_back(dependency);
                             continue;
                         }
@@ -11634,7 +11583,7 @@ void Analyzer::background_index_loop() const {
                         adopted_paths.push_back(listed->second);
                     }
                 }
-                background_header_claims_.insert(dependency);
+                shards_.claim(dependency);
                 headers_to_build.push_back(dependency);
             }
         }
@@ -11670,7 +11619,7 @@ void Analyzer::background_index_loop() const {
             if (generation == background_generation_ && !built_headers.empty()) {
                 for (auto& header : built_headers) {
                     if (header.stands_alone)
-                        standalone_header_uris_.insert(header.uri);
+                        shards_.set_stands_alone(header.uri);
                     if (header.own_index) {
                         // An adopted filelist entry: commit what its queued parse
                         // would have, unless it was opened meanwhile -- then the
@@ -11695,13 +11644,12 @@ void Analyzer::background_index_loop() const {
                         if (closed && !committed)
                             queue_background_file_locked(listed->second, /*front=*/false);
                         if (committed) {
-                            put_extra_cache_locked(header.uri, ExtraFileCacheEntry{
-                                                                   .path = listed->second,
-                                                                   .uri = header.uri,
-                                                                   .index = header.own_index,
-                                                                   .own_reading =
-                                                                       header.stands_alone,
-                                                               });
+                            put_file_shard_locked(header.uri, StoredShard{
+                                .path = listed->second,
+                                .uri = header.uri,
+                                .index = header.own_index,
+                                .own_reading = header.stands_alone,
+                            });
                             // Written whether it stands alone or not: a
                             // fragment's derived header shard below is a file
                             // of its own (ShardRole::Header), and this is what
@@ -11716,7 +11664,8 @@ void Analyzer::background_index_loop() const {
                                 .generation = generation,
                             });
                         }
-                        listed_parse_stands_alone_[header.uri] = {generation, header.stands_alone};
+                        shards_.set_own_parse_stands_alone(header.uri, generation,
+                                                           header.stands_alone);
                         // Standing alone, the file's shard *is* the header's
                         // shard; a second copy is what this path exists to drop.
                         if (closed && header.stands_alone) {
@@ -11733,7 +11682,7 @@ void Analyzer::background_index_loop() const {
                     if (!header.from_open_buffer)
                         headers_to_cache.emplace_back(header.uri, header.index,
                                                       header.stands_alone);
-                    put_header_shard_locked(header.uri, ExtraFileCacheEntry{
+                    put_header_shard_locked(header.uri, StoredShard{
                         .path = path_from_file_uri(header.uri),
                         .uri = header.uri,
                         .index = std::move(header.index),
@@ -11836,35 +11785,15 @@ void Analyzer::background_index_loop() const {
     }
 }
 
-void Analyzer::note_shard_replaced_locked(const std::string& uri,
-                                          const ExtraFileCacheEntry* previous,
-                                          const ExtraFileCacheEntry& next, bool header) const {
-    // Same path, a shard before and after: the shard keeps its slot, and the
-    // next publish patches just that slot.  Anything else moves slots.
-    if (previous && previous->index && next.index && previous->path == next.path)
-        project_index_changed_shards_.emplace(uri, header);
-    else if ((previous && previous->index) || next.index)
-        project_index_layout_dirty_ = true;
-    if (!(previous && previous->index) && next.index &&
-        !(project_index_snapshot_cache_ && project_index_snapshot_cache_->has_file(next.path)))
+void Analyzer::note_shard_stored_locked(const std::string& path) const {
+    if (!(project_index_snapshot_cache_ && project_index_snapshot_cache_->has_file(path)))
         ++project_index_files_stored_;
 }
 
-void Analyzer::put_header_shard_locked(const std::string& uri, ExtraFileCacheEntry entry) const {
-    const auto previous = background_header_shards_.find(uri);
-    // The same reading as the file's own shard: one of them is enough.
-    if (const auto own = extra_cache_.find(uri);
-        entry.own_reading && own != extra_cache_.end() && own->second.own_reading) {
-        if (previous != background_header_shards_.end()) {
-            background_header_shards_.erase(previous);
-            project_index_layout_dirty_ = true;
-        }
-        return;
-    }
-    note_shard_replaced_locked(
-        uri, previous != background_header_shards_.end() ? &previous->second : nullptr, entry,
-        /*header=*/true);
-    background_header_shards_[uri] = std::move(entry);
+void Analyzer::put_header_shard_locked(const std::string& uri, StoredShard shard) const {
+    const auto path = shard.path;
+    if (shards_.put_header(uri, std::move(shard)))
+        note_shard_stored_locked(path);
 }
 
 Analyzer::ProjectIndexPublishInput Analyzer::project_index_publish_input_locked() const {
@@ -11874,25 +11803,23 @@ Analyzer::ProjectIndexPublishInput Analyzer::project_index_publish_input_locked(
     // (nothing cleared it or is still building over it) and no shard has come
     // or gone since: only the changed shards are looked at here, under the
     // lock, instead of copying and sorting all of them.
-    if (!project_index_layout_dirty_ && project_index_snapshot_cache_ &&
+    const auto changes = shards_.take_changes();
+    if (!changes.layout && project_index_snapshot_cache_ &&
         project_index_installed_epoch_ == project_index_snapshot_epoch_) {
         input.base = project_index_snapshot_cache_;
-        for (const auto& [uri, header] : project_index_changed_shards_) {
-            const auto& map = header ? background_header_shards_ : extra_cache_;
-            const auto it = map.find(uri);
-            if (it == map.end() || !it->second.index) {
+        for (const auto& [uri, header] : changes.replaced) {
+            const auto* shard = header ? shards_.header(uri) : shards_.file(uri);
+            if (!shard || !shard->index) {
                 input.base.reset(); // not a replacement after all
                 input.patches.clear();
                 break;
             }
             input.patches.push_back(ProjectIndexPublishInput::Patch{
                 .header = header,
-                .shard = {.path = it->second.path, .uri = uri, .index = it->second.index},
+                .shard = {.path = shard->path, .uri = uri, .index = shard->index},
             });
         }
     }
-    project_index_changed_shards_.clear();
-    project_index_layout_dirty_ = false;
     if (input.base)
         return input;
 
@@ -11918,8 +11845,8 @@ Analyzer::ProjectIndexPublishInput Analyzer::project_index_publish_input_locked(
     // longer carries what it `include`d, so the header's shard is the only place
     // those declarations live.
     auto& shards = input.shards;
-    shards.reserve(extra_cache_.size() + background_header_shards_.size());
-    const auto add = [&shards](const ExtraFileCacheEntry& entry) {
+    shards.reserve(shards_.files().size() + shards_.headers().size());
+    const auto add = [&shards](const StoredShard& entry) {
         if (entry.index)
             shards.push_back(ProjectIndexSnapshot::Shard{
                 .path = entry.path,
@@ -11927,10 +11854,10 @@ Analyzer::ProjectIndexPublishInput Analyzer::project_index_publish_input_locked(
                 .index = entry.index,
             });
     };
-    for (const auto* entry : sorted_by_path(background_header_shards_))
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.headers()))
         add(*entry);
     input.header_count = shards.size();
-    for (const auto* entry : sorted_by_path(extra_cache_))
+    for (const auto* entry : ShardStore::sorted_by_path(shards_.files()))
         add(*entry);
     return input;
 }
@@ -12014,64 +11941,10 @@ void Analyzer::clear_project_index_snapshot_locked() const {
     project_index_files_published_ = project_index_files_stored_;
 }
 
-void Analyzer::put_extra_cache_locked(const std::string& uri, ExtraFileCacheEntry entry) const {
-    // A shard rebuilt with the includes it had changes no includer.
-    const auto previous = extra_cache_.find(uri);
-    const bool same_includes = previous != extra_cache_.end() && previous->second.index &&
-                               entry.index &&
-                               previous->second.index->include_dependencies ==
-                                   entry.index->include_dependencies;
-    const auto generation = include_graph_generation_;
-    note_shard_replaced_locked(uri, previous != extra_cache_.end() ? &previous->second : nullptr,
-                               entry, /*header=*/false);
-    // The erase is half of a replacement, which the line above already judged.
-    const bool layout_dirty = project_index_layout_dirty_;
-    erase_extra_cache_locked(uri);
-    project_index_layout_dirty_ = layout_dirty;
-    if (same_includes)
-        include_graph_generation_ = generation;
-    if (entry.index) {
-        if (!same_includes && !entry.index->include_dependencies.empty())
-            ++include_graph_generation_;
-        for (const auto& dependency : entry.index->include_dependencies)
-            extra_cache_includers_[dependency].insert(uri);
-    }
-    // As in put_header_shard_locked(), whichever comes last.
-    if (const auto header = background_header_shards_.find(uri);
-        entry.own_reading && header != background_header_shards_.end() &&
-        header->second.own_reading) {
-        background_header_shards_.erase(header);
-        project_index_layout_dirty_ = true;
-    }
-    extra_cache_[uri] = std::move(entry);
-}
-
-void Analyzer::erase_extra_cache_locked(const std::string& uri) const {
-    const auto it = extra_cache_.find(uri);
-    if (it == extra_cache_.end())
-        return;
-    if (it->second.index) {
-        if (!it->second.index->include_dependencies.empty())
-            ++include_graph_generation_;
-        for (const auto& dependency : it->second.index->include_dependencies) {
-            const auto includers = extra_cache_includers_.find(dependency);
-            if (includers == extra_cache_includers_.end())
-                continue;
-            includers->second.erase(uri);
-            if (includers->second.empty())
-                extra_cache_includers_.erase(includers);
-        }
-    }
-    if (it->second.index)
-        project_index_layout_dirty_ = true;
-    extra_cache_.erase(it);
-}
-
-void Analyzer::clear_extra_cache_locked() const {
-    ++include_graph_generation_;
-    extra_cache_.clear();
-    project_index_layout_dirty_ = true;
-    extra_cache_includers_.clear();
+void Analyzer::put_file_shard_locked(const std::string& uri, StoredShard shard) const {
+    const auto path = shard.path;
+    if (shards_.put_file(uri, std::move(shard)))
+        note_shard_stored_locked(path);
 }
 
 void Analyzer::update_extra_cache_for_live_state_locked(std::shared_ptr<const DocumentState> state,
@@ -12091,13 +11964,13 @@ void Analyzer::update_extra_cache_for_live_state_locked(std::shared_ptr<const Do
     // Replacing the shard of an entry the snapshot already lists changes that
     // entry only -- this runs once per typing burst in a listed file -- so it
     // is patched like a state change instead of rebuilt (4-8 ms on OpenTitan).
-    const auto previous = extra_cache_.find(uri);
-    const bool same_entry = previous != extra_cache_.end() && previous->second.path == path_string;
-    put_extra_cache_locked(uri, ExtraFileCacheEntry{
-                                    .path = path_string,
-                                    .uri = uri,
-                                    .index = std::make_shared<SyntaxIndex>(std::move(index)),
-                                });
+    const auto* previous = shards_.file(uri);
+    const bool same_entry = previous && previous->path == path_string;
+    put_file_shard_locked(uri, StoredShard{
+        .path = path_string,
+        .uri = uri,
+        .index = std::make_shared<SyntaxIndex>(std::move(index)),
+    });
     if (same_entry && extra_file_snapshot_cache_) {
         extra_index_snapshot_cache_.reset();
         extra_file_snapshot_stale_.insert(uri);

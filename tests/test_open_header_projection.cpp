@@ -347,7 +347,7 @@ TEST_CASE("header projection: an open buffer's own header earns a shard", "[sync
 
 TEST_CASE("header projection: an incomplete header is still spliced whole", "[sync][index]") {
     // A header that opens a module the includer closes cannot be parsed on its
-    // own, so it never enters standalone_header_uris_ however large it is, and
+    // own, so ShardStore::stands_alone() never holds for it however large it is, and
     // the buffer keeps seeing all of it.  Without that the buffer would be left
     // holding a bare `endmodule`.
     ProjectedHeaderProject project("fragment", 4000, ProjectedHeaderProject::Shape::Fragment);
