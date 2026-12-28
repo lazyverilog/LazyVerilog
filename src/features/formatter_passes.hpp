@@ -503,6 +503,22 @@ inline bool opens_block_by_header(const TokenStream& tokens, size_t brace, const
     return kw != npos && has_trait(tokens[kw].lex.kind, ConstraintControl);
 }
 
+// `` a -> { `W } b < 3; `` in a constraint block: is `open`..`close` a set of
+// constraints?  `a -> {b, c};` is an expression by the grammar, and with no
+// `;` inside only what follows tells the two apart: an expression goes on with
+// an operator or ends at a `;`, a set is followed by the next constraint or the
+// block's end.  `enclosing` holds the braces still open around it.
+inline bool implied_set(const TokenStream& tokens, size_t open, size_t close, const std::vector<size_t>& enclosing) {
+    const size_t arrow = prev_code(tokens, open);
+    const size_t next = next_code(tokens, close + 1, tokens.size());
+    if (enclosing.empty() || arrow == npos || next == npos || !kind_is(tokens[arrow], TK::MinusArrow) ||
+        tokens[enclosing.back()].immutable.syntax.bracket != BracketKind::BraceBlock)
+        return false;
+    const TK k = tokens[next].lex.kind;
+    return k == TK::Identifier || k == TK::CloseBrace || k == TK::SoftKeyword || k == TK::SolveKeyword ||
+           k == TK::UniqueKeyword || k == TK::DisableKeyword || has_trait(k, ConstraintControl);
+}
+
 // `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and that
 // expression may open with a concatenation.  A bins body follows the
 // expression, so its `{` comes after an operand; one that follows the keyword
@@ -2266,6 +2282,8 @@ public:
             else if (kind_is(t, TK::CloseBrace)) {
                 if (const size_t j = close_innermost(braces, i); j != npos) {
                     brace_ctx.pop_back();
+                    if (implied_set(tokens, j, i, braces))
+                        tokens[j].immutable.syntax.bracket = BracketKind::BraceBlock;
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
                     // `;` of its own.  An inline constraint's is an operand

@@ -966,6 +966,7 @@ constexpr KeywordTrait keyword_traits(TK k) {
     case TK::RandKeyword: return DeclarationLeading;
     case TK::RandCKeyword: return DeclarationLeading;
     case TK::WaitKeyword: return StatementHeaderOwner | ClosesHeaderOwner;
+    case TK::WaitOrderKeyword: return ClosesHeaderOwner;
     case TK::At:
         return TimingControl | ClosesHeaderOwner;
     case TK::Hash:

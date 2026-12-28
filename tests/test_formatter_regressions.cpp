@@ -14653,3 +14653,61 @@ TEST_CASE("formatter: an escaped macro name keeps the blank after it", "[formatt
                                  "endmodule\n";
     CHECK(format_source(expected, two_space_options()) == expected);
 }
+
+TEST_CASE("formatter: an operator after a selected event, an attribute or a macro is a prefix",
+          "[formatter][regression]") {
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    @a.b[3].c[2] ++i;\n"
+                                 "    #x[3] ++i;\n"
+                                 "    wait_order (a, b) ++i;\n"
+                                 "    (* full *) ++i;\n"
+                                 "    @(e) (* k *) ++i;\n"
+                                 "    `M ++i;\n"
+                                 "    `M(1) ++i;\n"
+                                 "    `CNT++;\n"
+                                 "    x = a (* k *) + b;\n"
+                                 "    x = a + (* k = -1 *) -b;\n"
+                                 "    x = b[3] - c;\n"
+                                 "  end\n"
+                                 "  assert property (@clk[1] |b);\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, two_space_options()) == expected);
+}
+
+// `with { ... }` is an operand inside a production's block, too.
+TEST_CASE("formatter: a statement goes on after an inline constraint in a production", "[formatter][regression]") {
+    const std::string expected = "module m;\n"
+                                 "  initial\n"
+                                 "    randsequence (main)\n"
+                                 "      main: {\n"
+                                 "        ok = r.randomize() with {\n"
+                                 "          a < 1;\n"
+                                 "        } ? 1 : 0;\n"
+                                 "        ok = r.randomize() with {\n"
+                                 "          a < 1;\n"
+                                 "        };\n"
+                                 "        z = 1;\n"
+                                 "      };\n"
+                                 "    endsequence\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, two_space_options()) == expected);
+}
+
+// No `;` inside says so: what follows the `}` does.
+TEST_CASE("formatter: an implied set of macros alone is a block", "[formatter][regression]") {
+    const std::string expected = "class c;\n"
+                                 "  constraint k {\n"
+                                 "    a -> {\n"
+                                 "      `W\n"
+                                 "    }\n"
+                                 "    b < 3;\n"
+                                 "    a -> {b, c};\n"
+                                 "    a -> {`W} < 3;\n"
+                                 "    a -> {\n"
+                                 "      `W\n"
+                                 "    }\n"
+                                 "  }\n"
+                                 "endclass\n";
+    CHECK(format_source(expected, two_space_options()) == expected);
+}
