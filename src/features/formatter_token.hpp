@@ -240,7 +240,7 @@ struct LexemeFacts {
     bool branch_resolved{false};
     bool is_whitespace_sensitive{false};
 
-    // An escaped identifier (`\\data[0] `) is terminated by whitespace, not by
+    // An escaped identifier (`\\data[0] `), a macro's name included, is terminated by whitespace, not by
     // the end of its own spelling, so the separator that follows it belongs to
     // the name.  Spacing rules that would otherwise close the gap must leave at
     // least one separator here, or re-lexing glues the next token onto the
