@@ -328,14 +328,15 @@ enum class RefForm : uint8_t {
     ImplicitPortValue, ///< `.p,` reached as the enclosing module's signal
 };
 
-/// A place that defines, uses or `undef's a macro.
+/// A place that defines, uses, asks for (`ifdef) or `undef's a macro.
 struct MacroReference {
-    std::string name;
+    std::string name; ///< or how a call's name is put together, see names::MacroPlace
     /// The file it is written in; invalid means the shard's own.
     SourceFileID file_id{kInvalidSourceFileID};
     int line{0}; ///< 1-based
     int col{0};  ///< 0-based, past the backtick
     int end_col{0};
+    bool defines{false};
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

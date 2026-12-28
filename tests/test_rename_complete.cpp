@@ -86,8 +86,9 @@ struct Project {
 
     static lsPosition position(const std::string& text, size_t offset) {
         const auto line = std::count(text.begin(), text.begin() + offset, '\n');
-        const auto start = text.rfind('\n', offset ? offset - 1 : 0);
-        return lsPosition((int)line, (int)(offset - (start == std::string::npos ? 0 : start + 1)));
+        const auto end = text.rfind('\n', offset ? offset - 1 : 0);
+        const auto start = end == std::string::npos ? 0 : end + 1;
+        return lsPosition((int)line, lsp_column_width(std::string_view(text).substr(start, offset - start)));
     }
 
     /// The files in the filelist, and @p open of them (or all) in buffers.
@@ -3070,4 +3071,145 @@ TEST_CASE("a file the parser gives up on stops a rename of what it can use", "[r
     // Without any macro.
     CHECK_THROWS_WITH(rename(in_deep("int a = " + nested + ";\n  initial c.depth = 1;"), "depth"),
                       ContainsSubstring("deep.sv"));
+}
+
+TEST_CASE("the rename of a macro reaches every place that names it", "[rename-complete][macro-rename]") {
+    // m.sv is parsed without the macros of defs.sv, as every file is.
+    const auto rename = [](const std::string& text) {
+        const Project project("WIDTH", {{"defs.sv", "`define <WIDTH> 8\n"}, {"m.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "defs.sv", false);
+        const Analyzer::NotIndexed rest{};
+        std::multiset<std::pair<int, int>> wanted, found;
+        for (const auto mark : project.file("m.sv").marks) {
+            const auto at = Project::position(project.file("m.sv").text, mark);
+            wanted.emplace(at.line, at.character);
+        }
+        const auto& file = project.file("defs.sv");
+        const auto edit = provide_rename(
+            analyzer,
+            rename_params(project.uri("defs.sv"), Project::position(file.text, file.marks[0])),
+            false, &rest);
+        REQUIRE(edit.changes);
+        for (const auto& [uri, edits] : *edit.changes)
+            for (const auto& each : edits)
+                if (uri == project.uri("m.sv"))
+                    found.emplace(each.range.start.line, each.range.start.character);
+        CAPTURE(text);
+        CHECK(found == wanted);
+    };
+    rename("module m;\n  logic [`<WIDTH>-1:0] a;\nendmodule\n");
+    rename("module m;\n`ifdef SYN\n  logic [`<WIDTH>-1:0] a;\n`endif\nendmodule\n");
+    rename("`ifndef <WIDTH>\n`define <WIDTH> 4\n`elsif <WIDTH>\n`endif\n`undef <WIDTH>\n");
+    rename("`define TWICE (2 * `<WIDTH>)\n");
+    rename("`define TWICE(x) $display(`\"`<WIDTH> `\\`\" x`\", `<WIDTH>)\n");
+    rename("module m;\n  `FOO(`<WIDTH>, \"`WIDTH\") // `WIDTH\n  /* \u00e9 */ `FOO(/* \u00e9 */ `<WIDTH>)\nendmodule\n");
+    rename("`define F(WIDTH) `WIDTH\nmodule WIDTH;\n  int a = `F(1);\nendmodule\n");
+    rename("`define ID x``WIDTH\n`define JD x```<WIDTH>\n");
+    rename("`define SAY $display(`\"a\\n`<WIDTH>\\n`\", `<WIDTH>)\n");
+    rename("module m;\r\n  initial $display(\"abc \\\r\n def\", `<WIDTH>);\r\nendmodule\r\n");
+    rename("module m;\n  wire \\a//b = `<WIDTH>;\n  wire \\a\"b ;\n  int c = `<WIDTH>;\nendmodule\n");
+    rename("module m;\n  string s = \"\"\"a \" b\"\"\"; int a = `<WIDTH>;\nendmodule\n");
+    rename("`ifdef (<WIDTH> && FOO)\n`endif\n`ifdef /* */ <WIDTH>\n`endif\n");
+    rename("`define Q(WIDTH) `ifdef WIDTH a `endif\n");
+}
+
+TEST_CASE("the rename of a macro is refused where another one puts its call together",
+          "[rename-complete][macro-rename]") {
+    using Catch::Matchers::ContainsSubstring;
+    const auto refused = [](const std::string& text, const std::string& in = "m.sv") {
+        const Project project("SHOW_x", {{"defs.sv", "`define <SHOW_x> 8\n"}, {in, text}});
+        return refusal_with_the_rest(project).value_or("");
+    };
+    CHECK_THAT(refused("`define SHOW(k) `SHOW_``k\nint a = `SHOW(x);\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define SHOW(k) `SHOW_``k\nint a = `SHOW(x);\n", "m.svh"),
+               ContainsSubstring("m.svh:1"));
+    CHECK_THAT(refused("`ifdef NEVER\n`define SHOW(k) `SHOW_``k\n`endif\nint a = `SHOW(x);\n"),
+               ContainsSubstring("m.sv:2"));
+    CHECK_THAT(refused("`define X x\n`define SHOW(k) `SHOW_``k\nint a = `SHOW(`X);\n"),
+               ContainsSubstring("m.sv:2"));
+    CHECK_THAT(refused("`define CALL(m) `m\nint a = `CALL(SHOW_x);\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define CALL(m) `m``x\nint a = `CALL(SHOW_);\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define TWO(a, b) `a``b\nint a = `TWO(SHOW, _x);\n"),
+               ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define ALL `SHOW_``x\n"), ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define ASK(k) `ifdef SHOW_``k 1 `endif\nint a = `ASK(x);\n"),
+               ContainsSubstring("m.sv:1"));
+    CHECK_THAT(refused("`define DROP(m) `undef m\n`DROP(SHOW_x)\n"), ContainsSubstring("m.sv:1"));
+    // Many parts take no longer than few.
+    CHECK(refused("`define C(a,b,c,d,e,f,g,h,i,j) `a``b``c``d``e``f``g``h``i``j``_t\n"
+                  "int x = `C(S,H,O,W,x,y,z,u,v,w);\n") == "");
+    CHECK_THAT(refused("`define MORE `SHOW_x``_y\n"), ContainsSubstring("m.sv:1"));
+    CHECK(refused("`define SHOW(k) `SHOW_``k\nint a = `SHOW(y);\n") == "");
+    CHECK(refused("`define CALL(m) `m\nint a = `CALL(OTHER) + `CALL(`SHOW_x);\n") == "");
+    CHECK(refused("`define SHOW(k) `HIDE_``k\nint a = `SHOW(x);\n") == "");
+}
+
+TEST_CASE("a macro is renamed where its definition is gone at the end of the file",
+          "[rename-complete][macro-rename]") {
+    for (const std::string text :
+         {"`define <X>(a) a\nmodule m;\n  int a = `<X>(1);\nendmodule\n`undef <X>\n",
+          "`ifdef NEVER\n`define <X>(a) a\nint a = `<X>(1);\n`endif\n"}) {
+        const Project project("X", {{"a.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const Analyzer::NotIndexed rest{};
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at), false, &rest);
+        REQUIRE(edit.changes);
+        CHECK(edit.changes->at(project.uri("a.sv")).size() == project.files[0].marks.size());
+    }
+}
+
+TEST_CASE("a macro is not given a name that means something", "[rename-complete][macro-rename]") {
+    const auto rename = [](const std::string& text, const std::string& to, bool ifdef = false) {
+        const Project project("WIDTH", {{"a.sv", "`define <WIDTH> 8\n`ifdef <WIDTH>\n`endif\n"},
+                                        {"b.sv", text}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        auto params = rename_params(
+            project.uri("a.sv"),
+            Project::position(project.files[0].text, project.files[0].marks[ifdef ? 1 : 0]));
+        params.newName = to;
+        const auto edit = provide_rename(analyzer, params);
+        return edit.changes ? edit.changes->size() : 0;
+    };
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(rename("`ifndef TAKEN\n`endif\n", "TAKEN"), ContainsSubstring("b.sv:1"));
+    CHECK_THROWS_WITH(rename("`define F(taken) (taken + `WIDTH)\n", "taken"),
+                      ContainsSubstring("parameter"));
+    CHECK_THROWS_WITH(rename("\n", "resetall"), ContainsSubstring("directive"));
+    CHECK(rename("int a = `WIDTH;\n", "FREE") == 2);
+    CHECK(rename("int a = `WIDTH;\n", "FREE", true) == 2); // from the `ifdef
+}
+
+TEST_CASE("a macro that a project's configuration defines is not renamed",
+          "[rename-complete][macro-rename]") {
+    const Project project("WIDTH", {{"a/defs.sv", "`define <WIDTH> 8\n"},
+                                    {"b/m.sv", "`ifdef WIDTH\n`endif\n"}});
+    for (const std::string root : {"a", "b"})
+        std::ofstream(project.dir / root / "lazyverilog.toml") << "";
+    const auto rename = [&](const std::vector<std::string>& defines) {
+        Analyzer analyzer;
+        analyzer.set_project_root_resolver(std::make_shared<ProjectRootResolver>());
+        analyzer.set_parse_inputs_for_root(project.dir / "a", {}, {}, Analyzer::Reindex::Deferred);
+        analyzer.set_parse_inputs_for_root(project.dir / "b", defines, {},
+                                           Analyzer::Reindex::Deferred);
+        project.load(analyzer, "a/defs.sv", false);
+        const Analyzer::NotIndexed rest{};
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        return provide_rename(analyzer, rename_params(project.uri("a/defs.sv"), at), false, &rest);
+    };
+    CHECK(rename({"OTHER"}).changes->size() == 2);
+    CHECK_THROWS_WITH(rename({"WIDTH=2"}), Catch::Matchers::ContainsSubstring("m.sv defines"));
+}
+
+TEST_CASE("a macro that nothing in the project defines is not renamed",
+          "[rename-complete][macro-rename]") {
+    const Project project("uvm_info", {{"a.sv", "module a;\n  `<uvm_info>(1)\nendmodule\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+    CHECK_THROWS_WITH(provide_rename(analyzer, rename_params(project.uri("a.sv"), at)),
+                      Catch::Matchers::ContainsSubstring("nothing in the project defines"));
 }

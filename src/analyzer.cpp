@@ -7287,7 +7287,29 @@ static std::optional<IdentifierAtPosition> macro_identifier_at(const std::string
                                     .line = line,
                                     .col = ident->start_col,
                                     .end_col = ident->end_col};
-    return std::nullopt;
+    // Behind an `ifdef or `undef.
+    std::optional<IdentifierAtPosition> found;
+    size_t start = 0;
+    for (int left = line; left > 0; --left) {
+        start = text.find('\n', start);
+        if (start == text.npos)
+            return std::nullopt;
+        ++start;
+    }
+    const auto at = lsp_col_to_byte_offset(text, start, col);
+    names::each_macro(text, [&](const names::MacroPlace& each) -> size_t {
+        if (!each.made && each.offset >= start && each.offset <= at &&
+            at <= each.offset + each.name.size()) {
+            const auto from = lsp_column_width(
+                std::string_view(text).substr(start, each.offset - start));
+            found = IdentifierAtPosition{.name = std::string(each.name),
+                                         .line = line,
+                                         .col = from,
+                                         .end_col = from + lsp_column_width(each.name)};
+        }
+        return each.offset > at ? text.size() : 0;
+    });
+    return found;
 }
 
 /// The identifier at a position of this snapshot.  A request holding a snapshot
