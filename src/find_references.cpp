@@ -394,8 +394,14 @@ class NameWriters {
             }
             for (const auto& path : source.includes()) {
                 const auto is = [&](const std::string& uri) { return uri.ends_with("/" + path); };
+                // One that a parse found under this name, and not a longer one.
+                const auto is_read = [&](const std::string& uri) {
+                    return is(uri) && std::ranges::none_of(source.includes(), [&](const auto& other) {
+                               return other.size() > path.size() && uri.ends_with("/" + other);
+                           });
+                };
                 const auto all = by_name_.find(file_name(path));
-                if (all == by_name_.end() || std::ranges::any_of(read, is))
+                if (all == by_name_.end() || std::ranges::any_of(read, is_read))
                     continue;
                 std::vector<std::string> uris;
                 for (const auto i : all->second)
@@ -586,6 +592,7 @@ struct Seen {
             return from(file, at.dotted);
         return own_files.contains(file) || included.contains(std::string(file)) ||
                each_reach.contains(Reach::Anywhere) ||
+               (at.key && each_reach.contains(Reach::Member)) ||
                (at.binds && each_reach.contains(Reach::Bound)) ||
                (at.inherits && each_reach.contains(Reach::Inherited));
     }

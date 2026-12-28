@@ -26,6 +26,7 @@ struct UnreadName {
     /// The macro whose own text can write the name, when this is the call of one; and
     /// what the file has where a name of elsewhere stands without a dot.
     std::string writer;
+    bool key{false};      ///< it can stand as in `'{a: 1}`
     bool binds{false};    ///< a `bind`, or `task i.f();`: those of a module, an interface
     bool inherits{false}; ///< a class, a `with`, or `function void c::f();`: of a class
 };
@@ -33,6 +34,7 @@ struct UnreadName {
 enum class Before : uint8_t {
     Other,
     Nothing, ///< of that text: what stands before the call does
+    Key,     ///< the same, and `:` behind it, as in `'{a: 1}`
     Dot,     ///< or `::`, or a macro that can end with one
 };
 /// How the text of a macro writes a name.

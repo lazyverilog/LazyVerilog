@@ -338,9 +338,11 @@ static Before before_in(std::string_view text, size_t at) {
 WrittenBy written_by(const DefineText& define) {
     WrittenBy found;
     found.params.resize(define.params.size());
-    // The names of the module in a `bind` stand there without a dot.
-    bool binds = false;
-    each_word(define.body, [&](std::string_view word) { binds |= word == "bind"; });
+    // In these the names of elsewhere stand without a dot.
+    bool elsewhere = false;
+    each_word(define.body, [&](std::string_view word) {
+        elsewhere |= word == "bind" || word == "class" || word == "with";
+    });
     const auto read = [&](std::string_view text, int param) {
         struct Open {
             std::string_view macro;
@@ -351,7 +353,7 @@ WrittenBy written_by(const DefineText& define) {
         size_t depth = 0;
         bool in_string = false; // between `" and `"
         const auto stands = [&](size_t at) -> Stands {
-            if (binds)
+            if (elsewhere)
                 return {Before::Dot};
             if (calls.empty())
                 return {before_in(text, at)};
@@ -398,21 +400,20 @@ WrittenBy written_by(const DefineText& define) {
             if (word.empty() || std::isdigit(static_cast<unsigned char>(word[0])) ||
                 (in_string && !call))
                 continue;
-            const auto first = start - (call || escaped);
+            auto place = stands(start - (call || escaped));
+            if (const auto next = past_gap(text, at);
+                !call && place.macro.empty() && place.before != Before::Dot &&
+                text.compare(next, 1, ":") == 0 && text.compare(next, 2, "::") != 0)
+                place.before = Before::Key;
             if (const auto it = std::ranges::find(define.params, word);
                 it != define.params.end() && !call) {
-                found.params[size_t(it - define.params.begin())].push_back(stands(first));
+                found.params[size_t(it - define.params.begin())].push_back(std::move(place));
                 continue;
             }
-            auto place = stands(first);
-            // `'{clk: 1}` is the member of a struct.
-            if (const auto next = past_gap(text, at);
-                !call && text.compare(next, 1, ":") == 0 && text.compare(next, 2, "::") != 0)
-                place = {Before::Dot};
             found.words.push_back({std::string(word), call, std::move(place), param,
                                    call ? given_at(text, at) : std::vector<bool>{}});
             if (const auto open = past_gap(text, at); call && text.compare(open, 1, "(") == 0) {
-                calls.push_back({word, before_in(text, first), ++depth, open + 1});
+                calls.push_back({word, before_in(text, start - 1), ++depth, open + 1});
                 at = open + 1;
             }
         }
@@ -683,17 +684,31 @@ int macro_written_on(std::string_view text, std::string_view name) {
 
 /// UnreadName::binds and inherits, of a file.
 static std::pair<bool, bool> without_a_dot(std::string_view text) {
-    bool binds = false, inherits = false;
+    bool binds = false, inherits = false, whole = false;
+    std::string code(text);
+    for (size_t at = 0; at < text.size();) {
+        const auto past = past_quiet(text, at);
+        std::fill(code.begin() + ptrdiff_t(at), code.begin() + ptrdiff_t(past), ' ');
+        at = std::max(past, at + 1);
+    }
+    text = code;
     each_word(text, [&](std::string_view word) {
+        whole |= word == "module" || word == "interface" || word == "package" || word == "program";
         binds |= word == "bind";
         inherits |= word == "class" || word == "with";
         if (word != "function" && word != "task" && word != "constraint")
             return;
         const auto at = size_t(word.data() - text.data()) + word.size();
-        const auto head = text.substr(at, std::min(text.find_first_of("(;{", at), text.size()) - at);
-        inherits |= head.find("::") != head.npos;
-        binds |= head.find('.') != head.npos;
+        auto head = text.substr(at, std::min(text.find_first_of("(;{", at), text.size()) - at);
+        while (!head.empty() && std::isspace(static_cast<unsigned char>(head.back())))
+            head.remove_suffix(1);
+        while (!head.empty() && is_word(head.back()))
+            head.remove_suffix(1);
+        inherits |= head.ends_with("::");
+        binds |= head.ends_with(".");
     });
+    // A file that is `include`d somewhere, which can be in a class.
+    inherits |= !whole;
     return {binds, inherits};
 }
 
@@ -765,6 +780,7 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             if (how.param >= 0 && size_t(how.param) < given.size() && given[size_t(how.param)])
                 continue;
             each.writer = it->first;
+            each.key |= how.before == Before::Key;
             each.dotted |= how.before == Before::Dot ||
                            (how.before == Before::Nothing && site == Before::Dot);
         }

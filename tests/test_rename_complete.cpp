@@ -3220,7 +3220,7 @@ TEST_CASE("how a macro writes the name tells whose it can be", "[rename-complete
 TEST_CASE("a bare name in a macro is no member, and is one of the module around it",
           "[rename-complete][macro-rename]") {
     const std::string header = "`ifdef SIM\n`define A(x) assert property (@(posedge clk) x);\n"
-                               "`define K '{clk: 1}\n`else\n`define A(x)\n`define K 0\n`endif\n";
+                               "`define K '{clk: 1}\n`define T a ? clk : 0\n`else\n`define A(x)\n`define K 0\n`define T 0\n`endif\n";
     struct Case {
         std::string declares, uses;
         bool refused;
@@ -3228,6 +3228,13 @@ TEST_CASE("a bare name in a macro is no member, and is one of the module around 
     const std::string around = "module t(input logic clk, a);\n  `A(a)\nendmodule\n";
     for (const auto& each : std::vector<Case>{
              {"package p; typedef struct packed {logic <clk>;} s_t; endpackage\n", around, false},
+             // Neither a comment nor another `:` makes it one.
+             {"module p(input logic <clk>); endmodule\n",
+              "// a function of the 2-bit register. bind, with, class\n" + around, false},
+             {"module p(input logic <clk>); endmodule\n",
+              "module t(input logic clk, a); assign b = `T; endmodule\n", false},
+             {"class c; bit <clk>; endclass\n",
+              "package q; string s = \"with a class\"; function automatic e::t f(); endfunction endpackage\n" + around, false},
              {"package p; typedef struct packed {logic <clk>;} s_t; endpackage\n",
               "module t; p::s_t s = `K; endmodule\n", true},
              {"class c; bit <clk>; endclass\n", around, false},
@@ -3240,10 +3247,12 @@ TEST_CASE("a bare name in a macro is no member, and is one of the module around 
          }) {
         CAPTURE(each.declares, each.uses);
         const Project project("clk", {{"m.svh", header},
-                                      {"f.svh", "`A(1)\n"},
+                                      {"f.svh", each.uses.empty() ? "`A(1)\n" : ""},
                                       {"p.sv", "`include \"m.svh\"\n" + each.declares},
                                       {"t.sv", "`include \"m.svh\"\n" + each.uses},
-                                      {"x.sv", "`include \"m.svh\"\nmodule x;\n`include \"f.svh\"\nendmodule\n"}});
+                                      {"x.sv", "`include \"m.svh\"\nmodule x;\n`include \"" +
+                                                  std::string(each.uses.empty() ? "f.svh" : "m.svh") +
+                                                  "\"\nendmodule\n"}});
         Analyzer analyzer;
         project.load(analyzer, "p.sv", false);
         const auto& file = project.file("p.sv");
