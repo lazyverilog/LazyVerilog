@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -68,11 +69,19 @@ void check(const std::string& name, double limit, int factor, const std::functio
 
 namespace {
 
-/// Work of @p steps steps the compiler cannot drop.
+/// Work of @p steps steps the compiler cannot drop.  Each step needs the one
+/// before it, in a register: through memory (a volatile) a step took 3.2 cycles
+/// in one place and 7.2 in another on the same CPU, for as long as it was
+/// measured, and a ratio between two places was off by that much.
 void spin(int steps) {
-    volatile unsigned value = 1;
-    for (int i = 0; i < steps; ++i)
-        value = value * 1664525u + 1013904223u;
+    unsigned value = 1;
+    for (int i = 0; i < steps; ++i) {
+        value ^= value << 13;
+        value ^= value >> 17;
+        value ^= value << 5;
+    }
+    static volatile unsigned sink;
+    sink = value;
 }
 
 } // namespace
@@ -85,7 +94,7 @@ TEST_CASE("scaling helper: tells quadratic from linear and does not count waitin
     CHECK(scaling::ratio("helper, quadratic", 2.0, 4, small,
                          [] { return scaling::cost([] { spin(kSteps * 16); }); }) > 2.0);
     // Off the CPU for far longer than the work takes, as on a busy machine.
-    // Counted, the wait is some 80 times the work; the limit leaves room for a
+    // Counted, the wait is many times the work; the limit leaves room for a
     // CPU that is slow after a wake-up.
     CHECK(scaling::ratio("helper, waiting", 10.0, 1, small, [] {
               return scaling::cost([] {
@@ -95,8 +104,29 @@ TEST_CASE("scaling helper: tells quadratic from linear and does not count waitin
           }) < 10.0);
     // The work of another thread is the process's, not the caller's.  The same
     // work on both sides, so the speed of the CPU does not matter.
-    const auto elsewhere = [] { std::thread([] { spin(kSteps * 16); }).join(); };
+    //
+    // The process's time lags behind: what a thread has run on another CPU is
+    // added when the system next looks at it (a timer tick, some milliseconds).
+    // So the work is long next to that, and the thread lives until it is measured.
+    const auto elsewhere = [](scaling::Clock clock) {
+        std::promise<void> worked;
+        std::promise<void> measured;
+        std::thread worker;
+        const double cost = scaling::cost(
+            [&] {
+                worker = std::thread([&] {
+                    spin(kSteps * 128);
+                    worked.set_value();
+                    measured.get_future().wait();
+                });
+                worked.get_future().wait();
+            },
+            clock);
+        measured.set_value();
+        worker.join();
+        return cost;
+    };
     CHECK(scaling::ratio("helper, another thread", 10.0, 1,
-                         [&] { return scaling::cost(elsewhere); },
-                         [&] { return scaling::cost(elsewhere, scaling::Clock::Process); }) > 10.0);
+                         [&] { return elsewhere(scaling::Clock::Thread); },
+                         [&] { return elsewhere(scaling::Clock::Process); }) > 10.0);
 }
