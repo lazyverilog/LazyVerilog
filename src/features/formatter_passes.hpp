@@ -2212,21 +2212,24 @@ public:
             }
 
             if (t.lex.comment_kind != CommentLexemeKind::None) {
-                bool comma_interstitial_block = false;
+                // `a,` / `/* x */ b` -- the comment leads the element it
+                // starts the line of.
+                bool leads_code = false;
                 if (t.immutable.input_trivia.starts_original_line &&
                     t.lex.comment_kind == CommentLexemeKind::Block) {
                     size_t p = prev_code(tokens, i);
                     size_t nx = next_code(tokens, i + 1, tokens.size());
-                    comma_interstitial_block =
-                        p != npos && kind_is(tokens[p], TK::Comma) &&
-                        nx != npos &&
-                        tokens[nx].immutable.input_trivia.original_newlines_before == 0;
+                    leads_code = p != npos && kind_is(tokens[p], TK::Comma) && nx != npos;
+                    // The code is on the comment's own line: no line of a
+                    // comment or a format-off region between them.
+                    for (size_t k = i + 1; leads_code && k <= nx; ++k)
+                        leads_code = tokens[k].immutable.input_trivia.original_newlines_before == 0;
                     // `bb,` / `` `endif `` / `/* u */ cc` -- the comment
                     // starts the line after a directive, which the output
                     // keeps on a line of its own: it is that line's comment.
-                    for (size_t k = p == npos ? i : p + 1; comma_interstitial_block && k < i; ++k)
+                    for (size_t k = p == npos ? i : p + 1; leads_code && k < i; ++k)
                         if (tokens[k].lex.is_directive)
-                            comma_interstitial_block = false;
+                            leads_code = false;
                 }
                 // `/* a */ /* b */ assign x = 1;` -- a comment that follows
                 // only own-line comments on its line leads the code as they
@@ -2238,9 +2241,11 @@ public:
                     tokens[i - 1].immutable.comment.role == CommentRole::OwnLine &&
                     t.immutable.input_trivia.original_newlines_before == 0;
                 t.immutable.comment.role =
-                    ((t.immutable.input_trivia.starts_original_line && !comma_interstitial_block) ||
+                    ((t.immutable.input_trivia.starts_original_line && !leads_code) ||
                      continues_own_line_run)
                     ? CommentRole::OwnLine : CommentRole::Trailing;
+                t.immutable.comment.leads_code =
+                    leads_code && t.immutable.comment.role == CommentRole::Trailing;
                 t.immutable.comment.ends_line =
                     i + 1 >= tokens.size() ||
                     tokens[i + 1].immutable.input_trivia.original_newlines_before > 0;
@@ -4177,10 +4182,16 @@ private:
             list.line_starts.push_back(line_break_slot(tokens, open) + 1);
         for (size_t n = 1; n < items.size(); ++n) {
             const size_t comma = items[n - 1].comma;
-            if (comma == npos || list_leading_comma(tokens, open, comma))
+            if (comma == npos || list_leading_comma(tokens, open, comma)) {
                 list.line_starts.push_back(items[n].first);
-            else
-                list.line_starts.push_back(comma_break_slot(tokens, kind, comma) + 1);
+                continue;
+            }
+            // The own-line comments above the item, and its own line.
+            const size_t slot = comma_break_slot(tokens, kind, comma);
+            for (size_t k = slot + 1; k < items[n].first; ++k)
+                if (is_own_line_comment(tokens[k]))
+                    list.line_starts.push_back(k);
+            list.line_starts.push_back(comments_leading(tokens, slot, items[n].first));
         }
         if (list.block)
             list.line_starts.push_back(close);

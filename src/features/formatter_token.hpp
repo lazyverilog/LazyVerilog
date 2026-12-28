@@ -660,11 +660,14 @@ enum class CommentRole {
 
 struct CommentFacts {
     CommentRole role{CommentRole::None};
-    // Nothing followed the comment on its source line.  With `role` this is
+    // Nothing followed the comment on its source line.  With `role` and `leads_code` this is
     // the whole of what comment placement may know about the original layout:
     // `a, /* x */` at the end of a line describes `a`, while `a, /* x */ b`
     // leads `b`.
     bool ends_line{false};
+    // It began its source line after a comma, with code after it on that line:
+    // `a,` / `/* x */ b` -- it leads `b`.
+    bool leads_code{false};
     // Where an own-line block comment spanning lines began on its source line, in
     // characters.  Its later lines are laid out relative to that column, so
     // when the first line is re-indented they have to move by the same

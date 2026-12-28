@@ -122,13 +122,15 @@ inline bool forces_break_inside(const TokenStream& tokens, size_t open, bool any
 // that trail the comma on its line, up to a `//`, one the input ended its line
 // with, or one an own-line comment follows.  A block comment with code after
 // it leads the next item instead (comments_leading()).  An instance port
-// connection keeps its comma's first comment too, so the next `.port` starts
-// its line where aligned columns can reach it.
+// connection keeps its comma's first comment too, unless it began the next
+// connection's line (`a,` / `/* x */ .b(b)`), so the next `.port` starts its
+// line where aligned columns can reach it.
 inline size_t comma_break_slot(const TokenStream& tokens, WrapListKind kind, size_t comma) {
     size_t first = npos;
     for (size_t c = comma + 1; c < tokens.size() && !is_code_token(tokens[c]); ++c) {
         const Tok& t = tokens[c];
-        if (is_own_line_comment(t))
+        // It and the comments after it are the next item's.
+        if (is_own_line_comment(t) || t.immutable.comment.leads_code)
             break;
         if (!is_trailing_comment(t))
             continue;
