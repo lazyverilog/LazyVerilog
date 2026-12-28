@@ -14711,3 +14711,20 @@ TEST_CASE("formatter: an implied set of macros alone is a block", "[formatter][r
                                  "endclass\n";
     CHECK(format_source(expected, two_space_options()) == expected);
 }
+
+// The later line of a declaration is no statement of its own.
+TEST_CASE("formatter: a declaration's later line has no statement column", "[formatter][regression]") {
+    FormatOptions opts = two_space_options();
+    opts.statement.align = true;
+    opts.statement.lhs_min_width = 24;
+    const std::string expected = "module m;\n"
+                                 "  wire foo = aaa, // c\n"
+                                 "      b = 3;\n"
+                                 "  int a // c\n"
+                                 "      , bbb = 2;\n"
+                                 "  always_comb begin\n"
+                                 "    x                        = 1;\n"
+                                 "  end\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}
