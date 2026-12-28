@@ -5824,6 +5824,7 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
 
     // Postfix ++ / --: no space before when attached to an identifier, ], or )
     if ((kind_is(t, TK::DoublePlus) || kind_is(t, TK::DoubleMinus)) &&
+        t.immutable.syntax.role != TokenRole::PrefixOperator &&
         (is_identifier_like(L) || kind_is(L, TK::CloseBracket) || kind_is(L, TK::CloseParenthesis)))
         spaces = 0;
 

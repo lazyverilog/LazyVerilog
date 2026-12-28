@@ -86,7 +86,8 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
            TK::PackedKeyword});
     check(NetType, "NetType",
           {TK::TriKeyword, TK::Tri0Keyword, TK::Tri1Keyword, TK::TriAndKeyword, TK::TriOrKeyword,
-           TK::TriRegKeyword, TK::WAndKeyword, TK::WOrKeyword, TK::UWireKeyword, TK::Supply0Keyword,
+           TK::TriRegKeyword, TK::WAndKeyword, TK::WOrKeyword, TK::UWireKeyword, TK::InterconnectKeyword,
+           TK::Supply0Keyword,
            TK::Supply1Keyword});
     check(DeclarationLeading, "DeclarationLeading",
           {TK::LogicKeyword, TK::WireKeyword, TK::RegKeyword, TK::BitKeyword, TK::ByteKeyword,

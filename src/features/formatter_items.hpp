@@ -1922,9 +1922,10 @@ private:
         return k == BracketKind::Grouping && hash != npos && role(hash) == TokenRole::DelayHash;
     }
     // Can the code token `p` end an operand?  A name, a literal, a closer,
-    // a postfix `++`; not a macro that ends its item.
+    // a postfix `++`; not a macro that ends its item, nor the end of a timing
+    // control (`@(e) ++i;`, `##1 !b`).
     bool ends_operand(size_t p) const {
-        if (ends_item(p))
+        if (ends_item(p) || control_before(p) != npos)
             return false;
         const TK k = kind(p);
         if (k == TK::DoublePlus || k == TK::DoubleMinus)
@@ -2208,7 +2209,7 @@ private:
         const TK k = kind(first);
         if (has_trait(k, DeclarationLeading) || is_port_direction(k) || has_trait(k, NetType) ||
             k == TK::ParameterKeyword || k == TK::LocalParamKeyword || k == TK::TypedefKeyword ||
-            k == TK::VarKeyword || k == TK::InterconnectKeyword || k == TK::LocalKeyword ||
+            k == TK::VarKeyword || k == TK::LocalKeyword ||
             k == TK::ProtectedKeyword || k == TK::StructKeyword || k == TK::UnionKeyword || k == TK::EnumKeyword)
             return true;
         // `my_if.mp ifa [2];`
