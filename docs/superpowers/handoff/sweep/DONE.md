@@ -86,3 +86,6 @@
 | an escaped macro name left the whole file unformatted (17) | #404 | independent review; darwin-arm64 failed in the scaling helper's self-check only (#407) |
 | `++i` after more controls, `with {...}` in a production, macro set in a constraint | #405 | independent review; green on every platform, Windows after one re-run (#407's test) |
 | a declaration's later line got the statement column (27, 28) | #406 | independent review; macOS cancelled |
+| the scaling helper's self-check failed in CI with nothing wrong | #407 | independent review; Windows and darwin-arm64 green, darwin-x64 not awaited |
+| `++ i` after several attributes or `@pkg::ev` | #409 | independent review; green on every platform |
+| a later line of a statement got the statement column | #410 | independent review; green on every platform |
