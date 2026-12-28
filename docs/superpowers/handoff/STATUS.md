@@ -167,6 +167,9 @@ whether it is, before you start one.
 - Bugs of the alignment work, valid code first: `partA-findings.md`. The first one to do: **24**, a port in an `` `else `` is far too deep,
   with default settings.
 - The nightly fuzz run "Invariants" is red since #301 (rename, the other session's area).
+- `implicit-project-smoke` failed once in CI (linux-arm64-static, #397, 2026-12-28): `nothing includes debug.svh: {pkg.sv, top.sv}, want a
+  refusal`: right after a file was written, a rename was allowed that leaves a use in it. Not looked into (the other session's files); if it
+  is the server, a rename can miss a new file.
 - In the engine: 55 of 800,000 random row sets give another layout after a split; never seen in formatted source.
 - Main's macOS CI is often cancelled for lack of runners. Last seen green on both: #384, on its PR.
 - Three tests still measure wall time: `test_inlay_hints.cpp`, `test_syntax_index.cpp`, `test_lsp_position_encoding.cpp`.
