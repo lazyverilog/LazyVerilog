@@ -491,6 +491,8 @@ void each_include(std::string_view text,
         if (at != next) // in a comment, or in the text of a macro
             continue;
         const auto first = past_space(text, at += kInclude.size());
+        if (first < text.size() && text[first] == '`')
+            f(next, text.substr(first, past_word(text, first + 1) - first));
         if (first >= text.size() || (text[first] != '"' && text[first] != '<'))
             continue;
         const auto last = text.find_first_of("\">\n", first + 1);
@@ -722,15 +724,21 @@ int macro_written_on(std::string_view text, std::string_view name) {
                : 1 + int(std::ranges::count(text.substr(0, found), '\n'));
 }
 
-/// UnreadName::binds and inherits, of a file.
-static std::pair<bool, bool> without_a_dot(std::string_view text) {
-    bool binds = false, inherits = false, whole = false;
+/// @p text with its comments and strings blanked.
+static std::string only_code(std::string_view text) {
     std::string code(text);
     for (size_t at = 0; at < text.size();) {
         const auto past = past_quiet(text, at);
         std::fill(code.begin() + ptrdiff_t(at), code.begin() + ptrdiff_t(past), ' ');
         at = std::max(past, at + 1);
     }
+    return code;
+}
+
+/// UnreadName::binds and inherits, of a file.
+static std::pair<bool, bool> without_a_dot(std::string_view text) {
+    bool binds = false, inherits = false, whole = false;
+    const auto code = only_code(text);
     text = code;
     each_word(text, [&](std::string_view word) {
         whole |= word == "module" || word == "interface" || word == "package" || word == "program";
@@ -939,40 +947,12 @@ std::vector<UnreadName> unread_includes(std::string_view text, const Includes& w
 
 namespace {
 
-/// readings() with the macro calls at @p calls written as those of a system task;
-/// without any, only if one of @p unread is in a branch with none of the lines
-/// @p read: it was not taken.
-std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
-                                     const std::vector<UnreadName>& unread,
-                                     const std::set<int>& read) {
-    std::string base(text);
-    for (const auto tick : calls)
-        base[tick] = '$';
-    const auto end_of_call = [&](std::string_view in, size_t tick) {
-        auto end = past_space(in, past_word(in, tick));
-        for (size_t depth = 0; end < in.size(); ++end) {
-            if (const auto past = past_quiet(in, end); past != end) {
-                end = past - 1;
-                continue;
-            }
-            depth += in[end] == '(';
-            if (in[end] == ')' && --depth == 0)
-                return end + 1;
-        }
-        return end;
-    };
-    const auto calls_of = [&](std::string_view in) {
-        std::vector<CallText> found;
-        for (const auto tick : calls)
-            if (in[tick] == '$' && (found.empty() || found.back().end <= tick))
-                found.push_back({tick, end_of_call(in, tick)});
-        return found;
-    };
-
-    // Where each branch of each conditional is.
-    struct Chain {
-        std::vector<std::pair<size_t, size_t>> branches;
-    };
+struct Chain {
+    std::vector<std::pair<size_t, size_t>> branches;
+};
+/// Where each branch of each conditional in @p text is, and where the directives are.
+std::pair<std::vector<Chain>, std::vector<std::pair<size_t, size_t>>>
+conditionals(std::string_view text) {
     std::vector<Chain> chains;
     std::vector<size_t> open;
     std::vector<std::pair<size_t, size_t>> directives;
@@ -1020,29 +1000,79 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
             break;
         }
     }
+    return {std::move(chains), std::move(directives)};
+}
+
+/// Whether @p each is in a branch with none of the lines @p read: it was not taken.
+bool not_taken(std::string_view text, const std::vector<Chain>& chains, const UnreadName& each,
+               const std::set<int>& read) {
+    std::optional<std::pair<size_t, size_t>> in;
+    for (const auto& chain : chains)
+        for (const auto& [start, end] : chain.branches)
+            if (start <= each.offset && each.offset < end &&
+                (!in || end - start < in->second - in->first))
+                in = {start, end};
+    if (!in)
+        return false;
+    const auto lines = [&](size_t from, size_t to) {
+        return int(std::ranges::count(text.substr(from, to - from), '\n'));
+    };
+    // Its first and last line can have text of another.
+    const auto inside = read.upper_bound(each.line - lines(in->first, each.offset));
+    return inside == read.end() || *inside >= each.line + lines(each.offset, in->second);
+}
+
+/// The lines that @p graph has something of.
+std::set<int> lines_read(const Graph& graph) {
+    std::set<int> read;
+    for (const auto& use : graph.uses)
+        read.insert(use.line);
+    for (const auto& decl : graph.decls)
+        if (decl.macro == kNone) // else it is a line of the file that defines that
+            read.insert(decl.line);
+    return read;
+}
+
+/// readings() with the macro calls at @p calls written as those of a system task;
+/// without any, only if one of @p unread is in a branch with none of the lines
+/// @p read: it was not taken.
+std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
+                                     const std::vector<UnreadName>& unread,
+                                     const std::set<int>& read) {
+    std::string base(text);
+    for (const auto tick : calls)
+        base[tick] = '$';
+    const auto end_of_call = [&](std::string_view in, size_t tick) {
+        auto end = past_space(in, past_word(in, tick));
+        for (size_t depth = 0; end < in.size(); ++end) {
+            if (const auto past = past_quiet(in, end); past != end) {
+                end = past - 1;
+                continue;
+            }
+            depth += in[end] == '(';
+            if (in[end] == ')' && --depth == 0)
+                return end + 1;
+        }
+        return end;
+    };
+    const auto calls_of = [&](std::string_view in) {
+        std::vector<CallText> found;
+        for (const auto tick : calls)
+            if (in[tick] == '$' && (found.empty() || found.back().end <= tick))
+                found.push_back({tick, end_of_call(in, tick)});
+        return found;
+    };
+
+    const auto [chains, directives] = conditionals(text);
     const auto blank = [](std::string& in, size_t start, size_t end) {
         for (auto i = start; i < end; ++i)
             if (in[i] != '\n' && in[i] != '\r')
                 in[i] = ' ';
     };
 
-    const auto not_taken = [&](const UnreadName& each) {
-        std::optional<std::pair<size_t, size_t>> in;
-        for (const auto& chain : chains)
-            for (const auto& [start, end] : chain.branches)
-                if (start <= each.offset && each.offset < end &&
-                    (!in || end - start < in->second - in->first))
-                    in = {start, end};
-        if (!in)
-            return false;
-        const auto lines = [&](size_t from, size_t to) {
-            return int(std::ranges::count(text.substr(from, to - from), '\n'));
-        };
-        // Its first and last line can have text of another.
-        const auto inside = read.upper_bound(each.line - lines(in->first, each.offset));
-        return inside == read.end() || *inside >= each.line + lines(each.offset, in->second);
-    };
-    if (calls.empty() && std::ranges::none_of(unread, not_taken))
+    if (calls.empty() && std::ranges::none_of(unread, [&](const auto& each) {
+            return not_taken(text, chains, each, read);
+        }))
         return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
@@ -1106,14 +1136,43 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
 
 } // namespace
 
+void only_not_taken(std::string_view text, const Graph& graph, std::vector<UnreadName>& places) {
+    if (places.empty())
+        return;
+    const auto chains = conditionals(text).first;
+    const auto read = lines_read(graph);
+    std::erase_if(places,
+                  [&](const auto& each) { return !not_taken(text, chains, each, read); });
+}
+
+bool taken_with(std::string_view text, size_t a, size_t b) {
+    for (const auto& chain : conditionals(text).first)
+        for (const auto& [start, end] : chain.branches)
+            if (start <= a && a < end && !(start <= b && b < end))
+                return false;
+    return true;
+}
+
+bool in_design_unit(std::string_view text, size_t at) {
+    static const std::unordered_set<std::string_view> opens{"module", "macromodule", "package",
+                                                            "interface", "program"};
+    static const std::unordered_set<std::string_view> closes{"endmodule", "endpackage",
+                                                             "endinterface", "endprogram"};
+    bool inside = false;
+    std::string_view before;
+    each_word(only_code(text.substr(0, at)), [&](std::string_view word) {
+        if (closes.contains(word))
+            inside = false;
+        else if (opens.contains(word) && before != "virtual" && before != "extern")
+            inside = true;
+        before = word == "virtual" ? "virtual" : word == "extern" ? "extern" : "";
+    });
+    return inside;
+}
+
 std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
                                 const std::vector<UnreadName>& unread) {
-    std::set<int> read;
-    for (const auto& use : graph.uses)
-        read.insert(use.line);
-    for (const auto& decl : graph.decls)
-        if (decl.macro == kNone) // else it is a line of the file that defines that
-            read.insert(decl.line);
+    const auto read = lines_read(graph);
     auto result = readings_with(text, {}, unread, read);
     std::set<size_t> calls;
     for (const auto& each : unread)

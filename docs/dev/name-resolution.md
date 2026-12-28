@@ -143,7 +143,9 @@ file, the file with that branch is read with it: only so is it known what the na
 there. The text is one, so the modules on both sides change together; where two modules
 read it in the same way and only one is asked for, the rename stops. Which file an
 `include` finds is `IncludeSearch`'s answer, and a place counts as read when the parser came
-to it. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
+to it. What stands in a design unit of the `include`d file means the
+same wherever that is `include`d, so it asks for no such reading; of a file that is not
+indexed, it stops the rename if it also has the name of what declares the target. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
 
 A client can report no change of a closed file. So a rename first compares each with the
 digest its shard was read from, or its time and size once that is done, and reads again

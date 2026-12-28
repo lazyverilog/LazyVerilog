@@ -66,6 +66,13 @@ struct IncludedFile {
 using Includes = std::map<std::string, IncludedFile>;
 /// The places in @p text of @p wanted.
 std::vector<UnreadName> unread_includes(std::string_view text, const Includes& wanted);
+/// Keeps of @p places those in a branch that the parse of @p text, which read @p graph,
+/// did not take.
+void only_not_taken(std::string_view text, const Graph& graph, std::vector<UnreadName>& places);
+/// Whether every branch of a conditional that has the offset @p a has @p b too.
+bool taken_with(std::string_view text, size_t a, size_t b);
+/// Whether the offset @p at is in a module, an interface, a package or a program.
+bool in_design_unit(std::string_view text, size_t at);
 
 /// The `define on line @p line of @p text, 1-based, with all lines it goes on for
 /// and what stands before it blanked; empty if there is none.
@@ -139,8 +146,9 @@ std::string without_comments(std::string_view text);
 /// find there, and its parameters and strings, which it tells apart.  Sorted.
 std::vector<std::string> macro_words(std::string_view text);
 /// The `include`s of @p text in whatever branch of a conditional, each as it is
-/// written behind its opening delimiter, which stays: `"a.svh`, `<a.svh`.  Not those in
-/// the text of a macro.  Sorted; one as often as it is there.
+/// written behind its opening delimiter, which stays: `"a.svh`, `<a.svh`; or the macro
+/// that is its path, with the backtick.  Not those in the text of a macro.  Sorted;
+/// one as often as it is there.
 std::vector<std::string> includes_in(std::string_view text);
 /// Calls @p f with the place of each of them, and with it.
 void each_include(std::string_view text,

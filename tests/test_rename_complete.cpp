@@ -2691,10 +2691,6 @@ TEST_CASE("a file that nothing includes can go where the name is declared",
     CHECK_THAT(why("cfg_c", {{"pkg.sv", "package p;\n  class <cfg_c>;\n  endclass\nendpackage\n"},
                              {"x.svh", "class d extends cfg_c;\nendclass\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:1"));
-    CHECK_THAT(why("req_i", {{"top.sv", "module top(input logic clk, input logic <req_i>);\n`ifdef FORMAL\n"
-                                        "`include \"sva.svh\"\n`endif\nendmodule\n"},
-                             {"sva.svh", "a1: assert property (@(posedge clk) req_i |-> ##1 !req_i);\n"}}),
-               Catch::Matchers::ContainsSubstring("sva.svh:1"));
     CHECK_THAT(why("W", {{"top.sv", "module top;\n  localparam int <W> = 4;\nendmodule\n"},
                          {"x.svh", "logic [W-1:0] q;\n"}}),
                Catch::Matchers::ContainsSubstring("x.svh:1"));
@@ -3333,6 +3329,16 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
                {"d.svh", "`ifndef D\n`define D\nfunction void f(int clk); endfunction\n`endif\n"},
                {"e.svh", "`include \"d.svh\"\n`ifdef B\nint z;\n`endif\n"}},
               "p.sv:3 "},
+             // One that a macro names is read, and not this.
+             {{{"p.sv", "`define H \"f.svh\"\nmodule o(input logic clk);\n`include `H\nendmodule\n"
+                        "module p(input logic <clk>);\n" + off + "endmodule\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "refused"},
+             // The guard keeps it out of the second, unless the first is switched off.
+             {{{"p.sv", "module o(input logic clk);\n`ifndef FORMAL\n`include \"f.svh\"\n`endif\n"
+                        "endmodule\nmodule p(input logic <clk>);\n" + off + "endmodule\n"},
+               {"f.svh", "`ifndef G\n`define G\nassert property (@(posedge clk) 1);\n`endif\n"}},
+              "refused"},
              // None that is read: in a comment, in a macro nobody calls, of no file.
              {{{"p.sv", "module p(input logic <clk>);\n// `include \"f.svh\"\n/* `include \"f.svh\" */\n"
                         "`define INC `include \"f.svh\"\n`ifdef SIM\ninitial $display(clk);\n"
@@ -3374,26 +3380,70 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
     }
 }
 
-TEST_CASE("many files with a switched-off include stop no rename of another name",
+TEST_CASE("many files with a switched-off include stop only a rename of what it says",
           "[rename-complete][off-include]") {
     std::vector<std::pair<std::string, std::string>> files{
-        {"u.sv", "module u;\nint <data>;\ninitial data = 1;\nendmodule\n"},
-        {"k.sv", "`include \"defs.svh\"\nmodule k; endmodule\n"},
-        {"defs.svh", "package d; typedef struct {int data;} t; endpackage\n"}};
+        {"u.sv", "module u(input logic <data>);\nwire a = data;\nendmodule\n"
+                 "module t; logic c; u i(.data(c)); endmodule\n"},
+        {"k.sv", "`include \"defs.svh\"\nmodule k(input logic clk);\n`include \"f.svh\"\nendmodule\n"},
+        {"defs.svh", "package d; typedef struct {int data;} t;\n"
+                     "function int g(t x); return x.data; endfunction endpackage\n"},
+        {"f.svh", "assert property (@(posedge clk) 1);\n"}};
     for (int i = 0; i < 300; ++i)
         files.push_back({"m" + std::to_string(i) + ".sv",
                          "`ifdef UVM\n`include \"defs.svh\"\n`endif\nmodule m" + std::to_string(i) +
-                             "; endmodule\n"});
+                             "(input logic clk);\n`ifdef FORMAL\n`include \"f.svh\"\n`endif\nendmodule\n"});
     const Project project("data", files);
     Analyzer analyzer;
     project.load(analyzer, "u.sv", false);
-    const auto& file = project.file("u.sv");
+    const auto renamed = [&](const std::string& name, size_t offset, std::string& refusal) {
+        const auto& text = project.file(name).text;
+        analyzer.open(project.uri(name), text);
+        const auto at = Project::position(text, offset);
+        return analyzer.rename_locations(project.uri(name), at.line, at.character, "other", refusal);
+    };
+    std::string refusal;
+    CHECK(renamed("u.sv", project.file("u.sv").marks.front(), refusal).size() == 3);
+    CHECK(refusal == "");
+    renamed("k.sv", project.file("k.sv").text.find("clk"), refusal);
+    CHECK_THAT(refusal, Catch::Matchers::StartsWith("too many files write"));
+}
+
+TEST_CASE("a file that nobody indexed is read with the switched-off include of it",
+          "[rename-complete][off-include]") {
+    const Project project(
+        "clk", {{"p.sv", "module p(input logic <clk>);\n`ifdef FORMAL\n`include \"f.svh\"\n`endif\nendmodule\n"},
+                {"f.svh", "assert property (@(posedge clk) 1);\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", false);
+    const auto& file = project.file("p.sv");
     const auto at = Project::position(file.text, file.marks.front());
     std::string refusal;
-    const auto places = analyzer.rename_locations(project.uri("u.sv"), at.line, at.character,
-                                                  "other", refusal);
+    CHECK(analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal)
+              .size() == 2);
     CHECK(refusal == "");
-    CHECK(places.size() == 2);
+}
+
+TEST_CASE("a package that nobody indexed stops a rename only if it can mean the name",
+          "[rename-complete][off-include]") {
+    const auto refusal_with = [](const std::string& package) {
+        const Project project(
+            "name", {{"p.sv", "`ifdef UVM\n`include \"lib/u.svh\"\n`endif\npackage k;\nclass c;\nint <name>;\n"
+                              "endclass\nendpackage\n"},
+                     {"lib/u.svh", "package u;\n`include \"x.svh\"\nendpackage\n"},
+                     {"lib/x.svh", package}});
+        Analyzer analyzer;
+        project.load(analyzer, "p.sv", false);
+        const auto& file = project.file("p.sv");
+        const auto at = Project::position(file.text, file.marks.front());
+        std::string refusal;
+        analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal);
+        return refusal;
+    };
+    CHECK(refusal_with("class o; int name; function void f(o x); x.name = 1; endfunction endclass\n") ==
+          "");
+    CHECK_THAT(refusal_with("function void f(k::c x); x.name = 1; endfunction\n"),
+               Catch::Matchers::ContainsSubstring("x.svh, which is not indexed"));
 }
 
 TEST_CASE("a rename reads again what changed on the disk with no event", "[rename-complete][on-disk]") {
