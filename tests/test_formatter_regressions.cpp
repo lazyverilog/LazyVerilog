@@ -14493,3 +14493,72 @@ TEST_CASE("formatter: an operator after a timing control is a prefix", "[formatt
                                  "endmodule\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+// What follows a `}` in the middle of its statement stays on its line.
+TEST_CASE("formatter: a statement goes on past an inline constraint and a dist list", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    ok = r.randomize() with {\n"
+                                 "      a < 1;\n"
+                                 "    } && y;\n"
+                                 "    if (c)\n"
+                                 "      ok = r.randomize() with {\n"
+                                 "        a < 1;\n"
+                                 "      } ? 1 : 0;\n"
+                                 "    else\n"
+                                 "      ok = r.randomize() with {\n"
+                                 "        a < 1;\n"
+                                 "      } && s.randomize() with {\n"
+                                 "        b < 1;\n"
+                                 "      };\n"
+                                 "    if (c)\n"
+                                 "      ok = x ? r.randomize() with {\n"
+                                 "        b < 1;\n"
+                                 "      } : 0;\n"
+                                 "    else\n"
+                                 "      ok = 1;\n"
+                                 "    x = 1;\n"
+                                 "  end\n"
+                                 "  assert property (@(posedge clk) a dist {\n"
+                                 "    1 := 2\n"
+                                 "  } |-> b);\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}
+
+// Every dimension of an instance's name belongs to it, and an inline comment
+// before a connection keeps its space.
+TEST_CASE("formatter: instance arrays of several dimensions and a comment before a parameter",
+          "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "module m;\n"
+                                 "  sub u[3:0][1:0](\n"
+                                 "    .a(b),\n"
+                                 "    .c(d)\n"
+                                 "  );\n"
+                                 "  sub #( /* a */ .W(1)) u2(\n"
+                                 "    .a(b)\n"
+                                 "  );\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}
+
+// The `{` after an operator is part of the sampled expression.
+TEST_CASE("formatter: a coverpoint's expression may negate a concatenation", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "class c;\n"
+                                 "  covergroup g;\n"
+                                 "    cp: coverpoint ~{a, `B} {\n"
+                                 "      bins x = {1};\n"
+                                 "    }\n"
+                                 "  endgroup\n"
+                                 "endclass\n";
+    CHECK(format_source(expected, opts) == expected);
+}

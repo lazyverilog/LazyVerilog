@@ -2015,14 +2015,19 @@ private:
     size_t past_dimension(size_t x) const {
         return x != npos && kind(x) == TK::OpenBracket && past_group(x) != x ? next_code(past_group(x) + 1) : x;
     }
+    size_t past_dimensions(size_t x) const {
+        for (size_t y; (y = past_dimension(x)) != x;)
+            x = y;
+        return x;
+    }
     size_t past_attributes(size_t x) const {
         while (x != npos && t_[x].lex.in_attribute_instance)
             x = next_code(x + 1);
         return x;
     }
-    // `sub u (...)`, `sub #(.W(8)) u (...)`, `sub u_arr[3:0] (...)`,
+    // `sub u (...)`, `sub #(.W(8)) u (...)`, `sub u_arr[3:0][1:0] (...)`,
     // `sub (* keep *) u (...)`, `sub u1 (...), u2 (...)`, a name at `h`: the
-    // module, `[#(...)] [dim] name [dim] (`.  Its `(`s are InstancePorts,
+    // module, `[#(...)] [dim] name {dim} (`.  Its `(`s are InstancePorts,
     // its `#(` InstanceParams when the name follows it directly.
     bool module_instance(size_t h) {
         if (!is_identifier_like(t_[h]))
@@ -2040,7 +2045,7 @@ private:
         x = past_attributes(past_dimension(x));
         if (x == npos || kind(x) != TK::Identifier)
             return false;
-        const size_t ports = past_dimension(next_code(x + 1));
+        const size_t ports = past_dimensions(next_code(x + 1));
         if (ports == npos || kind(ports) != TK::OpenParenthesis)
             return false;
         set_bracket(ports, BracketKind::InstancePorts);
@@ -2054,7 +2059,7 @@ private:
             const size_t name = past_attributes(next_code(comma + 1));
             if (name == npos || kind(name) != TK::Identifier)
                 break;
-            open = past_dimension(next_code(name + 1));
+            open = past_dimensions(next_code(name + 1));
             if (open == npos || kind(open) != TK::OpenParenthesis || t_[open].immutable.syntax.paren_depth != 0)
                 break;
             set_bracket(open, BracketKind::InstancePorts);
@@ -2063,7 +2068,7 @@ private:
     }
     // `and g1 (y, a, b), g2 (...)`, `and #1 g (...)`, `bufif0 (strong0,
     // weak1) #(1:2:3) b1 (...)` -- a named gate at `h`: `[(strength)]
-    // [#delay] name [dim] (`.  Its `(`s are GateTerminals.  In a property
+    // [#delay] name {dim} (`.  Its `(`s are GateTerminals.  In a property
     // `not s1(a)` instantiates a sequence.
     bool gate(size_t h) {
         if (!is_gate_keyword(kind(h)) || t_[h].immutable.syntax.in_property_expr)
@@ -2077,7 +2082,7 @@ private:
         }
         if (x == npos || kind(x) != TK::Identifier)
             return false;
-        size_t open = past_dimension(next_code(x + 1));
+        size_t open = past_dimensions(next_code(x + 1));
         if (open == npos || kind(open) != TK::OpenParenthesis)
             return false;
         set_bracket(open, BracketKind::GateTerminals);
@@ -2088,7 +2093,7 @@ private:
             const size_t name = next_code(comma + 1);
             if (name == npos || kind(name) != TK::Identifier)
                 break;
-            open = past_dimension(next_code(name + 1));
+            open = past_dimensions(next_code(name + 1));
             if (open == npos || kind(open) != TK::OpenParenthesis)
                 break;
             set_bracket(open, BracketKind::GateTerminals);
@@ -3219,6 +3224,18 @@ private:
                 e = semi;
         }
         open(i, m != npos ? closer_place(m, kind(i)) : closes_unit(kind(i)) ? Place{0, npos} : inner());
+        // `ok = r.randomize() with { ... } && y;` -- the call is an operand,
+        // and its statement goes on.
+        const size_t next = next_code(i + 1);
+        if (kind(i) == TK::CloseBrace && match(i) != npos && next != npos && opens_with_block(t_, match(i)) &&
+            (is_binary_op(kind(next)) || kind(next) == TK::MatchesKeyword || is_conditional(role(next)))) {
+            mark_through(i, ItemKind::BlockFooter);
+            // The `}` ended no construct around the statement.
+            closed_ = false;
+            base_ = frames_.size();
+            at_ = inner();
+            return statement(next);
+        }
         return finish(e, ItemKind::BlockFooter);
     }
 };
