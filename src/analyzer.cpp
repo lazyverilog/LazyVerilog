@@ -9370,15 +9370,6 @@ void Analyzer::drain_shard_writes_inline() const {
 }
 
 void Analyzer::perform_shard_write(PendingShardWrite write) const {
-    // A generation bump means the config moved, so this shard would be
-    // keyed on defines that are no longer current.  Dropping it costs one
-    // reparse next launch; writing it would serve the wrong index.
-    bool current_generation = false;
-    {
-        std::lock_guard<std::mutex> lock(map_mutex_);
-        current_generation = write.generation == background_generation_;
-    }
-
     // `index_cache_writing_` counts this write, and wait_for_index_cache_writes_idle()
     // waits on it, so anything thrown here would park that caller forever --
     // after taking the process down, since both callers are thread functions
@@ -9386,14 +9377,12 @@ void Analyzer::perform_shard_write(PendingShardWrite write) const {
     // fails is a cache miss next launch, which is what a cache that cannot be
     // written has always meant.
     try {
-        if (current_generation) {
-            if (write.index)
-                store_shard_in_cache(write.uri, *write.index, write.include_resolutions,
-                                     write.extra_dependency_uris, write.stands_alone, write.role,
-                                     write.config_uri);
-            if (write.prune_only)
-                prune_cache_once_per_generation(write.generation, write.live_uris);
-        }
+        if (write.index)
+            store_shard_in_cache(write.uri, *write.index, write.generation, write.config,
+                                 write.include_resolutions, write.extra_dependency_uris,
+                                 write.stands_alone, write.role);
+        if (write.prune_only)
+            prune_cache_once_per_generation(write.generation, write.live_uris);
     } catch (const std::exception& e) {
         std::cerr << "[lazyverilog] index cache write failed: " << e.what() << "\n";
     } catch (...) {
@@ -9579,20 +9568,19 @@ std::optional<IndexCache::Digest> Analyzer::parsed_file_digest(const std::string
 }
 
 void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& index,
+                                    uint64_t generation, const IndexCache::Digest& config,
                                     const std::vector<IncludeResolution>& include_resolutions,
                                     const std::vector<std::string>& extra_dependency_uris,
-                                    bool stands_alone, IndexCache::ShardRole role,
-                                    const std::string& config_uri) const {
+                                    bool stands_alone, IndexCache::ShardRole role) const {
     std::shared_ptr<IndexCacheStorage> storage;
-    std::shared_ptr<const ProjectParseInputs> parse_inputs;
-    uint64_t generation = 0;
     {
+        // A shard of an old burst is dropped: a file it was read from may have
+        // changed since, and the digests kept are those of the current burst.
+        // Costs one reparse next launch.
         std::lock_guard<std::mutex> lock(map_mutex_);
-        if (!index_cache_storage_)
+        if (!index_cache_storage_ || generation != background_generation_)
             return;
         storage = index_cache_storage_;
-        parse_inputs = parse_inputs_;
-        generation = background_generation_;
     }
 
     // Resolved outside the lock: this file's project decides the directory, and
@@ -9601,17 +9589,6 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
     const IndexCache* cache = storage->for_uri(uri);
     if (cache == nullptr)
         return;
-
-    // The digest this shard is keyed on is this file's project's, not the
-    // session's.  Keying every shard on one digest would make a second project
-    // invalidate the first one's shards on every launch.  A header shard was
-    // parsed with its includer's inputs, which need not be its own project's,
-    // so it is keyed on those.
-    const auto config_digest =
-        parse_inputs->for_uri(role == IndexCache::ShardRole::Header && !config_uri.empty()
-                                  ? config_uri
-                                  : uri)
-            .config_digest;
 
     // Digests come from what the burst's parses read, never from a fresh read
     // of the file.  A shard keyed on bytes other than the ones it was built
@@ -9625,7 +9602,7 @@ void Analyzer::store_shard_in_cache(const std::string& uri, const SyntaxIndex& i
 
     IndexCache::Key key;
     key.content = *content;
-    key.config = config_digest;
+    key.config = config;
     key.include_resolutions = include_resolutions;
 
     auto add_dependency = [&](const std::string& dependency_uri) {
@@ -11976,6 +11953,7 @@ void Analyzer::background_index_loop() const {
                                 .include_resolutions = resolutions_written_in(
                                     header.own_include_resolutions, header.uri),
                                 .stands_alone = header.stands_alone,
+                                .config = inputs.config_digest, // adopted only where equal
                                 .generation = generation,
                             });
                         }
@@ -12043,6 +12021,7 @@ void Analyzer::background_index_loop() const {
                 // Read back only when another file `include`s this one; see
                 // preload_cached_shards().
                 .stands_alone = own_stands_alone,
+                .config = inputs.config_digest,
                 .generation = generation,
             });
         }
@@ -12077,7 +12056,7 @@ void Analyzer::background_index_loop() const {
                                                       : includer_dependencies,
                 .stands_alone = stands_alone,
                 .role = IndexCache::ShardRole::Header,
-                .config_uri = uri,
+                .config = inputs.config_digest,
                 .generation = generation,
             });
         }
