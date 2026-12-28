@@ -1070,23 +1070,9 @@ void Analyzer::stop() {
     if (stopped_.exchange(true))
         return;
 
-    // With no writer thread, the queue's only other drain point is the end of a
-    // burst.  A process that goes away mid-burst would drop everything queued
-    // since the last publish, which costs the next launch a reparse of exactly
-    // the files this launch just did.  Write them out instead, before the stop
-    // flag closes the queue.
-    if (shard_writes_need_inline_drain())
-        drain_shard_writes_inline();
-
-    // Stopped first: it holds shared_ptrs into the shards the rest of teardown
-    // is about to drop, and it takes map_mutex_ to check its generation.
-    {
-        std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-        index_cache_writer_stop_ = true;
-    }
-    index_cache_write_cv_.notify_all();
-    if (index_cache_writer_.joinable())
-        index_cache_writer_.join();
+    // First: it holds shared_ptrs into the shards the rest of teardown is about to
+    // drop, and it takes map_mutex_ to check its generation.
+    index_cache_writer_.stop();
 
     // Both flags before either join, and whether or not a thread is there to
     // stop: each closes, under the mutex its threads are started under, the
@@ -9339,141 +9325,13 @@ void Analyzer::prune_cache_once_per_generation(
         cache->prune_missing_sources(live_uris);
 }
 
-void Analyzer::reserve_shard_writes(size_t count) const {
-    if (count == 0)
-        return;
-    // Called with map_mutex_ held, which fixes the lock order against
-    // index_cache_writer_loop(): map_mutex_ first, then this one.
-    std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-    index_cache_writes_reserved_ += count;
-}
-
-bool Analyzer::shard_writes_need_inline_drain() const {
-    // On a one-CPU slice there is no other core to move the write to, and a
-    // second runnable thread only adds context switches and holds the shard
-    // alive while it queues.  Measured on a 5953-shard project: handing writes
-    // to a thread is 25% off a cold start with every CPU available and 19%
-    // *onto* it with one, and one is the slice a batch-scheduled node grants.
-    // So the writer exists exactly when there is somewhere for it to run.
-    static const bool use_writer_thread = available_cpu_count() > 1;
-    return !use_writer_thread;
-}
-
-void Analyzer::drain_shard_writes_inline() const {
-    for (;;) {
-        PendingShardWrite write;
-        {
-            std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-            if (index_cache_write_queue_.empty())
-                return;
-            write = std::move(index_cache_write_queue_.front());
-            index_cache_write_queue_.pop_front();
-            ++index_cache_writing_;
-        }
-        perform_shard_write(std::move(write));
-    }
-}
-
-void Analyzer::perform_shard_write(PendingShardWrite write) const {
-    // `index_cache_writing_` counts this write, and wait_for_index_cache_writes_idle()
-    // waits on it, so anything thrown here would park that caller forever --
-    // after taking the process down, since both callers are thread functions
-    // (on a one-CPU slice this runs on the indexing worker).  A write that
-    // fails is a cache miss next launch, which is what a cache that cannot be
-    // written has always meant.
-    try {
-        if (write.index)
-            store_shard_in_cache(write.uri, *write.index, write.generation, write.config,
-                                 write.include_resolutions, write.extra_dependency_uris,
-                                 write.stands_alone, write.role);
-        if (write.prune_only)
-            prune_cache_once_per_generation(write.generation, write.live_uris);
-    } catch (const std::exception& e) {
-        std::cerr << "[lazyverilog] index cache write failed: " << e.what() << "\n";
-    } catch (...) {
-        std::cerr << "[lazyverilog] index cache write failed\n";
-    }
-
-    // Drop the shard before reporting idle.  Destroyed on return instead, it
-    // outlived wait_for_index_cache_writes_idle(), so a caller could still see
-    // a replaced shard alive after the wait.
-    write = PendingShardWrite{};
-    std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-    --index_cache_writing_;
-    index_cache_write_cv_.notify_all();
-}
-
-void Analyzer::queue_shard_write(PendingShardWrite write) const {
-    std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-    // Reservation to queue entry in one step: the wait counts both, so the
-    // write is never invisible to it.
-    if (index_cache_writes_reserved_ > 0)
-        --index_cache_writes_reserved_;
-    if (index_cache_writer_stop_) {
-        index_cache_write_cv_.notify_all();
-        return;
-    }
-    // The queue is the same either way; what differs is who empties it.  With a
-    // core to spare a thread takes it; on a one-CPU slice it is drained inline
-    // once the burst has published its index -- see drain_shard_writes_inline().
-    //
-    // The one-CPU case used to write here, on the indexing worker, which put
-    // serialization and a write() in the middle of the parse loop the user is
-    // waiting on: measured at +21 to +28% on a cold launch against the same
-    // build with the cache off.  The work is identical on one core; what
-    // changes is that it happens after the index is usable rather than before.
-    //
-    // Queueing it costs no memory worth counting: the SyntaxIndex held here is
-    // the same object extra_cache_ already points at.
-    if (!shard_writes_need_inline_drain() && !index_cache_writer_.joinable()) {
-        index_cache_writer_ = std::thread([this] {
-            // Same courtesy the index workers extend: a cache write is the
-            // least urgent thing this process does.
-            apply_background_thread_nice(10);
-            index_cache_writer_loop();
-        });
-    }
-    index_cache_write_queue_.push_back(std::move(write));
-    index_cache_write_cv_.notify_all();
-}
-
-void Analyzer::index_cache_writer_loop() const {
-    for (;;) {
-        PendingShardWrite write;
-        {
-            std::unique_lock<std::mutex> lock(index_cache_write_mutex_);
-            index_cache_write_cv_.wait(lock, [&] {
-                return index_cache_writer_stop_ || !index_cache_write_queue_.empty();
-            });
-            if (index_cache_writer_stop_ && index_cache_write_queue_.empty())
-                return;
-            write = std::move(index_cache_write_queue_.front());
-            index_cache_write_queue_.pop_front();
-            ++index_cache_writing_;
-        }
-        perform_shard_write(std::move(write));
-    }
-}
-
-void Analyzer::wait_for_index_cache_writes_idle() const {
-    const bool inline_drain = shard_writes_need_inline_drain();
-
-    std::unique_lock<std::mutex> lock(index_cache_write_mutex_);
-    while (true) {
-        index_cache_write_cv_.wait(lock, [&] {
-            if (index_cache_writes_reserved_ == 0 && index_cache_write_queue_.empty() &&
-                index_cache_writing_ == 0)
-                return true;
-            // With no writer thread behind the queue, waiting for it to empty
-            // would be waiting on this thread to empty it.  Wake and do that.
-            return inline_drain && !index_cache_write_queue_.empty();
-        });
-        if (!inline_drain || index_cache_write_queue_.empty())
-            return;
-        lock.unlock();
-        drain_shard_writes_inline();
-        lock.lock();
-    }
+void Analyzer::perform_shard_write(const PendingShardWrite& write) const {
+    if (write.index)
+        store_shard_in_cache(write.uri, *write.index, write.generation, write.config,
+                             write.include_resolutions, write.extra_dependency_uris,
+                             write.stands_alone, write.role);
+    if (write.prune_only)
+        prune_cache_once_per_generation(write.generation, write.live_uris);
 }
 
 std::optional<IndexCache::Digest> Analyzer::cached_file_digest(const std::string& uri,
@@ -9937,10 +9795,10 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         for (const auto& validated : validated_uris)
             live_uris.insert(validated);
 
-        reserve_shard_writes(1);
-        queue_shard_write(PendingShardWrite{.prune_only = true,
-                                            .generation = generation,
-                                            .live_uris = std::move(live_uris)});
+        index_cache_writer_.reserve(1);
+        index_cache_writer_.queue(PendingShardWrite{.prune_only = true,
+                                                    .generation = generation,
+                                                    .live_uris = std::move(live_uris)});
     }
 
     if (hits.empty())
@@ -11367,8 +11225,7 @@ void Analyzer::background_index_loop() const {
                 // writes it produced are no longer in anybody's way.  On a
                 // one-CPU slice this thread is the only one there is to do
                 // them; with a core to spare the writer thread already has.
-                if (shard_writes_need_inline_drain())
-                    drain_shard_writes_inline();
+                index_cache_writer_.drain_if_inline();
                 continue;
             }
 
@@ -11905,7 +11762,7 @@ void Analyzer::background_index_loop() const {
                     if (header_index)
                         ++reserved;
                 }
-                reserve_shard_writes(reserved);
+                index_cache_writer_.reserve(reserved);
             }
 
             release_active_locked();
@@ -11916,7 +11773,7 @@ void Analyzer::background_index_loop() const {
         // is an optimization for the *next* launch and must never sit between
         // this one's last parse and its publish.
         if (shard_to_cache) {
-            queue_shard_write(PendingShardWrite{
+            index_cache_writer_.queue(PendingShardWrite{
                 .uri = uri,
                 .index = std::move(shard_to_cache),
                 .include_resolutions = resolutions_written_in(state->include_resolutions, uri),
@@ -11928,7 +11785,7 @@ void Analyzer::background_index_loop() const {
             });
         }
         for (auto& write : adopted_to_cache)
-            queue_shard_write(std::move(write));
+            index_cache_writer_.queue(std::move(write));
         std::vector<std::string> includer_dependencies;
         if (!headers_to_cache.empty()) {
             includer_dependencies.reserve(state->include_dependencies.size() + 1);
@@ -11949,7 +11806,7 @@ void Analyzer::background_index_loop() const {
             // Its own file, never the header's own shard: a listed header can
             // have both in this burst, and they differ (see ShardRole).  Keyed
             // on this file's config, which is what the header was parsed with.
-            queue_shard_write(PendingShardWrite{
+            index_cache_writer_.queue(PendingShardWrite{
                 .uri = header_uri,
                 .index = std::move(header_index),
                 .include_resolutions =
