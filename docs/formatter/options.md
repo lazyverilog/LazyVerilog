@@ -1729,7 +1729,8 @@ Controls alignment of modport declarations inside interfaces.
 
 ### `align`
 
-Align direction and signal columns across modport members.
+Align direction and signal columns across modport members. The names of one direction on one line
+(`input a, b,`) are one field: only the `,` after the last of them lines up.
 
 Default: `false`.
 
