@@ -957,6 +957,7 @@ constexpr KeywordTrait keyword_traits(TK k) {
     case TK::WAndKeyword: return NetType;
     case TK::WOrKeyword: return NetType;
     case TK::UWireKeyword: return NetType;
+    case TK::InterconnectKeyword: return NetType;
     case TK::Supply0Keyword: return NetType;
     case TK::Supply1Keyword: return NetType;
     case TK::AutomaticKeyword: return DeclarationLeading;

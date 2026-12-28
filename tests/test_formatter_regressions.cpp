@@ -14473,3 +14473,23 @@ TEST_CASE("formatter: a comment line above a format-off region keeps its line", 
     CHECK(once.find("  input a,\n  /* own */\n// verilog_format: off\n") != std::string::npos);
     CHECK(format_source(once, opts) == once);
 }
+
+// `@(e) ++i;` -- a timing control's `)` or name is no operand of the operator
+// after it.
+TEST_CASE("formatter: an operator after a timing control is a prefix", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "module m;\n"
+                                 "  initial begin\n"
+                                 "    @(e) ++i;\n"
+                                 "    #5 --i;\n"
+                                 "    #`D ++i;\n"
+                                 "    x = f(a) & b;\n"
+                                 "    i++;\n"
+                                 "  end\n"
+                                 "  assert property (@(posedge clk) |gnt);\n"
+                                 "  assert property (@(posedge clk) a ##1 &b ##[1:2] ~|c);\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}

@@ -58,14 +58,7 @@ bool declares_variables(const SyntaxNode& node) {
     const slang::syntax::DataTypeSyntax* type = nullptr;
     switch (node.kind) {
     case SyntaxKind::DataDeclaration: type = node.as<slang::syntax::DataDeclarationSyntax>().type; break;
-    case SyntaxKind::NetDeclaration: {
-        // `interconnect ic;` has no type and no columns.
-        const auto& net = node.as<slang::syntax::NetDeclarationSyntax>();
-        if (net.netType.kind == TokenKind::InterconnectKeyword)
-            return false;
-        type = net.type;
-        break;
-    }
+    case SyntaxKind::NetDeclaration: type = node.as<slang::syntax::NetDeclarationSyntax>().type; break;
     case SyntaxKind::StructUnionMember: type = node.as<slang::syntax::StructUnionMemberSyntax>().type; break;
     case SyntaxKind::LocalVariableDeclaration:
         type = node.as<slang::syntax::LocalVariableDeclarationSyntax>().type;
