@@ -9341,7 +9341,7 @@ void Analyzer::drain_shard_writes_inline() const {
                 return;
             write = std::move(index_cache_write_queue_.front());
             index_cache_write_queue_.pop_front();
-            index_cache_writing_ = true;
+            ++index_cache_writing_;
         }
         perform_shard_write(std::move(write));
     }
@@ -9357,7 +9357,7 @@ void Analyzer::perform_shard_write(PendingShardWrite write) const {
         current_generation = write.generation == background_generation_;
     }
 
-    // `index_cache_writing_` is set, and wait_for_index_cache_writes_idle()
+    // `index_cache_writing_` counts this write, and wait_for_index_cache_writes_idle()
     // waits on it, so anything thrown here would park that caller forever --
     // after taking the process down, since both callers are thread functions
     // (on a one-CPU slice this runs on the indexing worker).  A write that
@@ -9383,7 +9383,7 @@ void Analyzer::perform_shard_write(PendingShardWrite write) const {
     // a replaced shard alive after the wait.
     write = PendingShardWrite{};
     std::lock_guard<std::mutex> lock(index_cache_write_mutex_);
-    index_cache_writing_ = false;
+    --index_cache_writing_;
     index_cache_write_cv_.notify_all();
 }
 
@@ -9433,7 +9433,7 @@ void Analyzer::index_cache_writer_loop() const {
                 return;
             write = std::move(index_cache_write_queue_.front());
             index_cache_write_queue_.pop_front();
-            index_cache_writing_ = true;
+            ++index_cache_writing_;
         }
         perform_shard_write(std::move(write));
     }
@@ -9446,7 +9446,7 @@ void Analyzer::wait_for_index_cache_writes_idle() const {
     while (true) {
         index_cache_write_cv_.wait(lock, [&] {
             if (index_cache_writes_reserved_ == 0 && index_cache_write_queue_.empty() &&
-                !index_cache_writing_)
+                index_cache_writing_ == 0)
                 return true;
             // With no writer thread behind the queue, waiting for it to empty
             // would be waiting on this thread to empty it.  Wake and do that.
