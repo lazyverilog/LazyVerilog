@@ -134,6 +134,7 @@ public:
         delay_.assign(t_.size(), 0);
         macro_end_.assign(t_.size(), MacroEnd::Undecided);
         shape_end_.assign(t_.size(), 0);
+        timing_controls();
         while (i < t_.size())
             i = step(i);
         loose_cases();
@@ -245,6 +246,8 @@ private:
     enum class MacroEnd : uint8_t { Undecided, None, Ends, BlockBegin, LineBreak };
     std::vector<MacroEnd> macro_end_;
     std::vector<char> shape_end_;
+    // By a timing control's last token: its `@`, `#` or `##`.
+    std::vector<size_t> control_start_;
 
     // ---- token facts -------------------------------------------------------
 
@@ -478,8 +481,49 @@ private:
         const size_t open = next_code(i + 1);
         return open != npos && kind(open) == TK::OpenParenthesis;
     }
-    static bool joins_name(TK k) { return k == TK::Dot || k == TK::DoubleColon; }
-    // The last token of the timing control at `i`.
+    // `A::B`, `A #(3)::B` -- the part of a scoped name after its part at `last`,
+    // before `end`, or npos when the name ends there.
+    size_t next_scoped_part(size_t last, size_t end) const {
+        size_t sep = next_code_before(last + 1, end);
+        if (sep != npos && kind(sep) == TK::Hash) {
+            const size_t open = next_code_before(sep + 1, end);
+            if (open == npos || kind(open) != TK::OpenParenthesis || past_group(open) == open)
+                return npos;
+            sep = next_code_before(past_group(open) + 1, end);
+        }
+        const size_t part = sep != npos && kind(sep) == TK::DoubleColon ? next_code_before(sep + 1, end) : npos;
+        return part != npos && is_identifier_like(t_[part]) ? part : npos;
+    }
+    // The last token of the name of an object that starts at `first`: `ev`,
+    // `bus[3].ack`, `C #(3)::ev`, `this.q[0].ev`, `$unit::ev`, `` `TB.ev ``.
+    // npos where no name starts.
+    size_t object_name_end(size_t first) const {
+        const TK k = kind(first);
+        // These name nothing by themselves.
+        const bool prefix = k == TK::ThisKeyword || k == TK::SuperKeyword || k == TK::LocalKeyword ||
+                            k == TK::UnitSystemName || k == TK::RootSystemName;
+        if (!prefix && k != TK::Identifier && k != TK::MacroUsage)
+            return npos;
+        size_t e = invocation_end(first);
+        for (;;) {
+            const size_t next = next_code(e + 1);
+            if (next != npos && kind(next) == TK::OpenBracket) {
+                e = past_group(next);
+                if (e == next)
+                    break; // never closed
+                continue;
+            }
+            size_t part = next_scoped_part(e, size());
+            if (part == npos && next != npos && kind(next) == TK::Dot)
+                part = next_code(next + 1);
+            if (part == npos || (kind(part) != TK::Identifier && kind(part) != TK::MacroUsage))
+                break;
+            e = invocation_end(part);
+        }
+        return prefix && e == first ? npos : e;
+    }
+    // The last token of the timing control at `i`; `i` itself when nothing
+    // after it is one's.
     size_t control_end(size_t i) const {
         const size_t x = next_code(i + 1);
         if (x == npos)
@@ -489,58 +533,23 @@ private:
             return past_group(x);
         if (kind(i) == TK::WaitKeyword)
             return i;
-        if (k == TK::Star && kind(i) == TK::At)
+        if ((k == TK::Star && kind(i) == TK::At) || k == TK::SystemIdentifier || k == TK::IntegerLiteral ||
+            k == TK::RealLiteral || k == TK::TimeLiteral)
             return x;
-        if (k == TK::MacroUsage)
-            return invocation_end(x);
-        if (k != TK::Identifier && k != TK::SystemIdentifier && k != TK::IntegerLiteral && k != TK::RealLiteral &&
-            k != TK::TimeLiteral)
-            return i;
-        // `@ev.triggered`, `@bus[3].ack`, `@pkg::ev`: a name's parts and selects.
-        size_t e = x;
-        for (size_t next = k == TK::Identifier ? next_code(e + 1) : npos; next != npos; next = next_code(e + 1)) {
-            if (kind(next) == TK::OpenBracket) {
-                e = past_group(next);
-                continue;
-            }
-            const size_t name = joins_name(kind(next)) ? next_code(next + 1) : npos;
-            if (name == npos || kind(name) != TK::Identifier)
-                break;
-            e = name;
-        }
-        return e;
+        const size_t name = object_name_end(x);
+        return name == npos ? i : name;
     }
-    // The `@`, `#` or `##` of the timing control whose last token is `p`
-    // (control_end() read backwards), or npos.
-    size_t control_before(size_t p) const {
-        size_t x = invocation_of(p);
-        if (x == npos)
-            x = kind(p) == TK::CloseParenthesis ? match(p) : p;
-        // Back over the name, its dots and its selects.
-        const auto part_of_name = [&](size_t k) {
-            return k != npos && (is_identifier_like(t_[k]) || kind(k) == TK::CloseBracket);
-        };
-        while (x != npos && x <= p) {
-            size_t before = prev_code(x);
-            if (kind(x) == TK::CloseBracket) {
-                x = match(x);
-                before = x == npos ? npos : prev_code(x);
-                if (!part_of_name(before))
-                    break;
-            } else if (before != npos && joins_name(kind(before))) {
-                before = prev_code(before);
-                if (!part_of_name(before))
-                    return npos;
-            } else {
-                break;
-            }
-            x = before;
-        }
-        if (x == npos || x > p)
-            return npos;
-        const size_t c = prev_code(x);
-        return c != npos && has_trait(kind(c), TimingControl) && control_end(c) == p ? c : npos;
+    // Where every `@`, `#` and `##` ends (control_before()).
+    void timing_controls() {
+        control_start_.assign(size(), npos);
+        for (size_t i = 0; i < size(); ++i)
+            if (code(t_[i]) && has_trait(kind(i), TimingControl))
+                if (const size_t e = control_end(i); e != i)
+                    control_start_[e] = i;
     }
+    // The `@`, `#` or `##` of the timing control whose last token is `p`, or
+    // npos.
+    size_t control_before(size_t p) const { return control_start_[p]; }
 
     // ---- macro item ends -----------------------------------------------------
     //
@@ -1114,30 +1123,21 @@ private:
     // (declares_variable()) both follow from it.
     size_t type_name_end(size_t first, size_t end) const {
         size_t last = first;
-        for (;;) {
-            const size_t sep = next_code_before(last + 1, end);
-            if (sep != npos && kind(sep) == TK::Hash) {
-                const size_t open = next_code_before(sep + 1, end);
-                const size_t close = open != npos && kind(open) == TK::OpenParenthesis ? match(open) : npos;
-                if (close == npos || close >= end)
-                    return last;
-                last = close;
-                continue;
-            }
-            if (sep != npos && last == first && kind(sep) == TK::Dot) {
-                const size_t modport = next_code_before(sep + 1, end);
-                const size_t declarator = modport == npos ? npos : next_code_before(modport + 1, end);
-                return declarator != npos && kind(modport) == TK::Identifier && kind(declarator) == TK::Identifier
-                           ? modport
-                           : last;
-            }
-            if (sep == npos || kind(sep) != TK::DoubleColon)
-                return last;
-            const size_t part = next_code_before(sep + 1, end);
-            if (part == npos || !is_identifier_like(t_[part]))
-                return last;
+        for (size_t part; (part = next_scoped_part(last, end)) != npos;)
             last = part;
+        const size_t next = next_code_before(last + 1, end);
+        if (next != npos && kind(next) == TK::Hash) {
+            const size_t open = next_code_before(next + 1, end);
+            const size_t close = open != npos && kind(open) == TK::OpenParenthesis ? match(open) : npos;
+            return close == npos || close >= end ? last : close;
         }
+        if (next != npos && last == first && kind(next) == TK::Dot) {
+            const size_t modport = next_code_before(next + 1, end);
+            const size_t declarator = modport == npos ? npos : next_code_before(modport + 1, end);
+            if (declarator != npos && kind(modport) == TK::Identifier && kind(declarator) == TK::Identifier)
+                return modport;
+        }
+        return last;
     }
     // The last token of the net delay at `hash`: `#5`, `#(1, 2)`, `#pkg::D`.
     size_t delay_end(size_t hash, size_t end) const {
