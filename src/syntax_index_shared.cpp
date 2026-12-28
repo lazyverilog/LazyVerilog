@@ -1,5 +1,6 @@
 #include "syntax_index_shared.hpp"
 #include "port_order.hpp"
+#include "unread_names.hpp"
 
 #include "lsp_position.hpp"
 
@@ -804,66 +805,38 @@ void collect_macro_references(const slang::syntax::SyntaxTree& tree, SyntaxIndex
     SourceFileIdResolver file_ids;
     if (!restrict_to_uri.empty())
         file_ids.restrict_to_uri(std::string(restrict_to_uri));
-    const auto add = [&](std::string_view name, const slang::parsing::Token& token, int skip) {
-        if (name.empty())
-            return;
-        const auto [line, col] = token_pos_line1_col0(sm, token);
-        index.macro_references.push_back(
-            MacroReference{std::string(name), file_ids.for_token(index, sm, token), line,
-                           col + skip, col + skip + int(name.size())});
-    };
-
-    // Macro declarations from the preprocessor table (not a tree walk): the
-    // ones defined at the end, then redefined or `undef'd ones a usage expanded.
-    std::vector<const DefineDirectiveSyntax*> defines(tree.getDefinedMacros().begin(),
-                                                      tree.getDefinedMacros().end());
-    std::unordered_set<const DefineDirectiveSyntax*> seen_defines(defines.begin(), defines.end());
-    for (const auto& ref : tree.getMacroRefs()) {
-        if (seen_defines.insert(ref.definition).second)
-            defines.push_back(ref.definition);
-    }
-    for (const auto* def : defines) {
-        if (!def || !def->name || !def->name.location().valid() ||
-            !sm.isFileLoc(def->name.location()))
+    // From the text, not the tree: a macro has one name in all of the project,
+    // and a tree lacks the places in a branch that is switched off, in the text of
+    // a `define nothing uses, and of a macro that another file defines.
+    const auto buffers = tree.getSourceBufferIds();
+    std::unordered_set<SourceFileID> seen;
+    for (const auto buffer : sm.getAllBuffers()) {
+        // An open file can stand ready there that nothing `include`s.
+        if (!sm.getIncludedFrom(buffer).valid() && std::ranges::find(buffers, buffer) == buffers.end())
             continue;
-        // A macro defined in an `include`d header is visible in every tree that
-        // includes it; without this it would be recorded once per includer.
-        if (!file_ids.accepts(index, sm, def->name))
+        const slang::SourceLocation start(buffer, 0);
+        if (!sm.isFileLoc(start) || !file_ids.accepts(index, sm, start))
             continue;
-        add(def->name.valueText(), def->name, 0);
-    }
-
-    // Usages and `undef's, under the macro slang expanded: one that expands to
-    // nothing, or whose first token comes from another macro, leaves no token
-    // of its own to find in the tree.
-    for (const auto& ref : tree.getMacroRefs()) {
-        const auto token = ref.syntax->kind == SyntaxKind::UndefDirective
-                               ? ref.syntax->as<UndefDirectiveSyntax>().name
-                               : ref.syntax->as<MacroUsageSyntax>().directive;
-        if (!ref.definition || !token.location().valid() || !file_ids.accepts(index, sm, token))
+        const auto file = file_ids.for_location(index, sm, start);
+        if (!seen.insert(file).second)
             continue;
-        add(ref.definition->name.valueText(), token, token.rawText().starts_with('`') ? 1 : 0);
-    }
-
-    // Usages written inside a usage's arguments, which getMacroRefs() leaves
-    // out.  Recorded under the name written, as a top-level usage of it is,
-    // when the tree defines it at all: `` `OUTER(`INNER) `` expands the `define
-    // of INNER in effect at `OUTER, which has INNER's name.
-    std::unordered_set<std::string_view> defined_names;
-    for (const auto* def : defines) {
-        if (def)
-            defined_names.insert(def->name.valueText());
-    }
-    for (const auto& ref : tree.getMacroRefs()) {
-        if (ref.syntax->kind != SyntaxKind::MacroUsage)
-            continue;
-        for_each_macro_usage_in_arguments(
-            ref.syntax->as<MacroUsageSyntax>(), [&](slang::parsing::Token token) {
-                const auto name = token.valueText().substr(1);
-                if (!defined_names.contains(name) || !token.location().valid() ||
-                    !sm.isFileLoc(token.location()) || !file_ids.accepts(index, sm, token))
-                    return;
-                add(name, token, 1);
-            });
+        auto text = sm.getSourceText(buffer);
+        while (text.ends_with('\0'))
+            text.remove_suffix(1);
+        int line = 1;
+        size_t line_start = 0, counted = 0;
+        names::each_macro(text, [&](const names::MacroPlace& at) -> size_t {
+            const auto between = text.substr(counted, at.offset - counted);
+            if (const auto lines = std::ranges::count(between, '\n')) {
+                line += int(lines);
+                line_start = counted + between.rfind('\n') + 1;
+            }
+            counted = at.offset;
+            const auto col = int(lsp_column_width(text.substr(line_start, at.offset - line_start)));
+            index.macro_references.push_back(MacroReference{
+                std::string(at.name), file, line, col, col + int(at.name.size()),
+                at.defines});
+            return 0;
+        });
     }
 }
