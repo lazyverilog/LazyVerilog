@@ -76,3 +76,4 @@
 | a broken row's later lines and a format-off region ended no group (point 10) | #392 | independent review; green on every platform |
 | lines that fit in no group pushed others out of theirs (point 19) | #393 | independent review; see the PR for macOS |
 | a port in an `` `else `` far too deep: `bit #(8)` in a header read as the parameter ports (finding 24) | #395 | independent review; green on every platform |
+| the element after a macro line was placed too deep or too shallow (findings 4, 16, 18) | #396 | independent review; green on every platform |
