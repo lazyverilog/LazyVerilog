@@ -90,12 +90,27 @@ them together, as one can need what another declares. Only what the file itself 
 `include`s it declares settles a use: the scope that takes the text comes before the top of
 other files and before `import q::*`. That a class can inherit the name from a library's is
 no answer either. What is renamed comes from the project without them: they only ever
-refuse. A name that no other file can reach (`Project::reach()`) skips the reading. A
-macro has no graph; there the text decides (`names::macro_written_on()`).
+refuse. A name that no other file can reach (`Project::reach()`) skips the reading.
 
 A file the parser gave up on with its macros keeps the graph of its text alone and the
 definitions it was tried with (`File::gave_up_with`): it stops a rename when those write
 the name, or when its own text does and the resolver cannot say what that means.
+
+## Macros
+
+A macro has no graph and no scope: a name means one macro in all of the project. So its
+places come from the text of each file (`names::each_macro()`), not from what the parse
+saw, and are kept in its shard (`SyntaxIndex::macro_references`): also those in a branch that
+is switched off, in a `` `define `` nothing uses, and of a macro that only another file
+defines. Comments and strings do not count, nor does a `` `x `` whose `x` is a parameter
+of the `` `define `` around it.
+
+A call can be put together: `` `get_``k ``, or `` `m `` of a parameter `m`. It is kept as its
+parts, with `*` for what only a use tells. A rename is refused at such a call when
+`names::makes_macro()` can make the name with the words that calls are given; only then are
+the files read (`Analyzer::made_call()`). It is refused as well when only the configuration
+or nothing in the project defines the macro, and when a file that is not indexed names
+it (`names::macro_written_on()`).
 
 ## Text the parse did not look at (`src/unread_names.hpp`)
 

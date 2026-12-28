@@ -52,7 +52,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 31: names a file writes that no occurrence lists.
 // 32: the name graph of a file instead of its occurrences; where macros are written.
 // 33: a checksum; `export *::*`.
-constexpr uint32_t kFormatVersion = 39;
+// 40: every place that names a macro, not only what the parse saw.
+constexpr uint32_t kFormatVersion = 40;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -783,6 +784,7 @@ void write_macro_reference(Writer& w, const MacroReference& e) {
     w.i32(e.line);
     w.i32(e.col);
     w.i32(e.end_col);
+    w.boolean(e.defines);
 }
 
 MacroReference read_macro_reference(Reader& r) {
@@ -792,6 +794,7 @@ MacroReference read_macro_reference(Reader& r) {
     e.line = r.i32();
     e.col = r.i32();
     e.end_col = r.i32();
+    e.defines = r.boolean();
     return e;
 }
 
@@ -865,7 +868,7 @@ static_assert(sizeof(ValueEntry) == 248, "ValueEntry changed: update codec + kFo
 static_assert(sizeof(ImportEntry) == 128, "ImportEntry changed: update codec + kFormatVersion");
 // A field added into existing padding leaves sizeof() unchanged: the asserts
 // catch a layout change, not every field change.
-static_assert(sizeof(MacroReference) == 48, "MacroReference changed: update codec + kFormatVersion");
+static_assert(sizeof(MacroReference) == 56, "MacroReference changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Expr) == 16, "names::Expr changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Scope) == 24, "names::Scope changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Decl) == 56, "names::Decl changed: update codec + kFormatVersion");

@@ -86,6 +86,25 @@ bool joins_a_call(std::string_view body);
 /// Whether @p name can be put together of words that @p has: of a word, whole.
 bool made_of(std::string_view name, const std::function<bool(std::string_view)>& has);
 
+/// Where a text names a macro.
+struct MacroPlace {
+    /// As written, without the backtick.  Of a call whose name is put together, `made`,
+    /// its parts with `` between them: `*` for what only the use of the macro around
+    /// it tells.
+    std::string_view name;
+    size_t offset{0};
+    bool defines{false};
+    bool made{false};
+};
+/// Calls @p f with every place where @p text defines, calls, asks for (`ifdef) or
+/// drops (`undef) a macro, in whatever branch of a conditional and in the text of a
+/// `define.  @p f returns where to go on, or 0 for behind it.
+void each_macro(std::string_view text, const std::function<size_t(const MacroPlace&)>& f);
+/// Whether the call @p made, see MacroPlace, can be one of @p name.  @p can_be tells
+/// of a text whether it can stand for a `*`.
+bool makes_macro(std::string_view made, std::string_view name,
+                 const std::function<bool(std::string_view)>& can_be);
+
 /// The line, 1-based, where @p text first calls the macro @p name, defines it or
 /// asks for it (`ifdef), in whatever branch of a conditional; 0 if
 /// nowhere.  From a `define of that name to its `undef the macro is its own.
