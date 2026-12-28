@@ -17,11 +17,12 @@
 // place that is decided).  Once the items are known, a second walk
 // (item_roles()) writes the roles and bracket kinds that read them: a `<=`'s,
 // an operator's position, a declarator's unpacked dimension, an instance's
-// and a gate's brackets, a delay's `#(`, a `,`'s ItemComma or ListComma, a
-// macro row's ExpressionMacroEnd, and the members of a brace body it crosses
-// whole (member_kind).  That walk is forward too, but one step of it looks
-// back: a `[`'s declarator test (element_start(), declares()) walks back to
-// where its list element starts, never past the first token of its item.
+// and a gate's brackets, a delay's `#(`, a `,`'s ItemComma or ListComma, what
+// parts two events (EventSeparator), a macro row's ExpressionMacroEnd, and the
+// members of a brace body it crosses whole (member_kind).  That walk is forward
+// too, but one step of it looks back: a `[`'s declarator test (element_start(),
+// declares()) walks back to where its list element starts, never past the first
+// token of its item.
 //
 // The nesting is an explicit stack, not recursion, so a deep nest costs no
 // call stack.  The split is one linear pass, with one exception to "every
@@ -1289,7 +1290,7 @@ private:
                 set_role(i, TokenRole::TrailingDimensionOpen);
         members();
         nested_body_levels();
-        commas();
+        separators();
         enum_values();
         modport_directions();
         connections();
@@ -1413,18 +1414,28 @@ private:
         return last;
     }
 
-    // ---- commas --------------------------------------------------------------
+    // ---- separators --------------------------------------------------------------
 
     // A `,` at the depth its item starts at (or directly in a brace body,
     // where its member starts) is an ItemComma, between the item's
     // declarators, instances, modport items or case labels; any other one a
-    // ListComma, between the elements of its bracket.
-    void commas() {
+    // ListComma, between the elements of its bracket.  Between two events of an
+    // `@( )`, in parentheses of their own too, it is an EventSeparator, as the
+    // `or` there is.
+    void separators() {
+        std::vector<bool> holds_events(size(), false); // by opener
         for (size_t x = 0; x < size(); ++x) {
-            if (!code(t_[x]) || kind(x) != TK::Comma)
-                continue;
             const SyntaxFacts& s = t_[x].immutable.syntax;
             const size_t e = s.enclosing_open;
+            const bool among_events = e != npos && holds_events[e];
+            holds_events[x] = s.bracket == BracketKind::EventList ||
+                              (s.bracket == BracketKind::Grouping && among_events);
+            if (!code(t_[x]) || (kind(x) != TK::Comma && !(kind(x) == TK::OrKeyword && among_events)))
+                continue;
+            if (among_events) {
+                set_role(x, TokenRole::EventSeparator);
+                continue;
+            }
             const size_t own = s.item_first == npos ? npos : t_[s.item_first].immutable.syntax.enclosing_open;
             const bool body = e != npos && kind(e) == TK::OpenBrace && opens_brace_body(t_[e]);
             set_role(x, e == own || body ? TokenRole::ItemComma : TokenRole::ListComma);

@@ -1215,11 +1215,61 @@ TEST_CASE("line breaker: an event list breaks as an expression does", "[formatte
           "  always @(posedge clk &&\n"
           "           enabledddddddddddddd)\n"
           "    x = 1;\n");
+    // `or` and `,` part events, looser than any operator in one.
+    CHECK(item("always @(posedge clk iff aaaaaaaaaa || bbbbbbbbbbb, negedge rst or c) x = 1;") ==
+          "  always @(posedge clk iff aaaaaaaaaa ||\n"
+          "               bbbbbbbbbbb,\n"
+          "           negedge rst or c)\n"
+          "    x = 1;\n");
+    CHECK(item("always @((aaaaaaaaaaaaa or bbbbbbbbbbbbbbb or ccccccc) or d) x = 1;") ==
+          "  always @((aaaaaaaaaaaaa or\n"
+          "            bbbbbbbbbbbbbbb or\n"
+          "            ccccccc) or\n"
+          "           d)\n"
+          "    x = 1;\n");
+    CHECK(item("always_ff @(posedge clk_a or negedge rst_bbbbb or posedge s) q <= d;") ==
+          "  always_ff @(posedge clk_a or\n"
+          "              negedge rst_bbbbb or\n"
+          "              posedge s)\n"
+          "    q <= d;\n");
+    CHECK(item("always @(aaaaaaaa, bbbbbbbbbb, cccccccccc) x = 1;") == "  always @(aaaaaaaa, bbbbbbbbbb,\n"
+                                                                      "           cccccccccc)\n"
+                                                                      "    x = 1;\n");
+    CHECK(item("always @(posedge clk iff en && enabled or negedge rst) x = 1;") ==
+          "  always @(posedge clk iff en &&\n"
+          "               enabled or\n"
+          "           negedge rst)\n"
+          "    x = 1;\n");
+    CHECK(item("always @(posedge clk or negedge rst) x = 1;") == "  always @(posedge clk or negedge rst)\n"
+                                                                "    x = 1;\n");
     CHECK(item("assert property (@(posedge // z\nclk) disable iff (!rst) aaaaaaaaaaaa && bbbbbbbb "
                "|-> cc);") == "  assert property (@(posedge // z\n"
                               "                     clk) disable iff (!rst) aaaaaaaaaaaa &&\n"
                               "                       bbbbbbbb |->\n"
                               "                   cc);\n");
+}
+
+// With no limit a break the user wrote after an event's `or` or `,` stays, as
+// after a binary operator; one before the `or` does not.  The next event starts
+// under the first, whatever operators that one holds.
+TEST_CASE("line breaker: a break in an event list is kept with no limit", "[formatter][line-breaker]") {
+    const std::string kept = "module m;\n"
+                             "  always @(posedge a or\n"
+                             "           negedge b,\n"
+                             "           c)\n"
+                             "    x = 1;\n"
+                             "endmodule\n";
+    CHECK(format_source(kept, limit_options(0)) == kept);
+    for (const char* event : {"sel ? a : b", "a || b", "a |-> b", "a == b"}) {
+        const std::string text = std::string("module m;\n  always @(posedge clk iff ") + event +
+                                 " or\n           negedge b)\n    x = 1;\nendmodule\n";
+        CHECK(format_source(text, limit_options(0)) == text);
+    }
+    CHECK(format_source("module m;\nalways @(posedge a\nor negedge b) x = 1;\nendmodule\n", limit_options(0)) ==
+          "module m;\n"
+          "  always @(posedge a or negedge b)\n"
+          "    x = 1;\n"
+          "endmodule\n");
 }
 
 // The lines of a `verilog_format: off` region stay as written; the statement's

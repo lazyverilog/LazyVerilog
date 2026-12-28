@@ -147,7 +147,8 @@ clang-format's `ColumnLimit: 0`. Set a width to turn it on.
 column_limit = 40   # default 0: no limit
 ```
 
-A statement can break after a binary operator or `=`, before `?` and `:`, and inside a bracketed list:
+A statement can break after a binary operator or `=`, after an `or` or `,` between the events of an `@( )`,
+before `?` and `:`, and inside a bracketed list:
 a call's arguments, a concatenation `{...}`, a pattern `'{...}`, a parameter list, a function's formals.
 A macro's arguments are a call's, as clang-format reads an unknown macro call: they break the same
 way, inside them too (`` `FOO(a + b, `` / `c)` and a `#(...)` in an argument). Two kinds of macro
@@ -261,6 +262,7 @@ keeps are kept.
 | Your line break | Result |
 |-----------------|--------|
 | after a binary operator (`a &&`, `req \|->`) | kept |
+| after an `or` or `,` between the events of an `@( )` | kept |
 | after `=` or `<=` | kept |
 | before `?` or `:` | kept |
 | before a binary operator (`&& b`) | joined |
