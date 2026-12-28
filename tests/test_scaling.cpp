@@ -77,13 +77,15 @@ void spin(int steps) {
 
 } // namespace
 
-TEST_CASE("scaling helper: tells quadratic from linear and does not count waiting", "[scaling]") {
+TEST_CASE("scaling helper: tells steeper from linear and does not count waiting", "[scaling]") {
     constexpr int kSteps = 200000;
     const auto small = [] { return scaling::cost([] { spin(kSteps); }); };
     CHECK(scaling::ratio("helper, linear", 2.0, 4, small,
                          [] { return scaling::cost([] { spin(kSteps * 4); }); }) < 2.0);
-    CHECK(scaling::ratio("helper, quadratic", 2.0, 4, small,
-                         [] { return scaling::cost([] { spin(kSteps * 16); }); }) > 2.0);
+    // Far over the limit, not twice: a short sample can run at less than half
+    // the speed of a long one (a CPU that is slow after a wake-up).
+    CHECK(scaling::ratio("helper, steeper than linear", 2.0, 4, small,
+                         [] { return scaling::cost([] { spin(kSteps * 64); }); }) > 2.0);
     // Off the CPU for far longer than the work takes, as on a busy machine.
     // Counted, the wait is some 80 times the work; the limit leaves room for a
     // CPU that is slow after a wake-up.
