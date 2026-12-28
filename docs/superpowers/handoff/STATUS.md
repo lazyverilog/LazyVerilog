@@ -30,6 +30,8 @@ This branch only carries these files: never merge it.
 the whole Linux suite passed on. Filed with causes and directions: #414 comments beside a line break, #415 implied constraint sets (bracket
 kinds decided inner first), #417 header lines after a comment (the owner has to choose 4 columns, as clang-format, or 2). Known and small:
 `@ev[3] x <= y` prints `@ev [3] x`; two `ifdef` blocks in one event list can need two passes (old, `||` does it too).
+#415 is PR #422. Found on the way, on main too: two macros on one line right before an `ifdef` in a constraint block (`` {`W `W `` / `` `ifdef A ``)
+need two passes. `net delay` names (`delay_end()`) still use `type_name_end()`, no wrong output known.
 Tip for a stack: after a squash merge the next PR shows a conflict and starts no CI. Its tree is right as it is, so push a merge commit of
 main with that same tree, but only when main's tree is the tree of the commit it stands on. macOS was green for #396 to #398; for #399 one macOS
 job was cancelled, and for #400 to #402 not every macOS job was awaited: look at main's run before a release.
