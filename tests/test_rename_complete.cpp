@@ -3123,7 +3123,16 @@ TEST_CASE("a macro that writes the name where the parse did not look stops the r
              {"`define V int fld;\n`define W `V\n",
               "  function void f(); `V endfunction\n  function void g(); `W endfunction\n" + off("int a;"),
               false},
+             {"`define V int fld;\n`define ID(x) x\n", off("int a;") + "  function void f(); `ID(`V) endfunction\n",
+              false},
+             // Given to a macro that drops it, or that is none of the parentheses.
+             {set + "`define NOP(x)\n", "  initial begin `NOP(`SETF(d)) end\n", false},
+             {set + "`define NOP(x)\n", "  initial begin `NOP(`SETF(c)) end\n"},
+             {"`define V(o) o.fld\n`define F $display\n", "  initial `F (`V(d));\n" + off("  initial `F (`V(d));"),
+              false},
              // Not written.
+             {"// `define V c.fld\n`define V 0\n", "  int a = `V;\n", false},
+             {"`define V(o) $display(`\"fld: o`\");\n", off("  initial `V(a)"), false},
              {"`define V(fld) fld = 1;\n", off("  int a; initial begin `V(a) end"), false},
              {"`define V(o) o = 1; /* fld */\n", off("  int a; initial begin `V(a) end"), false},
              {set, "", false},
@@ -3151,6 +3160,116 @@ TEST_CASE("a macro that writes the name where the parse did not look stops the r
             }
         }
     }
+}
+
+TEST_CASE("how a macro writes the name tells whose it can be", "[rename-complete][macro-rename]") {
+    // `clk` of p.sv; the macro is called in t.sv.
+    const auto branches = [](const std::string& on, const std::string& off) {
+        return "`ifdef SIM\n" + on + "\n`else\n" + off + "\n`endif\n";
+    };
+    struct Case {
+        std::string defines, call;
+        bool refused, refused_there; ///< from p.sv, and of the `clk` of t.sv
+    };
+    for (const auto& each : std::vector<Case>{
+             {branches("`define A(x) assert property (@(posedge clk) x);", "`define A(x)"), "`A(a)", false, true},
+             {branches("`define A(x) assert property (@(posedge u.clk) x);", "`define A(x)"), "`A(a)", true, true},
+             {branches("`define A(x) assert property (@(posedge clk) x);", "`define A(x)"),
+              "`A(a)\n  bind p q v();", true, true},
+             // Only without the argument.
+             {branches("`define A(x, c = clk) assert property (@(posedge c) x);", "`define A(x, c = clk)"),
+              "`A(a)", false, true},
+             {branches("`define A(x, c = clk) assert property (@(posedge c) x);", "`define A(x, c = clk)"),
+              "`A(a, )", false, true},
+             {branches("`define A(x, c = clk) assert property (@(posedge c) x);", "`define A(x, c = clk)"),
+              "`A(a, b)", false, false},
+             {"`define B(x, c = clk) assert property (@(posedge c) x);\n" +
+                  branches("`define A(x) `B(x)", "`define A(x)"), "`A(a)", false, true},
+             {"`define B(x, c = clk) assert property (@(posedge c) x);\n" +
+                  branches("`define A(x) `B(x, b)", "`define A(x)"), "`A(a)", false, false},
+             // What stands before the call.
+             {branches("`define A clk", "`define A b"), "assign b = u.`A;", true, true},
+             {branches("`define N clk\n`define A u.`N", "`define A b"), "assign b = `A;", true, true},
+         }) {
+        CAPTURE(each.defines, each.call);
+        const Project project("clk", {{"m.svh", each.defines},
+                                      {"p.sv", "module p(input logic <clk>);\nendmodule\n"},
+                                      {"t.sv", "`include \"m.svh\"\nmodule t(input logic <clk>, a, b);\n"
+                                               "  p u(b);\n  " + each.call + "\nendmodule\n"}});
+        for (const std::string from : {"p.sv", "t.sv"}) {
+            Analyzer analyzer;
+            project.load(analyzer, from, false);
+            const auto& file = project.file(from);
+            const auto at = Project::position(file.text, file.marks.front());
+            std::string refusal;
+            const auto found = analyzer.rename_locations(project.uri(from), at.line, at.character,
+                                                         "other", refusal);
+            CAPTURE(from, refusal);
+            CHECK(refusal.empty() != (from == "p.sv" ? each.refused : each.refused_there));
+        }
+    }
+}
+
+TEST_CASE("a macro of a header that another branch `include`s stops the rename",
+          "[rename-complete][macro-rename]") {
+    for (const bool writes : {false, true}) {
+        const Project project(
+            "fld", {{"asic.svh", "`define V 0\n"},
+                    {"fpga.svh", "`include \"more.svh\"\n"},
+                    {"more.svh", std::string("`define V c.") + (writes ? "fld" : "other") + "\n"},
+                    {"far/asic.svh", "`define V c.fld\n"}, // another of that name
+                    {"a.sv", "class C; int <fld>; int other; endclass\n"},
+                    {"x.sv", "`include \"fpga.svh\"\n"},
+                    {"far/y.sv", "`include \"asic.svh\"\n"},
+                    {"b.sv", "`ifdef FPGA\n`include \"fpga.svh\"\n`else\n`include \"asic.svh\"\n`endif\n"
+                             "module m;\n  C c;\n  int a = `V;\nendmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto& file = project.file("a.sv");
+        const auto at = Project::position(file.text, file.marks.front());
+        std::string refusal;
+        analyzer.rename_locations(project.uri("a.sv"), at.line, at.character, "renamed", refusal);
+        CAPTURE(writes, refusal);
+        CHECK(refusal.empty() != writes);
+    }
+}
+
+TEST_CASE("a macro of a header nobody indexed stops the rename", "[rename-complete][macro-rename]") {
+    const auto refused = [](const std::string& header, const std::string& body) {
+        return refusal_with_the_rest(
+            Project("fld", {{"a.sv", "class C; int <fld>; int other; endclass\n"},
+                            {"fpga.svh", header},
+                            {"b.sv", "`ifdef FPGA\n`include \"fpga.svh\"\n`else\n`define V 0\n`endif\n"
+                                     "module m;\n  C c;\n" + body + "endmodule\n"}}));
+    };
+    for (const std::string body :
+         {"  int a = `V;\n", "`ifdef FPGA\n  int a = `V;\n`endif\n"}) {
+        const auto why = refused("`define V c.fld\n", body);
+        REQUIRE(why);
+        CHECK(why->find("the macro `V`, used at") != std::string::npos);
+        CHECK(why->find("b.sv:") != std::string::npos);
+        CHECK(refused("`define V c.other\n", body) == std::nullopt);
+    }
+    CHECK(refused("`define V c.fld\n", "  int a;\n") == std::nullopt);
+}
+
+TEST_CASE("macros in many files that cannot mean the name do not stop the rename",
+          "[rename-complete][macro-rename]") {
+    std::vector<std::pair<std::string, std::string>> files{
+        {"m.svh", "`ifdef SIM\n`define A(x) assert property (@(posedge clk) x);\n"
+                  "`else\n`define A(x)\n`endif\n"},
+        {"p.sv", "module p(input logic <clk>);\nendmodule\n"}};
+    for (int i = 0; i < 300; ++i)
+        files.emplace_back("t" + std::to_string(i) + ".sv",
+                           "`include \"m.svh\"\nmodule t" + std::to_string(i) +
+                               "(input logic clk, a);\n  `A(a)\nendmodule\n");
+    const Project project("clk", files);
+    Analyzer analyzer;
+    project.load(analyzer, "p.sv", false);
+    std::string refusal;
+    const auto found = analyzer.rename_locations(project.uri("p.sv"), 0, 21, "other", refusal);
+    CHECK(refusal == "");
+    CHECK(found.size() == 1);
 }
 
 TEST_CASE("the rename of a macro reaches every place that names it", "[rename-complete][macro-rename]") {

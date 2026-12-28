@@ -102,6 +102,7 @@ class Project {
     enum class Reach : uint8_t {
         Never,  ///< it is in a block that has no name
         Dotted, ///< in a subroutine or a block: `f(.a(1))`, `top.f.a`
+        Bound,  ///< in a module or an interface: like that, or in a `bind` of it
         Anywhere,
     };
     Reach reach(DeclRef decl) const;

@@ -295,44 +295,141 @@ void each_define(std::string_view text, const std::function<void(const DefineTex
     }
 }
 
-void each_written(std::string_view text, const DefineText& of,
-                  const std::function<void(std::string_view, bool)>& f) {
+/// Whether the call whose name ends at @p at gives its first, second ... argument: an
+/// empty one is left out, and the default stands there.
+static std::vector<bool> given_at(std::string_view text, size_t at) {
+    std::vector<bool> given;
+    const auto open = past_gap(text, at);
+    if (text.compare(open, 1, "(") == 0) {
+        auto from = open + 1;
+        past_parentheses(text, open, [&](size_t to) {
+            given.push_back(past_gap(text, from) < to);
+            from = to + 1;
+        });
+    }
+    return given;
+}
+
+/// What stands before @p at in @p text, of a macro or a default.
+static Before before_in(std::string_view text, size_t at) {
+    while (at > 0 && (std::isspace(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '\\'))
+        --at;
+    if (at == 0)
+        return Before::Nothing;
+    if (text[at - 1] == '.' || (at > 1 && text.substr(at - 2, 2) == "::"))
+        return Before::Dot;
+    const auto end = at;
+    while (at > 0 && is_word(text[at - 1]))
+        --at;
+    return at < end && at > 0 && text[at - 1] == '`' ? Before::Dot : Before::Other;
+}
+
+std::vector<Written> written_by(const DefineText& define) {
+    std::vector<Written> found;
+    // How each parameter is used: its default stands there.
+    std::vector<Before> used(define.params.size(), Before::Other);
+    const auto read = [&](std::string_view text, int param) {
+        bool in_string = false; // between `" and `"
+        for (size_t at = 0; at < text.size();) {
+            if (text.compare(at, 2, "`\"") == 0) {
+                in_string = !in_string;
+                at += 2;
+                continue;
+            }
+            if (const auto past = in_string ? at : past_quiet(text, at); past != at) {
+                at = past;
+                continue;
+            }
+            const bool escaped = text[at] == '\\';
+            if (!escaped && !is_word(text[at])) {
+                ++at;
+                continue;
+            }
+            const auto start = at + escaped;
+            at = std::max(at + 1, escaped ? past_escaped(text, start) : past_word(text, start));
+            const auto word = text.substr(start, at - start);
+            const bool call =
+                start > 0 && text[start - 1] == '`' && (start < 2 || text[start - 2] != '`');
+            if (word.empty() || std::isdigit(static_cast<unsigned char>(word[0])) ||
+                (in_string && !call))
+                continue;
+            const auto before = before_in(text, start - (call || escaped));
+            if (const auto it = std::ranges::find(define.params, word);
+                it != define.params.end() && !call) {
+                auto& all = used[size_t(it - define.params.begin())];
+                all = std::max(all, before);
+                continue;
+            }
+            found.push_back({std::string(word), call, {before, param},
+                             call ? given_at(text, at) : std::vector<bool>{}});
+        }
+    };
+    read(define.body, -1);
+    for (size_t i = 0; i < define.defaults.size(); ++i) {
+        auto text = define.defaults[i];
+        const auto equals = text.find('=');
+        if (equals == text.npos)
+            continue;
+        const auto first = found.size();
+        read(text.substr(equals + 1), int(i));
+        for (auto at = first; at < found.size(); ++at)
+            if (found[at].how.before == Before::Nothing)
+                found[at].how.before = used[i];
+    }
+    return found;
+}
+
+std::string without_comments(std::string_view text) {
+    std::string result(text);
     for (size_t at = 0; at < text.size();) {
-        if (text.compare(at, 2, "`\"") == 0) { // what is between two of them can call a macro
-            at += 2;
-            continue;
-        }
-        if (const auto past = past_quiet(text, at); past != at) {
-            at = past;
-            continue;
-        }
-        const bool escaped = text[at] == '\\';
-        if (!escaped && !is_word(text[at])) {
+        const auto past = past_quiet(text, at);
+        if (past == at) {
             ++at;
             continue;
         }
-        const auto start = at + escaped;
-        at = std::max(at + 1, escaped ? past_escaped(text, start) : past_word(text, start));
-        const auto word = text.substr(start, at - start);
-        const bool call = start > 0 && text[start - 1] == '`' &&
-                          (start < 2 || text[start - 2] != '`');
-        if (!word.empty() && !std::isdigit(static_cast<unsigned char>(word[0])) &&
-            std::ranges::find(of.params, word) == of.params.end())
-            f(word, call);
+        if (text[at] == '/')
+            for (auto i = at; i < past; ++i) {
+                // The `\` at the end of a line carries a `define on.
+                const auto next = text.substr(i + 1, 2);
+                const bool goes_on =
+                    text[i] == '\\' && (next.starts_with('\n') || next == "\r\n");
+                if (text[i] != '\n' && text[i] != '\r' && !goes_on)
+                    result[i] = ' ';
+            }
+        at = past;
     }
+    return result;
 }
 
 std::vector<std::string> macro_words(std::string_view text) {
-    std::unordered_set<std::string_view> words;
-    const auto add = [&](std::string_view word, bool) { words.insert(word); };
-    each_define(text, [&](const DefineText& define) {
-        each_written(define.body, define, add);
-        for (const auto& each : define.defaults)
-            each_written(each, define, add);
+    if (text.find("`define") == text.npos)
+        return {};
+    std::vector<std::string> words;
+    each_define(without_comments(text), [&](const DefineText& define) {
+        for (auto& each : written_by(define))
+            words.push_back(std::move(each.word));
     });
-    std::vector<std::string> sorted(words.begin(), words.end());
-    std::ranges::sort(sorted);
-    return sorted;
+    std::ranges::sort(words);
+    words.erase(std::ranges::unique(words).begin(), words.end());
+    return words;
+}
+
+std::vector<std::string> includes_in(std::string_view text) {
+    constexpr std::string_view kInclude = "`include";
+    std::vector<std::string> found;
+    for (auto at = text.find(kInclude); at != text.npos; at = text.find(kInclude, at)) {
+        const auto first = past_space(text, at += kInclude.size());
+        if (first >= text.size() || (text[first] != '"' && text[first] != '<'))
+            continue;
+        const auto last = text.find_first_of("\">\n", first + 1);
+        if (last == text.npos || text[last] == '\n')
+            continue;
+        const auto path = text.substr(first + 1, last - first - 1);
+        found.emplace_back(path.substr(path.find_last_of("/\\") + 1)); // npos + 1 is 0
+    }
+    std::ranges::sort(found);
+    found.erase(std::ranges::unique(found).begin(), found.end());
+    return found;
 }
 
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f) {
@@ -563,11 +660,6 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
 
     const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
         slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
-    struct Call {
-        std::string_view macro;
-        size_t tick, depth, argument{0};
-    };
-    std::vector<Call> calls;
     size_t depth = 0;
     std::vector<UnreadName> found;
     int line = 1;
@@ -580,21 +672,42 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             }
         return lsp_column_width(text.substr(line_start, start - line_start));
     };
-    std::pair<size_t, bool> outermost{std::string_view::npos, false}; // a call, and if it wrote it
-    const auto called = [&](std::string_view macro, size_t tick) {
-        // What a call in the arguments of another writes has the place of that.
-        const auto whole = calls.empty() ? tick : calls.front().tick;
+    struct Open {
+        std::string_view macro;
+        size_t tick, depth, argument{0};
+        bool written{false}; ///< the name, by it or by what it is given
+    };
+    std::vector<Open> calls;
+    std::optional<bool> binds;
+    /// The call at @p tick of the macro whose name ends at @p end.
+    const auto called = [&](std::string_view macro, size_t tick, size_t end) {
         const auto col = place_of(tick);
-        if (whole == tick)
-            outermost = {tick, written.contains(key(line, col))};
+        // What a call in the arguments of another writes has the place of that,
+        // or its own when that is read as a system task.
+        const bool written_here = written.contains(key(line, col)) ||
+                                  std::ranges::any_of(calls, &Open::written);
         const auto it = writers.find(std::string(macro));
-        if (it == writers.end() || (outermost.first == whole && outermost.second))
-            return;
+        if (it == writers.end() || written_here)
+            return written_here;
+        const auto given = given_at(text, end);
+        // The names of the module in a `bind` stand there without a dot.
+        if (!binds) {
+            binds = false;
+            each_word(text, [&](std::string_view word) { binds = *binds || word == "bind"; });
+        }
+        const auto site = calls.empty() ? before_in(text, tick) : Before::Dot;
         UnreadName each{only, tick, line, col, {}};
-        each.call = calls.empty() ? std::string_view::npos : whole;
-        each.dotted = true; // it can write `a.` before it
-        each.writer = it->first;
-        found.push_back(std::move(each));
+        for (const auto& how : it->second) {
+            if (how.param >= 0 && size_t(how.param) < given.size() && given[size_t(how.param)])
+                continue;
+            each.writer = it->first;
+            each.dotted |= *binds || how.before == Before::Dot ||
+                           (how.before == Before::Nothing && site == Before::Dot);
+        }
+        each.call = calls.empty() ? std::string_view::npos : calls.front().tick;
+        if (!each.writer.empty())
+            found.push_back(std::move(each));
+        return false;
     };
     const auto add = [&](std::string_view name, size_t start) {
         if (!only.empty() && name != only)
@@ -643,15 +756,15 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             case Directive::Define:
                 at = past_line(text, at);
                 break;
-            case Directive::None:
-                if (!writers.empty())
-                    called(name, tick);
+            case Directive::None: {
+                const bool wrote = !writers.empty() && called(name, tick, end);
                 if (const auto open = past_space(text, at);
                     open < text.size() && text[open] == '(') {
-                    calls.push_back({name, tick, ++depth});
+                    calls.push_back({name, tick, ++depth, 0, wrote});
                     at = open + 1;
                 }
                 break;
+            }
             }
         } else if (c == '\\') {
             const auto start = at;

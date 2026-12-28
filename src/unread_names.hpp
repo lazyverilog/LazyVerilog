@@ -26,8 +26,20 @@ struct UnreadName {
     /// The macro whose own text can write the name, when this is the call of one.
     std::string writer;
 };
-/// Macros whose text writes a name, and whether only a default of a parameter does.
-using Writers = std::unordered_map<std::string, bool>;
+/// What stands before a word in the text of a macro.
+enum class Before : uint8_t {
+    Other,
+    Nothing, ///< of that text: what stands before the call does
+    Dot,     ///< or `::`, or a macro that can end with one
+};
+/// How the text of a macro writes a name.
+struct Writes {
+    Before before{Before::Other};
+    int param{-1}; ///< only the default of this parameter does, when a call leaves it out
+    bool operator==(const Writes&) const = default;
+};
+/// The macros whose text writes a name.
+using Writers = std::unordered_map<std::string, std::vector<Writes>>;
 
 /// The identifiers of @p text @p graph has no declaration or use of at their
 /// place, @p only that name if not empty.  Not those of comments, strings and
@@ -76,17 +88,26 @@ void may_declare(std::string_view text, const std::function<void(std::string_vie
 struct DefineText {
     std::string_view name, body;
     std::vector<std::string_view> params;   ///< their names
-    std::vector<std::string_view> defaults; ///< of those that have one
+    std::vector<std::string_view> defaults; ///< of each, with its `=`; or empty
 };
 /// Calls @p f with every `define in @p text, whatever branch of a conditional or
 /// comment it is in.
 void each_define(std::string_view text, const std::function<void(const DefineText&)>& f);
-/// Calls @p f with every word @p text, of the `define @p of, writes itself: not a
-/// parameter, a comment or a string.  And with whether it is the call of a macro.
-void each_written(std::string_view text, const DefineText& of,
-                  const std::function<void(std::string_view, bool)>& f);
+/// A word the text of a `define writes itself: no parameter, comment or string.
+struct Written {
+    std::string word;
+    bool call{false}; ///< of a macro
+    Writes how;
+    std::vector<bool> given; ///< of a call: whether it gives its first, second ... argument
+};
+std::vector<Written> written_by(const DefineText& define);
+/// @p text with its comments blanked, so that each_define() finds none in them.
+std::string without_comments(std::string_view text);
 /// The words that the `define`s in @p text write, defaults included.  Sorted.
 std::vector<std::string> macro_words(std::string_view text);
+/// The names, without their directories, of the files that @p text `include`s, in
+/// whatever branch of a conditional.
+std::vector<std::string> includes_in(std::string_view text);
 /// Calls @p f with what stands in the parentheses of every macro call in @p text,
 /// those of a call in it included, and what a `define has there.
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f);

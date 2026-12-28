@@ -54,7 +54,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 33: a checksum; `export *::*`.
 // 40: every place that names a macro, not only what the parse saw.
 // 41: the same bytes, parsed with macros whose parameter list goes on after a `\`.
-// 42: the words the text of its macros writes, and the call that wrote a declaration.
+// 42: the words the text of its macros writes, what it can `include`,
+// and the call that wrote a declaration.
 constexpr uint32_t kFormatVersion = 42;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
@@ -879,7 +880,7 @@ static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFor
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 896, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 920, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1651,6 +1652,7 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.boolean(index.lists_unlisted_names);
     w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
     w.seq(index.macro_words, [&](const std::string& word) { w.str(word); });
+    w.seq(index.includes_named, [&](const std::string& name) { w.str(name); });
 
     w.boolean(index.names != nullptr);
     if (index.names)
@@ -1753,6 +1755,7 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.lists_unlisted_names = r.boolean();
     index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
     index.macro_words = r.seq<std::string>([&] { return std::string(r.str()); });
+    index.includes_named = r.seq<std::string>([&] { return std::string(r.str()); });
 
     if (r.boolean())
         index.names = read_names(r);

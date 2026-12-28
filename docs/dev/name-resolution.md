@@ -133,7 +133,11 @@ its text there. A shard lists the words of its `` `define `` texts as well
 call, are found from it (`NameWriters`), and each of their calls that no reading has
 such a name of is unread like the name itself: `` `SETF(c) `` in a branch that is off,
 or `` `V `` whose text writes the name in the other branch of its definition. Which
-definition a file has is told by the file and what it `include`s, else by the nearest.
+definition a file has is told by the file and what it `include`s in any branch, else by
+the nearest. What stands before the name in that text counts: a bare `clk` is of the
+module around the call, only `u.clk` can be of another. So does a default of a parameter,
+which only a call without that argument writes. A name that such a macro puts together
+with ` `` ` is not looked for there.
 
 A tool gives a file the macros of the files before it; the index parses each file
 alone. A file that calls such a macro is parsed again with the project's definition

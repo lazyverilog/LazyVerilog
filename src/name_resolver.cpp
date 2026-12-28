@@ -138,7 +138,9 @@ Project::Reach Project::reach(DeclRef ref) const {
     const auto kind = scope(at).kind;
     if (kind == ScopeKind::Block && graph(at.shard).text(scope(at).name).starts_with('#'))
         return Reach::Never;
-    return kind == ScopeKind::Block || kind == ScopeKind::Subroutine ? Reach::Dotted
+    if (kind == ScopeKind::Block || kind == ScopeKind::Subroutine)
+        return Reach::Dotted;
+    return kind == ScopeKind::Module || kind == ScopeKind::Interface ? Reach::Bound
                                                                      : Reach::Anywhere;
 }
 

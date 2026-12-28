@@ -705,6 +705,7 @@ static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     index.unlisted_names = std::move(names);
     index.lists_unlisted_names = true;
     index.macro_words = names::macro_words(text);
+    index.includes_named = names::includes_in(text);
 }
 
 /// Whether a file parsed on its own is read there as where it is `include`d, so
