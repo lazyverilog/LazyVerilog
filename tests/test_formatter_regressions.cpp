@@ -14422,3 +14422,54 @@ TEST_CASE("formatter: the element after a macro line stands with the others", "[
                               "endmodule\n";
     CHECK(format_source(ports, opts) == ports);
 }
+
+// `/* c */ .b(x)` on a line of its own describes `.b`, in a connection list
+// as in every other; one between two connections on one line stays with the
+// comma before it.
+TEST_CASE("formatter: a comment that begins a connection's line stays with it", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    const std::string expected = "module m;\n"
+                                 "  sub u(\n"
+                                 "    .long_name(yy),\n"
+                                 "    /* out */ /* two */ .bb(zzz),\n"
+                                 "    .c(c), /* in */\n"
+                                 "    .d(d)\n"
+                                 "  );\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+    CHECK(format_source("module m;\nsub u(.long_name(yy),\n/* out */ /* two */ .bb(zzz), .c(c), /* in */ .d(d));\nendmodule\n",
+                        opts) == expected);
+}
+
+// The element after a comment line stands with the others, a pattern's key too.
+TEST_CASE("formatter: a pattern's element below a comment line keeps its column", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    const std::string expected = "module m;\n"
+                                 "  assign x = '{b: 1,\n"
+                                 "               // own\n"
+                                 "               a: 3,\n"
+                                 "               /* own */\n"
+                                 "               /* x */ d: 5};\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+}
+
+// A format-off region between a comment and the code after it: the comment
+// has no code on its line.
+TEST_CASE("formatter: a comment line above a format-off region keeps its line", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    const std::string input = "module mm(input a,\n"
+                              "/* own */\n"
+                              "// verilog_format: off\n"
+                              "// verilog_format: on\n"
+                              "\n"
+                              "output b);\n"
+                              "endmodule\n";
+    const std::string once = format_source(input, opts);
+    CHECK(once.find("  input a,\n  /* own */\n// verilog_format: off\n") != std::string::npos);
+    CHECK(format_source(once, opts) == once);
+}
