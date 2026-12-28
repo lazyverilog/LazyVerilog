@@ -1534,7 +1534,7 @@ class Analyzer {
     };
     void queue_shard_write(PendingShardWrite write) const;
     void index_cache_writer_loop() const;
-    /// Run one dequeued write and report idle; the caller set
+    /// Run one dequeued write and take it off the count; the caller added it to
     /// `index_cache_writing_`.  Shared by the writer thread and the inline drain.
     void perform_shard_write(PendingShardWrite write) const;
     /// Perform every queued shard write on the calling thread.
@@ -1552,7 +1552,10 @@ class Analyzer {
     mutable std::deque<PendingShardWrite> index_cache_write_queue_;
     mutable std::thread index_cache_writer_;
     mutable bool index_cache_writer_stop_{false};
-    mutable bool index_cache_writing_{false};
+    /// Taken from the queue and not yet done.  A count: with no writer thread the
+    /// indexing worker and whoever waits both write, and the first to finish must
+    /// not say that the other has.
+    mutable size_t index_cache_writing_{0};
     /// Shards a worker has committed and will hand over, but has not yet.
     ///
     /// A worker finishes a file inside map_mutex_ -- decrementing the active
