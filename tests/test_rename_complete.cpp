@@ -3264,31 +3264,77 @@ TEST_CASE("a bare name in a macro is no member, and is one of the module around 
     }
 }
 
-TEST_CASE("a file that one includes and another would include stops the rename",
-          "[rename-complete]") {
+TEST_CASE("a file that a switched-off branch includes is of the module there as well",
+          "[rename-complete][off-include]") {
+    const std::string off = "`ifdef FORMAL\n`include \"f.svh\"\n`endif\n";
+    const std::string with_other = "module q(input logic clk);\n`include \"f.svh\"\nendmodule\n";
     struct Case {
-        std::string fragment;
-        bool refused;
+        std::vector<std::pair<std::string, std::string>> files; ///< the first is asked from
+        std::string places;
     };
     for (const auto& each : std::vector<Case>{
-             {"assert property (@(posedge clk) 1);\n", true},
-             {"assign u.clk = 1;\n", false},
-             {"function f(input clk); return clk; endfunction\n", false},
+             // The fragment has one text: both modules change with it.
+             {{{"p.sv", "module p(input logic <clk>);\n" + off + "endmodule\n"},
+               {"q.sv", with_other},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 "},
+             {{{"q.sv", "module q(input logic <clk>);\n`include \"f.svh\"\nendmodule\n"},
+               {"p.sv", "module p(input logic clk);\n" + off + "endmodule\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 "},
+             // Through another file, and by one file in two places.
+             {{{"p.sv", "module p(input logic <clk>);\n`ifdef FORMAL\n`include \"g.svh\"\n`endif\nendmodule\n"},
+               {"q.sv", with_other},
+               {"g.svh", "`include \"f.svh\"\n"},
+               {"r.sv", "module r(input logic clk);\n`include \"g.svh\"\nendmodule\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 r.sv:1 "},
+             {{{"p.sv", "module p(input logic <clk>);\n" + off + "endmodule\n" + with_other},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "refused"}, // which of the two is not told apart
+             // A type, and the first name of `u.x`.
+             {{{"p.sv", "module p;\ntypedef int <clk>;\n" + off + "endmodule\n"},
+               {"q.sv", "module q;\ntypedef int clk;\n`include \"f.svh\"\nendmodule\n"},
+               {"f.svh", "clk x;\n"}},
+              "f.svh:1 p.sv:2 q.sv:2 "},
+             // What it declares, for the text behind it.
+             {{{"p.sv", "module p;\n`ifdef A\n`include \"a.svh\"\n`else\n`include \"f.svh\"\n"
+                        "`endif\nassign <clk> = 1;\nendmodule\n"},
+               {"q.sv", "module q;\n`include \"a.svh\"\nendmodule\n"},
+               {"a.svh", "logic clk;\n"},
+               {"f.svh", "logic clk;\n"}},
+              "a.svh:1 f.svh:1 p.sv:7 "},
+             // Another `clk`: of the unit's package, of a struct, of a function, of
+             // another module of the file.
+             {{{"p.sv", "module p(input logic <clk>);\nendmodule\n" + off},
+               {"k.sv", "package k; parameter int clk = 1; endpackage\n"},
+               {"q.sv", "`include \"f.svh\"\n"},
+               {"f.svh", "module f import k::*; (output int o);\nassign o = clk;\nendmodule\n"}},
+              "p.sv:1 "},
+             {{{"p.sv", "module p;\nstruct {logic <clk>;} s;\nassign s.clk = 1;\n" + off + "endmodule\n"},
+               {"q.sv", with_other},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "p.sv:2 p.sv:3 "},
+             {{{"p.sv", "module p(input logic <clk>); endmodule\nmodule p2(input logic clk);\n" + off +
+                            "endmodule\n"},
+               {"q.sv", with_other},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "p.sv:1 "},
          }) {
-        CAPTURE(each.fragment);
-        const Project project(
-            "clk", {{"p.sv", "module p(input logic <clk>);\n`ifdef FORMAL\n`include \"f.svh\"\n"
-                             "`endif\nendmodule\n"},
-                    {"q.sv", "module q(input logic clk);\n`include \"f.svh\"\nendmodule\n"},
-                    {"f.svh", each.fragment}});
+        const auto& asked = each.files.front().first;
+        const Project project("clk", each.files);
+        CAPTURE(asked, project.file(asked).text, each.places);
         Analyzer analyzer;
-        project.load(analyzer, "p.sv", false);
-        const auto& file = project.file("p.sv");
+        project.load(analyzer, asked, false);
+        const auto& file = project.file(asked);
         const auto at = Project::position(file.text, file.marks.front());
-        std::string refusal;
-        analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal);
+        std::string refusal, places;
+        for (const auto& place : analyzer.rename_locations(project.uri(asked), at.line,
+                                                           at.character, "other", refusal))
+            places += fs::path(path_from_file_uri(place.uri)).filename().string() + ":" +
+                      std::to_string(place.line + 1) + " ";
         CAPTURE(refusal);
-        CHECK(refusal.empty() != each.refused);
+        CHECK((refusal.empty() ? places : "refused") == each.places);
     }
 }
 
@@ -3334,6 +3380,12 @@ TEST_CASE("a rename reads again what changed on the disk with no event", "[renam
     CHECK(renamed() == "a.sv:1 d.sv:3 h.svh:3 ");
     CHECK_FALSE(analyzer.read_again_what_changed());
     write("b.sv", use);
+    CHECK(renamed() == "a.sv:1 b.sv:3 d.sv:3 h.svh:3 ");
+    // A header that was gone at one rename and is back at the next.
+    fs::remove(project.dir / "h.svh");
+    CHECK(renamed() == "a.sv:1 b.sv:3 d.sv:3 ");
+    write("h.svh", "`ifdef M\n  C c;\n\n  initial c.fld = 1;\n`endif\n");
+    CHECK(renamed() == "a.sv:1 b.sv:3 d.sv:3 h.svh:4 ");
     // The size and the time that the user sees can be as before.
     const auto time = fs::last_write_time(project.dir / "d.sv");
     write("d.sv", "module d;\n  C c;\n  initial\n c.fld=1;\nendmodule\n");

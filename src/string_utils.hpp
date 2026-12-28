@@ -518,11 +518,11 @@ struct FileStamp {
     uint64_t size{0};
     bool operator==(const FileStamp&) const = default;
 };
-/// Of the file at @p path; nullopt when there is none.
+/// Of the file at @p path; nullopt when there is none, or something else than a file.
 inline std::optional<FileStamp> file_stamp(const std::filesystem::path& path) {
 #ifndef _WIN32
     struct stat info {};
-    if (::stat(path.c_str(), &info) != 0)
+    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode))
         return std::nullopt;
 #ifdef __APPLE__
     const auto &written = info.st_mtimespec, &changed = info.st_ctimespec;

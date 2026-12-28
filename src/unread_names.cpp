@@ -475,10 +475,10 @@ std::vector<std::string> macro_words(std::string_view text) {
     return {words.begin(), words.end()};
 }
 
-std::vector<std::string> includes_in(std::string_view text) {
+void each_include(std::string_view text, const std::function<void(size_t, std::string)>& f) {
     constexpr std::string_view kInclude = "`include";
-    std::vector<std::string> found;
     for (auto at = text.find(kInclude); at != text.npos; at = text.find(kInclude, at)) {
+        const auto start = at;
         const auto first = past_space(text, at += kInclude.size());
         if (first >= text.size() || (text[first] != '"' && text[first] != '<'))
             continue;
@@ -492,11 +492,20 @@ std::vector<std::string> includes_in(std::string_view text) {
                 path.erase(0, after + up.size());
         while (path.starts_with("../") || path.starts_with("./"))
             path.erase(0, path.find('/') + 1);
-        found.push_back(std::move(path));
+        f(start, std::move(path));
     }
+}
+
+std::vector<std::string> includes_in(std::string_view text) {
+    std::vector<std::string> found;
+    each_include(text, [&](size_t, std::string path) { found.push_back(std::move(path)); });
     std::ranges::sort(found);
-    found.erase(std::ranges::unique(found).begin(), found.end());
     return found;
+}
+
+bool is_included_as(std::string_view uri, std::string_view path) {
+    return uri.size() > path.size() && uri.ends_with(path) &&
+           uri[uri.size() - path.size() - 1] == '/';
 }
 
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f) {

@@ -138,8 +138,9 @@ the nearest. What stands before the name in that text counts: a bare `clk` is of
 module around the call, only `u.clk` can be of another, and a member of a struct needs the
 dot. So does a default of a parameter, which only a call without that argument writes.
 
-A file that a switched-off branch of the target's file `include`s, and another file
-reads: its names mean what they do there, so a bare use of the name in it refuses.
+When a switched-off branch `include`s a file that has the name, the file with that branch
+is read with it: only so is it known what the name means there. The text is one, so the
+modules on both sides change together.
 
 A client can report no change of a closed file. So a rename first compares each with the
 digest its shard was read from, or its time and size once that is done, and reads again

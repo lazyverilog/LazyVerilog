@@ -126,7 +126,12 @@ std::string without_comments(std::string_view text);
 std::vector<std::string> macro_words(std::string_view text);
 /// The files that @p text `include`s, as it names them, in whatever branch of a
 /// conditional; without what leads out of a directory.  Sorted.
+/// One as often as it is `include`d.
 std::vector<std::string> includes_in(std::string_view text);
+/// Calls @p f with each of them and the place of its `include`.
+void each_include(std::string_view text, const std::function<void(size_t, std::string)>& f);
+/// Whether the file at @p uri can be what an `include` of @p path, see includes_in(), means.
+bool is_included_as(std::string_view uri, std::string_view path);
 /// Calls @p f with what stands in the parentheses of every macro call in @p text,
 /// those of a call in it included, and what a `define has there.
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f);
