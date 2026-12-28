@@ -1043,6 +1043,13 @@ inline std::vector<ListItem> top_level_list_items(const TokenStream& tokens, siz
             last = npos;
         } else {
             last = i;
+            // `` `PORTS `` / `output logic b,` -- a macro that is an element
+            // of its own ends it without a comma.
+            if (tokens[i].immutable.syntax.role == TokenRole::MacroItemEnd) {
+                out.push_back({start, last, npos});
+                start = layout_next(tokens, i + 1, close);
+                last = npos;
+            }
         }
     }
     if (start != npos && last != npos)
@@ -1150,13 +1157,6 @@ inline LinePlacement list_line_placement(const TokenStream& tokens, const Format
                     return {line_indent(line), line};
                 indent = r.item;
             }
-            // `.a(a),` / `` `PORTS `` / `.c(c)` -- an unknown macro the user
-            // ended a line after, before no operator, ends an item of its
-            // own: the next line starts in the item column.
-            if (after != items.begin() && k <= std::prev(after)->last &&
-                k > std::prev(after)->first && break_after(k - 1) &&
-                tokens[k - 1].immutable.syntax.role == TokenRole::MacroItemEnd)
-                indent = r.item;
         }
         if (k < close && kind_is(t, TK::Comma) && innermost_open(tokens, k) == o &&
             (break_before(k) || break_after(k - 1)))
@@ -3158,7 +3158,9 @@ public:
                 std::vector<bool> keep_with_prev(items.size(), false);
                 for (size_t n = 0; n < items.size(); ++n) {
                     int item_width = compact_width(tokens, items[n].first, items[n].last + 1, opts_);
-                    bool keep = n > 0 && line_count < per_line;
+                    bool keep = n > 0 && items[n - 1].comma != npos &&
+                                tokens[items[n].last].immutable.syntax.role != TokenRole::MacroItemEnd &&
+                                line_count < per_line;
                     // Both limits apply.  `line_width` holds the previous
                     // item's comma, so a kept item adds a space and itself.
                     if (keep && opts_.module.non_ansi_port_max_line_length_enabled) {
@@ -4048,10 +4050,18 @@ private:
                     return true;
             return false;
         };
+        // A macro that is an element of its own ends its line, and so breaks a
+        // list of parameters or formals as a comment that ends one does.
+        const std::vector<ListItem> elements = top_level_list_items(tokens, open + 1, close);
+        const bool macro_element = std::any_of(elements.begin(), elements.end(), [&](const ListItem& e) {
+            return tokens[e.last].immutable.syntax.role == TokenRole::MacroItemEnd;
+        });
         // A format-off region does not break the list around it, where
         // clang-format breaks it at every item as after any other comment.
-        auto comment_inside = [&](bool any_depth) { return forces_break_inside(tokens, open, any_depth, false); };
-        const size_t items = top_level_list_items(tokens, open + 1, close).size();
+        auto comment_inside = [&](bool any_depth) {
+            return forces_break_inside(tokens, open, any_depth, false);
+        };
+        const size_t items = elements.size();
         // `'{8, // byte` / `16, // half` -- a comment that ends a line inside
         // a pattern or a concatenation breaks it there anyway, and a list
         // that breaks breaks at every element.
@@ -4066,7 +4076,7 @@ private:
             const bool declaration = bracket == BracketKind::ParameterPorts;
             const bool instance = bracket == BracketKind::InstanceParams;
             const bool directive = parameter_list_contains_directive(tokens, open, close);
-            const bool breaks_inside = directive || user || comment_inside(true);
+            const bool breaks_inside = directive || user || macro_element || comment_inside(true);
             if (declaration ? list_kind_is_block(broken_list_kind(tokens, open)) || items > 1 || directive ||
                                   user || holds_body()
                             : breaks_inside)
@@ -4088,7 +4098,7 @@ private:
             bool directive = false;
             for (size_t k = open + 1; k < close && !directive; ++k)
                 directive = tokens[k].lex.is_directive;
-            return comment_after_open(tokens, open) || comment_inside(false) || directive ||
+            return comment_after_open(tokens, open) || comment_inside(false) || directive || macro_element ||
                            user || holds_body()
                        ? ListChoice::MustBreak
                        : ListChoice::Free;
@@ -5006,15 +5016,21 @@ private:
     }
     int grid() const { return opts_.tab_align ? opts_.indent_size : 0; }
 
-    // Calls `align(open, items)` for each broken list of `kind`.
+    // Calls `align(open, items)` for each broken list of `kind`.  A macro that
+    // is an element of its own (`` `PORTS `` on its line) has no columns.
     template <class Align>
     void for_each_list(const TokenStream& tokens, WrapListKind kind, Align align) {
         measure(tokens);
         for (size_t open = 0; open < tokens.size(); ++open) {
             const WrapMetadata& wrap = tokens[open].mutable_.wrap;
             const size_t close = tokens[open].immutable.syntax.matching_token;
-            if (wrap.list_kind == kind && wrap.list_open == open && close != npos)
-                align(open, top_level_list_items(tokens, open + 1, close));
+            if (wrap.list_kind != kind || wrap.list_open != open || close == npos)
+                continue;
+            auto items = top_level_list_items(tokens, open + 1, close);
+            std::erase_if(items, [&](const ListItem& item) {
+                return tokens[item.last].immutable.syntax.role == TokenRole::MacroItemEnd;
+            });
+            align(open, items);
         }
     }
     // The row of the element whose first field starts at `first`.  A comment or
@@ -5101,7 +5117,7 @@ private:
             std::vector<AlignRow> rows;
             for (size_t n = 0; n < items.size(); ++n) {
                 ListItem port = items[n];
-                port.first = item_start(tokens, after_macro_line(tokens, port), port.last + 1);
+                port.first = item_start(tokens, port.first, port.last + 1);
                 // The names after the first are one field with it: the row's
                 // comma is the one that ends the last of them.
                 ListItem last = port;
@@ -5111,20 +5127,6 @@ private:
             }
             place_columns(tokens, spec, rows);
         });
-    }
-    // Where the element starts: past a macro that is an element of its own
-    // (MacroItemEnd) and ends its line, `` `PORTS `` / `output logic bb`.
-    static size_t after_macro_line(const TokenStream& tokens, const ListItem& item) {
-        for (size_t k = item.last; k-- > item.first;) {
-            if (tokens[k].immutable.syntax.role != TokenRole::MacroItemEnd)
-                continue;
-            const size_t rest = layout_next(tokens, k + 1, item.last + 1);
-            for (++k; rest != npos && k <= rest; ++k)
-                if (starts_line(tokens, k))
-                    return rest;
-            break;
-        }
-        return item.first;
     }
     // `input logic [W -` / `1:0] a,` -- the row of a port that spans lines ends
     // with its first line: a section that goes on past it has no width there,
@@ -5269,15 +5271,8 @@ private:
             for (const ListItem& item : items) {
                 const size_t eq = find_role(tokens, item, TokenRole::EnumValueAssign);
                 const size_t name_end = eq == npos ? item.last + 1 : eq;
-                // `` `M(1) `` on a line of its own, `NAME = 3,` -- the
-                // member's row starts at the last of the lines before its
-                // `=`: what stands above it is no part of the name field.
-                size_t first = item.first;
-                for (size_t k = first + 1; k < name_end; ++k)
-                    if (is_code_token(tokens[k]) && starts_line(tokens, k))
-                        first = k;
-                AlignRow row = element_row(tokens, open, item, first, 2);
-                row.cells[0].width = rendered_width(tokens, first, name_end);
+                AlignRow row = element_row(tokens, open, item, item.first, 2);
+                row.cells[0].width = rendered_width(tokens, item.first, name_end);
                 row.cells[0].anchor = eq;
                 row.cells[0].gap = eq == npos ? 0 : tokens[eq].mutable_.space.spaces_before;
                 // `Name =` / `long_value,` -- a value that goes on past the

@@ -557,8 +557,8 @@ private:
     // A macro starts an item where one can begin (item_can_start()) -- after
     // a `;`, a block keyword, a control header, a case item's colon, a macro
     // that ends its item -- past a statement label or attributes, after a
-    // statement block's or struct body's `{`, after a list's `,`, or after a
-    // timing control.
+    // body's `{`, after a list's `,` or the opener of one of elements
+    // (opens_elements()), or after a timing control.
     // The result is the role of the invocation's last token, MacroItemEnd,
     // MacroBlockBegin or MacroLineBreak.  Where the walk has items (statement level, a case
     // body), MacroItemEnd ends the item there: the next token starts one.  In
@@ -594,8 +594,7 @@ private:
         const size_t before = prev_code(start);
         const bool item_start =
             statement_start ||
-            (before != npos && ((kind(before) == TK::OpenBrace && opens_brace_body(t_[before])) ||
-                                kind(before) == TK::Comma));
+            (before != npos && (kind(before) == TK::Comma || opens_elements(before)));
         bool shape = false;
         bool line = false;
         if (t_[e].lex.ends_source_line && next != npos) {
@@ -629,8 +628,32 @@ private:
             macro_end_[e] = line ? MacroEnd::LineBreak : MacroEnd::None;
         return macro_end_[e];
     }
+    // Does `i` open a body, or a list of ports, formals, members or
+    // connections, whose first element starts right after it as the next does
+    // after a `,`?  Not a call's arguments, a gate's terminals or a
+    // concatenation: a macro there is an operand.  An instance's lists are only call-shaped until its roles
+    // are written (module_instance()).
+    bool opens_elements(size_t i) const {
+        if (kind(i) == TK::OpenBrace)
+            return opens_brace_body(t_[i]) || bracket(i) == BracketKind::EnumBody;
+        if (kind(i) != TK::OpenParenthesis || !is_paren_list(bracket(i)) || bracket(i) == BracketKind::GateTerminals)
+            return false;
+        const size_t item = t_[i].immutable.syntax.item_first;
+        size_t head = item; // past `(* ... *)`
+        while (head != npos && t_[head].lex.in_attribute_instance)
+            head = next_code(head + 1);
+        return (bracket(i) != BracketKind::ArgList && bracket(i) != BracketKind::ParamList) ||
+               (head != npos && item_kind(item) == ItemKind::Instance && !is_gate_keyword(kind(head)) &&
+                t_[i].immutable.syntax.enclosing_open == t_[item].immutable.syntax.enclosing_open);
+    }
     // Does the macro invocation ending at `p` end its item?
     bool ends_item(size_t p) const { return macro_end_[p] == MacroEnd::Ends; }
+    // Does a macro whose invocation ends at `p` end an element of the list
+    // `open` opens?
+    bool ends_element(size_t p, size_t open) const {
+        const size_t m = ends_item(p) ? invocation_of(p) : npos;
+        return m != npos && t_[m].immutable.syntax.enclosing_open == open;
+    }
     // The macro whose invocation ends at `p`, or npos.
     size_t invocation_of(size_t p) const {
         if (kind(p) == TK::MacroUsage)
@@ -1411,9 +1434,11 @@ private:
             if (!code(t_[x]))
                 continue;
             const SyntaxFacts& s = t_[x].immutable.syntax;
-            const bool after_comma = s.role == TokenRole::ListComma && s.enclosing_open != npos &&
-                                     t_[s.enclosing_open].immutable.syntax.bracket == BracketKind::ModportPorts;
-            if (!after_comma && (s.bracket != BracketKind::ModportPorts || match(x) == npos || match(x) < x))
+            // After a `,` or a macro that is an element of its own.
+            const size_t open = s.role == TokenRole::ListComma ? s.enclosing_open
+                                : ends_item(x) ? t_[invocation_of(x)].immutable.syntax.enclosing_open : npos;
+            const bool after_element = open != npos && bracket(open) == BracketKind::ModportPorts;
+            if (!after_element && (s.bracket != BracketKind::ModportPorts || match(x) == npos || match(x) < x))
                 continue;
             size_t first = next_code(x + 1);
             while (first != npos && t_[first].lex.in_attribute_instance)
@@ -1509,17 +1534,17 @@ private:
         return first;
     }
     // Does the row of invocations starting at `first` sit inside an
-    // expression: after an operator, an assignment's `=`, a `?` or an
-    // opening delimiter that is no statement body?
+    // expression: after an operator, an assignment's `=`, a `?` or the opener
+    // of an expression's group or list?  Where one of elements opens it is
+    // the first of them (opens_elements()).
     bool row_in_expression(size_t first) const {
         const size_t before = prev_code(first);
         if (before == npos || control_before(before) != npos)
             return false;
         const TK k = kind(before);
-        if (is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenParenthesis ||
-            k == TK::OpenBracket || k == TK::ApostropheOpenBrace)
-            return true;
-        return k == TK::OpenBrace && !opens_brace_body(t_[before]);
+        return is_binary_op(k) || is_assignment_op(k) || k == TK::Question || k == TK::OpenBracket ||
+               k == TK::ApostropheOpenBrace ||
+               ((k == TK::OpenParenthesis || k == TK::OpenBrace) && !opens_elements(before));
     }
 
     // ---- declarations var_declaration lines up ---------------------------------
@@ -1578,7 +1603,7 @@ private:
                 size_t first = next_code_before(begin, end);
                 size_t macro = npos;
                 for (size_t k = begin; k < end && macro == npos; ++k)
-                    if (role(k) == TokenRole::MacroItemEnd && t_[k].immutable.syntax.enclosing_open == open)
+                    if (ends_element(k, open))
                         macro = k;
                 // Where the element's tokens stop: at the `,`, or after the macro.
                 const size_t stop = macro == npos ? end : macro + 1;

@@ -11553,7 +11553,7 @@ TEST_CASE("item starts: the AlignPass port-row split case still formats the same
         "  sub u (\n"
         "    .a (a),\n"
         "    `CONN\n"
-        "    .b(b)\n"
+        "    .b (b)\n"
         "  );\n"
         "endmodule\n"
         "module n(\n"
@@ -13388,17 +13388,17 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         {ports, false, false, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input  wire       a     ,\n"
+         "  input  wire       a     ,\n"
          "`endif\n"
-         "  output     reg  [1:0] bb    ,\n"
+         "  output reg  [1:0] bb    ,\n"
          "  /* a comment */ output wire e,\n"
-         "  my_t                  c  [2],\n"
-         "  my_long_type_t        d       // last\n"
+         "  my_t              c  [2],\n"
+         "  my_long_type_t    d       // last\n"
          ");\n"},
         {ports, true, false, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input wire a,\n"
+         "  input wire a,\n"
          "`endif\n"
          "  output reg [1:0] bb,\n"
          "  /* a comment */ output wire e,\n"
@@ -13408,27 +13408,27 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         {ports, false, true, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input   wire        a          ,\n"
+         "  input   wire        a          ,\n"
          "`endif\n"
-         "  output      reg   [1:0] bb         ,\n"
-         "  /* a comment */ output wire e      ,\n"
-         "  my_t                    c     [2]  ,\n"
-         "  my_long_type_t          d            // last\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e  ,\n"
+         "  my_t                c     [2]  ,\n"
+         "  my_long_type_t      d            // last\n"
          ");\n"},
         {ports, true, true, 0,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input   wire        a          ,\n"
+         "  input   wire        a          ,\n"
          "`endif\n"
-         "  output      reg   [1:0] bb         ,\n"
-         "  /* a comment */ output wire e      ,\n"
-         "  my_t                    c     [2]  ,\n"
-         "  my_long_type_t          d            // last\n"
+         "  output  reg   [1:0] bb         ,\n"
+         "  /* a comment */ output wire e  ,\n"
+         "  my_t                c     [2]  ,\n"
+         "  my_long_type_t      d            // last\n"
          ");\n"},
         {ports, false, true, 36,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input wire a,\n"
+         "  input   wire        a          ,\n"
          "`endif\n"
          "  output  reg   [1:0] bb         ,\n"
          "  /* a comment */ output wire e  ,\n"
@@ -13438,7 +13438,7 @@ TEST_CASE("align by item: a header port's text starts at its own indent", "[form
         {ports, true, true, 36,
          "  `PORTS\n"
          "`ifdef X\n"
-         "      input wire a,\n"
+         "  input   wire        a          ,\n"
          "`endif\n"
          "  output  reg   [1:0] bb         ,\n"
          "  /* a comment */ output wire e  ,\n"
@@ -14329,4 +14329,96 @@ TEST_CASE("align by item: the blank that ends an escaped name counts in every en
                               "  } f;\n"
                               "endmodule\n";
     CHECK(format_stable(input, opts) == input);
+}
+
+// A macro on a line of its own is an element without a comma: the one after it
+// starts at the elements' indent, whether the macro is the list's first element
+// or a comment stands between the two.
+TEST_CASE("formatter: the element after a macro line stands with the others", "[formatter][regression]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    for (const char* text : {
+             "module m(\n"
+             "  `M(1)\n"
+             "  input logic a,\n"
+             "  `PORTS // t\n"
+             "  // own\n"
+             "  output logic bb, cc,\n"
+             "  input d\n"
+             ");\n"
+             "  sub #(\n"
+             "    `P\n"
+             "    .W(1),\n"
+             "    .D(2)\n"
+             "  ) u(\n"
+             "    `M(1)\n"
+             "    .a(b),\n"
+             "    .c(d)\n"
+             "  );\n"
+             "  typedef enum {\n"
+             "    `E(1)\n"
+             "    A = 1,\n"
+             "    `MEMBERS(1, 2) // t\n"
+             "    // own\n"
+             "    D[2] = 4,\n"
+             "    `E\n"
+             "    /* c */\n"
+             "    F\n"
+             "  } e;\n"
+             "endmodule\n",
+             // The macro line breaks its list, one element per line.
+             "function void f(\n"
+             "  `F\n"
+             "  int a,\n"
+             "  int b\n"
+             ");\n"
+             "endfunction\n"
+             "module m;\n"
+             "  sub #(\n"
+             "    `P\n"
+             "    .X(1)\n"
+             "  ) u(\n"
+             "    .a(a)\n"
+             "  );\n"
+             "endmodule\n",
+             // A gate's terminals are operands.
+             "module m;\n"
+             "  and #(3) (\n"
+             "           `P(1)\n"
+             "           x,\n"
+             "           y\n"
+             "         );\n"
+             "endmodule\n",
+             // An operand of an expression's list goes on after its macro.
+             "module m;\n"
+             "  assign x = {`A\n"
+             "              b,\n"
+             "              c};\n"
+             "endmodule\n",
+         }) {
+        CHECK(format_source(text, opts) == text);
+    }
+    // It has no columns itself, and the element after it does.
+    opts.modport.align = true;
+    const std::string modport = "interface i;\n"
+                                "  modport m (\n"
+                                "    input  a ,\n"
+                                "    `LONG_MACRO(xxxxxxxxxxx)\n"
+                                "    output bb,\n"
+                                "    input  c\n"
+                                "  );\n"
+                                "endinterface\n";
+    CHECK(format_source(modport, opts) == modport);
+    // One of non-ANSI ports keeps its line.
+    opts.module.non_ansi_port_per_line_enabled = true;
+    opts.module.non_ansi_port_per_line = 3;
+    const std::string ports = "module m(\n"
+                              "  a, b,\n"
+                              "  `M\n"
+                              "  c, d, e,\n"
+                              "  f\n"
+                              ");\n"
+                              "endmodule\n";
+    CHECK(format_source(ports, opts) == ports);
 }
