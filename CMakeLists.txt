@@ -807,6 +807,7 @@ add_library(lazyverilog-core STATIC
     src/formal_arguments.cpp
     src/module_facts.cpp
     src/index_cache.cpp
+    src/include_search.cpp
     src/project_root.cpp
     src/implicit_project.cpp
     src/parse_inputs.cpp

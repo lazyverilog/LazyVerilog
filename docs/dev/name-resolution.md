@@ -127,6 +127,33 @@ calls of a system task.
 The graphs of that go to the resolver as a second reading (`File::again`), and
 what is still unread stays a reason to refuse.
 
+A macro can write the name in its own text, and be called in such a branch, or have
+its text there. A shard lists the words of its `` `define `` texts as well
+(`SyntaxIndex::macro_words`). The macros that write the name, also by the macros they
+call, are found from it (`NameWriters`), and each of their calls that no reading has
+such a name of is unread like the name itself: `` `SETF(c) `` in a branch that is off,
+or `` `V `` whose text writes the name in the other branch of its definition. Which
+definition a file has is told by the file and what it `include`s in any branch, else by
+the nearest. What stands before the name in that text counts: a bare `clk` is of the
+module around the call, only `u.clk` can be of another, and a member of a struct needs the
+dot. So does a default of a parameter, which only a call without that argument writes.
+
+When a switched-off branch `include`s a file that has the name, or one that leads to such a
+file, the file with that branch is read with it: only so is it known what the name means
+there. The text is one, so the modules on both sides change together; where two modules
+read it in the same way and only one is asked for, the rename stops. Which file an
+`include` finds is `IncludeSearch`'s answer, and a place counts as read when the parser came
+to it. What stands in a design unit of the `include`d file means the
+same wherever that is `include`d, so it asks for no such reading. A file that nobody
+indexed and that has it is judged as the rest of those are, wherever it is. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
+
+A client can report no change of a closed file. So a rename first compares each with the
+digest its shard was read from, or its time and size once that is done, and reads again
+what differs (`Analyzer::read_again_what_changed()`).
+
+Not looked for there: a name that such a macro puts together with ` `` `, the text of a
+macro that only the configuration defines, a header named by a macro (`` `include `HDR ``).
+
 A tool gives a file the macros of the files before it; the index parses each file
 alone. A file that calls such a macro is parsed again with the project's definition
 of it, the nearest by path, in front of its text (`Analyzer::expand_macros()`).

@@ -35,6 +35,9 @@ size_t past_line(std::string_view text, size_t at) {
 
 /// Past the comment or string at @p at, or @p at.
 size_t past_quiet(std::string_view text, size_t at) {
+    // Asked at every character of a file.
+    if (text[at] != '"' && text[at] != '/')
+        return at;
     if (text.compare(at, 3, "\"\"\"") == 0) {
         for (at += 3; at < text.size() && text.compare(at, 3, "\"\"\"") != 0; ++at)
             at += text[at] == '\\';
@@ -295,6 +298,234 @@ void each_define(std::string_view text, const std::function<void(const DefineTex
     }
 }
 
+/// Whether the call whose name ends at @p at gives its first, second ... argument: an
+/// empty one is left out, and the default stands there.
+static std::vector<bool> given_at(std::string_view text, size_t at) {
+    std::vector<bool> given;
+    const auto open = past_gap(text, at);
+    if (text.compare(open, 1, "(") == 0) {
+        auto from = open + 1;
+        past_parentheses(text, open, [&](size_t to) {
+            given.push_back(past_gap(text, from) < to);
+            from = to + 1;
+        });
+    }
+    return given;
+}
+
+/// What stands before @p at in @p text, of a macro, a default or an argument.
+static Before before_in(std::string_view text, size_t at) {
+    while (at > 0 && (std::isspace(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '\\'))
+        --at;
+    if (at == 0)
+        return Before::Nothing;
+    if (text[at - 1] == '.' || (at > 1 && text.substr(at - 2, 2) == "::"))
+        return Before::Dot;
+    // Behind the call of a macro, which can end with a dot.
+    if (text[at - 1] == ')') {
+        for (size_t depth = 0; at > 0;) {
+            --at;
+            depth += text[at] == ')';
+            if (text[at] == '(' && --depth == 0)
+                break;
+        }
+        while (at > 0 && std::isspace(static_cast<unsigned char>(text[at - 1])))
+            --at;
+    }
+    const auto end = at;
+    while (at > 0 && is_word(text[at - 1]))
+        --at;
+    return at < end && at > 0 && text[at - 1] == '`' ? Before::Dot : Before::Other;
+}
+
+WrittenBy written_by(const DefineText& define) {
+    WrittenBy found;
+    found.params.resize(define.params.size());
+    // In these the names of elsewhere stand without a dot.
+    bool elsewhere = false;
+    each_word(define.body, [&](std::string_view word) {
+        elsewhere |= word == "bind" || word == "class" || word == "with";
+    });
+    const auto read = [&](std::string_view text, int param) {
+        struct Open {
+            std::string_view macro;
+            Before before;
+            size_t depth, start, argument{0};
+        };
+        std::vector<Open> calls;
+        size_t depth = 0;
+        bool in_string = false; // between `" and `"
+        const auto stands = [&](size_t at) -> Stands {
+            if (elsewhere)
+                return {Before::Dot};
+            if (calls.empty())
+                return {before_in(text, at)};
+            const auto& in = calls.back();
+            const auto before = before_in(text.substr(in.start), at - in.start);
+            if (before != Before::Nothing)
+                return {before};
+            return {calls.size() > 1 ? Before::Dot : in.before, std::string(in.macro), in.argument};
+        };
+        for (size_t at = 0; at < text.size();) {
+            if (text.compare(at, 4, "`\\`\"") == 0) {
+                at += 4;
+                continue;
+            }
+            if (text.compare(at, 2, "`\"") == 0) {
+                in_string = !in_string;
+                at += 2;
+                continue;
+            }
+            if (const auto past = in_string ? at : past_quiet(text, at); past != at) {
+                at = past;
+                continue;
+            }
+            const char c = text[at];
+            const bool escaped = c == '\\' && !in_string;
+            if (!escaped && !is_word(c)) {
+                depth += c == '(' || c == '[' || c == '{';
+                if (c == ')' || c == ']' || c == '}') {
+                    if (!calls.empty() && calls.back().depth == depth)
+                        calls.pop_back();
+                    depth -= depth > 0;
+                } else if (c == ',' && !calls.empty() && calls.back().depth == depth) {
+                    ++calls.back().argument;
+                    calls.back().start = at + 1;
+                }
+                ++at;
+                continue;
+            }
+            const auto start = at + escaped;
+            at = std::max(at + 1, escaped ? past_escaped(text, start) : past_word(text, start));
+            const auto word = text.substr(start, at - start);
+            const bool call =
+                start > 0 && text[start - 1] == '`' && (start < 2 || text[start - 2] != '`');
+            if (word.empty() || std::isdigit(static_cast<unsigned char>(word[0])) ||
+                (in_string && !call))
+                continue;
+            auto place = stands(start - (call || escaped));
+            if (const auto next = past_gap(text, at);
+                !call && place.macro.empty() && place.before != Before::Dot &&
+                text.compare(next, 1, ":") == 0 && text.compare(next, 2, "::") != 0)
+                place.before = Before::Key;
+            if (const auto it = std::ranges::find(define.params, word);
+                it != define.params.end() && !call) {
+                found.params[size_t(it - define.params.begin())].push_back(std::move(place));
+                continue;
+            }
+            found.words.push_back({std::string(word), call, std::move(place), param,
+                                   call ? given_at(text, at) : std::vector<bool>{}});
+            if (const auto open = past_gap(text, at); call && text.compare(open, 1, "(") == 0) {
+                calls.push_back({word, before_in(text, start - 1), ++depth, open + 1});
+                at = open + 1;
+            }
+        }
+    };
+    read(define.body, -1);
+    for (size_t i = 0; i < define.defaults.size(); ++i)
+        if (const auto equals = define.defaults[i].find('='); equals != std::string_view::npos)
+            read(define.defaults[i].substr(equals + 1), int(i));
+    return found;
+}
+
+std::string without_comments(std::string_view text) {
+    std::string result(text);
+    for (size_t at = 0; at < text.size();) {
+        const auto past = past_quiet(text, at);
+        if (past == at) {
+            ++at;
+            continue;
+        }
+        if (text[at] == '/')
+            for (auto i = at; i < past; ++i) {
+                // The `\` at the end of a line carries a `define on.
+                const auto next = text.substr(i + 1, 2);
+                const bool goes_on =
+                    text[i] == '\\' && (next.starts_with('\n') || next == "\r\n");
+                if (text[i] != '\n' && text[i] != '\r' && !goes_on)
+                    result[i] = ' ';
+            }
+        at = past;
+    }
+    return result;
+}
+
+std::vector<std::string> macro_words(std::string_view text) {
+    constexpr std::string_view kDefine = "`define";
+    std::vector<std::string_view> words;
+    for (auto at = text.find(kDefine); at != text.npos; at = text.find(kDefine, at)) {
+        const auto end = past_line(text, at);
+        const auto line = text.substr(0, end);
+        for (at += kDefine.size(); at < end;) {
+            // A comment only: a macro in a string is called when it is of a `" `".
+            if (line[at] == '/') {
+                at = std::max(past_quiet(line, at), at + 1);
+                continue;
+            }
+            if (line[at] == '\\' && past_escaped(line, at + 1) > at + 1)
+                words.push_back(line.substr(at + 1, past_escaped(line, at + 1) - at - 1));
+            const auto past = past_word(line, at);
+            if (past > at && !std::isdigit(static_cast<unsigned char>(line[at])))
+                words.push_back(line.substr(at, past - at));
+            at = std::max(past, at + 1);
+        }
+    }
+    std::ranges::sort(words);
+    words.erase(std::ranges::unique(words).begin(), words.end());
+    return {words.begin(), words.end()};
+}
+
+void each_include(std::string_view text,
+                  const std::function<void(size_t, std::string_view)>& f) {
+    constexpr std::string_view kInclude = "`include", kDefine = "`define";
+    size_t at = 0;
+    for (auto next = text.find(kInclude); next != text.npos; next = text.find(kInclude, at)) {
+        while (at < next) {
+            if (const auto past = past_quiet(text, at); past != at)
+                at = past;
+            else if (text.compare(at, kDefine.size(), kDefine) == 0)
+                at = past_line(text, at);
+            else
+                ++at;
+        }
+        if (at != next) // in a comment, or in the text of a macro
+            continue;
+        const auto first = past_space(text, at += kInclude.size());
+        if (first < text.size() && text[first] == '`')
+            f(next, text.substr(first, past_word(text, first + 1) - first));
+        if (first >= text.size() || (text[first] != '"' && text[first] != '<'))
+            continue;
+        const auto last = text.find_first_of("\">\n", first + 1);
+        if (last == text.npos || text[last] == '\n')
+            continue;
+        f(next, text.substr(first, last - first));
+        at = last + 1;
+    }
+}
+
+std::vector<std::string> includes_in(std::string_view text) {
+    std::vector<std::string> found;
+    each_include(text, [&](size_t, std::string_view path) { found.emplace_back(path); });
+    std::ranges::sort(found);
+    return found;
+}
+
+std::string included_path(std::string_view spelling) {
+    std::string path(spelling.substr(1));
+    std::ranges::replace(path, '\\', '/');
+    for (const std::string_view up : {"/../", "/./"})
+        if (const auto after = path.rfind(up); after != path.npos)
+            path.erase(0, after + up.size());
+    while (path.starts_with("../") || path.starts_with("./"))
+        path.erase(0, path.find('/') + 1);
+    return path;
+}
+
+bool is_included_as(std::string_view uri, std::string_view path) {
+    return uri.size() > path.size() && uri.ends_with(path) &&
+           uri[uri.size() - path.size() - 1] == '/';
+}
+
 void each_call_text(std::string_view text, const std::function<void(std::string_view)>& f) {
     for (auto at = text.find('`'); at < text.size(); at = text.find('`', at)) {
         const auto end = past_word(text, at + 1);
@@ -493,8 +724,44 @@ int macro_written_on(std::string_view text, std::string_view name) {
                : 1 + int(std::ranges::count(text.substr(0, found), '\n'));
 }
 
+/// @p text with its comments and strings blanked.
+static std::string only_code(std::string_view text) {
+    std::string code(text);
+    for (size_t at = 0; at < text.size();) {
+        const auto past = past_quiet(text, at);
+        std::fill(code.begin() + ptrdiff_t(at), code.begin() + ptrdiff_t(past), ' ');
+        at = std::max(past, at + 1);
+    }
+    return code;
+}
+
+/// UnreadName::binds and inherits, of a file.
+static std::pair<bool, bool> without_a_dot(std::string_view text) {
+    bool binds = false, inherits = false, whole = false;
+    const auto code = only_code(text);
+    text = code;
+    each_word(text, [&](std::string_view word) {
+        whole |= word == "module" || word == "interface" || word == "package" || word == "program";
+        binds |= word == "bind";
+        inherits |= word == "class" || word == "with";
+        if (word != "function" && word != "task" && word != "constraint")
+            return;
+        const auto at = size_t(word.data() - text.data()) + word.size();
+        auto head = text.substr(at, std::min(text.find_first_of("(;{", at), text.size()) - at);
+        while (!head.empty() && std::isspace(static_cast<unsigned char>(head.back())))
+            head.remove_suffix(1);
+        while (!head.empty() && is_word(head.back()))
+            head.remove_suffix(1);
+        inherits |= head.ends_with("::");
+        binds |= head.ends_with(".");
+    });
+    // A file that is `include`d somewhere, which can be in a class.
+    inherits |= !whole;
+    return {binds, inherits};
+}
+
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
-                                     std::string_view only) {
+                                     std::string_view only, const Writers& writers) {
     std::unordered_set<uint64_t> read;
     const auto key = [](int line, int col) {
         return (uint64_t(uint32_t(line)) << 32) | uint32_t(col);
@@ -511,27 +778,70 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
 
     for (const auto& at : graph.pasted)
         read.insert(key(at.line, at.col));
+    std::unordered_set<uint64_t> written; // by a macro that is called there
+    if (!writers.empty()) {
+        for (const auto& use : graph.uses)
+            if (use.macro != kNone && use.name == wanted)
+                written.insert(key(use.line, use.col));
+        for (const auto& decl : graph.decls)
+            if (decl.macro != kNone && decl.name == wanted)
+                written.insert(key(decl.call_line, decl.call_col));
+    }
 
     const auto* keywords = slang::parsing::LexerFacts::getKeywordTable(
         slang::parsing::LexerFacts::getDefaultKeywordVersion(slang::LanguageVersion::Default));
-    struct Call {
-        std::string_view macro;
-        size_t tick, depth, argument{0};
-    };
-    std::vector<Call> calls;
     size_t depth = 0;
     std::vector<UnreadName> found;
     int line = 1;
     size_t line_start = 0, counted = 0;
-    const auto add = [&](std::string_view name, size_t start) {
-        if (!only.empty() && name != only)
-            return;
+    const auto place_of = [&](size_t start) {
         for (; counted < start; ++counted)
             if (text[counted] == '\n') {
                 ++line;
                 line_start = counted + 1;
             }
-        const auto col = lsp_column_width(text.substr(line_start, start - line_start));
+        return lsp_column_width(text.substr(line_start, start - line_start));
+    };
+    struct Open {
+        std::string_view macro;
+        size_t tick, depth, argument{0};
+        bool written{false}; ///< the name, by it or by what it is given
+    };
+    std::vector<Open> calls;
+    std::optional<std::pair<bool, bool>> context;
+    /// The call at @p tick of the macro whose name ends at @p end.
+    const auto called = [&](std::string_view macro, size_t tick, size_t end) {
+        const auto col = place_of(tick);
+        // What a call in the arguments of another writes has the place of that,
+        // or its own when that is read as a system task.
+        const bool written_here = written.contains(key(line, col)) ||
+                                  std::ranges::any_of(calls, &Open::written);
+        const auto it = writers.find(std::string(macro));
+        if (it == writers.end() || written_here)
+            return written_here;
+        const auto given = given_at(text, end);
+        if (!context)
+            context = without_a_dot(text);
+        const auto site = calls.empty() ? before_in(text, tick) : Before::Dot;
+        UnreadName each{only, tick, line, col, {}};
+        for (const auto& how : it->second) {
+            if (how.param >= 0 && size_t(how.param) < given.size() && given[size_t(how.param)])
+                continue;
+            each.writer = it->first;
+            each.key |= how.before == Before::Key;
+            each.dotted |= how.before == Before::Dot ||
+                           (how.before == Before::Nothing && site == Before::Dot);
+        }
+        each.call = calls.empty() ? std::string_view::npos : calls.front().tick;
+        std::tie(each.binds, each.inherits) = *context;
+        if (!each.writer.empty())
+            found.push_back(std::move(each));
+        return false;
+    };
+    const auto add = [&](std::string_view name, size_t start) {
+        if (!only.empty() && name != only)
+            return;
+        const auto col = place_of(start);
         if (read.contains(key(line, col)))
             return;
         UnreadName each{name, start, line, col, {}};
@@ -575,13 +885,15 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             case Directive::Define:
                 at = past_line(text, at);
                 break;
-            case Directive::None:
+            case Directive::None: {
+                const bool wrote = !writers.empty() && called(name, tick, end);
                 if (const auto open = past_space(text, at);
                     open < text.size() && text[open] == '(') {
-                    calls.push_back({name, tick, ++depth});
+                    calls.push_back({name, tick, ++depth, 0, wrote});
                     at = open + 1;
                 }
                 break;
+            }
             }
         } else if (c == '\\') {
             const auto start = at;
@@ -611,42 +923,42 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
     return found;
 }
 
+std::vector<UnreadName> unread_includes(std::string_view text, const Includes& wanted) {
+    std::vector<UnreadName> found;
+    if (wanted.empty())
+        return found;
+    const auto [binds, inherits] = without_a_dot(text);
+    each_include(text, [&](size_t at, std::string_view spelling) {
+        const auto it = wanted.find(std::string(spelling));
+        if (it == wanted.end())
+            return;
+        UnreadName each;
+        each.offset = at;
+        each.line = 1 + int(std::ranges::count(text.substr(0, at), '\n'));
+        each.dotted = it->second.dotted;
+        each.binds = binds;
+        each.inherits = inherits;
+        each.includes = true;
+        each.file = it->second.file;
+        found.push_back(std::move(each));
+    });
+    return found;
+}
+
 namespace {
 
-/// readings() with the macro calls at @p calls written as those of a system task;
-/// without any, only if one of @p unread is in a branch with none of the lines
-/// @p read: it was not taken.
-std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
-                                     const std::vector<UnreadName>& unread,
-                                     const std::set<int>& read) {
-    std::string base(text);
-    for (const auto tick : calls)
-        base[tick] = '$';
-    const auto end_of_call = [&](std::string_view in, size_t tick) {
-        auto end = past_space(in, past_word(in, tick));
-        for (size_t depth = 0; end < in.size(); ++end) {
-            if (const auto past = past_quiet(in, end); past != end) {
-                end = past - 1;
-                continue;
-            }
-            depth += in[end] == '(';
-            if (in[end] == ')' && --depth == 0)
-                return end + 1;
-        }
-        return end;
-    };
-    const auto calls_of = [&](std::string_view in) {
-        std::vector<CallText> found;
-        for (const auto tick : calls)
-            if (in[tick] == '$' && (found.empty() || found.back().end <= tick))
-                found.push_back({tick, end_of_call(in, tick)});
-        return found;
-    };
+void blank(std::string& in, size_t start, size_t end) {
+    for (auto i = start; i < end; ++i)
+        if (in[i] != '\n' && in[i] != '\r')
+            in[i] = ' ';
+}
 
-    // Where each branch of each conditional is.
-    struct Chain {
-        std::vector<std::pair<size_t, size_t>> branches;
-    };
+struct Chain {
+    std::vector<std::pair<size_t, size_t>> branches;
+};
+/// Where each branch of each conditional in @p text is, and where the directives are.
+std::pair<std::vector<Chain>, std::vector<std::pair<size_t, size_t>>>
+conditionals(std::string_view text) {
     std::vector<Chain> chains;
     std::vector<size_t> open;
     std::vector<std::pair<size_t, size_t>> directives;
@@ -694,29 +1006,74 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
             break;
         }
     }
-    const auto blank = [](std::string& in, size_t start, size_t end) {
-        for (auto i = start; i < end; ++i)
-            if (in[i] != '\n' && in[i] != '\r')
-                in[i] = ' ';
+    return {std::move(chains), std::move(directives)};
+}
+
+/// Whether @p each is in a branch with none of the lines @p read: it was not taken.
+bool not_taken(std::string_view text, const std::vector<Chain>& chains, const UnreadName& each,
+               const std::set<int>& read) {
+    std::optional<std::pair<size_t, size_t>> in;
+    for (const auto& chain : chains)
+        for (const auto& [start, end] : chain.branches)
+            if (start <= each.offset && each.offset < end &&
+                (!in || end - start < in->second - in->first))
+                in = {start, end};
+    if (!in)
+        return false;
+    const auto lines = [&](size_t from, size_t to) {
+        return int(std::ranges::count(text.substr(from, to - from), '\n'));
+    };
+    // Its first and last line can have text of another.
+    const auto inside = read.upper_bound(each.line - lines(in->first, each.offset));
+    return inside == read.end() || *inside >= each.line + lines(each.offset, in->second);
+}
+
+/// The lines that @p graph has something of.
+std::set<int> lines_read(const Graph& graph) {
+    std::set<int> read;
+    for (const auto& use : graph.uses)
+        read.insert(use.line);
+    for (const auto& decl : graph.decls)
+        if (decl.macro == kNone) // else it is a line of the file that defines that
+            read.insert(decl.line);
+    return read;
+}
+
+/// readings() with the macro calls at @p calls written as those of a system task;
+/// without any, only if one of @p unread is in a branch with none of the lines
+/// @p read: it was not taken.
+std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_t>& calls,
+                                     const std::vector<UnreadName>& unread,
+                                     const std::set<int>& read) {
+    std::string base(text);
+    for (const auto tick : calls)
+        base[tick] = '$';
+    const auto end_of_call = [&](std::string_view in, size_t tick) {
+        auto end = past_space(in, past_word(in, tick));
+        for (size_t depth = 0; end < in.size(); ++end) {
+            if (const auto past = past_quiet(in, end); past != end) {
+                end = past - 1;
+                continue;
+            }
+            depth += in[end] == '(';
+            if (in[end] == ')' && --depth == 0)
+                return end + 1;
+        }
+        return end;
+    };
+    const auto calls_of = [&](std::string_view in) {
+        std::vector<CallText> found;
+        for (const auto tick : calls)
+            if (in[tick] == '$' && (found.empty() || found.back().end <= tick))
+                found.push_back({tick, end_of_call(in, tick)});
+        return found;
     };
 
-    const auto not_taken = [&](const UnreadName& each) {
-        std::optional<std::pair<size_t, size_t>> in;
-        for (const auto& chain : chains)
-            for (const auto& [start, end] : chain.branches)
-                if (start <= each.offset && each.offset < end &&
-                    (!in || end - start < in->second - in->first))
-                    in = {start, end};
-        if (!in)
-            return false;
-        const auto lines = [&](size_t from, size_t to) {
-            return int(std::ranges::count(text.substr(from, to - from), '\n'));
-        };
-        // Its first and last line can have text of another.
-        const auto inside = read.upper_bound(each.line - lines(in->first, each.offset));
-        return inside == read.end() || *inside >= each.line + lines(each.offset, in->second);
-    };
-    if (calls.empty() && std::ranges::none_of(unread, not_taken))
+    const auto [chains, directives] = conditionals(text);
+
+    if (calls.empty() && std::ranges::none_of(unread, [&](const auto& each) {
+            return not_taken(text, chains, each, read);
+        }))
         return {};
     std::vector<Rewritten> result;
     if (!calls.empty())
@@ -780,14 +1137,70 @@ std::vector<Rewritten> readings_with(std::string_view text, const std::set<size_
 
 } // namespace
 
+void only_not_taken(std::string_view text, const Graph& graph, std::vector<UnreadName>& places) {
+    if (places.empty())
+        return;
+    const auto chains = conditionals(text).first;
+    const auto read = lines_read(graph);
+    std::erase_if(places,
+                  [&](const auto& each) { return !not_taken(text, chains, each, read); });
+}
+
+bool taken_with(std::string_view text, size_t a, size_t b) {
+    for (const auto& chain : conditionals(text).first)
+        for (const auto& [start, end] : chain.branches)
+            if (start <= a && a < end && !(start <= b && b < end))
+                return false;
+    return true;
+}
+
+std::string reading_around(std::string_view text, size_t at, const std::vector<size_t>& without) {
+    std::string result(text);
+    const auto [chains, directives] = conditionals(text);
+    for (const auto& [start, end] : directives)
+        blank(result, start, end);
+    for (const auto& chain : chains) {
+        const auto has = [](const auto& branch, size_t offset) {
+            return branch.first <= offset && offset < branch.second;
+        };
+        auto taken = std::ranges::find_if(
+            chain.branches, [&](const auto& branch) { return has(branch, at); });
+        if (taken == chain.branches.end())
+            taken = std::ranges::find_if(chain.branches, [&](const auto& branch) {
+                return std::ranges::none_of(without, [&](size_t each) { return has(branch, each); });
+            });
+        for (auto it = chain.branches.begin(); it != chain.branches.end(); ++it)
+            if (it != taken)
+                blank(result, it->first, it->second);
+    }
+    return result;
+}
+
+bool in_design_unit(std::string_view text, size_t at) {
+    static const std::unordered_set<std::string_view> opens{"module", "macromodule", "package",
+                                                            "interface", "program"};
+    static const std::unordered_set<std::string_view> closes{"endmodule", "endpackage",
+                                                             "endinterface", "endprogram"};
+    auto code = only_code(text);
+    each_define(text, [&](const DefineText& define) {
+        blank(code, size_t(define.name.data() - text.data()),
+              size_t(define.body.data() - text.data()) + define.body.size());
+    });
+    std::optional<size_t> opened;
+    std::string_view before;
+    each_word(std::string_view(code).substr(0, at), [&](std::string_view word) {
+        if (closes.contains(word) || (word == "class" && before == "interface"))
+            opened.reset();
+        else if (opens.contains(word) && before != "virtual" && before != "extern")
+            opened = size_t(word.data() - code.data());
+        before = word;
+    });
+    return opened && taken_with(text, *opened, at);
+}
+
 std::vector<Rewritten> readings(std::string_view text, const Graph& graph,
                                 const std::vector<UnreadName>& unread) {
-    std::set<int> read;
-    for (const auto& use : graph.uses)
-        read.insert(use.line);
-    for (const auto& decl : graph.decls)
-        if (decl.macro == kNone) // else it is a line of the file that defines that
-            read.insert(decl.line);
+    const auto read = lines_read(graph);
     auto result = readings_with(text, {}, unread, read);
     std::set<size_t> calls;
     for (const auto& each : unread)

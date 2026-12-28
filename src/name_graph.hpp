@@ -127,6 +127,7 @@ struct Decl {
     Id type{kNone};  ///< an Expr; of a subroutine what it returns
     Id inner{kNone}; ///< the scope it opens
     uint8_t dims{0}; ///< dimensions an index selects from
+    bool made{false}; ///< put together by the macro call it is at, see Pasted
     /// Chain of Arg, one for each of `dims`, when one of them is indexed by a
     /// type of the project: `int count[key_t]`.
     Id keys{kNone};
@@ -138,7 +139,7 @@ struct Decl {
     uint32_t file{0};      ///< of the position; of the macro's text when `macro`
     int line{0};           ///< 1-based
     int col{0};
-    /// The macro call that put the name together, see Pasted; 0 of another name.
+    /// The macro call that wrote the name or put it together; 0 of another name.
     int call_line{0}, call_col{0};
     std::pair<int, int> call() const { return {call_line, call_col}; }
     bool operator==(const Decl&) const = default;

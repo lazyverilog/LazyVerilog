@@ -1,5 +1,6 @@
 #include "analyzer.hpp"
 #include "name_graph.hpp"
+#include "include_search.hpp"
 #include "unread_names.hpp"
 #include "parse_inputs.hpp"
 #include "lsp_position.hpp"
@@ -693,7 +694,7 @@ static void project_standalone_header(HeaderTextCache& header_texts,
                              header_directives_only(header_source_text(includer_sm, header_uri)));
 }
 
-/// Fills SyntaxIndex::unlisted_names of @p index, the shard of the file at
+/// Fills SyntaxIndex::unlisted_names and macro_words of @p index, the shard of the file at
 /// @p uri whose whole text is @p text.
 static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     std::vector<std::string> names;
@@ -704,6 +705,10 @@ static void list_unlisted_names(SyntaxIndex& index, std::string_view text) {
     names.erase(std::ranges::unique(names).begin(), names.end());
     index.unlisted_names = std::move(names);
     index.lists_unlisted_names = true;
+    index.macro_words = names::macro_words(text);
+    index.includes_named = names::includes_in(text);
+    const auto digest = IndexCache::digest_source_buffer(text);
+    index.text_digest = {digest.lo, digest.hi};
 }
 
 /// Whether a file parsed on its own is read there as where it is `include`d, so
@@ -9653,110 +9658,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
         return cached_file_digest(uri, generation);
     };
 
-    // Re-run slang's header search, memoized on what decides it.  A design
-    // includes a handful of distinct spellings from a handful of distinct
-    // directories, so this collapses to a few stats for the whole burst rather
-    // than one search per directive per file.
-    //
-    // Mirrors SourceManager::readHeader(): an absolute spelling is taken as
-    // written; a system include searches only system directories, of which the
-    // parse path configures none, so it resolves to nothing; everything else
-    // tries the including file's own directory and then the configured include
-    // directories in order.
-    const auto resolved_uri_if_file = [](const std::filesystem::path& candidate) {
-        std::error_code ec;
-        return std::filesystem::is_regular_file(candidate, ec) ? uri_from_path(candidate)
-                                                               : std::string{};
-    };
-
-    // Two memos, not one.  The include directories are searched identically for
-    // every file, so their answer depends only on the spelling -- folding them
-    // into a key that also carries the including directory recomputes the whole
-    // ordered walk once per directory that spells the same header.  On a design
-    // with a few dozen include directories that is the dominant cost of the
-    // check.  Split, it is one stat per (directory, spelling) plus one walk per
-    // distinct spelling.
-    //
-    // Both are read and written from every preload thread.  A hit is a hash
-    // lookup and a miss is one stat, so a single mutex over both costs less
-    // than per-thread memos would: the whole burst resolves a handful of
-    // distinct spellings, and per-thread copies would turn "one stat per
-    // (directory, spelling)" back into one per thread.
-    std::mutex                                   resolution_mutex;
-    std::unordered_map<std::string, std::string> incdir_resolution;
-    std::unordered_map<std::string, std::string> local_resolution;
-
-    const auto resolve_include = [&](const IncludeResolution& recorded) -> std::string {
-        // Windows throws on a spelling that does not convert; it names no file.
-        std::filesystem::path spelling;
-        try {
-            spelling = recorded.spelling;
-        } catch (const std::exception&) {
-            return {};
-        }
-        if (spelling.is_absolute())
-            return resolved_uri_if_file(spelling);
-        // System includes search system directories only, and the parse path
-        // configures none, so they resolve to nothing.
-        if (recorded.is_system)
-            return {};
-
-        // Look up under the lock, search with it released, then record.  The
-        // memo is shared by every preload thread precisely because a hit is a
-        // hash lookup and a miss is one stat -- but the lock has to cover the
-        // lookup only.  Held across the search, one slow stat stands in front of
-        // every other thread's hit, and on the shared filesystems this whole
-        // check is aimed at that stat is a round trip.
-        //
-        // Two threads reaching the same spelling therefore both stat it.  That
-        // is the trade cached_file_digest() already makes for the same reason:
-        // duplicating the work is cheaper than either one waiting, and whichever
-        // insert lands first is the answer both of them get.
-        const auto memoized = [&](std::unordered_map<std::string, std::string>& memo,
-                                  const std::string& key, auto&& search) -> std::string {
-            {
-                std::lock_guard<std::mutex> resolution_lock(resolution_mutex);
-                if (const auto it = memo.find(key); it != memo.end())
-                    return it->second;
-            }
-            std::string resolved = search();
-            std::lock_guard<std::mutex> resolution_lock(resolution_mutex);
-            return memo.emplace(key, std::move(resolved)).first->second;
-        };
-
-        // The including file's own directory comes first.
-        const auto from_directory =
-            std::filesystem::path(path_from_file_uri(recorded.from_uri)).parent_path().string();
-        if (!from_directory.empty()) {
-            auto local_key = from_directory;
-            local_key += '\n';
-            local_key += recorded.spelling;
-            const auto local = memoized(local_resolution, local_key, [&] {
-                return resolved_uri_if_file(std::filesystem::path(from_directory) / spelling);
-            });
-            if (!local.empty())
-                return local;
-        }
-
-        // The including file's project decides the search path, so the memo has
-        // to be keyed on it as well as the spelling.  Keyed on the spelling
-        // alone, the first project to resolve `uvm_macros.svh` would answer for
-        // every other project that spells it the same way and searches
-        // somewhere else entirely.
-        const auto& including_inputs = parse_inputs->for_uri(recorded.from_uri);
-        auto incdir_key = including_inputs.config_digest.hex();
-        incdir_key += '\n';
-        incdir_key += recorded.spelling;
-        return memoized(incdir_resolution, incdir_key, [&] {
-            std::string resolved;
-            for (const auto& directory : including_inputs.include_dir_paths) {
-                resolved = resolved_uri_if_file(directory / spelling);
-                if (!resolved.empty())
-                    break;
-            }
-            return resolved;
-        });
-    };
+    IncludeSearch search(parse_inputs);
 
     // A shard is usable only when everything it was built from still holds.
     // Content, config, and every `include`d file answer "did what I read
@@ -9782,7 +9684,7 @@ void Analyzer::preload_cached_shards(uint64_t generation) const {
                 return false;
         }
         for (const auto& resolution : key.include_resolutions) {
-            if (resolve_include(resolution) != resolution.resolved_uri)
+            if (search.find(resolution) != resolution.resolved_uri)
                 return false;
         }
         return true;

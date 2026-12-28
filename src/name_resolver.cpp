@@ -138,8 +138,20 @@ Project::Reach Project::reach(DeclRef ref) const {
     const auto kind = scope(at).kind;
     if (kind == ScopeKind::Block && graph(at.shard).text(scope(at).name).starts_with('#'))
         return Reach::Never;
-    return kind == ScopeKind::Block || kind == ScopeKind::Subroutine ? Reach::Dotted
-                                                                     : Reach::Anywhere;
+    if (kind == ScopeKind::Block || kind == ScopeKind::Subroutine)
+        return Reach::Dotted;
+    switch (kind) {
+    case ScopeKind::Struct:
+        return Reach::Member;
+    case ScopeKind::Module:
+    case ScopeKind::Interface:
+    case ScopeKind::Generate:
+        return Reach::Bound;
+    case ScopeKind::Class:
+        return Reach::Inherited;
+    default:
+        return Reach::Anywhere;
+    }
 }
 
 std::span<const DeclRef> Project::unit(std::string_view name) const {
@@ -2015,7 +2027,7 @@ Resolver::Made Resolver::made(std::string_view name, const Changes& changes) {
     Made result;
     const auto declared = [&](DeclRef ref) {
         const auto& decl = project_.decl(ref);
-        return decl.call_line != 0 && changes(project_.file(ref.shard).uri, decl.call());
+        return decl.made && changes(project_.file(ref.shard).uri, decl.call());
     };
     const auto used = [&](uint32_t shard, const Use& use) {
         return use.made && changes(project_.file(shard).uri, {use.line, use.col});
