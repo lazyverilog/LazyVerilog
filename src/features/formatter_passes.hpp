@@ -5300,9 +5300,14 @@ private:
             std::vector<AlignRow> rows;
             for (size_t n = 0; n < items.size(); ++n) {
                 const ListItem& item = items[n];
+                // The names after the first are one field with it, as a
+                // header port's are: the row's comma ends the last of them.
+                ListItem last = item;
+                while (n + 1 < items.size() && shares_row(tokens, items[n], items[n + 1]))
+                    last = items[++n];
                 const size_t direction = find_role(tokens, item, TokenRole::ModportDirection);
                 const size_t name = direction == npos ? item.first : layout_next(tokens, direction + 1, item.last + 1);
-                if (name == npos || (direction == npos && n > 0 && shares_row(tokens, items[n - 1], item)))
+                if (name == npos)
                     continue;
                 AlignRow row = element_row(tokens, open, item, direction == npos ? name : direction, 2);
                 // `.b(x),` / `c,` on a line of its own goes on with the
@@ -5312,17 +5317,15 @@ private:
                 else
                     row.cells[0].width = token_width(tokens[direction]);
                 row.cells[0].anchor = direction == npos ? npos : name;
-                // `import task send(` ... `),` broken over lines, and names
-                // sharing the row, `output addr, wdata,`: their commas stay
-                // with them.
-                if (breaks_within(tokens, name, item.last) ||
-                    (n + 1 < items.size() && shares_row(tokens, item, items[n + 1]))) {
+                // `import task send(` ... `),` broken over lines: its comma
+                // stays with it.
+                if (breaks_within(tokens, name, last.last)) {
                     row.cells[direction == npos ? 0 : 1].counted = false;
                 } else {
-                    row.cells[direction == npos ? 0 : 1].width = rendered_width(tokens, name, item.last + 1);
-                    row.cells[1].anchor = item.comma;
-                    if (item.comma == npos)
-                        row.trailing = comment_without_comma(tokens, open, item);
+                    row.cells[direction == npos ? 0 : 1].width = rendered_width(tokens, name, last.last + 1);
+                    row.cells[1].anchor = last.comma;
+                    if (last.comma == npos)
+                        row.trailing = comment_without_comma(tokens, open, last);
                 }
                 rows.push_back(row);
             }

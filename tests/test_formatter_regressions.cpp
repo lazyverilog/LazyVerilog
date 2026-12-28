@@ -14562,3 +14562,23 @@ TEST_CASE("formatter: a coverpoint's expression may negate a concatenation", "[f
                                  "endclass\n";
     CHECK(format_source(expected, opts) == expected);
 }
+
+// `input a, bb,` -- the names of one modport element are one field: the `,`
+// after the last of them stands in the group's column.
+TEST_CASE("formatter: a modport line of several names has the group's comma column", "[formatter][regression][align]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    opts.default_indent_level_inside_outmost_block = 1;
+    opts.modport.align = true;
+    opts.modport.direction_min_width = 0;
+    opts.modport.signal_min_width = 0;
+    const std::string expected = "interface i;\n"
+                                 "  modport m (\n"
+                                 "    input  a, bb ,\n"
+                                 "    output c     ,\n"
+                                 "    inout  dddddd,\n"
+                                 "    input  e\n"
+                                 "  );\n"
+                                 "endinterface\n";
+    CHECK(format_source(expected, opts) == expected);
+}

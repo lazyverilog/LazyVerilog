@@ -115,6 +115,8 @@ oracle checks; these edges are settled:
   `input a, // x`) is one field over the direction and signal columns, as an
   interface port's type is over direction, type and dimension: its `,` stands
   with the others.
+- **Several names on one modport line** (`input a, bb,`) are one field, as a
+  header port's are: the `,` after the last of them stands in the column.
 
 ## Known history (do not repeat these mistakes)
 
