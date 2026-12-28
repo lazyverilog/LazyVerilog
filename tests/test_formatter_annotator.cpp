@@ -106,7 +106,7 @@ TEST_CASE("annotator: keyword traits match the sets they replace", "[formatter][
     check(TimingControl, "TimingControl", {TK::At, TK::Hash, TK::DoubleHash});
     check(ClosesHeaderOwner, "ClosesHeaderOwner",
           {TK::IfKeyword, TK::ForKeyword, TK::ForeachKeyword, TK::WhileKeyword, TK::RepeatKeyword,
-           TK::ForeverKeyword, TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword, TK::WaitKeyword, TK::At,
+           TK::ForeverKeyword, TK::CaseKeyword, TK::CaseXKeyword, TK::CaseZKeyword, TK::WaitKeyword, TK::WaitOrderKeyword, TK::At,
            TK::Hash});
     check(GenerateControl, "GenerateControl", {TK::IfKeyword, TK::ForKeyword});
     check(LoopWithHeader, "LoopWithHeader",

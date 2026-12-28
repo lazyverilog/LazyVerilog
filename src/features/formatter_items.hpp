@@ -494,10 +494,14 @@ private:
         if (k != TK::Identifier && k != TK::SystemIdentifier && k != TK::IntegerLiteral && k != TK::RealLiteral &&
             k != TK::TimeLiteral)
             return i;
-        // `@ev.triggered`, `@(cb)` aside: a dotted name.
+        // `@ev.triggered`, `@bus[3].ack`: a dotted name and its selects.
         size_t e = x;
-        for (size_t dot = next_code(e + 1); dot != npos && kind(dot) == TK::Dot; dot = next_code(e + 1)) {
-            const size_t name = next_code(dot + 1);
+        for (size_t next = k == TK::Identifier ? next_code(e + 1) : npos; next != npos; next = next_code(e + 1)) {
+            if (kind(next) == TK::OpenBracket) {
+                e = past_group(next);
+                continue;
+            }
+            const size_t name = kind(next) == TK::Dot ? next_code(next + 1) : npos;
             if (name == npos || kind(name) != TK::Identifier)
                 break;
             e = name;
@@ -509,15 +513,29 @@ private:
     size_t control_before(size_t p) const {
         size_t x = invocation_of(p);
         if (x == npos)
-            x = kind(p) == TK::CloseParenthesis || kind(p) == TK::CloseBracket ? match(p) : p;
+            x = kind(p) == TK::CloseParenthesis ? match(p) : p;
+        // Back over the name, its dots and its selects.
+        const auto part_of_name = [&](size_t k) {
+            return k != npos && (is_identifier_like(t_[k]) || kind(k) == TK::CloseBracket);
+        };
+        while (x != npos && x <= p) {
+            size_t before = prev_code(x);
+            if (kind(x) == TK::CloseBracket) {
+                x = match(x);
+                before = x == npos ? npos : prev_code(x);
+                if (!part_of_name(before))
+                    break;
+            } else if (before != npos && kind(before) == TK::Dot) {
+                before = prev_code(before);
+                if (!part_of_name(before))
+                    return npos;
+            } else {
+                break;
+            }
+            x = before;
+        }
         if (x == npos || x > p)
             return npos;
-        for (size_t dot; (dot = prev_code(x)) != npos && kind(dot) == TK::Dot;) {
-            const size_t name = prev_code(dot);
-            if (name == npos || !is_identifier_like(t_[name]))
-                return npos;
-            x = name;
-        }
         const size_t c = prev_code(x);
         return c != npos && has_trait(kind(c), TimingControl) && control_end(c) == p ? c : npos;
     }
@@ -1289,7 +1307,7 @@ private:
     // (BlockItemSemicolon), after a macro that ends one (MacroItemEnd), and
     // after a nested statement block's `}` (`if (c) { x; }` / `y;`) -- not a
     // nested struct body's, whose declarator follows it (`union packed {
-    // ... } u;`); the body's own `}` starts none.  Its kind is what an item
+    // ... } u;`), nor a `with { ... }`'s, an operand; the body's own `}` starts none.  Its kind is what an item
     // starting there would be (classify()), read up to the next member's
     // start or the body's `}`.  (One forward walk for the starts; each
     // member's read crosses its own tokens once.)
@@ -1305,7 +1323,7 @@ private:
         const TokenRole pr = role(p);
         const size_t nested = pr == TokenRole::ScopeClose ? match(p) : npos;
         return p == b || pr == TokenRole::BlockItemSemicolon || pr == TokenRole::MacroItemEnd ||
-               (nested != npos && opens_statement_block(t_[nested]) &&
+               (nested != npos && opens_statement_block(t_[nested]) && !opens_with_block(t_, nested) &&
                 t_[nested].immutable.syntax.enclosing_open == b);
     }
     void members() {
@@ -1966,7 +1984,13 @@ private:
         for (size_t i = 0; i < size(); ++i) {
             const TK k = kind(i);
             const auto no_left_operand = [&] {
-                return prev == npos || t_[i].immutable.syntax.starts_item || member_start(i) || !ends_operand(prev);
+                if (prev == npos || t_[i].immutable.syntax.starts_item || member_start(i) || !ends_operand(prev))
+                    return true;
+                // `` `WAIT ++i; ``: no operand follows a postfix one, so the
+                // macro is no operand.
+                const size_t next = next_code(i + 1);
+                return (k == TK::DoublePlus || k == TK::DoubleMinus) && invocation_of(prev) != npos && next != npos &&
+                       kind(next) == TK::Identifier;
             };
             if (k == TK::LessThanEquals) {
                 const SyntaxFacts& s = t_[i].immutable.syntax;
@@ -1991,7 +2015,12 @@ private:
                 assigned = false;
             else if (depth0(i) && is_assignment_op(k))
                 assigned = true;
+            // An attribute is no operand: `(* k *) ++i`, `a (* k *) + b`.
             prev = i;
+            if (k == TK::CloseParenthesis && t_[i].lex.in_attribute_instance && match(i) != npos &&
+                t_[match(i)].lex.in_attribute_instance && next_code(match(i) + 1) != npos &&
+                kind(next_code(match(i) + 1)) == TK::Star)
+                prev = prev_code(match(i));
         }
     }
 
