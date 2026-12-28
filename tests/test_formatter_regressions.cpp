@@ -14816,3 +14816,61 @@ TEST_CASE("a timing control reaches to the end of its event's name", "[formatter
         CHECK(format_source(format_source(text, FormatOptions{}), FormatOptions{}) ==
               format_source(text, FormatOptions{}));
 }
+
+// A block of macros has no `;` to say it is one.  Among constraints the block
+// around it says so, however deep, and that one is decided first.
+TEST_CASE("a constraint block inside an implied set is a block", "[formatter][regression]") {
+    const auto constraint = [](const std::string& body) {
+        return format_source("class c;\nconstraint k { " + body + " }\nendclass\n", two_space_options());
+    };
+    const auto lines = [](const std::string& body) {
+        return "class c;\n  constraint k {\n" + body + "  }\nendclass\n";
+    };
+    for (const std::string header : {"y ->", "if (y)", "foreach (q[i])", "if (y) {\n        `V\n      }\n      else"}) {
+        INFO(header);
+        const std::string block = lines("    x -> {\n"
+                                        "      " + header + " {\n"
+                                        "        `W\n"
+                                        "      }\n"
+                                        "    }\n");
+        CHECK(constraint("x -> { " + header + " {`W} }") == block);
+        CHECK(format_source(block, two_space_options()) == block);
+    }
+    CHECK(constraint("x -> { if (y) { z -> {`W} } } b < 3;") == lines("    x -> {\n"
+                                                                      "      if (y) {\n"
+                                                                      "        z -> {\n"
+                                                                      "          `W\n"
+                                                                      "        }\n"
+                                                                      "      }\n"
+                                                                      "    }\n"
+                                                                      "    b < 3;\n"));
+    // A `;` after it, not before it, tells what the outer set is.
+    CHECK(constraint("x -> { if (y) {`W} z; }") == lines("    x -> {\n"
+                                                         "      if (y) {\n"
+                                                         "        `W\n"
+                                                         "      }\n"
+                                                         "      z;\n"
+                                                         "    }\n"));
+    CHECK(constraint("x -> { if (y) {`W}; } `V") == lines("    x -> {\n"
+                                                          "      if (y) {\n"
+                                                          "        `W\n"
+                                                          "      }\n"
+                                                          "      ;\n"
+                                                          "    }\n"
+                                                          "    `V\n"));
+    // Concatenations stay on their line, a list without a `;` too.
+    const std::string expressions = lines("    x -> {\n"
+                                          "      y -> {b, c};\n"
+                                          "      y -> {`A, `B};\n"
+                                          "      y -> {`W} == 3;\n"
+                                          "      if (y)\n"
+                                          "        {b, c} == 3;\n"
+                                          "      foreach (q[i])\n"
+                                          "        {b, q[i]} inside {1, 2};\n"
+                                          "    }\n"
+                                          "    if (y)\n"
+                                          "      {b} == 3;\n"
+                                          "    else\n"
+                                          "      {b} -> d;\n");
+    CHECK(format_source(expressions, two_space_options()) == expressions);
+}

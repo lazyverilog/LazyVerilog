@@ -471,52 +471,45 @@ inline bool opens_cross_body(const TokenStream& tokens, size_t brace) {
     return p != npos && kind_is(tokens[p], TK::CrossKeyword);
 }
 
-// Does the `{` at `brace` open a block, whatever it holds?  A `;` in a brace
-// says so too, but a block of macros may have none.  `constraint c {`, a
-// randomize's `with {`, and inside one of these (`open` holds the braces open
-// before `brace`) the body of `foreach (...)`, `if (...)` or `else`; and a
-// cross's body.
-inline bool opens_block_by_header(const TokenStream& tokens, size_t brace, const std::vector<size_t>& open) {
-    auto constraint_brace = [&](size_t b) {
-        const size_t name = prev_code(tokens, b);
-        const size_t kw = name == npos ? npos : prev_code(tokens, name);
-        return (name != npos && kind_is(tokens[name], TK::Identifier) && kw != npos &&
-                kind_is(tokens[kw], TK::ConstraintKeyword)) ||
-               opens_with_block(tokens, b);
-    };
-    if (constraint_brace(brace) || opens_cross_body(tokens, brace))
-        return true;
-    // Only inside a constraint block: `if (a) {b, c} = 2;` in a procedural
-    // block is a concatenation.
-    if (open.empty() || tokens[open.back()].immutable.syntax.bracket != BracketKind::BraceBlock ||
-        std::none_of(open.begin(), open.end(), constraint_brace))
-        return false;
+// Does the `{` at `brace` open a constraint block: `constraint c {`, or a
+// randomize's `with {`?
+inline bool opens_constraint(const TokenStream& tokens, size_t brace) {
+    const size_t name = prev_code(tokens, brace);
+    const size_t kw = name == npos ? npos : prev_code(tokens, name);
+    return (name != npos && kind_is(tokens[name], TK::Identifier) && kw != npos &&
+            kind_is(tokens[kw], TK::ConstraintKeyword)) ||
+           opens_with_block(tokens, brace);
+}
+
+// Among constraints, is the `{` at `brace` a block of them: the body of the
+// `if (...)`, `else` or `foreach (...)` before it, or a set an `->` implies?
+// With no `;` in it (`` { `W } ``) it may be the concatenation an expression
+// starts with, too: `if (a) {b} == 3;`, `a -> {b};`.  What follows tells: an
+// expression goes on with an operator.  A `;` ends one after an `->`, and is
+// a stray one after a body.  A body only `in_constraint`: elsewhere
+// `if (a) {b} = 2;` starts with a concatenation.
+inline bool opens_nested_constraints(const TokenStream& tokens, size_t brace, bool in_constraint) {
     const size_t p = prev_code(tokens, brace);
     if (p == npos)
         return false;
-    if (kind_is(tokens[p], TK::ElseKeyword))
-        return true;
-    if (!kind_is(tokens[p], TK::CloseParenthesis))
+    const bool implied = kind_is(tokens[p], TK::MinusArrow);
+    bool body = kind_is(tokens[p], TK::ElseKeyword);
+    if (kind_is(tokens[p], TK::CloseParenthesis)) {
+        const size_t open = tokens[p].immutable.syntax.matching_token;
+        const size_t kw = open == npos ? npos : prev_code(tokens, open);
+        body = kw != npos && has_trait(tokens[kw].lex.kind, ConstraintControl);
+    }
+    if (!implied && !(body && in_constraint))
         return false;
-    const size_t o = tokens[p].immutable.syntax.matching_token;
-    const size_t kw = o == npos ? npos : prev_code(tokens, o);
-    return kw != npos && has_trait(tokens[kw].lex.kind, ConstraintControl);
-}
-
-// `` a -> { `W } b < 3; `` in a constraint block: is `open`..`close` a set of
-// constraints?  `a -> {b, c};` is an expression by the grammar, and with no
-// `;` inside only what follows tells the two apart: an expression goes on with
-// an operator or ends at a `;`, a set is followed by the next constraint or the
-// block's end.  `enclosing` holds the braces still open around it.
-inline bool implied_set(const TokenStream& tokens, size_t open, size_t close, const std::vector<size_t>& enclosing) {
-    const size_t arrow = prev_code(tokens, open);
-    const size_t next = next_code(tokens, close + 1, tokens.size());
-    if (enclosing.empty() || arrow == npos || next == npos || !kind_is(tokens[arrow], TK::MinusArrow) ||
-        tokens[enclosing.back()].immutable.syntax.bracket != BracketKind::BraceBlock)
-        return false;
+    const size_t close = tokens[brace].immutable.syntax.matching_token;
+    const size_t next = close == npos ? npos : next_code(tokens, close + 1, tokens.size());
+    if (next == npos)
+        return body;
     const TK k = tokens[next].lex.kind;
-    return k == TK::Identifier || k == TK::CloseBrace || k == TK::SoftKeyword || k == TK::SolveKeyword ||
-           k == TK::UniqueKeyword || k == TK::DisableKeyword || has_trait(k, ConstraintControl);
+    if (is_binary_op(k) || k == TK::MinusArrow || k == TK::Question || k == TK::OpenBracket ||
+        k == TK::DistKeyword)
+        return false;
+    return body || (k != TK::Semicolon && k != TK::Comma && k != TK::CloseParenthesis && k != TK::CloseBracket);
 }
 
 // `cp: coverpoint {a, b};` -- a coverpoint samples an expression, and that
@@ -1870,6 +1863,39 @@ class SyntaxPass final {
         }
     }
 
+    // What the walk notes of an opening brace.
+    struct BraceFacts {
+        size_t enclosing{npos}; // the brace open around it
+        bool holds_list{false}; // a `,` of its own: `{a, b}`
+    };
+
+    // A `{` that only the block around it makes a block: `if (a) {`,
+    // `else {`, `foreach (q[i]) {` and `` a -> { `W } `` among constraints.
+    // What a brace holds is known at its `}`: a `;` has made it a block by
+    // now, and with a `,` alone it is a list.  The others go from the outside
+    // in, so the block around one is decided before it.
+    static void mark_nested_blocks(TokenStream& tokens, const std::vector<BraceFacts>& facts) {
+        std::vector<bool> in_constraint(tokens.size(), false);
+        // A brace the walk gave up closing is a block no more, but what it
+        // was still says what the ones closed inside it are.
+        std::vector<bool> block(tokens.size(), false);
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const bool brace = kind_is(tokens[i], TK::OpenBrace);
+            if (!brace && !kind_is(tokens[i], TK::ApostropheOpenBrace))
+                continue;
+            BracketKind& kind = tokens[i].immutable.syntax.bracket;
+            const size_t around = facts[i].enclosing;
+            const bool constraint = opens_constraint(tokens, i);
+            in_constraint[i] = constraint || (around != npos && in_constraint[around]);
+            const bool nested = brace && around != npos && block[around] && !facts[i].holds_list &&
+                                opens_nested_constraints(tokens, i, in_constraint[around]);
+            block[i] = kind == BracketKind::BraceBlock || constraint || nested;
+            if (nested && (tokens[i].immutable.syntax.matching_token != npos ||
+                           tokens[around].immutable.syntax.bracket == BracketKind::BraceBlock))
+                kind = BracketKind::BraceBlock;
+        }
+    }
+
     // The bracket kinds the walk left open, and the closers.  A `'{` is a
     // Pattern; a `(` of no kind is a Strength when a strength keyword comes
     // first in it (`(strong0, weak1)`, `trireg (small)`), else a Grouping; a
@@ -2008,6 +2034,7 @@ public:
         // Paren/bracket depth at each open brace, so a `;` nested inside
         // parentheses is not mistaken for the brace's own statement separator.
         std::vector<std::pair<int, int>> brace_ctx;
+        std::vector<BraceFacts> brace_facts(tokens.size());
         int pd = 0, bd = 0, brd = 0;
         bool in_covergroup = false;
         bool in_modport = false;
@@ -2272,18 +2299,20 @@ public:
                 // is what makes a brace a BraceBlock -- a TokenKind fact, not
                 // a lookbehind enumerating `constraint`, `coverpoint`,
                 // `cross`, `dist` and every `foreach`/`if` inside them.
-                // `constraint c {`, and inside one `foreach (q[i]) {`,
-                // `if (a) {`, `else {`: a constraint block, whatever it
-                // holds (`` { `A(q[i]) } `` has no `;` to say so).
-                if (kind_is(t, TK::OpenBrace) && opens_block_by_header(tokens, i, braces))
+                // A block of macros may have none: a constraint's or a
+                // cross's body is one by its header, whatever it holds, and
+                // a brace inside another block by that block
+                // (mark_nested_blocks()).
+                if (kind_is(t, TK::OpenBrace) &&
+                    (opens_constraint(tokens, i) || opens_cross_body(tokens, i)))
                     t.immutable.syntax.bracket = BracketKind::BraceBlock;
+                if (!braces.empty())
+                    brace_facts[i].enclosing = braces.back();
                 braces.push_back(i); brace_ctx.emplace_back(pd, bd); ++brd;
             }
             else if (kind_is(t, TK::CloseBrace)) {
                 if (const size_t j = close_innermost(braces, i); j != npos) {
                     brace_ctx.pop_back();
-                    if (implied_set(tokens, j, i, braces))
-                        tokens[j].immutable.syntax.bracket = BracketKind::BraceBlock;
                     // A brace that directly holds a statement block is one:
                     // `constraint c { foreach (q[i]) { q[i] > 0; } }` has no
                     // `;` of its own.  An inline constraint's is an operand
@@ -2297,6 +2326,8 @@ public:
                 }
                 brd = std::max(0, brd - 1);
             }
+            if (kind_is(t, TK::Comma) && !braces.empty() && brace_ctx.back() == std::pair<int, int>(pd, bd))
+                brace_facts[braces.back()].holds_list = true;
             if (kind_is(t, TK::Semicolon)) {
                 // A `;` at the brace's own depth makes the brace a statement
                 // block.  No expression brace can hold one.
@@ -2313,6 +2344,7 @@ public:
             if (kind_is(t, TK::EndGroupKeyword))
                 in_covergroup = false;
         }
+        mark_nested_blocks(tokens, brace_facts);
         mark_property_expressions(tokens);
         mark_subroutine_formals(tokens);
         mark_named_items(tokens);
