@@ -14729,6 +14729,45 @@ TEST_CASE("formatter: a declaration's later line has no statement column", "[for
     CHECK(format_source(expected, opts) == expected);
 }
 
+// Nor is the later line of a list of assignments, in front of or after its `,`.
+TEST_CASE("formatter: a later assignment of a list has no statement column", "[formatter][regression]") {
+    FormatOptions opts = two_space_options();
+    opts.statement.align = true;
+    const std::string expected = "module m;\n"
+                                 "  defparam u.a = 1, // c\n"
+                                 "      u.bbbbbb = 2;\n"
+                                 "  defparam u.a = 1 // c\n"
+                                 "      , u.bbbbbb = 2;\n"
+                                 "  assign a = 1, // c\n"
+                                 "         bbbbbb = 2;\n"
+                                 "  specify\n"
+                                 "    specparam a = 1, // c\n"
+                                 "        bbbbbb = 2;\n"
+                                 "  endspecify\n"
+                                 "  assign x        = 1;\n"
+                                 "  assign yyyyyyyy = 1;\n"
+                                 "endmodule\n";
+    CHECK(format_source(expected, opts) == expected);
+    // The `,` of a case item's labels is not the statement's.
+    const std::string labels = "module m;\n"
+                               "  always_comb\n"
+                               "    case (a)\n"
+                               "      A, // c\n"
+                               "      B: x   = 1;\n"
+                               "      C: yyy = 1;\n"
+                               "      D, // c\n"
+                               "      (b <= c): x = 1;\n"
+                               "      (d <= e): y = 1;\n"
+                               "      a <= 1: x   = 1;\n"
+                               "      a <= 2: yyy = 1;\n"
+                               "    endcase\n"
+                               "endmodule\n";
+    CHECK(format_source(labels, opts) == labels);
+    opts.statement.lhs_min_width = 12;
+    CHECK(format_source("module m;\n  defparam u.a = 1, // c\n      u.bbbbbb = 2;\nendmodule\n", opts) ==
+          "module m;\n  defparam u.a = 1, // c\n      u.bbbbbb = 2;\nendmodule\n");
+}
+
 TEST_CASE("formatter: a prefix operator after several attributes or a scoped event", "[formatter][regression]") {
     const std::string expected = "module m;\n"
                                  "  initial begin\n"

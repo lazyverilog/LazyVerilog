@@ -4715,9 +4715,16 @@ private:
             if (tokens[k].immutable.syntax.role == TokenRole::CaseItemColon ||
                 tokens[k].immutable.syntax.role == TokenRole::LabelColon)
                 end_prefix(k);
-            if (kind_is(tokens[k], TK::Semicolon) || is_assignment_op(tokens[k].lex.kind))
+            // No stop at an operator: a case item's label can hold a `<=`.
+            if (kind_is(tokens[k], TK::Semicolon))
                 break;
         }
+        // `defparam a = 1, // c` / `b = 2;` -- the later line of a statement is
+        // no row of its own.  A labelled statement starts after its label:
+        // `A, // c` / `B: x = 1;`.
+        const size_t item = tokens[target].immutable.syntax.item_first;
+        if (item != npos && item_start(tokens, item, line.end) < line.first)
+            return npos;
         if (kind_is(tokens[target], TK::AssignKeyword))
             end_prefix(target);
         // What else stands before the target is no part of the row here
