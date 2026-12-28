@@ -26,6 +26,10 @@ This branch only carries these files: never merge it.
 ## 2. Next steps, in this order
 
 **Bug phase (the owner's answer, 2026-12-28: "버그로").** Merged PRs: end of `sweep/DONE.md`. #395 to #402 are merged.
+**2026-12-28, later:** #418 (server ends with its client; #413 stays open until a release), #419 and #420 merged; main f2d6fc0 is the tree
+the whole Linux suite passed on. Filed with causes and directions: #414 comments beside a line break, #415 implied constraint sets (bracket
+kinds decided inner first), #417 header lines after a comment (the owner has to choose 4 columns, as clang-format, or 2). Known and small:
+`@ev[3] x <= y` prints `@ev [3] x`; two `ifdef` blocks in one event list can need two passes (old, `||` does it too).
 Tip for a stack: after a squash merge the next PR shows a conflict and starts no CI. Its tree is right as it is, so push a merge commit of
 main with that same tree, but only when main's tree is the tree of the commit it stands on. macOS was green for #396 to #398; for #399 one macOS
 job was cancelled, and for #400 to #402 not every macOS job was awaited: look at main's run before a release.

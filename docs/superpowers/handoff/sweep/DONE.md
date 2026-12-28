@@ -89,3 +89,6 @@
 | the scaling helper's self-check failed in CI with nothing wrong | #407 | independent review; Windows and darwin-arm64 green, darwin-x64 not awaited |
 | `++ i` after several attributes or `@pkg::ev` | #409 | independent review; green on every platform |
 | a later line of a statement got the statement column | #410 | independent review; green on every platform |
+| the server outlived a killed client while a pipe was held open (#413) | #418 | two reviews; macOS arm64 green, x64 got no runner |
+| an event list breaks after its `or` and `,` | #419 | three reviews; green on every platform |
+| `@$unit::ev`, `@this.ev`, `@C #(3)::ev` read whole (#416) | #420 | independent review; macOS arm64 green, x64 not waited for |
