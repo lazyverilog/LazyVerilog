@@ -323,7 +323,7 @@ enum class BracketKind : uint8_t {
     None,
     ArgList,            // `f(a, b)`, `new(a)`, `sub u (...)`: a call-shaped list
     PortList,           // `module m (input a);`
-    ParamList,          // any `#(` but a class's own: header, instance override, specialization
+    ParamList,          // any `#(` of no kind below: a specialization, a type's parameters
     SubroutineFormals,  // `function void f(int a);`, and the formals of a declared
                         // `sequence s(a)`, `property p(a)`, `let f(a)`, `covergroup g(int a)`,
                         // `checker c(logic a)`
@@ -345,18 +345,18 @@ enum class BracketKind : uint8_t {
     ConstraintBrace,    // `constraint c {`, a `dist {...}` list, a coverpoint's bins body
                         // `coverpoint x {`; the first and last are statement blocks
                         // (ScopeOpen), a `dist` list is not
-    ClassParameterPorts,  // a class's own parameter ports: `class c #(type T = int)` -- not
-                          // `extends p #(T)`, which is a ParamList
+    ParameterPorts,     // a declaration's own: `module m #(int W = 8)`, `class c #(type T = int)`
+                        // -- not `extends p #(T)` or a port's `t #(1) x`, each a ParamList
     InstancePorts,      // an instance's connections: `sub u (.a(a))`, `sub u2 (a), u3 (b)`,
                         // `u_arr[3:0] (...)`, a `bind`'s instance
     GateTerminals,      // a named gate primitive's terminals: `and g1 (y, a, b)`
     InstanceParams,     // an instance's parameter overrides: `sub #(.W(8)) u (...)`
 };
 
-// A `#(`: any ParamList, a class's own parameter ports, an instance's
+// A `#(`: any ParamList, a declaration's own parameter ports, an instance's
 // overrides.
 constexpr bool is_parameter_list(BracketKind k) {
-    return k == BracketKind::ParamList || k == BracketKind::ClassParameterPorts || k == BracketKind::InstanceParams;
+    return k == BracketKind::ParamList || k == BracketKind::ParameterPorts || k == BracketKind::InstanceParams;
 }
 
 // A `(` that opens a list -- a call's arguments, a port list, a `#(...)`, a

@@ -409,6 +409,34 @@ TEST_CASE("formatter: module header imports and include parameters are multiline
     CHECK(format_source(expected, opts) == expected);
 }
 
+// A port's or a parameter's type may take parameters of its own: that `#(` is
+// no parameter port list, so it takes no line per parameter, whatever stands
+// before it in the header (a `}` used to decide it).
+TEST_CASE("formatter: a type's parameters in a header stay on their line", "[formatter]") {
+    FormatOptions opts;
+    opts.indent_size = 2;
+    const std::string expected = "module m #(\n"
+                                 "  parameter type T = t #(1),\n"
+                                 "  int B = 2\n"
+                                 ")(\n"
+                                 "  output t #(1, 2) a,\n"
+                                 "`ifdef X\n"
+                                 "  output f = '{0, 1},\n"
+                                 "`endif\n"
+                                 "  output t #(1) b,\n"
+                                 "`ifdef X\n"
+                                 "`else\n"
+                                 "  output z\n"
+                                 "`endif\n"
+                                 ");\n"
+                                 "endmodule\n"
+                                 "class c #(\n"
+                                 "  type T = p #(8)\n"
+                                 ");\n"
+                                 "endclass\n";
+    CHECK(format_source(expected, opts) == expected);
+}
+
 TEST_CASE("formatter: multiple module header imports stay as separate clauses", "[formatter]") {
     FormatOptions opts;
     opts.default_indent_level_inside_outmost_block = 0;
