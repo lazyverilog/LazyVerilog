@@ -2506,7 +2506,7 @@ public:
         // DeclarationStart, PackedDimensionOpen, EnumValueAssign, ModportDirection,
         // DeclaratorName, InitializerAssign, ConnectionOpen,
         // TrailingDimensionOpen, a delay's DelayHash and Grouping, InstancePorts, InstanceParams and
-        // GateTerminals, a `,`'s ItemComma or ListComma, a header's item_body,
+        // GateTerminals, a `,`'s ItemComma or ListComma, an EventSeparator, a header's item_body,
         // and a brace-body member's member_kind.
         if (items == Items::Parse)
             StructureParser(tokens).run();

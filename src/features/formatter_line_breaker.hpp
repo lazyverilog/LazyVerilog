@@ -184,8 +184,11 @@ inline int precedence_of(TK kind) {
 // a PrefixOperator `<=`, which still assigns) is an assignment, any other
 // (RelationalLessEqual) compares -- TokenAnnotator.cpp:2514-2519, where a
 // Verilog `<=` assigns at the line's own level when no assignment came first.
-// A `?` is a conditional's only with its TernaryQuestion role.
+// A `?` is a conditional's only with its TernaryQuestion role.  The `or` or `,`
+// between two events binds looser than any operator in one.
 inline int precedence_at(const TokenStream& t, size_t i) {
+    if (role_of(t[i]) == TokenRole::EventSeparator)
+        return kComma;
     if (t[i].lex.kind == TK::LessThanEquals)
         return role_of(t[i]) == TokenRole::RelationalLessEqual ? kRelational : kAssignment;
     if (t[i].lex.kind == TK::Question) // a digit of `4'b1?0` is no operator
@@ -444,11 +447,13 @@ inline bool owns_statement_body(const Tok& first) {
 // an assignment or any binary operator above it, and the operators Verilog
 // lexing forces to prec::Comma (`|->`, `|=>`, `*>`, `=>`;
 // FormatTokenLexer.cpp:316-330) -- a break goes after any of them.  Not a
-// `,` nor a conditional's `?`/`:`.
+// `,` nor a conditional's `?`/`:`.  What parts two events is one, an `or` or a
+// `,`: our choice, clang-format does not break `@(posedge a or posedge b)`.
 inline bool is_binary_level(const Tok& x, int level) {
     if (is_conditional(x))
         return false;
-    return level >= kAssignment || (level == kComma && x.lex.kind != TK::Comma);
+    return level >= kAssignment ||
+           (level == kComma && (x.lex.kind != TK::Comma || role_of(x) == TokenRole::EventSeparator));
 }
 
 // The macro arguments `open` opens, around t[i], are no call's: they hold

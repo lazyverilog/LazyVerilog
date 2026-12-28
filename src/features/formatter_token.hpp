@@ -465,6 +465,7 @@ enum class TokenRole : uint8_t {
                          // declarators, instances, modport items, case labels (`logic a, b;`,
                          // `sub u1 (...), u2 (...);`)
     ListComma,           // any other `,`: between the elements of the bracket it is in (`f(a, b)`)
+    EventSeparator,      // the `or` or `,` between two events: `@(a or b)`, `@((a, b) or c)`
     DeclarationStart,    // the first token (past attributes) of an item or brace-body member that
                          // declares variables var_declaration lines up: `logic [7:0] a;`,
                          // `my_t b = 1;`, `const int c = 2;` (not `memory u();`, `a[i] <= d;`)
@@ -490,8 +491,10 @@ enum class TokenRole : uint8_t {
 constexpr bool opens_scope(TokenRole r) { return r == TokenRole::ScopeOpen || r == TokenRole::ForkBlock; }
 
 
-// A `,` of either kind: ItemComma or ListComma.
-constexpr bool separates(TokenRole r) { return r == TokenRole::ItemComma || r == TokenRole::ListComma; }
+// What parts the elements of an item or a list: a `,`, or an event list's `or`.
+constexpr bool separates(TokenRole r) {
+    return r == TokenRole::ItemComma || r == TokenRole::ListComma || r == TokenRole::EventSeparator;
+}
 
 // clang's TT_ConditionalExpr: a conditional's `?` (not a digit of `4'b1?0`)
 // and the `:` answering it, inside `[...]` too.
