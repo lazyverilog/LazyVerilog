@@ -1349,6 +1349,42 @@ TEST_CASE("index cache: macros, clocking blocks and DPI imports are served from 
     CHECK(def->col == 8);
 }
 
+TEST_CASE("index cache: a shard is keyed on the defines it was parsed with", "[index-cache]") {
+    // A reload folds the projects one after the other and only then starts a new
+    // burst: the defines can change while a file of the old one is being read.
+    CacheProject project("keyed-on-own-defines");
+    project.write("inc.svh", "`ifdef WIDE\nmodule h_wide; endmodule\n`else\n"
+                             "module h_narrow; endmodule\n`endif\n");
+    project.write("a.sv", "`include \"inc.svh\"\n`ifdef WIDE\nmodule a_wide; endmodule\n`else\n"
+                          "module a_narrow; endmodule\n`endif\n");
+    project.write("lazyverilog.toml", "");
+    const auto root = project.root();
+    const auto modules = [&](Analyzer& analyzer, const std::vector<std::string>& defines) {
+        auto resolver = std::make_shared<ProjectRootResolver>();
+        analyzer.set_project_index_publish_debounce_ms(0);
+        analyzer.set_project_root_resolver(resolver);
+        analyzer.set_parse_inputs_for_root(root, defines, {}, Analyzer::Reindex::Deferred);
+        analyzer.set_project_config({}, {}, {(root / "a.sv").string()},
+                                    std::make_shared<IndexCacheStorage>(resolver));
+        analyzer.wait_for_background_index_idle();
+        analyzer.wait_for_index_cache_writes_idle();
+        std::set<std::string> names;
+        for (const auto& [name, at] : analyzer.project_index_snapshot()->module_by_name)
+            names.insert(name);
+        return names;
+    };
+    {
+        Analyzer analyzer;
+        analyzer.set_background_index_hook_for_testing([&](const std::string&, bool built) {
+            if (built)
+                analyzer.set_parse_inputs_for_root(root, {"WIDE"}, {}, Analyzer::Reindex::Deferred);
+        });
+        modules(analyzer, {});
+    }
+    Analyzer changed;
+    CHECK(modules(changed, {"WIDE"}) == std::set<std::string>{"a_wide", "h_wide"});
+}
+
 TEST_CASE("index cache: an unchanged implicit project is served from the user cache",
           "[index-cache]") {
     // The implicit project's version of the test above, through the storage
