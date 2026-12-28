@@ -3292,6 +3292,57 @@ TEST_CASE("a file that one includes and another would include stops the rename",
     }
 }
 
+TEST_CASE("a rename reads again what changed on the disk with no event", "[rename-complete][on-disk]") {
+    const std::string use = "module m;\n  C c;\n  initial c.fld = 1;\nendmodule\n";
+    const Project project("fld", {{"a.sv", "class C; int <fld>; endclass\n"},
+                                  {"b.sv", use},
+                                  {"c.sv", "`define M\nmodule n;\n`include \"h.svh\"\nendmodule\n"},
+                                  {"d.sv", "`include \"g.svh\"\nmodule d; endmodule\n"},
+                                  {"g.svh", "`define G 1\n"},
+                                  // Not to be read without what `include`s it.
+                                  {"h.svh", "`ifdef M\n  C c;\n`endif\n"}});
+    Analyzer analyzer;
+    project.load(analyzer, "a.sv", false);
+    CHECK_FALSE(analyzer.read_again_what_changed());
+    CHECK_FALSE(analyzer.read_again_what_changed());
+
+    const auto write = [&](const std::string& file, const std::string& text) {
+        std::ofstream(project.dir / file, std::ios::binary) << text;
+    };
+    // The lines that a rename changes, of each file.
+    const auto renamed = [&] {
+        analyzer.read_again_what_changed();
+        REQUIRE(analyzer.wait_until_read());
+        const auto& file = project.file("a.sv");
+        const auto at = Project::position(file.text, file.marks.front());
+        std::string refusal, lines;
+        for (const auto& place : analyzer.rename_locations(project.uri("a.sv"), at.line,
+                                                           at.character, "other", refusal))
+            lines += fs::path(path_from_file_uri(place.uri)).filename().string() + ":" +
+                     std::to_string(place.line + 1) + " ";
+        CHECK(refusal.empty());
+        return lines;
+    };
+    CHECK(renamed() == "a.sv:1 b.sv:3 ");
+    write("b.sv", "// moved\n" + use);
+    CHECK(renamed() == "a.sv:1 b.sv:4 ");
+    write("d.sv", "module d;\n  C c;\n  initial c.fld = 1;\nendmodule\n");
+    CHECK(renamed() == "a.sv:1 b.sv:4 d.sv:3 ");
+    write("h.svh", "`ifdef M\n  C c;\n  initial c.fld = 1;\n`endif\n");
+    CHECK(renamed() == "a.sv:1 b.sv:4 d.sv:3 h.svh:3 ");
+    fs::remove(project.dir / "b.sv");
+    CHECK(renamed() == "a.sv:1 d.sv:3 h.svh:3 ");
+    CHECK_FALSE(analyzer.read_again_what_changed());
+    write("b.sv", use);
+    // The size and the time that the user sees can be as before.
+    const auto time = fs::last_write_time(project.dir / "d.sv");
+    write("d.sv", "module d;\n  C c;\n  initial\n c.fld=1;\nendmodule\n");
+    fs::last_write_time(project.dir / "d.sv", time);
+#ifndef _WIN32 // which keeps no other time
+    CHECK(renamed().find("d.sv:4 ") != std::string::npos);
+#endif
+}
+
 TEST_CASE("macros that call each other many times over do not hold up a rename",
           "[rename-complete][macro-rename]") {
     std::string defines = "`ifdef OFF\n`define A0 c.fld +\n";

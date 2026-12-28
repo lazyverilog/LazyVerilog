@@ -4,6 +4,7 @@
 #include "analyzer.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
+#include "index_cache.hpp"
 #include "project_names.hpp"
 #include "string_utils.hpp"
 #include "unread_names.hpp"
@@ -1709,6 +1710,62 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     }
     sort_places(result);
     return result;
+}
+
+bool Analyzer::read_again_what_changed() {
+    std::unordered_set<std::string> open;
+    {
+        const std::lock_guard<std::mutex> lock(map_mutex_);
+        for (const auto& [uri, state] : docs_)
+            if (state)
+                open.insert(uri_from_path(state->normalized_path));
+    }
+    struct Closed {
+        std::string uri;
+        const SyntaxIndex* index;
+        std::optional<FileStamp> known{}, now{};
+        bool looked{false}, same{false};
+    };
+    const auto extra = extra_index_snapshot_ptr();
+    std::vector<Closed> files;
+    {
+        const std::lock_guard<std::mutex> lock(on_disk_mutex_);
+        for (const auto& each : *extra)
+            if (each.index && each.index->lists_unlisted_names && !open.contains(each.uri)) {
+                files.push_back({each.uri, each.index.get()});
+                if (const auto it = on_disk_.find(each.uri); it != on_disk_.end()) {
+                    files.back().known = it->second;
+                    files.back().looked = true;
+                }
+            }
+    }
+    in_parallel(files.size(), [&](size_t i) {
+        auto& file = files[i];
+        const auto path = path_from_file_uri(file.uri);
+        // The time before the text: what is written in between has another one.
+        file.now = file_stamp(path);
+        file.same = file.looked && file.now == file.known;
+        if (file.same || !file.now)
+            return;
+        const auto digest = IndexCache::digest_file(path);
+        file.same = digest && file.index->text_digest == std::pair{digest->lo, digest->hi};
+    });
+    std::vector<std::string> changed, deleted;
+    {
+        const std::lock_guard<std::mutex> lock(on_disk_mutex_);
+        for (auto& file : files) {
+            if (!file.same)
+                (file.now ? changed : deleted).push_back(file.uri);
+            // One that cannot be read as it is now is not asked for again.
+            on_disk_[file.uri] = file.now;
+        }
+    }
+    if (changed.empty() && deleted.empty())
+        return false;
+    std::cerr << "[lazyverilog] " << changed.size() + deleted.size()
+              << " files changed on the disk unreported\n";
+    refresh_changed_extra_files(changed, deleted);
+    return true;
 }
 
 std::vector<Location> Analyzer::rename_locations(const std::string& uri, int line, int col,

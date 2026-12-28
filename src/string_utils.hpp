@@ -512,6 +512,37 @@ inline std::optional<std::string> read_file_text_optional(const std::filesystem:
 #endif
 }
 
+/// What tells that a file was written, without reading it.
+struct FileStamp {
+    int64_t written{0}, changed{0}; ///< `changed` also when the old time was put back
+    uint64_t size{0};
+    bool operator==(const FileStamp&) const = default;
+};
+/// Of the file at @p path; nullopt when there is none.
+inline std::optional<FileStamp> file_stamp(const std::filesystem::path& path) {
+#ifndef _WIN32
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0)
+        return std::nullopt;
+#ifdef __APPLE__
+    const auto &written = info.st_mtimespec, &changed = info.st_ctimespec;
+#else
+    const auto &written = info.st_mtim, &changed = info.st_ctim;
+#endif
+    const auto count = [](const timespec& at) {
+        return int64_t(at.tv_sec) * 1'000'000'000 + int64_t(at.tv_nsec);
+    };
+    return FileStamp{count(written), count(changed), uint64_t(info.st_size)};
+#else
+    std::error_code time_ec, size_ec;
+    const auto written = std::filesystem::last_write_time(path, time_ec);
+    const auto size = std::filesystem::file_size(path, size_ec);
+    if (time_ec || size_ec)
+        return std::nullopt;
+    return FileStamp{int64_t(written.time_since_epoch().count()), 0, uint64_t(size)};
+#endif
+}
+
 inline std::string read_file_text_or_empty(const std::filesystem::path& path) {
     return read_file_text_optional(path).value_or(std::string{});
 }

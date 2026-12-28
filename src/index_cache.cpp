@@ -56,7 +56,8 @@ constexpr uint32_t kMagic = 0x5849564c;  // "LVIX", little end first
 // 41: the same bytes, parsed with macros whose parameter list goes on after a `\`.
 // 42: the words the text of its macros writes, what it can `include`,
 // and the call that wrote a declaration.
-constexpr uint32_t kFormatVersion = 42;
+// 43: the digest of the text a shard was read from.
+constexpr uint32_t kFormatVersion = 43;
 // Written and compared in native byte order, like every other number here --
 // which means it cannot, on its own, detect the foreign-endian file it is named
 // for: kMagic above is a native u32 too and already fails first on one.  It is
@@ -880,7 +881,7 @@ static_assert(sizeof(names::Use) == 28, "names::Use changed: update codec + kFor
 static_assert(sizeof(names::Import) == 24, "names::Import changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Pasted) == 24, "names::Pasted changed: update codec + kFormatVersion");
 static_assert(sizeof(names::Graph) == 264, "names::Graph changed: update codec + kFormatVersion");
-static_assert(sizeof(SyntaxIndex) == 920, "SyntaxIndex changed: update codec + kFormatVersion");
+static_assert(sizeof(SyntaxIndex) == 936, "SyntaxIndex changed: update codec + kFormatVersion");
 #endif
 
 /// @p path in a spelling the OS will open even when it is long.
@@ -1653,6 +1654,8 @@ std::string serialize_index_shard(const IndexCache::Key& key, const SyntaxIndex&
     w.seq(index.unlisted_names, [&](const std::string& name) { w.str(name); });
     w.seq(index.macro_words, [&](const std::string& word) { w.str(word); });
     w.seq(index.includes_named, [&](const std::string& name) { w.str(name); });
+    w.u64(index.text_digest.first);
+    w.u64(index.text_digest.second);
 
     w.boolean(index.names != nullptr);
     if (index.names)
@@ -1756,6 +1759,8 @@ std::optional<IndexCache::Loaded> deserialize_index_shard(std::string_view bytes
     index.unlisted_names = r.seq<std::string>([&] { return std::string(r.str()); });
     index.macro_words = r.seq<std::string>([&] { return std::string(r.str()); });
     index.includes_named = r.seq<std::string>([&] { return std::string(r.str()); });
+    index.text_digest.first = r.u64();
+    index.text_digest.second = r.u64();
 
     if (r.boolean())
         index.names = read_names(r);

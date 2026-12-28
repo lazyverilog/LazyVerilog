@@ -141,6 +141,10 @@ dot. So does a default of a parameter, which only a call without that argument w
 A file that a switched-off branch of the target's file `include`s, and another file
 reads: its names mean what they do there, so a bare use of the name in it refuses.
 
+A client can report no change of a closed file. So a rename first compares each with the
+digest its shard was read from, or its time and size once that is done, and reads again
+what differs (`Analyzer::read_again_what_changed()`).
+
 Not looked for there: a name that such a macro puts together with ` `` `, the text of a
 macro that only the configuration defines, a header named by a macro (`` `include `HDR ``).
 

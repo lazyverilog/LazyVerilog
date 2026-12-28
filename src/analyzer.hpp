@@ -3,6 +3,7 @@
 #include "filelist.hpp"
 #include "index_cache.hpp"
 #include "parse_inputs.hpp"
+#include "string_utils.hpp"
 #include "syntax_index.hpp"
 #include <atomic>
 #include <chrono>
@@ -873,6 +874,12 @@ class Analyzer {
     void refresh_changed_extra_files(const std::vector<std::string>& changed_uris,
                                      const std::vector<std::string>& deleted_uris = {});
 
+    /// The same for each closed file of the index that is not on the disk as it was
+    /// read, for a rename: a client can report no change (`git pull` beside a Neovim
+    /// on Linux), and a use nobody has read would keep the old name.  Reads a file
+    /// once, and then looks at its time and size.  Whether there was one.
+    bool read_again_what_changed();
+
     /// Return project-file index shards.
     ///
     /// DocumentState is kept only for open buffers, so callers must treat
@@ -1358,6 +1365,9 @@ class Analyzer {
                        const std::vector<std::shared_ptr<const DocumentState>>& states,
                        const std::vector<ExtraIndexInfo>& extra, Expand expand,
                        bool current, ExpandedByUri& known) const;
+    std::mutex on_disk_mutex_;
+    /// By URI, the files as read_again_what_changed() found them; none for no file.
+    std::unordered_map<std::string, std::optional<FileStamp>> on_disk_;
     mutable std::mutex last_rename_mutex_;
     mutable LastRename last_rename_;
     mutable std::shared_ptr<const ProjectIndexSnapshot> project_index_snapshot_cache_;

@@ -457,6 +457,9 @@ struct SyntaxIndex {
     std::vector<std::string> macro_words;
     /// What it `include`s in any branch of a conditional, see names::includes_in().
     std::vector<std::string> includes_named;
+    /// Of the text all this was read from, as IndexCache::Digest: whether the file
+    /// still has it.  Set with `lists_unlisted_names`.
+    std::pair<uint64_t, uint64_t> text_digest{};
 
     /// Build index from a parsed SyntaxTree.
     /// @param source  the text of the file @p tree was parsed from: with @p restrict_to_uri,
