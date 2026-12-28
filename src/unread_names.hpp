@@ -3,6 +3,7 @@
 #include "name_graph.hpp"
 
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -29,6 +30,10 @@ struct UnreadName {
     bool key{false};      ///< it can stand as in `'{a: 1}`
     bool binds{false};    ///< a `bind`, or `task i.f();`: those of a module, an interface
     bool inherits{false}; ///< a class, a `with`, or `function void c::f();`: of a class
+    /// It is no name but an `include` of a file with the name, whose text nobody read
+    /// as a part of this one.  `dotted`: what is not told by where the `include` stands.
+    bool includes{false};
+    std::string file; ///< the uri of that file
 };
 /// What stands before a word in the text of a macro.
 enum class Before : uint8_t {
@@ -52,6 +57,15 @@ using Writers = std::unordered_map<std::string, std::vector<Writes>>;
 /// the calls of one that @p graph has no such name of.
 std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
                                      std::string_view only = {}, const Writers& writers = {});
+/// By how an `include` is written, see includes_in(), the uri of what it finds, and
+/// UnreadName::dotted.
+struct IncludedFile {
+    std::string file;
+    bool dotted{false};
+};
+using Includes = std::map<std::string, IncludedFile>;
+/// The places in @p text of @p wanted.
+std::vector<UnreadName> unread_includes(std::string_view text, const Includes& wanted);
 
 /// The `define on line @p line of @p text, 1-based, with all lines it goes on for
 /// and what stands before it blanked; empty if there is none.
@@ -124,13 +138,16 @@ std::string without_comments(std::string_view text);
 /// The words in the `define`s in @p text, but for comments: all that written_by() can
 /// find there, and its parameters and strings, which it tells apart.  Sorted.
 std::vector<std::string> macro_words(std::string_view text);
-/// The files that @p text `include`s, as it names them, in whatever branch of a
-/// conditional; without what leads out of a directory.  Sorted.
-/// One as often as it is `include`d.
+/// The `include`s of @p text in whatever branch of a conditional, each as it is
+/// written behind its opening delimiter, which stays: `"a.svh`, `<a.svh`.  Not those in
+/// the text of a macro.  Sorted; one as often as it is there.
 std::vector<std::string> includes_in(std::string_view text);
-/// Calls @p f with each of them and the place of its `include`.
-void each_include(std::string_view text, const std::function<void(size_t, std::string)>& f);
-/// Whether the file at @p uri can be what an `include` of @p path, see includes_in(), means.
+/// Calls @p f with the place of each of them, and with it.
+void each_include(std::string_view text,
+                  const std::function<void(size_t, std::string_view)>& f);
+/// The path of one of includes_in() without what leads out of a directory.
+std::string included_path(std::string_view spelling);
+/// Whether the file at @p uri can be what an `include` of @p path, see included_path(), means.
 bool is_included_as(std::string_view uri, std::string_view path);
 /// Calls @p f with what stands in the parentheses of every macro call in @p text,
 /// those of a call in it included, and what a `define has there.

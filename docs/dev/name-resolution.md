@@ -138,9 +138,12 @@ the nearest. What stands before the name in that text counts: a bare `clk` is of
 module around the call, only `u.clk` can be of another, and a member of a struct needs the
 dot. So does a default of a parameter, which only a call without that argument writes.
 
-When a switched-off branch `include`s a file that has the name, the file with that branch
-is read with it: only so is it known what the name means there. The text is one, so the
-modules on both sides change together.
+When a switched-off branch `include`s a file that has the name, or one that leads to such a
+file, the file with that branch is read with it: only so is it known what the name means
+there. The text is one, so the modules on both sides change together; where two modules
+read it in the same way and only one is asked for, the rename stops. Which file an
+`include` finds is `IncludeSearch`'s answer, and a place counts as read when the parser came
+to it. An `include` that the text of a macro has, or whose path is a macro, is not looked at.
 
 A client can report no change of a closed file. So a rename first compares each with the
 digest its shard was read from, or its time and size once that is done, and reads again

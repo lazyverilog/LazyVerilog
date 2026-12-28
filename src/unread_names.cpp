@@ -475,32 +475,48 @@ std::vector<std::string> macro_words(std::string_view text) {
     return {words.begin(), words.end()};
 }
 
-void each_include(std::string_view text, const std::function<void(size_t, std::string)>& f) {
-    constexpr std::string_view kInclude = "`include";
-    for (auto at = text.find(kInclude); at != text.npos; at = text.find(kInclude, at)) {
-        const auto start = at;
+void each_include(std::string_view text,
+                  const std::function<void(size_t, std::string_view)>& f) {
+    constexpr std::string_view kInclude = "`include", kDefine = "`define";
+    size_t at = 0;
+    for (auto next = text.find(kInclude); next != text.npos; next = text.find(kInclude, at)) {
+        while (at < next) {
+            if (const auto past = past_quiet(text, at); past != at)
+                at = past;
+            else if (text.compare(at, kDefine.size(), kDefine) == 0)
+                at = past_line(text, at);
+            else
+                ++at;
+        }
+        if (at != next) // in a comment, or in the text of a macro
+            continue;
         const auto first = past_space(text, at += kInclude.size());
         if (first >= text.size() || (text[first] != '"' && text[first] != '<'))
             continue;
         const auto last = text.find_first_of("\">\n", first + 1);
         if (last == text.npos || text[last] == '\n')
             continue;
-        std::string path(text.substr(first + 1, last - first - 1));
-        std::ranges::replace(path, '\\', '/');
-        for (const std::string_view up : {"/../", "/./"})
-            if (const auto after = path.rfind(up); after != path.npos)
-                path.erase(0, after + up.size());
-        while (path.starts_with("../") || path.starts_with("./"))
-            path.erase(0, path.find('/') + 1);
-        f(start, std::move(path));
+        f(next, text.substr(first, last - first));
+        at = last + 1;
     }
 }
 
 std::vector<std::string> includes_in(std::string_view text) {
     std::vector<std::string> found;
-    each_include(text, [&](size_t, std::string path) { found.push_back(std::move(path)); });
+    each_include(text, [&](size_t, std::string_view path) { found.emplace_back(path); });
     std::ranges::sort(found);
     return found;
+}
+
+std::string included_path(std::string_view spelling) {
+    std::string path(spelling.substr(1));
+    std::ranges::replace(path, '\\', '/');
+    for (const std::string_view up : {"/../", "/./"})
+        if (const auto after = path.rfind(up); after != path.npos)
+            path.erase(0, after + up.size());
+    while (path.starts_with("../") || path.starts_with("./"))
+        path.erase(0, path.find('/') + 1);
+    return path;
 }
 
 bool is_included_as(std::string_view uri, std::string_view path) {
@@ -896,6 +912,28 @@ std::vector<UnreadName> unread_names(std::string_view text, const Graph& graph,
             ++at;
         }
     }
+    return found;
+}
+
+std::vector<UnreadName> unread_includes(std::string_view text, const Includes& wanted) {
+    std::vector<UnreadName> found;
+    if (wanted.empty())
+        return found;
+    const auto [binds, inherits] = without_a_dot(text);
+    each_include(text, [&](size_t at, std::string_view spelling) {
+        const auto it = wanted.find(std::string(spelling));
+        if (it == wanted.end())
+            return;
+        UnreadName each;
+        each.offset = at;
+        each.line = 1 + int(std::ranges::count(text.substr(0, at), '\n'));
+        each.dotted = it->second.dotted;
+        each.binds = binds;
+        each.inherits = inherits;
+        each.includes = true;
+        each.file = it->second.file;
+        found.push_back(std::move(each));
+    });
     return found;
 }
 

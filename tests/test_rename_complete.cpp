@@ -3304,6 +3304,42 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
                {"a.svh", "logic clk;\n"},
                {"f.svh", "logic clk;\n"}},
               "a.svh:1 f.svh:1 p.sv:7 "},
+             // Only in a switched-off part of the fragment as well.
+             {{{"p.sv", "module p(input logic <clk>);\n" + off + "endmodule\n"},
+               {"q.sv", with_other},
+               {"f.svh", "`ifdef FORMAL\nassert property (@(posedge clk) 1);\n`endif\n"}},
+              "refused"}, // read in neither place at first: which is not told apart
+             // Through a file nobody else `include`s, which switches it off too.
+             {{{"p.sv", "module p(input logic <clk>);\n`ifdef A\n`include \"g.svh\"\n`endif\nendmodule\n"},
+               {"q.sv", with_other},
+               {"g.svh", "`ifdef B\n`include \"f.svh\"\n`endif\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 "},
+             // Another file of that name is read.
+             {{{"p.sv", "module p(input logic <clk>);\n`include \"sub/f.svh\"\n" + off + "endmodule\n"},
+               {"q.sv", with_other},
+               {"sub/f.svh", "wire z;\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 q.sv:1 "},
+             // The first reading that has it has not all of them.
+             {{{"q.sv", "module q(input logic <clk>);\n`include \"f.svh\"\nendmodule\n"},
+               {"p.sv", "module p(input logic clk);\n`ifdef C\nwire z;\n`elsif D\n`include \"f.svh\"\n"
+                        "`endif\nendmodule\nmodule r(input logic clk);\n" + off + "endmodule\n"},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "f.svh:1 p.sv:1 p.sv:8 q.sv:1 "},
+             // One that its guard keeps out where it stands, and is read.
+             {{{"p.sv", "`include \"d.svh\"\n`include \"e.svh\"\nmodule p(input logic <clk>);\n`ifdef A\n"
+                        "`include \"d.svh\"\n`endif\nendmodule\n"},
+               {"d.svh", "`ifndef D\n`define D\nfunction void f(int clk); endfunction\n`endif\n"},
+               {"e.svh", "`include \"d.svh\"\n`ifdef B\nint z;\n`endif\n"}},
+              "p.sv:3 "},
+             // None that is read: in a comment, in a macro nobody calls, of no file.
+             {{{"p.sv", "module p(input logic <clk>);\n// `include \"f.svh\"\n/* `include \"f.svh\" */\n"
+                        "`define INC `include \"f.svh\"\n`ifdef SIM\ninitial $display(clk);\n"
+                        "`include \"none/f.svh\"\n`endif\nendmodule\n"},
+               {"q.sv", with_other},
+               {"f.svh", "assert property (@(posedge clk) 1);\n"}},
+              "p.sv:1 p.sv:6 "},
              // Another `clk`: of the unit's package, of a struct, of a function, of
              // another module of the file.
              {{{"p.sv", "module p(input logic <clk>);\nendmodule\n" + off},
@@ -3336,6 +3372,28 @@ TEST_CASE("a file that a switched-off branch includes is of the module there as 
         CAPTURE(refusal);
         CHECK((refusal.empty() ? places : "refused") == each.places);
     }
+}
+
+TEST_CASE("many files with a switched-off include stop no rename of another name",
+          "[rename-complete][off-include]") {
+    std::vector<std::pair<std::string, std::string>> files{
+        {"u.sv", "module u;\nint <data>;\ninitial data = 1;\nendmodule\n"},
+        {"k.sv", "`include \"defs.svh\"\nmodule k; endmodule\n"},
+        {"defs.svh", "package d; typedef struct {int data;} t; endpackage\n"}};
+    for (int i = 0; i < 300; ++i)
+        files.push_back({"m" + std::to_string(i) + ".sv",
+                         "`ifdef UVM\n`include \"defs.svh\"\n`endif\nmodule m" + std::to_string(i) +
+                             "; endmodule\n"});
+    const Project project("data", files);
+    Analyzer analyzer;
+    project.load(analyzer, "u.sv", false);
+    const auto& file = project.file("u.sv");
+    const auto at = Project::position(file.text, file.marks.front());
+    std::string refusal;
+    const auto places = analyzer.rename_locations(project.uri("u.sv"), at.line, at.character,
+                                                  "other", refusal);
+    CHECK(refusal == "");
+    CHECK(places.size() == 2);
 }
 
 TEST_CASE("a rename reads again what changed on the disk with no event", "[rename-complete][on-disk]") {
