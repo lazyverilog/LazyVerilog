@@ -25,14 +25,18 @@ This branch only carries these files: never merge it.
 
 ## 2. Next steps, in this order
 
-**Bug phase (the owner's answer, 2026-12-28: "버그로").** Merged PRs: end of `sweep/DONE.md`. In work, a stack, one PR each:
-#396 macro line ends its element (findings 4, 16, 18); `fix/comment-leads-code` (31, 23); `fix/small-roles`: an operator after a timing
-control, `interconnect` (7), then the comma after several modport names (33); `fix/brace-in-expression`: `with {...} && y`, instance arrays
-of several dimensions, a blank after `/* c */` before `.W`, `coverpoint ~{...}`.
+**Bug phase (the owner's answer, 2026-12-28: "버그로").** Merged PRs: end of `sweep/DONE.md`. Open, a stack, merged in this order, all
+reviewed READY with the whole Linux suite passed: #397 a comment that leads its line (findings 31, 23); #398 operators after a timing control,
+`interconnect` (7); #399 `with {...} && y`, instance arrays of several dimensions, `/* c */ .W`, `coverpoint ~{...}`; #400 the comma after
+several modport names (33; the owner may still say no); #401 `if (a) ++i;`. Each head stands on the one before it. After a squash merge the
+next one shows a conflict: its tree is right as it is, so push a merge commit of main with that same tree (only when main's tree is the
+parent commit's tree).
 Seen fixed on main: findings 1, 2, 5, 6, 8, 10, 12, 13, 21, 22; 3 follows the point-2 rule; of `ALL-OPEN.md`: the crash of a macro
-nested 6000 deep, `case (s) inside`, `initial ##1`, labels first in a block, `(* k *)` / `/* b */ module`, a macro-only struct body.
-`x[a<1]` without blanks is index spacing, no bug. Still open: 32, 17, 25-29, `` a -> {`W} b < 3; `` (the `{` is read as a concatenation),
-an operator after `wait (a)`, `if (a)`, `#x[3]` (`++ i`), an own-line comment in `wire a,` or an event list.
+nested 6000 deep, `case (s) inside`, `initial ##1`, labels first in a block, `(* k *)` / `/* b */ module`, a macro-only struct body,
+`` foo #(3) `I(a) `` and own-line comments in one statement are no longer slow (8000 lines: 0.1 s), AutoFunc's column mix (rewritten).
+`x[a<1]` without blanks is index spacing, no bug.
+Still open, small: 32, 17, 14, 25-29; `` a -> {`W} b < 3; ``; `++ i` after `@a[3]`, `#x[3]`, `wait_order (a, b)`, `(* full *)` and a macro on
+the same line; an operator macro after a `with {...}` block; `with {...} ? :` in a randsequence production.
 
 **Part A is done** (second session): #387 to #393 are merged, all on `sweep/DONE.md`. The rest of this section is history. **Next: the owner's
 answer to section 10.** New findings are at the end of `partA-findings.md`. #379 of the other session is merged, too; ask the owner whether that session is
