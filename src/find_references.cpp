@@ -829,8 +829,10 @@ struct Analyzer::RenameTarget {
 std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
                                                       const std::string& name,
                                                       bool include_declaration,
-                                                      bool this_file_only) const {
+                                                      bool this_file_only,
+                                                      std::string* rename_refusal) const {
     std::vector<Location> result;
+    bool defined = false;
     std::unordered_set<std::string> open;
     const auto add = [&](const SyntaxIndex& index, const std::string& file, const auto& wanted) {
         for (const auto& ref : index.macro_references) {
@@ -839,11 +841,8 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
             auto at = index.source_uri(ref.file_id);
             if (at.empty())
                 at = file;
-            const auto defines = [&](const MacroEntry& each) {
-                return each.name == name && each.file_id == ref.file_id && each.line == ref.line &&
-                       each.col == ref.col;
-            };
-            if (wanted(at) && (include_declaration || std::ranges::none_of(index.macros, defines)))
+            defined |= ref.defines;
+            if (wanted(at) && (include_declaration || !ref.defines))
                 result.push_back({at, ref.line - 1, ref.col, ref.line - 1, ref.end_col});
         }
     };
@@ -869,6 +868,8 @@ std::vector<Location> Analyzer::find_macro_references(const std::string& uri,
                 add(extra.index_ref(), extra.uri,
                     [&](const std::string& at) { return !open.contains(at); });
     }
+    if (rename_refusal && !defined)
+        *rename_refusal = "nothing in the project defines the macro `" + name + "`; not renaming it";
     sort_places(result);
     return result;
 }
@@ -884,7 +885,8 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     const auto& name = target->name;
     for (const auto& ref : get_dynamic_index(*state).macro_references)
         if (ref.name == name && ref.line == target->line + 1 && ref.col == target->col)
-            return find_macro_references(uri, name, include_declaration, this_file_only);
+            return find_macro_references(uri, name, include_declaration, this_file_only,
+                                         rename_refusal);
 
     // A buffer being parsed again has no tree yet.  Without the name in it, it
     // still can tell what the others mean: what it `include`s, imports, inherits.
@@ -1291,13 +1293,16 @@ std::vector<Location> Analyzer::rename_locations_now(const std::string& uri, int
     const auto rule_out = [&](const std::vector<Location>& locations, const RenameTarget* target) {
         if (refusal.empty())
             refusal = clash(target, name->name, new_name);
-        if (!refusal.empty() || !not_indexed || locations.empty())
+        if (!refusal.empty() || locations.empty())
             return;
         std::vector<std::shared_ptr<const DocumentState>> states;
         for (const auto& [open_uri, open_state] : open)
             if (open_state && open_state->tree)
                 states.push_back(open_state);
-        refusal = left_behind(name->name, *state, target, states, *extra, *not_indexed);
+        if (!target && new_name != name->name)
+            refusal = macro_clash(name->name, new_name, states, *extra);
+        if (refusal.empty() && not_indexed)
+            refusal = left_behind(name->name, *state, target, states, *extra, *not_indexed);
     };
     std::vector<Location> locations;
     std::shared_ptr<RenameTarget> target;
@@ -1363,8 +1368,18 @@ class Analyzer::LeftOut {
         std::vector<size_t> given; ///< of the words it calls macros with, as `words`
         std::shared_ptr<const names::Graph> graph; ///< once it is parsed
         std::shared_ptr<const SyntaxIndex> macros; ///< that it defines
+        std::vector<std::pair<std::string, int>> made; ///< see MacroPlace, and the line
         void read(std::string_view text) {
             words = words_of(text);
+            int line = 1;
+            size_t counted = 0;
+            names::each_macro(text, [&](const names::MacroPlace& at) -> size_t {
+                line += int(std::ranges::count(text.substr(counted, at.offset - counted), '\n'));
+                counted = at.offset;
+                if (at.made)
+                    made.emplace_back(at.name, line);
+                return 0;
+            });
             defines = defines_in(text);
             names::each_call_text(text, [&](std::string_view call) {
                 std::ranges::move(words_of(call), std::back_inserter(given));
@@ -1375,6 +1390,39 @@ class Analyzer::LeftOut {
         bool writes(size_t word) const { return std::ranges::binary_search(words, word); }
     };
     static size_t hash(std::string_view word) { return std::hash<std::string_view>{}(word); }
+
+    /// Words of a text that are no macro's call, and the macros it calls.
+    struct Said {
+        std::vector<std::string> words, called;
+        void add(std::string_view text) {
+            names::each_word(text, [&](std::string_view word) {
+                const auto at = size_t(word.data() - text.data());
+                const bool call = at > 0 && text[at - 1] == '`' && (at < 2 || text[at - 2] != '`');
+                (call ? called : words).emplace_back(word);
+            });
+        }
+    };
+    /// What a file gives macros, in the parentheses of its calls, and what its own say.
+    struct Given : Said {
+        std::multimap<std::string, Said> bodies;
+    };
+    static Given given_in(std::string_view text) {
+        Given given;
+        std::set<const char*> params; // the first of each `define's, whose list is no call
+        names::each_define(text, [&](const names::DefineText& define) {
+            given.bodies.emplace(define.name, Said{})->second.add(define.body);
+            if (!define.params.empty())
+                params.insert(define.params.front().data());
+            for (const auto& each : define.defaults)
+                given.add(each);
+        });
+        names::each_call_text(text, [&](std::string_view call) {
+            const auto it = params.lower_bound(call.data());
+            if (it == params.end() || *it >= call.data() + call.size())
+                given.add(call);
+        });
+        return given;
+    }
 
     /// Of @p where the files that neither @p states nor @p extra have read.
     LeftOut(const NotIndexed& where, const std::unordered_set<std::string>& listed,
@@ -1698,6 +1746,107 @@ Analyzer::LeftOut::if_included(
     return std::nullopt;
 }
 
+std::string Analyzer::macro_clash(const std::string& name, const std::string& new_name,
+                                  const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                  const std::vector<ExtraIndexInfo>& extra) {
+    if (names::is_directive(new_name))
+        return "`" + new_name + "` is a directive; not renaming a macro to it";
+    std::string found;
+    const auto look = [&](const SyntaxIndex& index, const std::string& file) {
+        const auto place = [&](SourceFileID id, int line) {
+            const auto uri = index.source_uri(id);
+            return path_from_file_uri(uri.empty() ? file : uri) + ":" + std::to_string(line);
+        };
+        for (const auto& each : index.macro_references)
+            if (found.empty() && each.name == new_name)
+                found = "`" + new_name + "` already names a macro at " + place(each.file_id, each.line);
+        for (const auto& each : index.macros)
+            if (found.empty() && std::ranges::count(each.params, new_name) &&
+                std::ranges::count(names::macros_called(each.body), name))
+                found = "`" + new_name + "` names a parameter at " + place(each.file_id, each.line) +
+                        ", where the macro `" + name + "` is called";
+    };
+    for (const auto& state : states)
+        look(get_dynamic_index(*state), state->uri);
+    for (const auto& each : extra)
+        look(each.index_ref(), each.uri);
+    return found;
+}
+
+std::string Analyzer::made_call(const std::string& name,
+                                const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                const std::vector<ExtraIndexInfo>& extra, const LeftOut& left) {
+    std::map<std::string, const std::string*> texts; // by uri; of a closed file, none
+    for (const auto& state : states)
+        texts.emplace(uri_from_path(state->normalized_path), &state->text);
+    struct Call {
+        std::string made, uri;
+        int line;
+    };
+    std::vector<Call> calls;
+    const auto any = [](std::string_view) { return true; };
+    const auto add = [&](std::string_view made, std::string_view uri, int line) {
+        if (made.find_first_of("`*") != made.npos &&
+            (names::makes_macro(made, name, any) || made.starts_with(name + "``")))
+            calls.push_back({std::string(made), std::string(uri), line});
+    };
+    const auto add_index = [&](const SyntaxIndex& index, const std::string& file) {
+        for (const auto& each : index.macro_references) {
+            const auto uri = index.source_uri(each.file_id);
+            add(each.name, uri.empty() ? std::string_view(file) : uri, each.line);
+        }
+    };
+    for (const auto& state : states)
+        add_index(get_dynamic_index(*state), uri_from_path(state->normalized_path));
+    for (const auto& each : extra)
+        if (texts.try_emplace(each.uri, nullptr).second)
+            add_index(each.index_ref(), each.uri);
+    for (const auto& file : left.files) {
+        texts.try_emplace(file.uri, nullptr);
+        for (const auto& [made, line] : file.made)
+            add(made, file.uri, line);
+    }
+    if (calls.empty())
+        return {};
+
+    // What a use can give: the words in the parentheses of any call, and those of the
+    // macros that are called there.
+    const std::vector<std::pair<std::string, const std::string*>> files(texts.begin(), texts.end());
+    std::vector<LeftOut::Given> given(files.size());
+    in_parallel(files.size(), [&](size_t i) {
+        if (files[i].second)
+            given[i] = LeftOut::given_in(*files[i].second);
+        else if (const auto text = read_file_text_optional(path_from_file_uri(files[i].first)))
+            given[i] = LeftOut::given_in(*text);
+    });
+    std::unordered_set<std::string> words, called;
+    for (const auto& each : given) {
+        words.insert(each.words.begin(), each.words.end());
+        called.insert(each.called.begin(), each.called.end());
+    }
+    for (std::vector<std::string> todo(called.begin(), called.end()); !todo.empty();) {
+        const auto macro = std::move(todo.back());
+        todo.pop_back();
+        for (const auto& each : given)
+            for (auto [it, end] = each.bodies.equal_range(macro); it != end; ++it) {
+                words.insert(it->second.words.begin(), it->second.words.end());
+                for (const auto& next : it->second.called)
+                    if (called.insert(next).second)
+                        todo.push_back(next);
+            }
+    }
+    const auto can_be = [&](std::string_view text) {
+        return names::made_of(text, [&](std::string_view word) {
+            return words.contains(std::string(word));
+        });
+    };
+    for (const auto& call : calls)
+        if (names::makes_macro(call.made, name, can_be) || call.made.starts_with(name + "``"))
+            return "a macro puts the call of a macro together at " + path_from_file_uri(call.uri) +
+                   ":" + std::to_string(call.line) + " that can be `" + name + "`; not renaming it";
+    return {};
+}
+
 std::string
 Analyzer::left_behind(const std::string& name, const DocumentState& asking,
                       const RenameTarget* target,
@@ -1736,10 +1885,32 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             return why + "; not renaming `" + name +
                    "`, because uses in files nobody read would be left behind";
 
+    if (!target && inputs) {
+        const auto configured = [&](const std::string& path) {
+            return std::ranges::any_of(inputs->for_path(path).defines, [&](const std::string& each) {
+                return std::string_view(each).substr(0, each.find_first_of("=(")) == name;
+            });
+        };
+        std::string at;
+        const auto look = [&](const SyntaxIndex& index, const std::string& path) {
+            if (at.empty() &&
+                std::ranges::count(index.macro_references, name, &MacroReference::name) &&
+                configured(path))
+                at = path;
+        };
+        for (const auto& state : states)
+            look(get_dynamic_index(*state), state->normalized_path);
+        for (const auto& each : extra)
+            look(each.index_ref(), path_from_file_uri(each.uri));
+        if (!at.empty())
+            return "the configuration of " + at + " defines the macro `" + name +
+                   "`; not renaming it";
+    }
+
     LeftOut left(where, listed, states, extra);
     std::erase_if(left.files, [&](const auto& file) { return !homes.admits(file.uri, projects); });
     std::erase_if(left.read, [&](const auto& uri) { return !homes.admits(uri, projects); });
-    if (left.files.empty() && left.read.empty())
+    if (target && left.files.empty() && left.read.empty())
         return {};
     const std::string add_it = ", which is not indexed; not renaming it.  Add the file to the "
                                "project, or `include` it";
@@ -1770,7 +1941,7 @@ Analyzer::left_behind(const std::string& name, const DocumentState& asking,
             if (file.writes(LeftOut::hash(name)))
                 if (auto why = written(file.uri); !why.empty())
                     return why;
-        return {};
+        return made_call(name, states, extra, left);
     }
 
     // Which of them can hold a use: what writes the name, or a macro that does.

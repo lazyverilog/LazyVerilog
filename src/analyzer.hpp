@@ -674,7 +674,8 @@ class Analyzer {
 
     /// The uses of macro @p name, and its definitions when @p include_declaration.
     std::vector<Location> find_macro_references(const std::string& uri, const std::string& name,
-                                                bool include_declaration, bool this_file_only) const;
+                                                bool include_declaration, bool this_file_only,
+                                                std::string* rename_refusal = nullptr) const;
 
     /// What a rename at a position changes, or why it is refused.  An editor
     /// asks twice, to offer the rename and to do it: the answer is kept until a
@@ -1281,6 +1282,15 @@ class Analyzer {
     /// Why @p target cannot be called @p new_name, or nothing.
     static std::string clash(const RenameTarget* target, const std::string& name,
                              const std::string& new_name);
+    class LeftOut;
+    /// Why the macro @p name cannot be called @p new_name, or nothing.
+    static std::string macro_clash(const std::string& name, const std::string& new_name,
+                                   const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                   const std::vector<ExtraIndexInfo>& extra);
+    /// Why the macro @p name cannot be renamed: another one puts its call together.
+    static std::string made_call(const std::string& name,
+                                 const std::vector<std::shared_ptr<const DocumentState>>& states,
+                                 const std::vector<ExtraIndexInfo>& extra, const LeftOut& left);
     /// Why a rename of @p name would leave something behind in @p where, or
     /// nothing.  @p target: what is renamed, or null for a macro.  @p states: the
     /// buffers that have a tree.
@@ -1289,7 +1299,6 @@ class Analyzer {
                             const std::vector<std::shared_ptr<const DocumentState>>& states,
                             const std::vector<ExtraIndexInfo>& extra,
                             const NotIndexed& where) const;
-    class LeftOut;
     /// What find_references() reads, kept until a buffer or the index changes.
     struct ProjectNames;
     mutable std::mutex project_names_mutex_;
