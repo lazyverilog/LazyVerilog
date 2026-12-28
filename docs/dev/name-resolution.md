@@ -138,6 +138,9 @@ the nearest. What stands before the name in that text counts: a bare `clk` is of
 module around the call, only `u.clk` can be of another, and a member of a struct needs the
 dot. So does a default of a parameter, which only a call without that argument writes.
 
+A file that a switched-off branch of the target's file `include`s, and another file
+reads: its names mean what they do there, so a bare use of the name in it refuses.
+
 Not looked for there: a name that such a macro puts together with ` `` `, the text of a
 macro that only the configuration defines, a header named by a macro (`` `include `HDR ``).
 

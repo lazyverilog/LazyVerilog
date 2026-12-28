@@ -3264,6 +3264,34 @@ TEST_CASE("a bare name in a macro is no member, and is one of the module around 
     }
 }
 
+TEST_CASE("a file that one includes and another would include stops the rename",
+          "[rename-complete]") {
+    struct Case {
+        std::string fragment;
+        bool refused;
+    };
+    for (const auto& each : std::vector<Case>{
+             {"assert property (@(posedge clk) 1);\n", true},
+             {"assign u.clk = 1;\n", false},
+             {"function f(input clk); return clk; endfunction\n", false},
+         }) {
+        CAPTURE(each.fragment);
+        const Project project(
+            "clk", {{"p.sv", "module p(input logic <clk>);\n`ifdef FORMAL\n`include \"f.svh\"\n"
+                             "`endif\nendmodule\n"},
+                    {"q.sv", "module q(input logic clk);\n`include \"f.svh\"\nendmodule\n"},
+                    {"f.svh", each.fragment}});
+        Analyzer analyzer;
+        project.load(analyzer, "p.sv", false);
+        const auto& file = project.file("p.sv");
+        const auto at = Project::position(file.text, file.marks.front());
+        std::string refusal;
+        analyzer.rename_locations(project.uri("p.sv"), at.line, at.character, "other", refusal);
+        CAPTURE(refusal);
+        CHECK(refusal.empty() != each.refused);
+    }
+}
+
 TEST_CASE("macros that call each other many times over do not hold up a rename",
           "[rename-complete][macro-rename]") {
     std::string defines = "`ifdef OFF\n`define A0 c.fld +\n";

@@ -207,6 +207,10 @@ class NameWriters {
                 sources_.push_back({each.uri, nullptr, each.index.get(), nullptr, {}, {}});
         for (const auto& each : outside)
             sources_.push_back({each.uri, nullptr, nullptr, each.words, {}, {}});
+        for (size_t i = 0; i < sources_.size(); ++i) {
+            by_uri_.emplace(sources_[i].uri, i);
+            by_name_[file_name(sources_[i].uri)].push_back(i);
+        }
         // By name alone, what can write it; writes() tells which of them a file has.
         std::vector<std::string> todo{name};
         for (bool calls = false; !todo.empty(); calls = true) {
@@ -226,10 +230,7 @@ class NameWriters {
         }
         if (defined_.empty())
             return;
-        for (size_t i = 0; i < sources_.size(); ++i) {
-            auto& source = sources_[i];
-            by_uri_.emplace(source.uri, i);
-            by_name_[file_name(source.uri)].push_back(i);
+        for (auto& source : sources_) {
             if (source.outside) {
                 for (auto& [macro, uris] : defined_)
                     if (source.has(macro) &&
@@ -292,6 +293,19 @@ class NameWriters {
         for (const auto file : files)
             found.merge(visible_from({std::string(file), {}}));
         return found;
+    }
+
+    /// What of that only an `include` that no parse of @p files followed reaches.
+    std::unordered_set<std::string>
+    not_followed(std::unordered_set<std::string> included,
+                 const std::set<std::string_view>& files) const {
+        for (const auto file : files) {
+            included.erase(std::string(file));
+            if (const auto it = by_uri_.find(std::string(file)); it != by_uri_.end())
+                for (const auto& uri : sources_[it->second].dependencies())
+                    included.erase(uri);
+        }
+        return included;
     }
 
   private:
@@ -1600,11 +1614,29 @@ std::vector<Location> Analyzer::find_references(const std::string& uri, int line
     };
     if (rename_refusal && rename_refusal->empty()) {
         auto seen = rule_out(found, name);
-        const auto by_macro = [](const Unread& each) {
-            return std::ranges::any_of(each.left, [](const auto& at) { return !at.writer.empty(); });
-        };
-        if (writers && (std::ranges::any_of(unread, by_macro) || std::ranges::any_of(too_many, by_macro)))
+        if (writers) {
             seen.included = writers->included_by(seen.own_files);
+            // What else `include`s such a file says what the names in it mean there,
+            // not what they mean here.
+            for (const auto& uri : writers->not_followed(seen.included, seen.own_files))
+                for (const auto shard : project.shards_of(uri)) {
+                    const auto& file = project.file(shard);
+                    if (file.again || !filter.admits(uri, projects))
+                        continue;
+                    const auto [first, last] = file.graph->used(file.graph->find(name));
+                    for (const auto* use = first; use != last; ++use) {
+                        if (use->role != names::Role::Plain)
+                            continue;
+                        const auto answer = resolver.resolve(shard, *use);
+                        if (answer.decls.empty() ||
+                            std::ranges::any_of(answer.decls, [&](const auto& ref) {
+                                return !found.family.contains(ref) && project.uri(ref) != uri;
+                            }))
+                            cannot_tell(name, uri, use->line,
+                                        "a switched-off branch `include`s this file");
+                    }
+                }
+        }
         for (const auto& each : unread) {
             if (!filter.admits(each.uri, projects))
                 continue;
