@@ -167,16 +167,6 @@ inline bool is_property_operator_keyword(const Tok& t) {
     return k == TK::IfKeyword || k == TK::ElseKeyword;
 }
 
-inline size_t prev_code(const TokenStream& tokens, size_t before) {
-    before = std::min(before, tokens.size());
-    for (size_t n = before; n > 0; --n) {
-        size_t i = n - 1;
-        if (is_code_token(tokens[i]))
-            return i;
-    }
-    return npos;
-}
-
 // A unary operator directly followed by the start of its operand, where
 // closing the gap would re-lex the pair as another token: `~ &a` (`~&`),
 // `- -b` (`--`), `^ ~a` (`^~`), `& &b` (`&&`).
@@ -464,17 +454,6 @@ inline bool is_strength_keyword(TK k) {
     }
 }
 
-// Does the `{` at `brace` open a randomize's inline constraints, `with {` or
-// `with (a, b) {`?  Any other `with` takes a `(` or a `[` alone.
-inline bool opens_with_block(const TokenStream& tokens, size_t brace) {
-    size_t p = prev_code(tokens, brace);
-    if (p != npos && kind_is(tokens[p], TK::CloseParenthesis)) {
-        const size_t open = tokens[p].immutable.syntax.matching_token;
-        p = open == npos ? npos : prev_code(tokens, open);
-    }
-    return p != npos && kind_is(tokens[p], TK::WithKeyword);
-}
-
 // Does the `{` at `brace` open a cross's body, `cross a, b {` or
 // `cross a, b iff (c) {`?
 inline bool opens_cross_body(const TokenStream& tokens, size_t brace) {
@@ -532,7 +511,8 @@ inline bool follows_coverpoint_expression(const TokenStream& tokens, size_t keyw
     const size_t before = prev_code(tokens, brace);
     return before != npos && before != keyword && !kind_is(tokens[before], TK::Comma) &&
            !kind_is(tokens[before], TK::OpenParenthesis) && !kind_is(tokens[before], TK::Question) &&
-           !kind_is(tokens[before], TK::Colon) && !is_binary_op(tokens[before].lex.kind);
+           !kind_is(tokens[before], TK::Colon) && !is_binary_op(tokens[before].lex.kind) &&
+           !is_unary_op(tokens[before].lex.kind);
 }
 
 
@@ -3881,9 +3861,11 @@ private:
         if (close == npos)
             return;
         tokens[close].mutable_.wrap.must_break_before = !empty;
+        // What goes on with the item follows the `}`: a `;`, `a dist {...} |-> b`.
         const size_t after_close = layout_next(tokens, close + 1, tokens.size());
         tokens[close].mutable_.wrap.must_break_after =
-            !(after_close != npos && kind_is(tokens[after_close], TK::Semicolon));
+            after_close == npos || tokens[after_close].immutable.syntax.starts_item ||
+            tokens[after_close].immutable.syntax.member_kind != ItemKind::None;
     }
 
     // Lays the kept statement block `open` out broken, as
@@ -5681,7 +5663,8 @@ inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions&
     if (dot_spaced) {
         spaces = 1;
     } else if (kind_is(t, TK::Dot) || kind_is(t, TK::DoubleColon)) {
-        return 0;
+        // It binds to code, not to a comment: `#(/* c */ .W(1))`.
+        return is_comment(L) ? 1 : 0;
     }
 
     // # hash: no space before next token.  `##` is the cycle delay

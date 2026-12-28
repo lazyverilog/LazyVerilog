@@ -538,8 +538,7 @@ TEST_CASE("line breaker: a body inside macro arguments holds statements", "[form
                                  "  covergroup cg;\n"
                                  "    `DV(cp_gpr_hazard : coverpoint instr.gpr_hazard {\n"
                                  "      bins valid_hazard[] = {NO_HAZARD, WAR_HAZARD};\n"
-                                 "    }\n"
-                                 "    )\n"
+                                 "    })\n"
                                  "  endgroup\n"
                                  "endclass\n";
     const std::string once = format_source(input, opts);

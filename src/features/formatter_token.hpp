@@ -1048,4 +1048,25 @@ inline bool is_gate_keyword(TK k) {
     }
 }
 
+inline size_t prev_code(const TokenStream& tokens, size_t before) {
+    before = std::min(before, tokens.size());
+    for (size_t n = before; n > 0; --n) {
+        size_t i = n - 1;
+        if (is_code_token(tokens[i]))
+            return i;
+    }
+    return npos;
+}
+
+// Does the `{` at `brace` open a randomize's inline constraints, `with {` or
+// `with (a, b) {`?  Any other `with` takes a `(` or a `[` alone.
+inline bool opens_with_block(const TokenStream& tokens, size_t brace) {
+    size_t p = prev_code(tokens, brace);
+    if (p != npos && tokens[p].lex.kind == TK::CloseParenthesis) {
+        const size_t open = tokens[p].immutable.syntax.matching_token;
+        p = open == npos ? npos : prev_code(tokens, open);
+    }
+    return p != npos && tokens[p].lex.kind == TK::WithKeyword;
+}
+
 } // namespace svfmt
