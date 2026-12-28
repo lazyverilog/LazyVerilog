@@ -1388,6 +1388,10 @@ inline void mark_header_keywords(TokenStream& tokens) {
                 at = npos;
                 continue;
             }
+            // `module m (interface a, output t #(1) b)`: a generic interface
+            // port's type, no header of its own.
+            if (!opens.empty() && tokens[opens.back()].immutable.topology.header_keyword != npos)
+                continue;
         }
         if (starts_module_like_header(t.lex.kind))
             at = i;
@@ -1829,28 +1833,43 @@ class SyntaxPass final {
         }
     }
 
-    // Once the kinds are final: a class's own `#(` (`class base #(type T =
-    // int)`) is ClassParameterPorts (its `)` too).  The keyword that owns a
-    // `#(` in a class header is the last one since the `;` before: `class`
-    // for its own parameter ports, `extends`/`implements` for a
-    // specialization of another class (`extends p #(T)`).
-    static void mark_class_parameter_ports(TokenStream& tokens) {
-        bool after_class = false;
+    // Once the kinds are final: a declaration's own `#(` (`module m #(int W =
+    // 8)`, `class base #(type T = int)`) is ParameterPorts (its `)` too).  It
+    // stands beside the keyword that declares; one inside a list of the header
+    // (`input t #(1) x`, `#(type T = p #(8))`) specializes a type.  In a class
+    // header the last keyword since the `;` before owns it: `class` its own
+    // parameter ports, `extends`/`implements` a specialization of another class
+    // (`extends p #(T)`).
+    // A keyword inside brackets is over at their closer: `` `REG(class, c) ``.
+    static void mark_parameter_ports(TokenStream& tokens) {
+        size_t class_keyword = npos;
+        std::vector<std::pair<size_t, size_t>> around; // each open `(` and the keyword before it
         for (size_t i = 0; i < tokens.size(); ++i) {
             Tok& t = tokens[i];
             if (!is_code_token(t))
                 continue;
+            while (!around.empty() && around.back().first <= i) {
+                class_keyword = around.back().second;
+                around.pop_back();
+            }
+            if (const size_t close = t.immutable.syntax.matching_token;
+                kind_is(t, TK::OpenParenthesis) && close != npos && close > i)
+                around.emplace_back(close, class_keyword);
             if (kind_is(t, TK::ClassKeyword))
-                after_class = true;
+                class_keyword = i;
             else if (kind_is(t, TK::Semicolon) || kind_is(t, TK::ExtendsKeyword) ||
                      kind_is(t, TK::ImplementsKeyword))
-                after_class = false;
-            else if (after_class && kind_is(t, TK::OpenParenthesis) &&
-                     t.immutable.syntax.bracket == BracketKind::ParamList) {
-                t.immutable.syntax.bracket = BracketKind::ClassParameterPorts;
+                class_keyword = npos;
+            else if (kind_is(t, TK::OpenParenthesis) && t.immutable.syntax.bracket == BracketKind::ParamList) {
+                const size_t declares =
+                    class_keyword != npos ? class_keyword : t.immutable.topology.header_keyword;
+                if (declares == npos ||
+                    t.immutable.syntax.enclosing_open != tokens[declares].immutable.syntax.enclosing_open)
+                    continue;
+                t.immutable.syntax.bracket = BracketKind::ParameterPorts;
                 const size_t close = t.immutable.syntax.matching_token;
                 if (close != npos && close > i && close < tokens.size())
-                    tokens[close].immutable.syntax.bracket = BracketKind::ClassParameterPorts;
+                    tokens[close].immutable.syntax.bracket = BracketKind::ParameterPorts;
             }
         }
     }
@@ -2474,7 +2493,7 @@ public:
         finish_roles(tokens);
         mark_list_bodies(tokens);
         finish_bracket_kinds(tokens);
-        mark_class_parameter_ports(tokens);
+        mark_parameter_ports(tokens);
         mark_expression_brackets(tokens);
         mark_nested_bodies(tokens);
         // Step 2: items, from the roles and kinds above (formatter_items.hpp).
@@ -4044,8 +4063,7 @@ private:
             // list of values: it breaks when something inside ends a line
             // anyway (a `//` or own-line comment, a directive).  A parameter
             // port list takes a line per parameter.
-            const bool declaration =
-                find_header_keyword_before(tokens, open) != npos || bracket == BracketKind::ClassParameterPorts;
+            const bool declaration = bracket == BracketKind::ParameterPorts;
             const bool instance = bracket == BracketKind::InstanceParams;
             const bool directive = parameter_list_contains_directive(tokens, open, close);
             const bool breaks_inside = directive || user || comment_inside(true);

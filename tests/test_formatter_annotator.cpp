@@ -183,7 +183,7 @@ size_t index_of(const svfmt::TokenStream& t, const std::string& text, int nth = 
 TEST_CASE("annotator: bracket kinds", "[formatter][annotator]") {
     CHECK(kind_at(facts("initial x = f(a, b);\n"), "(") == BracketKind::ArgList);
     CHECK(kind_at(facts("module m (input a);\nendmodule\n"), "(") == BracketKind::PortList);
-    CHECK(kind_at(facts("module m #(parameter W = 1) ();\nendmodule\n"), "(") == BracketKind::ParamList);
+    CHECK(kind_at(facts("module m #(parameter W = 1) ();\nendmodule\n"), "(") == BracketKind::ParameterPorts);
     CHECK(kind_at(facts("function void f(int a);\nendfunction\n"), "(") == BracketKind::SubroutineFormals);
 
     CHECK(kind_at(facts("assign x = {a, b};\n"), "{") == BracketKind::Concat);
@@ -252,13 +252,28 @@ TEST_CASE("annotator: list and body bracket kinds", "[formatter][annotator]") {
     CHECK(kind_at(facts("sequence s;\nf(a);\nendsequence\n"), "(") == BracketKind::ArgList);
 }
 
-TEST_CASE("annotator: class parameter ports and header owners", "[formatter][annotator]") {
+TEST_CASE("annotator: parameter ports and header owners", "[formatter][annotator]") {
     // A class's own `#(` declares parameters; a specialization's passes them.
     const auto cls = facts("class c #(type T = int) extends p #(T) implements i #(T);\nendclass\n");
-    CHECK(kind_at(cls, "(", 0) == BracketKind::ClassParameterPorts);
+    CHECK(kind_at(cls, "(", 0) == BracketKind::ParameterPorts);
     CHECK(kind_at(cls, "(", 1) == BracketKind::ParamList);
     CHECK(kind_at(cls, "(", 2) == BracketKind::ParamList);
-    CHECK(svfmt::is_parameter_list(BracketKind::ClassParameterPorts));
+    CHECK(svfmt::is_parameter_list(BracketKind::ParameterPorts));
+    // A type's `#(` inside a list of the header is no parameter port list,
+    // whatever stands before it.
+    const auto inner = facts("class c #(type T = p #(8));\nendclass\n");
+    CHECK(kind_at(inner, "(", 0) == BracketKind::ParameterPorts);
+    CHECK(kind_at(inner, "(", 1) == BracketKind::ParamList);
+    const auto ports = facts("module m #(int W = 8) (output t #(1) a, output f = '{0}, output t #(2) b);\nendmodule\n");
+    CHECK(kind_at(ports, "(", 0) == BracketKind::ParameterPorts);
+    CHECK(kind_at(ports, "(", 1) == BracketKind::PortList);
+    CHECK(kind_at(ports, "(", 2) == BracketKind::ParamList);
+    CHECK(kind_at(ports, "(", 3) == BracketKind::ParamList);
+    const auto generic = facts("module m (interface a, output t #(1) b);\nendmodule\n");
+    CHECK(kind_at(generic, "(", 1) == BracketKind::ParamList);
+    // A keyword in a macro's arguments says nothing of the header after them.
+    const auto macro = facts("`REG(class, foo)\nmodule m #(int A = 1) (input a);\nendmodule\n");
+    CHECK(kind_at(macro, "(", 1) == BracketKind::ParameterPorts);
     // An instance's overrides are an InstanceParams, a parameter list too.
     CHECK(kind_at(facts("module m;\nsub #(.W(8)) u ();\nendmodule\n"), "(") == BracketKind::InstanceParams);
     CHECK(svfmt::is_parameter_list(BracketKind::InstanceParams));
