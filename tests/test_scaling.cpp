@@ -69,26 +69,32 @@ void check(const std::string& name, double limit, int factor, const std::functio
 
 namespace {
 
-/// Work of @p steps steps the compiler cannot drop.
+/// Work of @p steps steps the compiler cannot drop.  Each step needs the one
+/// before it, in a register: through memory (a volatile) a step took 3.2 cycles
+/// in one place and 7.2 in another on the same CPU, for as long as it was
+/// measured, and a ratio between two places was off by that much.
 void spin(int steps) {
-    volatile unsigned value = 1;
-    for (int i = 0; i < steps; ++i)
-        value = value * 1664525u + 1013904223u;
+    unsigned value = 1;
+    for (int i = 0; i < steps; ++i) {
+        value ^= value << 13;
+        value ^= value >> 17;
+        value ^= value << 5;
+    }
+    static volatile unsigned sink;
+    sink = value;
 }
 
 } // namespace
 
-TEST_CASE("scaling helper: tells steeper from linear and does not count waiting", "[scaling]") {
+TEST_CASE("scaling helper: tells quadratic from linear and does not count waiting", "[scaling]") {
     constexpr int kSteps = 200000;
     const auto small = [] { return scaling::cost([] { spin(kSteps); }); };
     CHECK(scaling::ratio("helper, linear", 2.0, 4, small,
                          [] { return scaling::cost([] { spin(kSteps * 4); }); }) < 2.0);
-    // Far over the limit, not twice: a short sample can run at less than half
-    // the speed of a long one (a CPU that is slow after a wake-up).
-    CHECK(scaling::ratio("helper, steeper than linear", 2.0, 4, small,
-                         [] { return scaling::cost([] { spin(kSteps * 64); }); }) > 2.0);
+    CHECK(scaling::ratio("helper, quadratic", 2.0, 4, small,
+                         [] { return scaling::cost([] { spin(kSteps * 16); }); }) > 2.0);
     // Off the CPU for far longer than the work takes, as on a busy machine.
-    // Counted, the wait is some 80 times the work; the limit leaves room for a
+    // Counted, the wait is many times the work; the limit leaves room for a
     // CPU that is slow after a wake-up.
     CHECK(scaling::ratio("helper, waiting", 10.0, 1, small, [] {
               return scaling::cost([] {
@@ -109,7 +115,7 @@ TEST_CASE("scaling helper: tells steeper from linear and does not count waiting"
         const double cost = scaling::cost(
             [&] {
                 worker = std::thread([&] {
-                    spin(kSteps * 256);
+                    spin(kSteps * 128);
                     worked.set_value();
                     measured.get_future().wait();
                 });
