@@ -2,6 +2,7 @@
 #include "analyzer.hpp"
 #include "string_utils.hpp"
 #include "background_compiler.hpp"
+#include "client_watch.hpp"
 #include "config.hpp"
 #include "cpu_budget.hpp"
 #include "dynamic_file_index.hpp"
@@ -159,11 +160,11 @@ struct StdInStream : lsp::base_istream<std::istream> {
     explicit StdInStream() : base_istream<std::istream>(std::cin) {}
     std::string what() override { return {}; }
     int get() override { return ended_ ? EOF : base_istream::get(); }
-    /// Nothing after the message being read is read.  On the reader thread only.
+    /// Nothing after the message being read is read.
     void end() { ended_ = true; }
 
 private:
-    bool ended_{false};
+    std::atomic<bool> ended_{false};
 };
 
 // ── Incremental-sync helpers ──────────────────────────────────────────────────
@@ -658,7 +659,9 @@ LazyVerilogServer::~LazyVerilogServer() {
 void LazyVerilogServer::run() {
     // The input ended, with `exit` or because the client went away.  What was
     // sent before is answered first; the reader queues nothing more, so nothing
-    // runs while this object is taken down.
+    // runs while this object is taken down.  (When the client has gone and its
+    // pipe is still open, the reader may be waiting in a read; it stops at the
+    // next byte, see StdInStream::end().)
     impl_->input_ended->wait();
     impl_->remote_endpoint.finishMessages();
     impl_->request_pool.shutdown();
@@ -1618,6 +1621,12 @@ void LazyVerilogServer::register_handlers() {
     ep.registerHandler([&, show_warning](const td_initialize::request& req) {
         td_initialize::response rsp;
         rsp.id = req.id;
+        // Before the answer, so a client that has it is watched.
+        if (req.params.processId)
+            watch_client(*req.params.processId, [input = impl_->input, ended = impl_->input_ended] {
+                input->end();
+                ended->notify(std::make_unique<bool>(true));
+            });
         try {
             // Identify the server.  This is the only place a client can learn
             // what it is talking to: Neovim assigns `client.server_info` from
