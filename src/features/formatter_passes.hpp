@@ -4662,18 +4662,23 @@ private:
     // Is an `=` on the line, if any, a statement's?
     static bool can_hold_assignment(const TokenStream& tokens, const RenderedLine& line) {
         const Tok& first = tokens[line.first];
+        // What the line belongs to, which can start on a line before:
+        // `int a, // c` / `b = 2;`.
+        const size_t item = first.immutable.syntax.item_first;
+        const size_t start = item == npos ? npos : item_start(tokens, item, line.end);
+        const Tok& head = tokens[start == npos ? line.first : start];
         // A declaration's columns belong to var_declaration.align, its
         // qualified forms (`const int c = 1;`, `automatic int e = 1;`, `rand`,
         // `static`, `var`, `local`, `protected`) included -- but not
         // `local::x = 1;`, which assigns.
-        if (first.immutable.syntax.role == TokenRole::DeclarationStart || is_port_direction(first.lex.kind))
+        if (head.immutable.syntax.role == TokenRole::DeclarationStart || is_port_direction(head.lex.kind))
             return false;
         // A line continuing an expression is part of the statement above.
         if (first.mutable_.wrap.continuation)
             return false;
         // `import "DPI-C" c_name = function void f();` -- the `=` names the C
         // linkage; nothing is assigned.
-        if (kind_is(first, TK::ImportKeyword) || kind_is(first, TK::ExportKeyword))
+        if (kind_is(head, TK::ImportKeyword) || kind_is(head, TK::ExportKeyword))
             return false;
         // `parameter W = 8,` / `D = 4,` -- a later line of a wrapped parameter
         // or argument list is placed by the list's own layout; its `=` is a
