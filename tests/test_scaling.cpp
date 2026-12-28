@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <thread>
@@ -97,8 +98,29 @@ TEST_CASE("scaling helper: tells steeper from linear and does not count waiting"
           }) < 10.0);
     // The work of another thread is the process's, not the caller's.  The same
     // work on both sides, so the speed of the CPU does not matter.
-    const auto elsewhere = [] { std::thread([] { spin(kSteps * 16); }).join(); };
+    //
+    // The process's time lags behind: what a thread has run on another CPU is
+    // added when the system next looks at it (a timer tick, some milliseconds).
+    // So the work is long next to that, and the thread lives until it is measured.
+    const auto elsewhere = [](scaling::Clock clock) {
+        std::promise<void> worked;
+        std::promise<void> measured;
+        std::thread worker;
+        const double cost = scaling::cost(
+            [&] {
+                worker = std::thread([&] {
+                    spin(kSteps * 256);
+                    worked.set_value();
+                    measured.get_future().wait();
+                });
+                worked.get_future().wait();
+            },
+            clock);
+        measured.set_value();
+        worker.join();
+        return cost;
+    };
     CHECK(scaling::ratio("helper, another thread", 10.0, 1,
-                         [&] { return scaling::cost(elsewhere); },
-                         [&] { return scaling::cost(elsewhere, scaling::Clock::Process); }) > 10.0);
+                         [&] { return elsewhere(scaling::Clock::Thread); },
+                         [&] { return elsewhere(scaling::Clock::Process); }) > 10.0);
 }
