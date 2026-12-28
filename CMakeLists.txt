@@ -787,6 +787,7 @@ include_directories(${LAZYVERILOG_GENERATED_DIR})
 # only the objects it references.
 add_library(lazyverilog-core STATIC
     src/banner.cpp
+    src/client_watch.cpp
     src/config.cpp
     src/cpu_budget.cpp
     src/user_pattern.cpp
@@ -1019,6 +1020,17 @@ add_test(
             $<TARGET_FILE:lazyverilog-lsp>
 )
 set_tests_properties(request-reply-cli-smoke PROPERTIES TIMEOUT 120)
+
+# Kills a client process; fork() and signals, so not on Windows.
+if(UNIX)
+    add_executable(lazyverilog-client-death-smoke tests/client_death_smoke.cpp)
+    add_test(
+        NAME client-death-smoke
+        COMMAND lazyverilog-client-death-smoke
+                $<TARGET_FILE:lazyverilog-lsp>
+    )
+    set_tests_properties(client-death-smoke PROPERTIES TIMEOUT 120)
+endif()
 
 add_executable(lazyverilog-server-info-cli-smoke tests/server_info_cli_smoke.cpp)
 target_include_directories(lazyverilog-server-info-cli-smoke PRIVATE tests)
