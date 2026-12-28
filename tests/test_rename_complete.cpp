@@ -3073,6 +3073,31 @@ TEST_CASE("a file the parser gives up on stops a rename of what it can use", "[r
                       ContainsSubstring("deep.sv"));
 }
 
+TEST_CASE("a macro whose parameter list goes on after a line continuation is read",
+          "[rename-complete][macro-rename]") {
+    // What `DECL declares gives `c` its type.
+    const auto check = [](const std::string& list, const std::string& use) {
+        CAPTURE(list, use);
+        const Project project("fld", {{"a.sv", "`define DECL(" + list + ") T n;\n"
+                                               "class C; int <fld>; endclass\n"
+                                               "class D; int fld; endclass\n"
+                                               "module m;\n  " + use + "\n  `DECL(D, d)\n"
+                                               "  initial begin c.<fld> = 1; d.fld = 2; end\n"
+                                               "endmodule\n"}});
+        Analyzer analyzer;
+        project.load(analyzer, "a.sv", false);
+        const auto at = Project::position(project.files[0].text, project.files[0].marks[0]);
+        const auto edit = provide_rename(analyzer, rename_params(project.uri("a.sv"), at));
+        REQUIRE(edit.changes);
+        CHECK(edit.changes->at(project.uri("a.sv")).size() == 2);
+    };
+    for (const std::string list :
+         {"T, n", "T, \\\n  n", " \\\n  T \\\n  , \\\n  n \\\n ", "T, \\\r\n  n", "T, n = \\\n  c",
+          "T, n = c \\\n "})
+        check(list, "`DECL(C, c)");
+    check("T, n", "`DECL \\\n  (C, \\\n  c)");
+}
+
 TEST_CASE("the rename of a macro reaches every place that names it", "[rename-complete][macro-rename]") {
     // m.sv is parsed without the macros of defs.sv, as every file is.
     const auto rename = [](const std::string& text) {

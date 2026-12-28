@@ -1381,6 +1381,14 @@ TEST_CASE("index cache: a shard is keyed on the defines it was parsed with", "[i
         });
         modules(analyzer, {});
     }
+    { // They are there, under the old ones: the header's as well.
+        Analyzer same;
+        std::atomic<int> parses{0};
+        same.set_background_index_hook_for_testing(
+            [&](const std::string&, bool built) { parses += built ? 0 : 1; });
+        CHECK(modules(same, {}) == std::set<std::string>{"a_narrow", "h_narrow"});
+        CHECK(parses == 0);
+    }
     Analyzer changed;
     CHECK(modules(changed, {"WIDE"}) == std::set<std::string>{"a_wide", "h_wide"});
 }

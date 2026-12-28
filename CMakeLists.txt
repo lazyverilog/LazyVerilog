@@ -202,6 +202,26 @@ if(_pm_done EQUAL -1)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Patch: the parameter list of a `define may go on after a `\` like its text
+# does.  slang took the `\` for a missing name, dropped the macro, and nothing
+# a use of it declares was known.  The `\` in the arguments of a use, which slang
+# reads the same way, is skipped as well.
+# ──────────────────────────────────────────────────────────────────────────────
+file(READ "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" _pm_source)
+string(FIND "${_pm_source}" "lazyverilog patch: a parameter list goes on" _pm_done)
+if(_pm_done EQUAL -1)
+    set(_pm_old "        return buffer[currentIndex];\n    return pp.peek();\n")
+    string(FIND "${_pm_source}" "${_pm_old}" _pm_at)
+    if(_pm_at EQUAL -1)
+        message(FATAL_ERROR "Could not patch slang's macro parameter list; re-derive the patch.")
+    endif()
+    string(REPLACE "${_pm_old}"
+           "        return buffer[currentIndex];\n\n    // lazyverilog patch: a parameter list goes on after a line continuation,\n    // and so do the arguments of a use.\n    while (pp.inMacroBody && pp.peek().kind == TokenKind::LineContinuation) {\n        pp.consume();\n        const auto trivia = pp.peek().trivia();\n        if (!trivia.empty() && trivia[0].kind == TriviaKind::EndOfLine)\n            pp.currentToken = pp.currentToken.withTrivia(\n                pp.alloc, pp.alloc.copyFrom(std::span(trivia.data() + 1, trivia.size() - 1)));\n    }\n    return pp.peek();\n"
+           _pm_source "${_pm_source}")
+    file(WRITE "${slang_SOURCE_DIR}/source/parsing/Preprocessor_macros.cpp" "${_pm_source}")
+endif()
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Patch: tell which tokens became a part of another one, and where that one stands.
 # In `define M(E) int get_``E; the argument of `M(a) is no use of a, and get_a is
 # written by the macro; so is one that a number takes for its digits, `define H(N)
