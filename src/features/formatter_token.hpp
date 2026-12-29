@@ -125,6 +125,43 @@ inline int last_line_columns(std::string_view text) {
     return text_columns(nl == std::string_view::npos ? text : text.substr(nl + 1));
 }
 
+// Where a column ends up after what is printed from it: `by` columns further on,
+// and never before column `least`.  Text of one line moves it by its width.  A
+// comment of several lines ends at a column of its own (`least`), wherever it
+// starts, or moves its last line along with its first, down to the margin.
+struct ColumnMove {
+    static constexpr int kFixed = -(1 << 28); // `by` of what ends at `least` from any column
+    int by{0};
+    int least{0};
+    int from(int column) const { return std::max(least, column + by); }
+    bool fixed() const { return by == kFixed; }
+    // This move, and `next` after it.
+    ColumnMove then(const ColumnMove& next) const {
+        return {fixed() || next.fixed() ? kFixed : by + next.by, std::max(next.least, least + next.by)};
+    }
+};
+
+// What a token takes on the lines it is on (token_extent()).
+struct TokenExtent {
+    int first; // the width of its first line
+    bool spans_lines;
+    ColumnMove move; // from where it starts to where its last line ends
+    // The furthest column its first and last lines reach.
+    int reach(int column) const { return std::max(column + first, move.from(column)); }
+};
+
+// A line as tokens go on it: the column it is at, and the furthest one it
+// reached (TokenExtent::reach()).
+struct LineExtent {
+    int column;
+    int furthest{0};
+    void place(int gap, const TokenExtent& token) {
+        column += gap;
+        furthest = std::max(furthest, token.reach(column));
+        column = token.move.from(column);
+    }
+};
+
 // -----------------------------------------------------------------------------
 // Immutable fact layers
 // -----------------------------------------------------------------------------

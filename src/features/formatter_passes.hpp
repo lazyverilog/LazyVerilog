@@ -67,6 +67,26 @@ inline int token_width(const Tok& t) {
     return t.lex.columns;
 }
 
+// What `t` takes on the lines it is on.  Its later lines are printed as written,
+// so the last one ends where it did in the source; those of an own-line comment
+// keep their place under its first line instead (append_shifted_comment()).
+inline TokenExtent token_extent(const Tok& t) {
+    const std::string_view text = t.lex.text;
+    const size_t nl = last_newline_offset(text);
+    if (nl == std::string_view::npos)
+        return {token_width(t), false, {token_width(t), 0}};
+    std::string_view first = text.substr(0, text.find('\n'));
+    while (!first.empty() && (first.back() == ' ' || first.back() == '\r'))
+        first.remove_suffix(1);
+    const int source = is_passthrough(t) ? -1 : t.immutable.comment.source_column;
+    if (source < 0)
+        return {text_columns(first), true, {ColumnMove::kFixed, last_line_columns(text)}};
+    const std::string_view last = text.substr(nl + 1);
+    const size_t lead = std::min(last.find_first_not_of(" \t"), last.size());
+    const int width = text_columns(last.substr(lead));
+    return {text_columns(first), true, {static_cast<int>(lead) - source + width, width}};
+}
+
 inline bool is_control_keyword(TK k) { return has_trait(k, ControlWithHeader); }
 inline bool is_open_block(TK k) { return has_trait(k, OpensBlock); }
 inline bool is_outer_open(TK k) { return has_trait(k, OuterOpen); }
@@ -503,11 +523,13 @@ inline bool follows_coverpoint_expression(const TokenStream& tokens, size_t keyw
 }
 
 
-// A token printed on the line it shares with its neighbours: code, or a
-// block comment that keeps its place.  A line comment ends its line.
+// A token that others may follow on its line: code, or a block comment that
+// keeps its place.  A line comment ends its line.
+inline bool shares_line(const Tok& t) { return is_code_token(t) || (is_block_comment(t) && !is_passthrough(t)); }
+
+// One that takes no other line: a comment spanning lines has no width.
 inline bool prints_inline(const Tok& t) {
-    return is_code_token(t) || (is_block_comment(t) && !is_passthrough(t) &&
-                                last_newline_offset(t.lex.text) == std::string_view::npos);
+    return is_code_token(t) || (shares_line(t) && last_newline_offset(t.lex.text) == std::string_view::npos);
 }
 
 inline int spacing_gap(const TokenStream& tokens, size_t i, const FormatOptions& opts);
@@ -810,8 +832,7 @@ public:
             return;
         const size_t n = tokens.size();
         start_.resize(n);
-        width_.resize(n);
-        seen_.resize(n);
+        prefix_.resize(n);
         gap_.assign(n, kUnknown);
         indent_.assign(n, kUnknown);
     }
@@ -839,20 +860,13 @@ public:
         return gap_[i];
     }
 
-    // compact_width() of [first, end).
-    int width(size_t first, size_t end) {
-        int w = 0;
-        bool first_tok = true;
-        end = std::min(end, tokens_.size());
-        for (size_t i = first; i < end; ++i) {
-            if (!prints_inline(tokens_[i]))
-                continue;
-            if (!first_tok)
-                w += gap(i);
-            w += token_width(tokens_[i]);
-            first_tok = false;
-        }
-        return w;
+    // Whether the line [first, last] stays within `limit`: each line of a
+    // comment on it, too.
+    bool fits(size_t first, size_t last, int limit) {
+        LineExtent line{line_indent(first)};
+        for (size_t i = first; i <= last; ++i)
+            line.place(i == first ? 0 : gap(i), token_extent(tokens_[i]));
+        return line.furthest <= limit;
     }
 
     // The indent of the line starting at `line_start`: its block indent,
@@ -871,10 +885,10 @@ public:
         return indent;
     }
 
-    // The width of the line in front of `i`, indentation included.
+    // The column the line in front of `i` ends at.
     int prefix_width(size_t i) {
         const size_t s = line_start(i);
-        return line_indent(s) + line_width_before(i);
+        return line_prefix(i).move.from(line_indent(s));
     }
 
     // The column `i` will be printed at: its line's prefix and the gap
@@ -902,31 +916,43 @@ private:
 
     bool starts_line(size_t i) const { return wrap_starts_line(tokens_, opts_, i); }
 
-    // Line starts and the width of each line before every token, in source
+    // What a line prints before a token, whatever its indent.
+    struct LinePrefix {
+        ColumnMove move;
+        bool printed{false}; // a token is
+    };
+    // The prefix after `i`, which `before` stands in front of.
+    LinePrefix past(LinePrefix before, size_t i) {
+        if (!shares_line(tokens_[i]))
+            return before;
+        const ColumnMove at = before.printed ? before.move.then({gap(i), 0}) : before.move;
+        return {at.then(token_extent(tokens_[i]).move), true};
+    }
+
+    // Line starts and the prefix of each line before every token, in source
     // order up to `i`.
     void extend(size_t i) {
         for (; valid_ <= i; ++valid_) {
             const size_t j = valid_;
             if (j == 0 || starts_line(j)) {
                 start_[j] = j;
-                width_[j] = 0;
-                seen_[j] = false;
+                prefix_[j] = {};
                 continue;
             }
-            const Tok& p = tokens_[j - 1];
-            const bool shown = prints_inline(p);
             start_[j] = start_[j - 1];
-            width_[j] = width_[j - 1] + (shown ? (seen_[j - 1] ? gap(j - 1) : 0) + token_width(p) : 0);
-            seen_[j] = seen_[j - 1] || shown;
+            prefix_[j] = past(prefix_[j - 1], j - 1);
         }
     }
 
-    // width(line_start(i), i).
-    int line_width_before(size_t i) {
-        if (!cached_)
-            return width(line_start(i), i);
-        extend(i);
-        return width_[i];
+    LinePrefix line_prefix(size_t i) {
+        if (cached_) {
+            extend(i);
+            return prefix_[i];
+        }
+        LinePrefix prefix;
+        for (size_t k = line_start(i); k < i; ++k)
+            prefix = past(prefix, k);
+        return prefix;
     }
 
     // The indent WrapPass will give the line, by the rules it places lines
@@ -960,10 +986,9 @@ private:
     const bool cached_;
     const Continuation continuation_;
     ListPlacementCache placement_;
-    size_t valid_{0};         // start_/width_/seen_ hold for [0, valid_)
+    size_t valid_{0};         // start_/prefix_ hold for [0, valid_)
     std::vector<size_t> start_;
-    std::vector<int> width_;
-    std::vector<bool> seen_;  // a token printed between start_[i] and i
+    std::vector<LinePrefix> prefix_;
     std::vector<int> gap_;
     std::vector<int> indent_;
     size_t indent_hi_{0};     // no indent_ past it is known
@@ -2536,8 +2561,7 @@ public:
     // The block comments between a binary operator and its operand are the operand's
     // (CommentLead::Operand), wherever the input breaks the line around them, so a
     // second run reads what the first one did.  Not one a line's end after a `//` or an
-    // own-line comment parts from the operand, nor across a directive; and a comment of
-    // several lines, which the line search does not lay out, keeps its role.  Needs the
+    // own-line comment parts from the operand, nor across a directive.  Needs the
     // operators' roles.
     static void mark_operand_comments(TokenStream& tokens) {
         for (size_t i = 0; i < tokens.size(); ++i) {
@@ -2547,10 +2571,7 @@ public:
             const size_t operand = next_code(tokens, i + 1, tokens.size());
             if (operand == npos)
                 break;
-            const auto leads = [](const Tok& t) {
-                return is_block_comment(t) && !is_passthrough(t) &&
-                       t.lex.text.find('\n') == std::string::npos;
-            };
+            const auto leads = [](const Tok& t) { return is_block_comment(t) && !is_passthrough(t); };
             if (!std::all_of(tokens.begin() + i + 1, tokens.begin() + operand,
                              [&](const Tok& t) { return leads(t) || is_line_comment(t); }))
                 continue;
@@ -2560,6 +2581,7 @@ public:
                     break;
                 c.role = CommentRole::Trailing;
                 c.lead = CommentLead::Operand;
+                c.source_column = -1;
             }
         }
     }
@@ -3419,7 +3441,7 @@ private:
         for (size_t c = 0; c < lists.size(); ++c)
             list_of[lists[c].open] = static_cast<int>(c);
         LineGeometry geo(tokens, opts_, true, LineGeometry::Continuation::ByRule);
-        const LineMeasure measure{[&](size_t i) { return token_width(tokens[i]); },
+        const LineMeasure measure{[&](size_t i) { return token_extent(tokens[i]); },
                                   [&](size_t i) { return geo.gap(i); }};
         auto line_end = [&](size_t first) {
             size_t last = first;
@@ -3716,8 +3738,6 @@ private:
         size_t k = i + 1;
         for (; k < tokens.size() && is_block_comment(tokens[k]) && !is_passthrough(tokens[k]);
              ++k) {
-            if (last_newline_offset(tokens[k].lex.text) != std::string_view::npos)
-                return npos;
             if (tokens[k].lex.ends_source_line)
                 end = k;
         }
@@ -3750,7 +3770,7 @@ private:
     // Whether the search can lay out [first, last] (`skipped` aside), whose
     // lines start at `line_starts`: no text the formatter does not lay out
     // (a verbatim region, a directive, a whitespace-sensitive macro), no
-    // comment spanning lines, no bracket with lines inside it that its own
+    // bracket with lines inside it that its own
     // rules lay out (a port list, an enum, struct or statement body: only a
     // list the search lays out, a bracket it breaks inside, or a statement
     // block kept on its line, `if (randomize(x) with { x < f(` / `a); })`,
@@ -3791,9 +3811,7 @@ private:
             // A whitespace-sensitive macro's arguments (MacroPass's
             // suppress_wrapping) stay: the search breaks their list only at
             // its own lines, never inside an argument (can_break_before()).
-            if (is_passthrough(t) || t.lex.is_directive || t.lex.is_whitespace_sensitive ||
-                (is_comment(t) &&
-                 last_newline_offset(t.lex.text) != std::string_view::npos))
+            if (is_passthrough(t) || t.lex.is_directive || t.lex.is_whitespace_sensitive)
                 return false;
             const size_t match = t.immutable.syntax.matching_token;
             if (match == npos || match <= k || match > last || s.list_of[k] >= 0 ||
@@ -3966,7 +3984,7 @@ private:
         // Past the limit with no layout of the search: a statement block
         // kept on the line breaks (overflowing_blocks()).
         auto refused = [&] {
-            if (s.geo.line_indent(first) + s.geo.width(first, last + 1) <= opts_.line_limit())
+            if (s.geo.fits(first, last, opts_.line_limit()))
                 return;
             for (size_t k = first; k <= last; ++k)
                 if (opens_kept_block(tokens, k))
@@ -3976,12 +3994,10 @@ private:
             refused();
             return;
         }
-        int width = 0;
         bool code = false;
         bool owns_body = false; // an item on the line owns a body (its own lines)
         for (size_t k = first; k <= last; ++k) {
             code = code || is_code_token(tokens[k]);
-            width += (k == first ? 0 : s.geo.gap(k)) + token_width(tokens[k]);
             owns_body = owns_body || (k > first && tokens[k].immutable.syntax.starts_item &&
                                       line_breaker_detail::owns_statement_body(tokens[k]));
         }
@@ -3989,11 +4005,10 @@ private:
         // a body (`A: if (c)` / `x = 1;`): the statement never is one line,
         // so it goes under its labels (the search's case statement rule).
         // Nothing else on a line that fits can change.
-        const int indent = s.geo.line_indent(first);
         const bool case_item = tokens[first].immutable.syntax.item_kind == ItemKind::CaseItem;
-        if (!code || (indent + width <= opts_.line_limit() && !(case_item && owns_body)))
+        if (!code || (!(case_item && owns_body) && s.geo.fits(first, last, opts_.line_limit())))
             return;
-        const BreakPlan plan = solve_segment(tokens, opts_, s.measure, Segment{first, last, indent},
+        const BreakPlan plan = solve_segment(tokens, opts_, s.measure, Segment{first, last, s.geo.line_indent(first)},
                                              lists_within(s, first, last, {}));
         if (plan.placed.empty()) {
             refused();
@@ -4300,18 +4315,9 @@ private:
             int col = line_indent(s);
             for (size_t k = s; k < idx && k < tokens.size(); ++k) {
                 const Tok& tok = tokens[k];
-                if (is_passthrough(tok)) {
-                    const std::string_view text(tok.lex.text);
-                    const size_t nl = last_newline_offset(text);
-                    col = nl == std::string::npos ? col + text_columns(text) : last_line_columns(text);
-                    continue;
-                }
-                if (k != s)
+                if (k != s && !is_passthrough(tok))
                     col += spacing_gap(tokens, k, opts_);
-                // A block comment spanning lines leaves the column after its
-                // last line break.
-                const size_t nl = last_newline_offset(tok.lex.text);
-                col = nl == std::string::npos ? col + token_width(tok) : last_line_columns(tok.lex.text);
+                col = token_extent(tok).move.from(col);
             }
             if (idx != s && idx < tokens.size() && is_code_token(tokens[idx]))
                 col += spacing_gap(tokens, idx, opts_);
@@ -5145,10 +5151,7 @@ private:
     static int lead_width(const TokenStream& tokens, size_t first, size_t end, int indent) {
         int width = 0;
         for (size_t k = first; k < end; ++k) {
-            const std::string_view text = tokens[k].lex.text;
-            width = last_newline_offset(text) == std::string_view::npos
-                        ? width + token_width(tokens[k])
-                        : last_line_columns(text) - indent;
+            width = token_extent(tokens[k]).move.from(indent + width) - indent;
             width += tokens[k + 1].mutable_.space.spaces_before;
         }
         return width;
@@ -5443,26 +5446,6 @@ private:
         stale_ = false;
     }
 
-    // Where the last line of a block comment ends when the comment starts at
-    // `column`, as append_shifted_comment() writes it.
-    struct CommentEnd {
-        int column;
-        int slack;  // RowLine::slack
-        bool moves; // the lines move with the comment
-    };
-    static CommentEnd comment_end(const Tok& tok, int column) {
-        const std::string_view text = tok.lex.text;
-        const int source = tok.immutable.comment.source_column;
-        if (source < 0)
-            return {last_line_columns(text), 0, false};
-        const std::string_view line = text.substr(last_newline_offset(text) + 1);
-        const size_t lead = std::min(line.find_first_not_of(" \t"), line.size());
-        const int start = static_cast<int>(lead) + column - source;
-        const int width = column == source ? last_line_columns(text)
-                                           : std::max(0, start) + text_columns(line.substr(lead));
-        return {width, std::max(0, -start), true};
-    }
-
     // WrapPass measures a hanging list's column (and a block call's name
     // column) from the spacing alone, before any padding exists:
     //
@@ -5497,9 +5480,7 @@ private:
         };
         for (size_t i = 0; i < tokens.size(); ++i) {
             const Tok& tok = tokens[i];
-            const std::string_view text = tok.lex.text;
-            const size_t nl = last_newline_offset(text);
-            const size_t first_nl = nl == std::string_view::npos ? nl : text.find('\n');
+            const TokenExtent extent = token_extent(tok);
             // BlankLinePass runs later; a blank line it will emit breaks the line too.
             if (i > 0 && (tok.mutable_.wrap.must_break_before ||
                           (blank_lines_between_items > 0 && is_blank_line_boundary(tokens, i))))
@@ -5532,23 +5513,16 @@ private:
             out.column[i] = col;
             drift[i] = col - natural;
             // A trailing `//` comment does not count.
-            if (starts || !is_line_comment(tok)) {
-                std::string_view shown = text.substr(0, first_nl);
-                while (!shown.empty() && (shown.back() == ' ' || shown.back() == '\r'))
-                    shown.remove_suffix(1);
-                end_at(i, shown.size() == text.size() ? col + token_width(tok) : col + text_columns(shown));
-            }
-            if (nl == std::string_view::npos) {
-                col += token_width(tok);
-                natural += token_width(tok);
-            } else {
-                const CommentEnd end = is_passthrough(tok) ? CommentEnd{last_line_columns(text), 0, false}
-                                                           : comment_end(tok, col);
-                natural = is_passthrough(tok) ? end.column : comment_end(tok, natural).column;
-                col = end.column;
+            if (starts || !is_line_comment(tok))
+                end_at(i, col + extent.first);
+            const int start = col;
+            col = extent.move.from(col);
+            natural = extent.move.from(natural);
+            if (extent.spans_lines) {
                 at_line_start = is_passthrough(tok) && col == 0;
                 if (!at_line_start) {
-                    start_line(i, end.moves ? i : npos, end.slack);
+                    const bool moves = !extent.move.fixed();
+                    start_line(i, moves ? i : npos, moves ? col - (start + extent.move.by) : 0);
                     end_at(i, col);
                 }
             }

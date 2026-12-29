@@ -760,6 +760,71 @@ TEST_CASE("line breaker: a line ends before a block comment that leads an operan
          "                          real'(cfg.rs_pct / 100.0)),\n"
          "          8\n"
          "        );\n"},
+        // The lines after a comment's first stay as written, and the line goes on from its last.
+        {"of several lines", 60,
+         "result = first_operand_value + /* the offset of the second\nstage */ second_operand_value + "
+         "third_operand_value + fourth;\n",
+         "    result = first_operand_value +\n"
+         "             /* the offset of the second\n"
+         "stage */ second_operand_value + third_operand_value +\n"
+         "             fourth;\n"},
+        {"of several lines, before an operator", 60,
+         "result = first_operand_value /* the offset of the second\nstage */ + second_operand_value + "
+         "third_operand_value + fourth;\n",
+         "    result = first_operand_value /* the offset of the second\n"
+         "stage */ + second_operand_value + third_operand_value +\n"
+         "             fourth;\n"},
+        {"of several lines, in a call", 60,
+         "foo(first_operand_value, /* the offset of the second\nstage */ second_operand_value + fourth_value, third_operand_value + 1);\n",
+         "    foo(\n"
+         "      first_operand_value,\n"
+         "      /* the offset of the second\n"
+         "stage */ second_operand_value + fourth_value,\n"
+         "      third_operand_value + 1\n"
+         "    );\n"},
+        {"of several lines, in a `{}` before a case label", 20,
+         "case (e) {a, /* m1\n m2 */\nbbbb}, /* k */ cc,\ndd: x = 1; endcase\n",
+         "    case (e)\n"
+         "      {a, /* m1\n"
+         " m2 */\n"
+         "       bbbb},\n"
+         "      /* k */ cc,\n"
+         "      dd: x = 1;\n"
+         "    endcase\n"},
+        {"of several lines, before a case item's `:`", 20,
+         "case (e) bbbb, dddd /* m1\n m2 */: x = 1; endcase\n",
+         "    case (e)\n"
+         "      bbbb,\n"
+         "      dddd /* m1\n"
+         " m2 */: x = 1;\n"
+         "    endcase\n"},
+        // Its last line moves with its first, so where it ends does not depend on where the source had it.
+        {"of several lines, on lines of its own in a case label", 40,
+         "case (e) {aa,\n/* own\n   second line, of 36 cols xx */\nbb}, b: x = 1; endcase\n",
+         "    case (e)\n"
+         "      {aa,\n"
+         "       /* own\n"
+         "          second line, of 36 cols xx */\n"
+         "       bb},\n"
+         "      b: x = 1;\n"
+         "    endcase\n"},
+        {"of several lines, its last at the margin, in a case label", 40,
+         "case (e) {aaaaaaaaaaaaaa,\n                                /* own\nsecond line of text */\n"
+         "bb}, cccc: x = 1; endcase\n",
+         "    case (e)\n"
+         "      {aaaaaaaaaaaaaa,\n"
+         "       /* own\n"
+         "second line of text */\n"
+         "       bb},\n"
+         "      cccc: x = 1;\n"
+         "    endcase\n"},
+        {"of several lines, between a callee and its `(`", 0,
+         "x = foo /* first line\n                           * second line */ (aa,\nbb);\n",
+         "    x = foo /* first line\n"
+         "                           * second line */ (\n"
+         "          aa,\n"
+         "          bb\n"
+         "        );\n"},
         {"one that fits stays", 60, "total = first_operand_value + /* c */ second;\n",
          "    total = first_operand_value + /* c */ second;\n"},
         // With no limit only the user's break is there, on either side of it.
@@ -1099,7 +1164,7 @@ TEST_CASE("line breaker: a case item's assertion stays on its label line", "[for
     REQUIRE(toks[first].immutable.syntax.item_kind == svfmt::ItemKind::CaseItem);
     FormatOptions opts;
     opts.column_limit = 80;
-    const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_width(toks[i]); },
+    const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_extent(toks[i]); },
                                [&](size_t i) { return i == first ? 0 : 1; }};
     const svfmt::BreakPlan plan = svfmt::solve_segment(toks, opts, m, svfmt::Segment{first, last, 6}, {});
     CHECK(plan.break_after.empty());
@@ -1467,11 +1532,32 @@ TEST_CASE("line breaker: a statement around a format-off region is searched as o
     CHECK(format_source(out, opts) == out);
 }
 
+TEST_CASE("line breaker: a list the search refuses lines up after a comment of several lines",
+          "[formatter][line-breaker]") {
+    FormatOptions opts = limit_options(60);
+    opts.function_call.layout = "hanging";
+    const std::string out = format_source("module m;\ninitial begin\n"
+                                          "x = a /* m1\n m2 */ && foo(b, // c\n`include \"x\"\n"
+                                          "bar(cccccccccccccccccccccccc, dddddddddddddddddddddd));\n"
+                                          "end\nendmodule\n",
+                                          opts);
+    CHECK(out == "module m;\n"
+                 "  initial begin\n"
+                 "    x = a /* m1\n"
+                 " m2 */ && foo(b, // c\n"
+                 "    `include \"x\"\n"
+                 "              bar(cccccccccccccccccccccccc,\n"
+                 "                  dddddddddddddddddddddd));\n"
+                 "  end\n"
+                 "endmodule\n");
+    CHECK(format_source(out, opts) == out);
+}
+
 TEST_CASE("line breaker: a body stands from its line in a list the search refuses too",
           "[formatter][line-breaker]") {
-    // An enum body, a comment of several lines or a plain directive in the
-    // list: the statement is not searched, and the list's lines are placed by
-    // its layout.  A body is one indent in from where its `}` goes.
+    // An enum body or a plain directive in the list: the statement is not
+    // searched, and the list's lines are placed by its layout.  A body is one
+    // indent in from where its `}` goes.
     const std::string body = "parameter type a_t = struct packed {\n"
                              "             logic a;\n"
                              "             struct packed {\n"
@@ -1483,7 +1569,9 @@ TEST_CASE("line breaker: a body stands from its line in a list the search refuse
         "module m #(" + body +
             "parameter type b_t = enum {\n             A,\n             B\n           "
             "})();\nendmodule\n",
-        "module m #(" + body + "/* x\n y */ parameter int P = 1)();\nendmodule\n",
+        // Searched, a comment of several lines too: as one of a single line lays it out.
+        "module m #(\n    parameter type a_t = struct packed {\n      logic a;\n      struct packed {\n"
+        "        logic b;\n      } c;\n    },\n    /* x\n y */ parameter int P = 1)();\nendmodule\n",
         "module m #(" + body +
             "`include \"x.svh\"\n           parameter int P = 1)();\nendmodule\n",
         R"(function void f(input struct packed {
@@ -1607,7 +1695,7 @@ TEST_CASE("line breaker: search time scales", "[formatter][line-breaker][scaling
                 last = i;
         }
         REQUIRE(last > first);
-        const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_width(toks[i]); },
+        const svfmt::LineMeasure m{[&](size_t i) { return svfmt::token_extent(toks[i]); },
                                    [&](size_t i) { return i == first ? 0 : 1; }};
         const svfmt::BreakPlan plan = svfmt::solve_segment(toks, opts, m, svfmt::Segment{first, last, 2}, {});
         return plan.state_limit;
