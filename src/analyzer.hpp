@@ -496,6 +496,8 @@ class ClassFinder {
     std::unique_ptr<Impl> impl_;
 };
 
+struct BuiltHeaderShard;
+
 namespace names {
 enum class DeclKind : uint8_t;
 struct DeclRef;
@@ -1075,6 +1077,58 @@ class Analyzer {
     /// is still to read is one that @p missing says of.
     template <typename Missing> bool any_file_to_read_locked(const Missing& missing) const;
     void background_index_loop() const;
+    // The stages of background_index_loop().  Those that take @p lock are called with
+    // map_mutex_ held by it.
+    struct IndexJob;
+    struct ParsedProjectFile;
+    /// Waits for work.  Whether there is a file for @p job: what is due once the queue
+    /// is empty, or before it is released, is done here, and the loop asks again.
+    bool take_index_job(IndexJob& job) const;
+    /// Publishes the project index once it is due.  Returns unlocked if it did.
+    void publish_project_index(std::unique_lock<std::mutex>& lock) const;
+    /// What background_expansion_requested_ asks for.  Returns unlocked.
+    void expand_project_names(std::unique_lock<std::mutex>& lock) const;
+    /// Whether the worker may go on to take a file; if not, it is to look again.
+    bool pass_preload_gate(std::unique_lock<std::mutex>& lock) const;
+    bool pass_warmup_gate(std::unique_lock<std::mutex>& lock, IndexJob& job) const;
+    /// Both releases, and the wake.
+    void finish_index_job_locked(IndexJob& job) const;
+    /// Give the active-file count back, at most once.  Paired with the
+    /// warmup release rather than folded into it: the shard-write reservation
+    /// of commit_header_shards() has to be countable *before* the decrement's
+    /// wake, so the two do not always happen at the same point.
+    void release_active_locked(IndexJob& job) const;
+    /// Release the warmup gate.  Must run on every path that ends a job,
+    /// or the workers waiting in pass_warmup_gate() never wake.  Recording this
+    /// worker's own generation rather than the current one is deliberate: if the
+    /// generation moved on while this file was parsing, the gate stays armed for
+    /// the new burst.
+    void release_warmup_locked(IndexJob& job) const;
+    /// A generation bump means this parse's result must not be committed,
+    /// but this file was popped from the queue before the bump, so nothing
+    /// else will parse it again: the bump only re-queues what it changed.
+    /// Put it back -- unless it has left the project meanwhile -- so it is
+    /// redone under the new generation.  The header claims this parse took
+    /// go too, or the redo would find them claimed and never build the
+    /// shards that were just dropped -- unless a full reindex since this
+    /// parse began already cleared them, in which case a claim held now
+    /// belongs to a newer worker.
+    void requeue_discarded_locked(const IndexJob& job,
+                                  const std::vector<std::string>& claims) const;
+    /// Puts back what it took off the queue to parse as headers.
+    void requeue_adopted_locked(IndexJob& job) const;
+    void index_open_buffer(IndexJob& job) const;
+    /// Of a closed file: the stages below, in turn.
+    void index_project_file(IndexJob& job) const;
+    /// False: there is nothing to go on with, and the job is finished.
+    bool parse_project_file(IndexJob& job, ParsedProjectFile& file) const;
+    /// Installs the file's own shard and claims its headers.  False as above.
+    bool commit_file_shard(IndexJob& job, ParsedProjectFile& file) const;
+    std::vector<BuiltHeaderShard> build_claimed_headers(const IndexJob& job,
+                                                        ParsedProjectFile& file) const;
+    void commit_header_shards(IndexJob& job, ParsedProjectFile& file,
+                              std::vector<BuiltHeaderShard>& built_headers) const;
+    void queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) const;
     /// Install every shard the on-disk cache can still vouch for and drop those
     /// files from @p background_pending_files_.  Runs on one worker with
     /// map_mutex_ released: it reads and hashes files.

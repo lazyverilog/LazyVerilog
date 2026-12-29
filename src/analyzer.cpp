@@ -843,7 +843,7 @@ make_file_state_with_options(const std::filesystem::path& path,
     if (state->tree) {
         // A restricted build indexes only this file's own declarations;
         // whatever it `include`s becomes one shard per header,
-        // built once per indexing burst by background_index_loop().
+        // built once per indexing burst by build_claimed_headers().
         state->index = SyntaxIndex::build(
             *state->tree, sm_source, IndexDepth::Declarations,
             restrict_index_to_own_file ? std::string_view(uri) : std::string_view{});
@@ -11056,316 +11056,55 @@ void Analyzer::schedule_background_project_publish_locked() const {
     background_cv_.notify_all();
 }
 
-void Analyzer::background_index_loop() const {
-    // Hold the parse-input table across files instead of copying vectors under
-    // map_mutex_ once per filelist entry.  Every writer of it bumps the
-    // background generation before any later work can be queued, so a matching
-    // generation means the pointer is still current.
+/// One file taken off the queue by a worker, and what is owed for it.
+struct Analyzer::IndexJob {
+    std::string path;
+    std::string uri;
+    std::vector<OpenTextOverlay> open_overlays;
+    /// The buffer, when the file is open.
+    std::shared_ptr<const DocumentState> live_doc;
+    /// Held across the parse.
     std::shared_ptr<const ProjectParseInputs> parse_inputs;
-    uint64_t config_generation = std::numeric_limits<uint64_t>::max();
+    uint64_t generation = 0;
+    /// Whether this worker took the burst's warmup file; see
+    /// background_warmup_generation_.
+    bool warmup_owner = false;
+    /// Whether this worker's file is still in background_active_files_.
+    bool counted_active = false;
+    /// Filelist entries this worker took off the queue to parse as headers;
+    /// see ListedHeader::Adopted.  Emptied once they are committed, so any
+    /// left at the end were discarded and go back on the queue.
+    std::vector<std::string> adopted_paths;
+};
 
+/// What the parse of a closed file gave, handed from stage to stage.
+struct Analyzer::ParsedProjectFile {
+    const ParseInputs* inputs = nullptr; ///< in IndexJob::parse_inputs
+    std::shared_ptr<DocumentState> state;
+    std::shared_ptr<const SyntaxIndex> index;
+    bool stands_alone = false;
+    std::vector<std::pair<std::string, std::string>> listed_dependencies; ///< uri, path
+    /// Listed headers whose own shard already carries their declarations, so
+    /// nothing is built for them; only their projection is installed.
+    std::vector<std::string> served_by_own_shard;
+    std::unordered_map<std::string, ListedHeader> listed_headers;
+    std::vector<std::string> headers_to_build; ///< claimed
+
+    /// Shards to write to the on-disk cache once map_mutex_ is released:
+    /// storing hashes every file the shard depends on, which must not happen
+    /// under the lock every request handler contends for.
+    std::shared_ptr<const SyntaxIndex> shard_to_cache;
+    std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>>
+        headers_to_cache;
+    /// Adopted filelist entries' own shards, to write once the lock is gone.
+    std::vector<PendingShardWrite> adopted_to_cache;
+};
+
+void Analyzer::background_index_loop() const {
     while (!background_stop_.load()) {
-        std::string path_string;
-        std::string uri;
-        std::vector<OpenTextOverlay> open_overlays;
-        std::shared_ptr<const DocumentState> live_doc;
-        uint64_t generation = 0;
-        // Whether this worker took the burst's warmup file; see
-        // background_warmup_generation_.
-        bool warmup_owner = false;
-        // Whether this worker's file is still in background_active_files_.
-        bool counted_active = false;
-        // Filelist entries this worker took off the queue to parse as headers;
-        // see ListedHeader::Adopted.  Emptied once they are committed, so any
-        // left at the end were discarded and go back on the queue.
-        std::vector<std::string> adopted_paths;
-
-        {
-            std::unique_lock<std::mutex> lock(map_mutex_);
-            background_cv_.wait(lock, [&] {
-                return background_stop_.load() || !background_pending_files_.empty() ||
-                       background_publish_requested_ || background_expansion_requested_;
-            });
-            if (background_stop_.load())
-                break;
-
-            if (background_publish_requested_ && background_pending_files_.empty()) {
-                const auto now = Clock::now();
-                if (background_publish_due_time_ > now) {
-                    const auto due = background_publish_due_time_; // read unlocked while waiting
-                    background_cv_.wait_until(lock, due, [&] {
-                        return background_stop_.load() || !background_pending_files_.empty() ||
-                               background_publish_due_time_ <= Clock::now();
-                    });
-                    continue;
-                }
-
-                background_publish_requested_ = false;
-                // Only the shard list is gathered under map_mutex_.  The maps
-                // are built from it with the lock released: they cost O(all
-                // shards) per publish -- 16-20 ms at 7400 shards, once per
-                // keystroke burst in a listed file -- and every request
-                // handler contends for this lock.  The shards are immutable,
-                // so the build needs nothing else.
-                const auto gather_start = Clock::now();
-                auto input = project_index_publish_input_locked();
-                const auto epoch = ++project_index_snapshot_epoch_;
-                const auto files_stored = input.files_stored;
-                ++background_publish_building_;
-                log_perf(std::string("project_index_publish_locked ") +
-                             (input.base ? "patches=" + std::to_string(input.patches.size())
-                                         : "shards=" + std::to_string(input.shards.size())),
-                         gather_start);
-                lock.unlock();
-                if (project_index_build_hook_)
-                    project_index_build_hook_();
-                const auto build_start = Clock::now();
-                auto snapshot = build_project_index_snapshot(std::move(input));
-                if (snapshot)
-                    log_perf("project_index_publish shards=" +
-                                 std::to_string(snapshot->shards.size()),
-                             build_start);
-                lock.lock();
-                std::function<void()> publish_callback;
-                bool installed = false;
-                if (!snapshot) {
-                    shards_.gather_all_again();
-                    schedule_background_project_publish_locked();
-                } else if (epoch == project_index_snapshot_epoch_) {
-                    // Otherwise a later publish or a clear moved the epoch while
-                    // this one built: installing it would put back what the
-                    // clear dropped, or replace a newer snapshot with an older
-                    // one.  Swapped, so the old snapshot dies below, off the lock.
-                    project_index_snapshot_cache_.swap(snapshot);
-                    project_index_installed_epoch_ = epoch;
-                    project_index_files_published_ = files_stored;
-                    publish_callback = project_index_publish_callback_;
-                    installed = true;
-                }
-                background_cv_.notify_all();
-                lock.unlock();
-                if (installed)
-                    refresh_project_names();
-                if (project_index_install_hook_)
-                    project_index_install_hook_();
-                snapshot.reset();
-                // Shards that arrived may include a header that is open: one
-                // opened before any includer was known, or whose includer turned
-                // out to be a step on another one's way to it.
-                if (installed)
-                    reparse_open_headers_after_publish_();
-                // Counted as building until here: the replaced snapshot holds
-                // every shard it was built from, and a caller that waited for
-                // idle expects a replaced shard to be gone, and every open file
-                // it has parsed again to say so.
-                lock.lock();
-                --background_publish_building_;
-                background_cv_.notify_all();
-                lock.unlock();
-                // The queue has drained, so this burst is over.  Dropping the
-                // header text here keeps the cache from outliving the work it
-                // was collected for: the next burst re-reads whatever it needs
-                // and therefore always sees current disk contents.  Done after
-                // unlocking because the cache has its own mutex and must never
-                // be taken under map_mutex_.
-                background_header_texts_.clear();
-                if (publish_callback)
-                    publish_callback();
-                // The burst is over and its index is published, so the shard
-                // writes it produced are no longer in anybody's way.  On a
-                // one-CPU slice this thread is the only one there is to do
-                // them; with a core to spare the writer thread already has.
-                index_cache_writer_.drain_if_inline();
-                continue;
-            }
-
-            if (background_expansion_requested_ && background_pending_files_.empty()) {
-                // Counted as building, for a waiter to find it done.
-                background_expansion_requested_ = false;
-                ++background_publish_building_;
-                auto states = parsed_buffers_locked();
-                const auto inputs = parse_inputs_;
-                lock.unlock();
-                project_names(states, extra_index_snapshot_ptr(), inputs, Expand::All);
-                states.clear();
-                lock.lock();
-                --background_publish_building_;
-                const auto publish_callback = project_index_publish_callback_;
-                background_cv_.notify_all();
-                lock.unlock();
-                // What was shown without these files is asked for again.
-                if (publish_callback)
-                    publish_callback();
-                continue;
-            }
-
-            // Warmup gate: one worker takes the first file of a burst alone, so
-            // whatever it `include`s has a shard and a directives-only
-            // projection before the rest of the queue is released.  Without it
-            // the number of files that re-parse the whole header is whatever the
-            // scheduler allows -- measured on a 4-core box as 1 file on a
-            // single-core slice, 9-12 idle and 35 of 60 under load.
-            //
-            // The cost is bounded at exactly one file: a worker never waits for
-            // a second one, so a project whose first file `include`s nothing
-            // pays one file's parse of lost parallelism and no more.  On a
-            // single-worker slice -- the HPC target -- there is nothing to gate
-            // and the wait is never entered.
-            // Cache-preload gate.  One worker asks the on-disk cache which
-            // files are unchanged and installs their shards; the rest wait,
-            // because a worker that starts parsing a file the preload was about
-            // to satisfy has already spent what the cache exists to save.
-            if (index_cache_storage_ &&
-                background_preload_generation_ != background_generation_) {
-                if (background_preload_running_) {
-                    background_cv_.wait(lock, [&] {
-                        return background_stop_.load() || !background_preload_running_ ||
-                               background_preload_generation_ == background_generation_;
-                    });
-                    continue;
-                }
-                background_preload_running_ = true;
-                const auto preload_generation = background_generation_;
-                lock.unlock();
-                // The gate is armed, so anything thrown out of here would leave
-                // every other worker parked on `background_preload_running_`
-                // forever -- and, on the way, take the process down: this is a
-                // thread function with nothing above it to catch.  A preload
-                // that fails is a cache miss, which is the behaviour this
-                // server had before the cache existed.
-                try {
-                    preload_cached_shards(preload_generation);
-                } catch (const std::exception& e) {
-                    std::cerr << "[lazyverilog] index cache preload failed: " << e.what() << "\n";
-                } catch (...) {
-                    std::cerr << "[lazyverilog] index cache preload failed\n";
-                }
-                lock.lock();
-                background_preload_running_ = false;
-                background_preload_generation_ = preload_generation;
-                background_cv_.notify_all();
-                // Back to the top: the preload may have emptied the queue
-                // outright, which is the whole point on an unchanged project.
-                continue;
-            }
-
-            if (background_warmup_generation_ != background_generation_) {
-                if (background_warmup_running_) {
-                    background_cv_.wait(lock, [&] {
-                        return background_stop_.load() || !background_warmup_running_ ||
-                               background_warmup_generation_ == background_generation_;
-                    });
-                    continue;
-                }
-                background_warmup_running_ = true;
-                warmup_owner = true;
-            }
-
-            path_string = std::move(background_pending_files_.front());
-            background_pending_files_.pop_front();
-            // Drop membership before parsing, not after committing: an edit that
-            // lands while this parse is in flight must be able to re-queue the
-            // file rather than be swallowed as a duplicate.
-            background_pending_set_.erase(path_string);
-            const auto path = normalize_filesystem_path(path_string);
-            path_string = path.string();
-            background_active_files_.push_back(path_string);
-            counted_active = true;
-            uri = uri_from_path(path);
-            generation = background_generation_;
-            if (config_generation != generation) {
-                // One pointer copy per generation instead of two vector copies,
-                // and the per-file lookup below costs a resolved-directory hash
-                // hit.  Copying each file's vectors under map_mutex_ would put
-                // the lock every request handler contends for in the indexer's
-                // inner loop.
-                parse_inputs = parse_inputs_;
-                config_generation = generation;
-            }
-            open_overlays.reserve(docs_.size());
-            for (const auto& [open_uri, open_state] : docs_) {
-                if (!open_state || open_uri == uri)
-                    continue;
-                if (open_state->normalized_path == path_string)
-                    continue;
-                open_overlays.push_back(OpenTextOverlay{
-                    .uri = open_uri,
-                    .path = open_state->normalized_path,
-                    .state = open_state,
-                });
-            }
-
-            // Open buffers are already parsed from unsaved text by didOpen /
-            // didChange.  Avoid reparsing stale disk contents, but also avoid
-            // building the dynamic shard while map_mutex_ is held: that AST walk
-            // can be noticeable for large RTL files and would otherwise block
-            // unrelated request handlers.
-            if (const auto doc = docs_.find(uri); doc != docs_.end() && doc->second) {
-                live_doc = doc->second;
-            }
-        }
-
-        // Release the warmup gate.  Must run on every path that leaves this
-        // iteration, or the workers waiting above never wake.  Called with
-        // map_mutex_ held.  Recording this worker's own generation rather than
-        // the current one is deliberate: if the generation moved on while this
-        // file was parsing, the gate stays armed for the new burst.
-        // Give the active-file count back, at most once.  Paired with the
-        // warmup release above rather than folded into it: the shard-write
-        // reservation below has to be countable *before* the decrement's wake,
-        // so the two do not always happen at the same point.
-        const auto release_active_locked = [&] {
-            if (!counted_active)
-                return;
-            counted_active = false;
-            background_active_files_.erase(std::find(background_active_files_.begin(),
-                                                     background_active_files_.end(), path_string));
-            // ProjectIndex is an immutable view derived from per-file shards.
-            // Do not publish after every single file while the initial .f cache
-            // is warming: that would repeatedly notify downstream features for
-            // partially warmed snapshots.  Request one debounced publish only
-            // after the queue drains so [design].project_index_publish_debounce_ms
-            // applies consistently to disk-backed reindex and live edit paths.
-            // With several workers draining the queue, "drained" also requires
-            // that no sibling worker is still parsing a file.  Decided here,
-            // however this file ended: the last one may be one that is not there.
-            if (background_pending_files_.empty() && background_active_files_.empty())
-                schedule_background_project_publish_locked();
-        };
-
-        const auto release_warmup_locked = [&] {
-            if (!warmup_owner)
-                return;
-            warmup_owner = false;
-            background_warmup_running_ = false;
-            background_warmup_generation_ = generation;
-        };
-
-        // A generation bump means this parse's result must not be committed,
-        // but this file was popped from the queue before the bump, so nothing
-        // else will parse it again: the bump only re-queues what it changed.
-        // Put it back -- unless it has left the project meanwhile -- so it is
-        // redone under the new generation.  The header claims this parse took
-        // go too, or the redo would find them claimed and never build the
-        // shards that were just dropped -- unless a full reindex since this
-        // parse began already cleared them, in which case a claim held now
-        // belongs to a newer worker.  Called with map_mutex_ held.
-        const auto requeue_discarded_locked = [&](const std::vector<std::string>& claims) {
-            const auto reindexed = background_full_reindex_generation_;
-            if (reindexed == std::numeric_limits<uint64_t>::max() || reindexed <= generation) {
-                for (const auto& header_uri : claims)
-                    shards_.drop_claim(header_uri);
-            }
-            if (extra_file_set_.contains(path_string) || docs_.contains(uri))
-                queue_background_file_locked(path_string, /*front=*/true);
-        };
-        const auto requeue_adopted_locked = [&] {
-            for (auto& path : adopted_paths) {
-                if (extra_file_set_.contains(path))
-                    queue_background_file_locked(std::move(path), /*front=*/true);
-            }
-            adopted_paths.clear();
-        };
+        IndexJob job;
+        if (!take_index_job(job))
+            continue;
 
         // Everything from here on parses.  slang can throw, an allocation for a
         // generated register block can throw, and a filesystem that goes away
@@ -11375,413 +11114,707 @@ void Analyzer::background_index_loop() const {
         // indexed must cost that file and nothing else, the way RequestPool
         // and BackgroundCompiler already treat their own work.
         //
-        // The two releases below are idempotent, so the handler can run them
+        // The releases below are idempotent, so the handler can run them
         // without knowing how far the body got.  Skipping them is what would
         // wedge the pool: the warmup gate would stay armed and the active count
         // would never reach zero, so no worker wakes and no index is published.
         try {
-        if (live_doc) {
-            // The queued path may represent an indirect include dependency
-            // refresh, not a direct edit to this open document.  Reparse the
-            // live text in the background so includes are resolved against the
-            // latest open-buffer overlays, then atomically replace the stale
-            // DocumentState if the user has not edited it meanwhile.
-            auto reparsed_live_doc = make_state(uri, live_doc->text);
-            auto live_index = get_dynamic_index(*reparsed_live_doc);
-            std::vector<std::string> headers_to_build;
-            bool to_announce = false;
-            {
-                std::lock_guard<std::mutex> lock(map_mutex_);
-                if (generation == background_generation_) {
-                    if (commit_parse_locked(live_doc, reparsed_live_doc))
-                        update_extra_cache_for_live_state_locked(reparsed_live_doc,
-                                                                 std::move(live_index));
-                    to_announce = unannounced_parses_.contains(uri);
-
-                    // Claim this buffer's headers too.  What makes an open buffer
-                    // different is its unsaved text, and a header's shard is built
-                    // from the header itself, so nothing about it is unsaved.
-                    // Skipping the claim here left a header that only an open
-                    // buffer includes without a shard of its own, which is both a
-                    // gap in the project index and the one case the edit path
-                    // cannot serve as directives alone.
-                    for (const auto& dependency : reparsed_live_doc->include_dependencies) {
-                        if (shards_.claim(dependency))
-                            headers_to_build.push_back(dependency);
-                    }
-                } else {
-                    requeue_discarded_locked({});
-                }
-            }
-            // Not queued any more when its own parse failed.
-            if (to_announce) {
-                {
-                    std::lock_guard<std::mutex> lock(parse_mutex_);
-                    parse_queue_.insert(uri);
-                }
-                parse_cv_.notify_all();
-            }
-
-            const auto& inputs = parse_inputs->for_path(path_string);
-            auto built_headers = build_header_shards(headers_to_build, *reparsed_live_doc,
-                                                     inputs.defines,
-                                                     inputs.include_dir_paths, open_overlays,
-                                                     background_header_texts_, generation);
-            std::unordered_set<std::string> own_readings;
-            for (const auto& header : built_headers)
-                if (header.stands_alone && !header.from_open_buffer &&
-                    parse_inputs->for_uri(header.uri).config_digest == inputs.config_digest)
-                    own_readings.insert(header.uri);
-            {
-                std::lock_guard<std::mutex> lock(map_mutex_);
-                if (generation == background_generation_ && !built_headers.empty()) {
-                    for (auto& header : built_headers) {
-                        if (header.stands_alone)
-                            shards_.set_stands_alone(header.uri);
-                        put_header_shard_locked(header.uri, StoredShard{
-                            .path = path_from_file_uri(header.uri),
-                            .uri = header.uri,
-                            .index = std::move(header.index),
-                            .own_reading = own_readings.contains(header.uri),
-                        });
-                    }
-                    invalidate_extra_snapshots_locked();
-                }
-                if (generation != background_generation_ && !headers_to_build.empty())
-                    requeue_discarded_locked(headers_to_build);
-                release_warmup_locked();
-                release_active_locked();
-                background_cv_.notify_all();
-            }
-            continue;
-        }
-
-        const auto& inputs = parse_inputs->for_path(path_string);
-        auto state = make_file_state_with_options(path_string, inputs.defines,
-                                                  inputs.include_dir_paths,
-                                                  open_overlays, false,
-                                                  &background_header_texts_, generation,
-                                                  /*collect_diagnostics=*/false,
-                                                  /*restrict_index_to_own_file=*/true);
-        if (background_stop_.load() || !state || !state->tree) {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            release_warmup_locked();
-            release_active_locked();
-            background_cv_.notify_all();
-            continue;
-        }
-
-        // Recorded before the warmup gate is released below, so a sibling
-        // worker that parses next -- seeded with this parse's headers -- finds
-        // their digests already there and can key its own shard on them.
-        remember_parsed_digests(*state, generation);
-
-        // As build_header_shards() asks of a header it parses: this parse is
-        // exactly that one when another file `include`s this one.
-        const bool own_stands_alone = reads_alone(*state->tree, state->index);
-
-        // Take the shard out of the dying DocumentState and wrap it before
-        // locking.  Copying it under map_mutex_ deep-copied every vector and
-        // map in the index while all workers and request handlers waited.
-        auto committed_index = std::make_shared<SyntaxIndex>(std::move(state->index));
-
-        if (background_index_hook_)
-            background_index_hook_(path_string, /*headers_built=*/false);
-
-        // Which `include`d files are filelist entries parsed with this file's
-        // inputs -- the ones a claim must not parse a second time.  Resolved
-        // before locking: normalizing and finding a file's project both stat.
-        std::vector<std::pair<std::string, std::string>> listed_dependencies; // uri, path
-        for (const auto& dependency : state->include_dependencies) {
-            auto dependency_path = normalize_filesystem_path(path_from_file_uri(dependency)).string();
-            // Same URI spelling too, or the adopted shard would land under a
-            // second name for the same file.
-            if (uri_from_path(dependency_path) == dependency &&
-                parse_inputs->for_path(dependency_path).config_digest == inputs.config_digest)
-                listed_dependencies.emplace_back(dependency, std::move(dependency_path));
-        }
-        // Listed headers whose own shard already carries their declarations, so
-        // nothing is built for them; only their projection is installed below.
-        std::vector<std::string> served_by_own_shard;
-        std::unordered_map<std::string, ListedHeader> listed_headers;
-
-        std::vector<std::string> headers_to_build;
-        // Shards to write to the on-disk cache once map_mutex_ is released:
-        // storing hashes every file the shard depends on, which must not happen
-        // under the lock every request handler contends for.
-        std::shared_ptr<const SyntaxIndex> shard_to_cache;
-        std::vector<std::tuple<std::string, std::shared_ptr<const SyntaxIndex>, bool>>
-            headers_to_cache;
-        {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            if (generation != background_generation_) {
-                requeue_discarded_locked({});
-                release_warmup_locked();
-                release_active_locked();
-                background_cv_.notify_all();
-                continue;
-            }
-
-            // If the user opened/edited this file while the disk parse was in
-            // flight, the live buffer is newer and must win. The didOpen /
-            // didChange path builds and commits that live shard outside this
-            // mutex, so do not build it here while holding map_mutex_.
-            const bool opened_mid_parse = [&] {
-                const auto doc = docs_.find(uri);
-                return doc != docs_.end() && doc->second;
-            }();
-            if (!opened_mid_parse) {
-                put_file_shard_locked(uri, StoredShard{
-                    .path = path_string,
-                    .uri = uri,
-                    .index = committed_index,
-                    .own_reading = own_stands_alone,
-                });
-                invalidate_extra_snapshots_locked();
-                shard_to_cache = std::move(committed_index);
-            }
-            shards_.set_own_parse_stands_alone(uri, generation, own_stands_alone);
-
-            // Claim the headers this parse pulled in.  Claiming inside the same
-            // critical section that commits the shard is what keeps two workers
-            // from building the same header concurrently; the build itself
-            // happens below, outside the lock.
-            //
-            // Claimed even when the buffer opened mid-parse and this file's own
-            // shard is discarded: a header's shard is built from the header, so
-            // whose text pulled it in does not matter.  Dropping the claim there
-            // left a header nothing else includes without a shard at all, since
-            // nothing re-queues a file that is now open.
-            //
-            // A closed filelist entry parsed with this file's inputs is the
-            // exception: its queued parse and a standalone header parse are the
-            // same parse, so one of them serves both.  If its own parse already
-            // ran and stood alone, its filelist shard is the header's shard and
-            // nothing is claimed.  If it ran and did not, the header is derived
-            // from this file without retrying.  If it is still queued, it is
-            // taken off the queue and the header build's parse becomes its own.
-            for (const auto& dependency : state->include_dependencies) {
-                if (shards_.claimed(dependency))
-                    continue;
-                const auto listed = std::find_if(
-                    listed_dependencies.begin(), listed_dependencies.end(),
-                    [&](const auto& entry) { return entry.first == dependency; });
-                if (listed != listed_dependencies.end() &&
-                    extra_file_set_.contains(listed->second) && !docs_.contains(dependency)) {
-                    if (const auto alone =
-                            shards_.own_parse_stands_alone(dependency, generation)) {
-                        if (*alone) {
-                            shards_.set_stands_alone(dependency);
-                            shards_.claim(dependency);
-                            served_by_own_shard.push_back(dependency);
-                            continue;
-                        }
-                        listed_headers.emplace(dependency, ListedHeader::KnownFragment);
-                    } else if (background_pending_set_.erase(listed->second) > 0) {
-                        std::erase(background_pending_files_, listed->second);
-                        listed_headers.emplace(dependency, ListedHeader::Adopted);
-                        adopted_paths.push_back(listed->second);
-                    }
-                }
-                shards_.claim(dependency);
-                headers_to_build.push_back(dependency);
-            }
-        }
-
-        for (const auto& header_uri : served_by_own_shard)
-            project_standalone_header(background_header_texts_, *state->source_manager,
-                                      header_uri, generation);
-
-        // Build the claimed headers outside map_mutex_ for the same reason the
-        // file's own shard is built outside it.  This worker stays counted as
-        // active until they are committed, so the publish below cannot fire on a
-        // project index that is still missing header shards.
-        auto built_headers = build_header_shards(headers_to_build, *state, inputs.defines,
-                                                 inputs.include_dir_paths,
-                                                 open_overlays, background_header_texts_,
-                                                 generation, state.get(), &listed_headers);
-        // Again, for the headers build_header_shards() parsed on their own.
-        remember_parsed_digests(*state, generation);
-
-        if (background_index_hook_)
-            background_index_hook_(path_string, /*headers_built=*/true);
-
-        // Adopted filelist entries' own shards, to write once the lock is gone.
-        std::vector<PendingShardWrite> adopted_to_cache;
-        {
-            std::lock_guard<std::mutex> lock(map_mutex_);
-            if (generation != background_generation_ && !headers_to_build.empty())
-                requeue_discarded_locked(headers_to_build);
-            // Committed below, or discarded and so put back on the queue.
-            if (generation != background_generation_)
-                requeue_adopted_locked();
-            adopted_paths.clear();
-            if (generation == background_generation_ && !built_headers.empty()) {
-                for (auto& header : built_headers) {
-                    if (header.stands_alone)
-                        shards_.set_stands_alone(header.uri);
-                    if (header.own_index) {
-                        // An adopted filelist entry: commit what its queued parse
-                        // would have, unless it was opened meanwhile -- then the
-                        // live buffer's shard wins, as in the parse path above.
-                        const auto listed = std::find_if(
-                            listed_dependencies.begin(), listed_dependencies.end(),
-                            [&](const auto& entry) { return entry.first == header.uri; });
-                        const bool closed =
-                            listed != listed_dependencies.end() && !docs_.contains(header.uri);
-                        // Alone it can take an `include` that this file's
-                        // reading of it skips.  Only the parse of a file claims
-                        // what it includes, so this one gets its own turn.
-                        const bool committed =
-                            closed && std::ranges::all_of(
-                                          header.own_index->include_dependencies,
-                                          [&](const std::string& dependency) {
-                                              return state->include_dependency_set.contains(
-                                                  dependency);
-                                          });
-                        // Last: a header both read is better built for this
-                        // one, whose macros and package it may need.
-                        if (closed && !committed)
-                            queue_background_file_locked(listed->second, /*front=*/false);
-                        if (committed) {
-                            put_file_shard_locked(header.uri, StoredShard{
-                                .path = listed->second,
-                                .uri = header.uri,
-                                .index = header.own_index,
-                                .own_reading = header.stands_alone,
-                            });
-                            // Written whether it stands alone or not: a
-                            // fragment's derived header shard below is a file
-                            // of its own (ShardRole::Header), and this is what
-                            // the file's own entry in the index holds.
-                            adopted_to_cache.push_back(PendingShardWrite{
-                                .uri = header.uri,
-                                .index = header.own_index,
-                                .include_resolutions = resolutions_written_in(
-                                    header.own_include_resolutions, header.uri),
-                                .stands_alone = header.stands_alone,
-                                .config = inputs.config_digest, // adopted only where equal
-                                .generation = generation,
-                            });
-                        }
-                        shards_.set_own_parse_stands_alone(header.uri, generation,
-                                                           header.stands_alone);
-                        // Standing alone, the file's shard *is* the header's
-                        // shard; a second copy is what this path exists to drop.
-                        if (closed && header.stands_alone) {
-                            invalidate_extra_snapshots_locked();
-                            continue;
-                        }
-                    }
-                    // Never a shard built from unsaved text; see
-                    // BuiltHeaderShard::from_open_buffer.  It still goes into
-                    // the in-memory index below -- that is the point of it --
-                    // but the on-disk cache keys shards on a digest of the
-                    // bytes a parse read, and the digest this burst holds for
-                    // this header is the one some includer took off disk.
-                    if (!header.from_open_buffer)
-                        headers_to_cache.emplace_back(header.uri, header.index,
-                                                      header.stands_alone);
-                    put_header_shard_locked(header.uri, StoredShard{
-                        .path = path_from_file_uri(header.uri),
-                        .uri = header.uri,
-                        .index = std::move(header.index),
-                        .own_reading =
-                            header.stands_alone && !header.from_open_buffer &&
-                            std::ranges::any_of(listed_dependencies, [&](const auto& entry) {
-                                return entry.first == header.uri;
-                            }),
-                    });
-                }
-                invalidate_extra_snapshots_locked();
-            }
-
-            release_warmup_locked();
-
-            // Claim the shard writes below while still holding map_mutex_.  The
-            // handover happens after this block, but the wake that follows the
-            // decrement is what a test takes as "indexing finished" -- so the
-            // writes have to be countable before it, or the drain wait after it
-            // sees an empty queue and reports a cache that is not written yet.
-            {
-                size_t reserved = (shard_to_cache ? 1 : 0) + adopted_to_cache.size();
-                for (const auto& [header_uri, header_index, stands_alone] : headers_to_cache) {
-                    (void)header_uri;
-                    (void)stands_alone;
-                    if (header_index)
-                        ++reserved;
-                }
-                index_cache_writer_.reserve(reserved);
-            }
-
-            release_active_locked();
-            background_cv_.notify_all();
-        }
-
-        // Handed to the writer thread rather than written here: a cache write
-        // is an optimization for the *next* launch and must never sit between
-        // this one's last parse and its publish.
-        if (shard_to_cache) {
-            index_cache_writer_.queue(PendingShardWrite{
-                .uri = uri,
-                .index = std::move(shard_to_cache),
-                .include_resolutions = resolutions_written_in(state->include_resolutions, uri),
-                // Read back only when another file `include`s this one; see
-                // preload_cached_shards().
-                .stands_alone = own_stands_alone,
-                .config = inputs.config_digest,
-                .generation = generation,
-            });
-        }
-        for (auto& write : adopted_to_cache)
-            index_cache_writer_.queue(std::move(write));
-        std::vector<std::string> includer_dependencies;
-        if (!headers_to_cache.empty()) {
-            includer_dependencies.reserve(state->include_dependencies.size() + 1);
-            includer_dependencies.push_back(uri);
-            includer_dependencies.insert(includer_dependencies.end(),
-                                         state->include_dependencies.begin(),
-                                         state->include_dependencies.end());
-        }
-        for (auto& [header_uri, header_index, stands_alone] : headers_to_cache) {
-            if (!header_index)
-                continue;
-            // A header that did not stand alone was sharded from this file's
-            // tree, so its shard is only valid while that file and every file
-            // its tree read are unchanged -- the macros it used may come from
-            // any of them (pa.sv's `include "ma.svh"), and nothing inside the
-            // shard records that, so they are passed in.
-            //
-            // Its own file, never the header's own shard: a listed header can
-            // have both in this burst, and they differ (see ShardRole).  Keyed
-            // on this file's config, which is what the header was parsed with.
-            index_cache_writer_.queue(PendingShardWrite{
-                .uri = header_uri,
-                .index = std::move(header_index),
-                .include_resolutions =
-                    resolutions_written_in(state->include_resolutions, header_uri),
-                .extra_dependency_uris = stands_alone ? std::vector<std::string>{}
-                                                      : includer_dependencies,
-                .stands_alone = stands_alone,
-                .role = IndexCache::ShardRole::Header,
-                .config = inputs.config_digest,
-                .generation = generation,
-            });
-        }
+            if (job.live_doc)
+                index_open_buffer(job);
+            else
+                index_project_file(job);
         } catch (const std::exception& e) {
-            std::cerr << "[lazyverilog] background index of " << path_string
+            std::cerr << "[lazyverilog] background index of " << job.path
                       << " failed: " << e.what() << "\n";
         } catch (...) {
-            std::cerr << "[lazyverilog] background index of " << path_string << " failed\n";
+            std::cerr << "[lazyverilog] background index of " << job.path << " failed\n";
         }
 
-        if (counted_active || warmup_owner || !adopted_paths.empty()) {
+        if (job.counted_active || job.warmup_owner || !job.adopted_paths.empty()) {
             std::lock_guard<std::mutex> lock(map_mutex_);
-            requeue_adopted_locked();
-            release_warmup_locked();
-            release_active_locked();
-            background_cv_.notify_all();
+            requeue_adopted_locked(job);
+            finish_index_job_locked(job);
         }
+    }
+}
+
+bool Analyzer::take_index_job(IndexJob& job) const {
+    std::unique_lock<std::mutex> lock(map_mutex_);
+    background_cv_.wait(lock, [&] {
+        return background_stop_.load() || !background_pending_files_.empty() ||
+               background_publish_requested_ || background_expansion_requested_;
+    });
+    if (background_stop_.load())
+        return false;
+
+    if (background_publish_requested_ && background_pending_files_.empty()) {
+        publish_project_index(lock);
+        return false;
+    }
+    if (background_expansion_requested_ && background_pending_files_.empty()) {
+        expand_project_names(lock);
+        return false;
+    }
+    if (!pass_preload_gate(lock) || !pass_warmup_gate(lock, job))
+        return false;
+
+    job.path = std::move(background_pending_files_.front());
+    background_pending_files_.pop_front();
+    // Drop membership before parsing, not after committing: an edit that
+    // lands while this parse is in flight must be able to re-queue the
+    // file rather than be swallowed as a duplicate.
+    background_pending_set_.erase(job.path);
+    const auto path = normalize_filesystem_path(job.path);
+    job.path = path.string();
+    background_active_files_.push_back(job.path);
+    job.counted_active = true;
+    job.uri = uri_from_path(path);
+    job.generation = background_generation_;
+    // A pointer copy, not two vector copies: this is the lock every request
+    // handler contends for.  The job keeps one table for its whole parse.
+    job.parse_inputs = parse_inputs_;
+    job.open_overlays.reserve(docs_.size());
+    for (const auto& [open_uri, open_state] : docs_) {
+        if (!open_state || open_uri == job.uri)
+            continue;
+        if (open_state->normalized_path == job.path)
+            continue;
+        job.open_overlays.push_back(OpenTextOverlay{
+            .uri = open_uri,
+            .path = open_state->normalized_path,
+            .state = open_state,
+        });
+    }
+
+    // Open buffers are already parsed from unsaved text by didOpen /
+    // didChange.  Avoid reparsing stale disk contents, but also avoid
+    // building the dynamic shard while map_mutex_ is held: that AST walk
+    // can be noticeable for large RTL files and would otherwise block
+    // unrelated request handlers.
+    if (const auto doc = docs_.find(job.uri); doc != docs_.end() && doc->second) {
+        job.live_doc = doc->second;
+    }
+    return true;
+}
+
+void Analyzer::publish_project_index(std::unique_lock<std::mutex>& lock) const {
+    const auto now = Clock::now();
+    if (background_publish_due_time_ > now) {
+        const auto due = background_publish_due_time_; // read unlocked while waiting
+        background_cv_.wait_until(lock, due, [&] {
+            return background_stop_.load() || !background_pending_files_.empty() ||
+                   background_publish_due_time_ <= Clock::now();
+        });
+        return;
+    }
+
+    background_publish_requested_ = false;
+    // Only the shard list is gathered under map_mutex_.  The maps
+    // are built from it with the lock released: they cost O(all
+    // shards) per publish -- 16-20 ms at 7400 shards, once per
+    // keystroke burst in a listed file -- and every request
+    // handler contends for this lock.  The shards are immutable,
+    // so the build needs nothing else.
+    const auto gather_start = Clock::now();
+    auto input = project_index_publish_input_locked();
+    const auto epoch = ++project_index_snapshot_epoch_;
+    const auto files_stored = input.files_stored;
+    ++background_publish_building_;
+    log_perf(std::string("project_index_publish_locked ") +
+                 (input.base ? "patches=" + std::to_string(input.patches.size())
+                             : "shards=" + std::to_string(input.shards.size())),
+             gather_start);
+    lock.unlock();
+    if (project_index_build_hook_)
+        project_index_build_hook_();
+    const auto build_start = Clock::now();
+    auto snapshot = build_project_index_snapshot(std::move(input));
+    if (snapshot)
+        log_perf("project_index_publish shards=" +
+                     std::to_string(snapshot->shards.size()),
+                 build_start);
+    lock.lock();
+    std::function<void()> publish_callback;
+    bool installed = false;
+    if (!snapshot) {
+        shards_.gather_all_again();
+        schedule_background_project_publish_locked();
+    } else if (epoch == project_index_snapshot_epoch_) {
+        // Otherwise a later publish or a clear moved the epoch while
+        // this one built: installing it would put back what the
+        // clear dropped, or replace a newer snapshot with an older
+        // one.  Swapped, so the old snapshot dies below, off the lock.
+        project_index_snapshot_cache_.swap(snapshot);
+        project_index_installed_epoch_ = epoch;
+        project_index_files_published_ = files_stored;
+        publish_callback = project_index_publish_callback_;
+        installed = true;
+    }
+    background_cv_.notify_all();
+    lock.unlock();
+    if (installed)
+        refresh_project_names();
+    if (project_index_install_hook_)
+        project_index_install_hook_();
+    snapshot.reset();
+    // Shards that arrived may include a header that is open: one
+    // opened before any includer was known, or whose includer turned
+    // out to be a step on another one's way to it.
+    if (installed)
+        reparse_open_headers_after_publish_();
+    // Counted as building until here: the replaced snapshot holds
+    // every shard it was built from, and a caller that waited for
+    // idle expects a replaced shard to be gone, and every open file
+    // it has parsed again to say so.
+    lock.lock();
+    --background_publish_building_;
+    background_cv_.notify_all();
+    lock.unlock();
+    // The queue has drained, so this burst is over.  Dropping the
+    // header text here keeps the cache from outliving the work it
+    // was collected for: the next burst re-reads whatever it needs
+    // and therefore always sees current disk contents.  Done after
+    // unlocking because the cache has its own mutex and must never
+    // be taken under map_mutex_.
+    background_header_texts_.clear();
+    if (publish_callback)
+        publish_callback();
+    // The burst is over and its index is published, so the shard
+    // writes it produced are no longer in anybody's way.  On a
+    // one-CPU slice this thread is the only one there is to do
+    // them; with a core to spare the writer thread already has.
+    index_cache_writer_.drain_if_inline();
+}
+
+void Analyzer::expand_project_names(std::unique_lock<std::mutex>& lock) const {
+    // Counted as building, for a waiter to find it done.
+    background_expansion_requested_ = false;
+    ++background_publish_building_;
+    auto states = parsed_buffers_locked();
+    const auto inputs = parse_inputs_;
+    lock.unlock();
+    project_names(states, extra_index_snapshot_ptr(), inputs, Expand::All);
+    states.clear();
+    lock.lock();
+    --background_publish_building_;
+    const auto publish_callback = project_index_publish_callback_;
+    background_cv_.notify_all();
+    lock.unlock();
+    // What was shown without these files is asked for again.
+    if (publish_callback)
+        publish_callback();
+}
+
+bool Analyzer::pass_preload_gate(std::unique_lock<std::mutex>& lock) const {
+    // Cache-preload gate.  One worker asks the on-disk cache which
+    // files are unchanged and installs their shards; the rest wait,
+    // because a worker that starts parsing a file the preload was about
+    // to satisfy has already spent what the cache exists to save.
+    if (index_cache_storage_ &&
+        background_preload_generation_ != background_generation_) {
+        if (background_preload_running_) {
+            background_cv_.wait(lock, [&] {
+                return background_stop_.load() || !background_preload_running_ ||
+                       background_preload_generation_ == background_generation_;
+            });
+            return false;
+        }
+        background_preload_running_ = true;
+        const auto preload_generation = background_generation_;
+        lock.unlock();
+        // The gate is armed, so anything thrown out of here would leave
+        // every other worker parked on `background_preload_running_`
+        // forever -- and, on the way, take the process down: this is a
+        // thread function with nothing above it to catch.  A preload
+        // that fails is a cache miss, which is the behaviour this
+        // server had before the cache existed.
+        try {
+            preload_cached_shards(preload_generation);
+        } catch (const std::exception& e) {
+            std::cerr << "[lazyverilog] index cache preload failed: " << e.what() << "\n";
+        } catch (...) {
+            std::cerr << "[lazyverilog] index cache preload failed\n";
+        }
+        lock.lock();
+        background_preload_running_ = false;
+        background_preload_generation_ = preload_generation;
+        background_cv_.notify_all();
+        // Back to the top: the preload may have emptied the queue
+        // outright, which is the whole point on an unchanged project.
+        return false;
+    }
+    return true;
+}
+
+bool Analyzer::pass_warmup_gate(std::unique_lock<std::mutex>& lock, IndexJob& job) const {
+    // Warmup gate: one worker takes the first file of a burst alone, so
+    // whatever it `include`s has a shard and a directives-only
+    // projection before the rest of the queue is released.  Without it
+    // the number of files that re-parse the whole header is whatever the
+    // scheduler allows -- measured on a 4-core box as 1 file on a
+    // single-core slice, 9-12 idle and 35 of 60 under load.
+    //
+    // The cost is bounded at exactly one file: a worker never waits for
+    // a second one, so a project whose first file `include`s nothing
+    // pays one file's parse of lost parallelism and no more.  On a
+    // single-worker slice -- the HPC target -- there is nothing to gate
+    // and the wait is never entered.
+    if (background_warmup_generation_ != background_generation_) {
+        if (background_warmup_running_) {
+            background_cv_.wait(lock, [&] {
+                return background_stop_.load() || !background_warmup_running_ ||
+                       background_warmup_generation_ == background_generation_;
+            });
+            return false;
+        }
+        background_warmup_running_ = true;
+        job.warmup_owner = true;
+    }
+    return true;
+}
+
+void Analyzer::finish_index_job_locked(IndexJob& job) const {
+    release_warmup_locked(job);
+    release_active_locked(job);
+    background_cv_.notify_all();
+}
+
+void Analyzer::release_active_locked(IndexJob& job) const {
+    if (!job.counted_active)
+        return;
+    job.counted_active = false;
+    background_active_files_.erase(std::find(background_active_files_.begin(),
+                                             background_active_files_.end(), job.path));
+    // ProjectIndex is an immutable view derived from per-file shards.
+    // Do not publish after every single file while the initial .f cache
+    // is warming: that would repeatedly notify downstream features for
+    // partially warmed snapshots.  Request one debounced publish only
+    // after the queue drains so [design].project_index_publish_debounce_ms
+    // applies consistently to disk-backed reindex and live edit paths.
+    // With several workers draining the queue, "drained" also requires
+    // that no sibling worker is still parsing a file.  Decided here,
+    // however this file ended: the last one may be one that is not there.
+    if (background_pending_files_.empty() && background_active_files_.empty())
+        schedule_background_project_publish_locked();
+}
+
+void Analyzer::release_warmup_locked(IndexJob& job) const {
+    if (!job.warmup_owner)
+        return;
+    job.warmup_owner = false;
+    background_warmup_running_ = false;
+    background_warmup_generation_ = job.generation;
+}
+
+void Analyzer::requeue_discarded_locked(const IndexJob& job,
+                                        const std::vector<std::string>& claims) const {
+    const auto reindexed = background_full_reindex_generation_;
+    if (reindexed == std::numeric_limits<uint64_t>::max() || reindexed <= job.generation) {
+        for (const auto& header_uri : claims)
+            shards_.drop_claim(header_uri);
+    }
+    if (extra_file_set_.contains(job.path) || docs_.contains(job.uri))
+        queue_background_file_locked(job.path, /*front=*/true);
+}
+
+void Analyzer::requeue_adopted_locked(IndexJob& job) const {
+    for (auto& path : job.adopted_paths) {
+        if (extra_file_set_.contains(path))
+            queue_background_file_locked(std::move(path), /*front=*/true);
+    }
+    job.adopted_paths.clear();
+}
+
+void Analyzer::index_open_buffer(IndexJob& job) const {
+    // The queued path may represent an indirect include dependency
+    // refresh, not a direct edit to this open document.  Reparse the
+    // live text in the background so includes are resolved against the
+    // latest open-buffer overlays, then atomically replace the stale
+    // DocumentState if the user has not edited it meanwhile.
+    auto reparsed_live_doc = make_state(job.uri, job.live_doc->text);
+    auto live_index = get_dynamic_index(*reparsed_live_doc);
+    std::vector<std::string> headers_to_build;
+    bool to_announce = false;
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        if (job.generation == background_generation_) {
+            if (commit_parse_locked(job.live_doc, reparsed_live_doc))
+                update_extra_cache_for_live_state_locked(reparsed_live_doc,
+                                                         std::move(live_index));
+            to_announce = unannounced_parses_.contains(job.uri);
+
+            // Claim this buffer's headers too.  What makes an open buffer
+            // different is its unsaved text, and a header's shard is built
+            // from the header itself, so nothing about it is unsaved.
+            // Skipping the claim here left a header that only an open
+            // buffer includes without a shard of its own, which is both a
+            // gap in the project index and the one case the edit path
+            // cannot serve as directives alone.
+            for (const auto& dependency : reparsed_live_doc->include_dependencies) {
+                if (shards_.claim(dependency))
+                    headers_to_build.push_back(dependency);
+            }
+        } else {
+            requeue_discarded_locked(job, {});
+        }
+    }
+    // Not queued any more when its own parse failed.
+    if (to_announce) {
+        {
+            std::lock_guard<std::mutex> lock(parse_mutex_);
+            parse_queue_.insert(job.uri);
+        }
+        parse_cv_.notify_all();
+    }
+
+    const auto& inputs = job.parse_inputs->for_path(job.path);
+    auto built_headers = build_header_shards(headers_to_build, *reparsed_live_doc,
+                                             inputs.defines,
+                                             inputs.include_dir_paths, job.open_overlays,
+                                             background_header_texts_, job.generation);
+    std::unordered_set<std::string> own_readings;
+    for (const auto& header : built_headers)
+        if (header.stands_alone && !header.from_open_buffer &&
+            job.parse_inputs->for_uri(header.uri).config_digest == inputs.config_digest)
+            own_readings.insert(header.uri);
+    {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        if (job.generation == background_generation_ && !built_headers.empty()) {
+            for (auto& header : built_headers) {
+                if (header.stands_alone)
+                    shards_.set_stands_alone(header.uri);
+                put_header_shard_locked(header.uri, StoredShard{
+                    .path = path_from_file_uri(header.uri),
+                    .uri = header.uri,
+                    .index = std::move(header.index),
+                    .own_reading = own_readings.contains(header.uri),
+                });
+            }
+            invalidate_extra_snapshots_locked();
+        }
+        if (job.generation != background_generation_ && !headers_to_build.empty())
+            requeue_discarded_locked(job, headers_to_build);
+        finish_index_job_locked(job);
+    }
+}
+
+void Analyzer::index_project_file(IndexJob& job) const {
+    ParsedProjectFile file;
+    if (!parse_project_file(job, file) || !commit_file_shard(job, file))
+        return;
+    auto built_headers = build_claimed_headers(job, file);
+    commit_header_shards(job, file, built_headers);
+    queue_shard_writes(job, file);
+}
+
+bool Analyzer::parse_project_file(IndexJob& job, ParsedProjectFile& file) const {
+    file.inputs = &job.parse_inputs->for_path(job.path);
+    const auto& inputs = *file.inputs;
+    file.state = make_file_state_with_options(job.path, inputs.defines,
+                                              inputs.include_dir_paths,
+                                              job.open_overlays, false,
+                                              &background_header_texts_, job.generation,
+                                              /*collect_diagnostics=*/false,
+                                              /*restrict_index_to_own_file=*/true);
+    if (background_stop_.load() || !file.state || !file.state->tree) {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        finish_index_job_locked(job);
+        return false;
+    }
+
+    // Recorded before the warmup gate is released, so a sibling
+    // worker that parses next -- seeded with this parse's headers -- finds
+    // their digests already there and can key its own shard on them.
+    remember_parsed_digests(*file.state, job.generation);
+
+    // As build_header_shards() asks of a header it parses: this parse is
+    // exactly that one when another file `include`s this one.
+    file.stands_alone = reads_alone(*file.state->tree, file.state->index);
+
+    // Take the shard out of the dying DocumentState and wrap it before
+    // locking.  Copying it under map_mutex_ deep-copied every vector and
+    // map in the index while all workers and request handlers waited.
+    file.index = std::make_shared<SyntaxIndex>(std::move(file.state->index));
+
+    if (background_index_hook_)
+        background_index_hook_(job.path, /*headers_built=*/false);
+
+    // Which `include`d files are filelist entries parsed with this file's
+    // inputs -- the ones a claim must not parse a second time.  Resolved
+    // before locking: normalizing and finding a file's project both stat.
+    for (const auto& dependency : file.state->include_dependencies) {
+        auto dependency_path = normalize_filesystem_path(path_from_file_uri(dependency)).string();
+        // Same URI spelling too, or the adopted shard would land under a
+        // second name for the same file.
+        if (uri_from_path(dependency_path) == dependency &&
+            job.parse_inputs->for_path(dependency_path).config_digest == inputs.config_digest)
+            file.listed_dependencies.emplace_back(dependency, std::move(dependency_path));
+    }
+    return true;
+}
+
+bool Analyzer::commit_file_shard(IndexJob& job, ParsedProjectFile& file) const {
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (job.generation != background_generation_) {
+        requeue_discarded_locked(job, {});
+        finish_index_job_locked(job);
+        return false;
+    }
+
+    // If the user opened/edited this file while the disk parse was in
+    // flight, the live buffer is newer and must win. The didOpen /
+    // didChange path builds and commits that live shard outside this
+    // mutex, so do not build it here while holding map_mutex_.
+    const bool opened_mid_parse = [&] {
+        const auto doc = docs_.find(job.uri);
+        return doc != docs_.end() && doc->second;
+    }();
+    if (!opened_mid_parse) {
+        put_file_shard_locked(job.uri, StoredShard{
+            .path = job.path,
+            .uri = job.uri,
+            .index = file.index,
+            .own_reading = file.stands_alone,
+        });
+        invalidate_extra_snapshots_locked();
+        file.shard_to_cache = std::move(file.index);
+    }
+    shards_.set_own_parse_stands_alone(job.uri, job.generation, file.stands_alone);
+
+    // Claim the headers this parse pulled in.  Claiming inside the same
+    // critical section that commits the shard is what keeps two workers
+    // from building the same header concurrently; the build itself
+    // happens in build_claimed_headers(), outside the lock.
+    //
+    // Claimed even when the buffer opened mid-parse and this file's own
+    // shard is discarded: a header's shard is built from the header, so
+    // whose text pulled it in does not matter.  Dropping the claim there
+    // left a header nothing else includes without a shard at all, since
+    // nothing re-queues a file that is now open.
+    //
+    // A closed filelist entry parsed with this file's inputs is the
+    // exception: its queued parse and a standalone header parse are the
+    // same parse, so one of them serves both.  If its own parse already
+    // ran and stood alone, its filelist shard is the header's shard and
+    // nothing is claimed.  If it ran and did not, the header is derived
+    // from this file without retrying.  If it is still queued, it is
+    // taken off the queue and the header build's parse becomes its own.
+    for (const auto& dependency : file.state->include_dependencies) {
+        if (shards_.claimed(dependency))
+            continue;
+        const auto listed = std::find_if(
+            file.listed_dependencies.begin(), file.listed_dependencies.end(),
+            [&](const auto& entry) { return entry.first == dependency; });
+        if (listed != file.listed_dependencies.end() &&
+            extra_file_set_.contains(listed->second) && !docs_.contains(dependency)) {
+            if (const auto alone =
+                    shards_.own_parse_stands_alone(dependency, job.generation)) {
+                if (*alone) {
+                    shards_.set_stands_alone(dependency);
+                    shards_.claim(dependency);
+                    file.served_by_own_shard.push_back(dependency);
+                    continue;
+                }
+                file.listed_headers.emplace(dependency, ListedHeader::KnownFragment);
+            } else if (background_pending_set_.erase(listed->second) > 0) {
+                std::erase(background_pending_files_, listed->second);
+                file.listed_headers.emplace(dependency, ListedHeader::Adopted);
+                job.adopted_paths.push_back(listed->second);
+            }
+        }
+        shards_.claim(dependency);
+        file.headers_to_build.push_back(dependency);
+    }
+    return true;
+}
+
+std::vector<BuiltHeaderShard> Analyzer::build_claimed_headers(const IndexJob& job,
+                                                              ParsedProjectFile& file) const {
+    const auto& inputs = *file.inputs;
+    for (const auto& header_uri : file.served_by_own_shard)
+        project_standalone_header(background_header_texts_, *file.state->source_manager,
+                                  header_uri, job.generation);
+
+    // Build the claimed headers outside map_mutex_ for the same reason the
+    // file's own shard is built outside it.  This worker stays counted as
+    // active until they are committed, so the publish cannot fire on a
+    // project index that is still missing header shards.
+    auto built_headers = build_header_shards(file.headers_to_build, *file.state, inputs.defines,
+                                             inputs.include_dir_paths,
+                                             job.open_overlays, background_header_texts_,
+                                             job.generation, file.state.get(),
+                                             &file.listed_headers);
+    // Again, for the headers build_header_shards() parsed on their own.
+    remember_parsed_digests(*file.state, job.generation);
+
+    if (background_index_hook_)
+        background_index_hook_(job.path, /*headers_built=*/true);
+    return built_headers;
+}
+
+void Analyzer::commit_header_shards(IndexJob& job, ParsedProjectFile& file,
+                                    std::vector<BuiltHeaderShard>& built_headers) const {
+    const auto& inputs = *file.inputs;
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (job.generation != background_generation_ && !file.headers_to_build.empty())
+        requeue_discarded_locked(job, file.headers_to_build);
+    // Committed below, or discarded and so put back on the queue.
+    if (job.generation != background_generation_)
+        requeue_adopted_locked(job);
+    job.adopted_paths.clear();
+    if (job.generation == background_generation_ && !built_headers.empty()) {
+        for (auto& header : built_headers) {
+            if (header.stands_alone)
+                shards_.set_stands_alone(header.uri);
+            if (header.own_index) {
+                // An adopted filelist entry: commit what its queued parse
+                // would have, unless it was opened meanwhile -- then the
+                // live buffer's shard wins, as in commit_file_shard().
+                const auto listed = std::find_if(
+                    file.listed_dependencies.begin(), file.listed_dependencies.end(),
+                    [&](const auto& entry) { return entry.first == header.uri; });
+                const bool closed =
+                    listed != file.listed_dependencies.end() && !docs_.contains(header.uri);
+                // Alone it can take an `include` that this file's
+                // reading of it skips.  Only the parse of a file claims
+                // what it includes, so this one gets its own turn.
+                const bool committed =
+                    closed && std::ranges::all_of(
+                                  header.own_index->include_dependencies,
+                                  [&](const std::string& dependency) {
+                                      return file.state->include_dependency_set.contains(
+                                          dependency);
+                                  });
+                // Last: a header both read is better built for this
+                // one, whose macros and package it may need.
+                if (closed && !committed)
+                    queue_background_file_locked(listed->second, /*front=*/false);
+                if (committed) {
+                    put_file_shard_locked(header.uri, StoredShard{
+                        .path = listed->second,
+                        .uri = header.uri,
+                        .index = header.own_index,
+                        .own_reading = header.stands_alone,
+                    });
+                    // Written whether it stands alone or not: a
+                    // fragment's derived header shard below is a file
+                    // of its own (ShardRole::Header), and this is what
+                    // the file's own entry in the index holds.
+                    file.adopted_to_cache.push_back(PendingShardWrite{
+                        .uri = header.uri,
+                        .index = header.own_index,
+                        .include_resolutions = resolutions_written_in(
+                            header.own_include_resolutions, header.uri),
+                        .stands_alone = header.stands_alone,
+                        .config = inputs.config_digest, // adopted only where equal
+                        .generation = job.generation,
+                    });
+                }
+                shards_.set_own_parse_stands_alone(header.uri, job.generation,
+                                                   header.stands_alone);
+                // Standing alone, the file's shard *is* the header's
+                // shard; a second copy is what this path exists to drop.
+                if (closed && header.stands_alone) {
+                    invalidate_extra_snapshots_locked();
+                    continue;
+                }
+            }
+            // Never a shard built from unsaved text; see
+            // BuiltHeaderShard::from_open_buffer.  It still goes into
+            // the in-memory index below -- that is the point of it --
+            // but the on-disk cache keys shards on a digest of the
+            // bytes a parse read, and the digest this burst holds for
+            // this header is the one some includer took off disk.
+            if (!header.from_open_buffer)
+                file.headers_to_cache.emplace_back(header.uri, header.index,
+                                                   header.stands_alone);
+            put_header_shard_locked(header.uri, StoredShard{
+                .path = path_from_file_uri(header.uri),
+                .uri = header.uri,
+                .index = std::move(header.index),
+                .own_reading =
+                    header.stands_alone && !header.from_open_buffer &&
+                    std::ranges::any_of(file.listed_dependencies, [&](const auto& entry) {
+                        return entry.first == header.uri;
+                    }),
+            });
+        }
+        invalidate_extra_snapshots_locked();
+    }
+
+    release_warmup_locked(job);
+
+    // Claim the shard writes below while still holding map_mutex_.  The
+    // handover happens in queue_shard_writes(), but the wake that follows the
+    // decrement is what a test takes as "indexing finished" -- so the
+    // writes have to be countable before it, or the drain wait after it
+    // sees an empty queue and reports a cache that is not written yet.
+    {
+        size_t reserved = (file.shard_to_cache ? 1 : 0) + file.adopted_to_cache.size();
+        for (const auto& [header_uri, header_index, stands_alone] : file.headers_to_cache) {
+            (void)header_uri;
+            (void)stands_alone;
+            if (header_index)
+                ++reserved;
+        }
+        index_cache_writer_.reserve(reserved);
+    }
+
+    release_active_locked(job);
+    background_cv_.notify_all();
+}
+
+void Analyzer::queue_shard_writes(const IndexJob& job, ParsedProjectFile& file) const {
+    const auto& inputs = *file.inputs;
+    // Handed to the writer thread rather than written here: a cache write
+    // is an optimization for the *next* launch and must never sit between
+    // this one's last parse and its publish.
+    if (file.shard_to_cache) {
+        index_cache_writer_.queue(PendingShardWrite{
+            .uri = job.uri,
+            .index = std::move(file.shard_to_cache),
+            .include_resolutions = resolutions_written_in(file.state->include_resolutions, job.uri),
+            // Read back only when another file `include`s this one; see
+            // preload_cached_shards().
+            .stands_alone = file.stands_alone,
+            .config = inputs.config_digest,
+            .generation = job.generation,
+        });
+    }
+    for (auto& write : file.adopted_to_cache)
+        index_cache_writer_.queue(std::move(write));
+    std::vector<std::string> includer_dependencies;
+    if (!file.headers_to_cache.empty()) {
+        includer_dependencies.reserve(file.state->include_dependencies.size() + 1);
+        includer_dependencies.push_back(job.uri);
+        includer_dependencies.insert(includer_dependencies.end(),
+                                     file.state->include_dependencies.begin(),
+                                     file.state->include_dependencies.end());
+    }
+    for (auto& [header_uri, header_index, stands_alone] : file.headers_to_cache) {
+        if (!header_index)
+            continue;
+        // A header that did not stand alone was sharded from this file's
+        // tree, so its shard is only valid while that file and every file
+        // its tree read are unchanged -- the macros it used may come from
+        // any of them (pa.sv's `include "ma.svh"), and nothing inside the
+        // shard records that, so they are passed in.
+        //
+        // Its own file, never the header's own shard: a listed header can
+        // have both in this burst, and they differ (see ShardRole).  Keyed
+        // on this file's config, which is what the header was parsed with.
+        index_cache_writer_.queue(PendingShardWrite{
+            .uri = header_uri,
+            .index = std::move(header_index),
+            .include_resolutions =
+                resolutions_written_in(file.state->include_resolutions, header_uri),
+            .extra_dependency_uris = stands_alone ? std::vector<std::string>{}
+                                                  : includer_dependencies,
+            .stands_alone = stands_alone,
+            .role = IndexCache::ShardRole::Header,
+            .config = inputs.config_digest,
+            .generation = job.generation,
+        });
     }
 }
 

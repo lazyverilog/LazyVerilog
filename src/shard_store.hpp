@@ -103,7 +103,7 @@ class ShardStore {
     /// file another file `include`s is otherwise parsed twice per burst: once
     /// from the queue and once as a claimed header.  With this, an includer
     /// leaves a standalone one to its own shard and skips the standalone parse
-    /// of a fragment; see background_index_loop().
+    /// of a fragment; see Analyzer::commit_file_shard().
     std::optional<bool> own_parse_stands_alone(const std::string& uri, uint64_t generation) const;
     void set_own_parse_stands_alone(const std::string& uri, uint64_t generation, bool alone) {
         own_parses_[uri] = {generation, alone};

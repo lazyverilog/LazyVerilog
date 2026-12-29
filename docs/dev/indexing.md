@@ -295,8 +295,8 @@ Measured on the same case: 38.7 ms → 2.1 ms per keystroke.
 
 An open buffer's includes are claimed too.  The indexer skips an open buffer's
 *own* shard because its text is unsaved, but a header's shard is built from the
-header, so nothing about it is unsaved.  Two paths had to learn this: the live
-branch of `background_index_loop()`, and the closed branch when the buffer opened
+header, so nothing about it is unsaved.  Two paths had to learn this: the open
+buffer's (`index_open_buffer()`), and the closed file's when the buffer opened
 while the disk parse was in flight — that one discarded the whole parse, claim
 included, and nothing re-queues a file that is now open.  A header only the open
 buffer includes therefore earns a shard as well: 38.7 ms → 5.7 ms there, the
