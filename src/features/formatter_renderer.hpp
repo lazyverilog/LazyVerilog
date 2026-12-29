@@ -160,19 +160,11 @@ inline std::string render_tokens(const TokenStream& tokens, RenderTrace* trace =
         const int shift = tok.immutable.comment.source_column < 0
                               ? 0 : col - tok.immutable.comment.source_column;
         if (shift != 0) {
-            const size_t before = out.size();
             append_shifted_comment(out, tok.lex.text, shift);
-            const size_t nl = out.rfind('\n');
-            col = nl == std::string::npos || nl < before
-                      ? col + text_columns(std::string_view(out).substr(before))
-                      : text_columns(std::string_view(out).substr(nl + 1));
         } else {
             out += tok.lex.text;
-            // It leaves the column after its last line break, as a
-            // passthrough token does.
-            const size_t nl = last_newline_offset(tok.lex.text);
-            col = nl == std::string::npos ? col + token_width(tok) : last_line_columns(tok.lex.text);
         }
+        col = token_extent(tok).move.from(col);
 
         if (tok.mutable_.wrap.must_break_after) {
             trim_trailing_spaces(out);

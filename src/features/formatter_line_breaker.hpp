@@ -311,10 +311,10 @@ inline int split_penalty(const TokenStream& tokens, size_t right) {
 // stack (LevelStack) and the columns breaks take are ContinuationIndenter's, for the tokens SV has.
 // ---------------------------------------------------------------------------
 
-// How wide a token prints and the gap before it on a shared line, as
+// What a token takes on its lines and the gap before it on a shared line, as
 // WrapPass measures (LineGeometry: display columns, unaligned).
 struct LineMeasure {
-    std::function<int(size_t)> token_width;
+    std::function<TokenExtent(size_t)> extent;
     std::function<int(size_t)> gap;
 };
 enum class ListChoice : uint8_t { Free, MustBreak, MustNotBreak };
@@ -515,7 +515,8 @@ public:
     TokenRole role(size_t p) const { return role_of(tok(p)); }
     bool comment(size_t p) const { return is_comment(tok(p)); }
     bool line_comment(size_t p) const { return is_line_comment(tok(p)); }
-    int width(size_t p) const { return width_[p]; }
+    const TokenExtent& extent(size_t p) const { return extent_[p]; }
+    int width(size_t p) const { return extent_[p].first; }
     int gap(size_t p) const { return gap_[p]; }
     size_t code_before(size_t p) const { return code_before_[p]; }
     // The line ends between the comment `p` and the code after it.
@@ -553,8 +554,14 @@ public:
         const size_t p = run.position + (k - run.first);
         return p < (after == placed_.end() ? n_ : after->position) ? p : npos;
     }
-    // How far `to` prints after `from` were the tokens between on one line.
-    int span(size_t from, size_t to) const { return offset_[to] - offset_[from]; }
+    // The column position `p` prints at on a line that starts with `first` at `column`.
+    int column_on_line(size_t first, int column, size_t p) const {
+        const size_t comment = spans_before_[p]; // the text before it is on other lines
+        if (comment == npos || comment < first)
+            return column + offset_[p] - offset_[first];
+        return extent_[comment].move.from(column_on_line(first, column, comment)) +
+               offset_[p] - offset_[comment] - width(comment);
+    }
 
 private:
     // Reads the segment's positions and their facts, in order.
@@ -576,20 +583,25 @@ private:
         for (const size_t k : seg.fixed_starts)
             if (const size_t p = position(k); p != npos && p > 0)
                 fixed_[p] = true;
-        width_.resize(n_);
+        extent_.resize(n_);
         gap_.assign(n_, 0);
         level_.assign(n_, kOperand);
         code_before_.assign(n_, npos);
         code_after_.assign(n_, npos);
         offset_.assign(n_, 0);
+        spans_before_.assign(n_, npos);
+        size_t last_spanning = npos;
         size_t last_code = npos;
         for (size_t p = 0; p < n_; ++p) {
             const Tok& x = tok(p);
-            width_[p] = m.token_width(index(p));
+            extent_[p] = m.extent(index(p));
             if (p > 0) {
                 gap_[p] = m.gap(index(p));
-                offset_[p] = offset_[p - 1] + width_[p - 1] + gap_[p];
+                offset_[p] = offset_[p - 1] + width(p - 1) + gap_[p];
             }
+            spans_before_[p] = last_spanning;
+            if (extent_[p].spans_lines)
+                last_spanning = p;
             code_before_[p] = last_code;
             if (!is_comment(x)) {
                 level_[p] = operator_level(p);
@@ -621,9 +633,10 @@ private:
     std::vector<size_t> idx_; // position -> token index
     std::vector<Placed> placed_; // the rows between what the segment skips, in order
     std::vector<bool> fixed_;
-    std::vector<int> width_;
+    std::vector<TokenExtent> extent_;
     std::vector<int> gap_;
-    std::vector<int> offset_; // the column each position starts at, were the segment one line
+    std::vector<int> offset_; // the widths and gaps before each position
+    std::vector<size_t> spans_before_; // the last token spanning lines before each position, npos: none
     std::vector<int> level_;
     std::vector<size_t> code_before_;
     std::vector<size_t> code_after_;
@@ -1059,7 +1072,7 @@ public:
                             !layout_allowed(static_cast<size_t>(c), layout))
                             continue;
                         Node other = node;
-                        lay_out_list(other.state, placed, node.state.column - s_.width(placed), layout);
+                        lay_out_list(other.state, placed, layout);
                         other.expanded_list = c;
                         other.expanded_layout = layout;
                         others.push_back(std::move(other));
@@ -1308,7 +1321,7 @@ private:
     }
 
     // Lays the list just opened (the stack's top; its opener at position
-    // `open`, column `open_column`) out as `layout` says: kept whole,
+    // `open`) out as `layout` says: kept whole,
     // nothing inside it breaks; broken, each of its lines starts as its
     // kind says -- a hanging list's after the bracket (set when its first
     // item is placed), a block list's at its item column; broken after the
@@ -1316,7 +1329,7 @@ private:
     // (clang's LastSpace: where that level's expression starts -- an
     // assignment's target, the enclosing bracket's first item -- or the
     // line's start if later), packed ones not breaking inside.
-    void lay_out_list(LineState& st, size_t open, int open_column, ListLayout layout) const {
+    void lay_out_list(LineState& st, size_t open, ListLayout layout) const {
         ParenState& list = st.stack.top;
         const ParenState& parent = st.stack.below->state;
         const ListCandidate& candidate = lists_[static_cast<size_t>(list.list)];
@@ -1343,7 +1356,7 @@ private:
         // opener's line's indent.
         const size_t anchor = candidate.anchor == npos ? npos : s_.position(candidate.anchor);
         const bool on_line = anchor != npos && anchor >= st.line_first && anchor <= open;
-        const int base = on_line ? open_column - s_.span(anchor, open) : st.line_column;
+        const int base = on_line ? s_.column_on_line(st.line_first, st.line_column, anchor) : st.line_column;
         list.indent = base + candidate.item_offset;
         list.close_column = base;
         list.anchor = on_line ? candidate.anchor : candidate.anchor != npos ? s_.index(st.line_first) : list.anchor;
@@ -1371,16 +1384,14 @@ private:
         case_stmt_ = npos;
         mark_case_labels();
         bool first_line = true; // the item's line (its last label's), through its first fixed break
-        int line_width = 0;
+        LineExtent line{seg_.indent};
         for (size_t p = 0; p < n; ++p) {
-            if (label_start_[p] && labels_break_) {
-                first_line = true;
-                line_width = s_.width(p);
-            } else {
-                first_line = first_line && !s_.fixed_start(p);
-                if (first_line)
-                    line_width += s_.gap(p) + s_.width(p);
-            }
+            const bool label_line = label_start_[p] && labels_break_;
+            if (label_line)
+                line = {seg_.indent};
+            first_line = label_line || (first_line && !s_.fixed_start(p));
+            if (first_line)
+                line.place(label_line ? 0 : s_.gap(p), s_.extent(p));
             candidate_[p] = can_break_before(p);
             const size_t prev = s_.code_before(p);
             if (candidate_[p] && ends_case_labels(prev, p)) {
@@ -1393,7 +1404,7 @@ private:
                 split_cost_[p] = split_penalty(t_, s_.index(p)) + BreakCost::kPerBindingStrength * binding_strength(p);
         }
         case_overflow_ = case_stmt_ != npos &&
-                         (seg_.indent + line_width > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
+                         (line.furthest > limit_ || (has_limit_ && (!first_line || statement_owns_body())));
     }
 
     // A case item's labels are a list (label_start_: each label after the
@@ -1403,31 +1414,36 @@ private:
     // clang-format puts each `case X:` on a line of its own.  No choice of
     // the search, as the statement's line is not: they break when the labels'
     // line -- through the `:` and a `begin` that stays after it -- runs past
-    // the limit; ones a line break lies between already are broken before
+    // the limit, or a fixed break inside a label ends it earlier; ones a line break lies between already are broken before
     // the search (WrapPass::break_case_labels()).  A
     // label line costs nothing (a line boundary, as after clang's `case X:`).
     void mark_case_labels() {
         const size_t n = s_.size();
         label_start_.assign(n, false);
         labels_break_ = false;
-        int width = 0;
+        LineExtent line{seg_.indent};
         bool any = false;
-        for (size_t p = 0; p < n; ++p) {
-            width += s_.gap(p) + s_.width(p);
+        bool one_line = true;
+        size_t last = npos; // the `:`, or the `begin` after it
+        for (size_t p = 0; p < n && (last == npos || p <= last); ++p) {
+            if (s_.fixed_start(p)) {
+                if (last != npos)
+                    break; // the `begin` is on a line of its own
+                one_line = false;
+            }
+            line.place(s_.gap(p), s_.extent(p));
             const size_t prev = s_.code_before(p);
             if (p > 0 && !s_.comment(p) && prev != npos && separates_case_labels(t_, s_.index(prev)) &&
                 in_segment_item(prev)) {
                 label_start_[s_.position(list_line_start(t_, WrapListKind::None, s_.index(prev), s_.index(p)))] = true;
                 any = true;
             }
-            if (s_.role(p) != TokenRole::CaseItemColon)
-                continue;
-            const size_t next = s_.code_after(p);
-            if (next != npos && s_.kind(next) == TK::BeginKeyword)
-                width += s_.span(p, next) - s_.width(p) + s_.width(next);
-            break;
+            if (last == npos && s_.role(p) == TokenRole::CaseItemColon) {
+                const size_t next = s_.code_after(p);
+                last = next != npos && s_.kind(next) == TK::BeginKeyword ? next : p;
+            }
         }
-        labels_break_ = any && has_limit_ && seg_.indent + width > limit_;
+        labels_break_ = any && has_limit_ && (!one_line || line.furthest > limit_);
     }
 
     // The token at p is in the item the segment starts, or whose labels it
@@ -1545,11 +1561,11 @@ private:
     // it, its line after the bracket.  Kept as a limit on purpose: a
     // segment starts inside a control header only when its statement is
     // not searched whole (searchable()), and then the line that refuses
-    // the search (a block comment of several lines, text the formatter does
-    // not lay out) refuses it inside a grouping too.  In every probe of
-    // that (`if (a && // c` / `b && ... /* x` / `y */ c)`, `if (f(a, // c` /
-    // `b) && ...)`) this limit was not what refused a break; no build with
-    // the header allowed was compared, so the rule stays the smaller one.
+    // the search (text the formatter does not lay out) refuses it inside a
+    // grouping too.  In every probe of that (`if (a && // c` / `b && ... /* x`
+    // / `y */ c)`, `if (f(a, // c` / `b) && ...)`) this limit was not what
+    // refused a break; no build with the header allowed was compared, so the
+    // rule stays the smaller one.
     bool brackets_allow_break(size_t p, size_t own = npos) const {
         for (size_t o = s_.tok(p).immutable.syntax.enclosing_open; o != npos; o = t_[o].immutable.syntax.enclosing_open) {
             if (o == own)
@@ -1841,9 +1857,16 @@ private:
         past_scope_closer(st);
         past_scope_opener(st);
         past_fake_rparens(st);
-        st.column += s_.width(p);
+        // A comment costs by its first and last lines past the limit: only
+        // what is on them can be broken elsewhere.
+        const auto excess = [this](int column) {
+            return column > limit_ ? BreakCost::kExcessChar * (column - limit_) : 0;
+        };
+        const TokenExtent& extent = s_.extent(p);
+        const int first_line = st.column + extent.first;
+        st.column = extent.move.from(st.column);
         st.next = p + 1;
-        return st.column > limit_ ? BreakCost::kExcessChar * (st.column - limit_) : 0;
+        return excess(first_line) + (extent.spans_lines ? excess(st.column) : 0);
     }
 
     void past_fake_lparens(LineState& st) const {
@@ -1940,7 +1963,7 @@ private:
         }
         st.stack.push(levels_, next);
         if (next.list >= 0)
-            lay_out_list(st, p, st.column, first_layout(static_cast<size_t>(next.list)));
+            lay_out_list(st, p, first_layout(static_cast<size_t>(next.list)));
     }
 
     // The bracket closed at p stands directly in the one opened at `open`.
@@ -1987,9 +2010,9 @@ private:
                 col += s_.gap(p);
             }
             column[p] = col;
-            col += s_.width(p);
             line[p] = line_end.size() - 1;
-            line_end.back() = col;
+            line_end.back() = std::max(line_end.back(), s_.extent(p).reach(col));
+            col = s_.extent(p).move.from(col);
         }
         for (size_t start = 0; start < n; ++start) {
             const size_t q0 = shape_.question_of_start[start];
