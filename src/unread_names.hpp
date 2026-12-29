@@ -106,8 +106,8 @@ class Branches {
     /// The branches of each conditional; empty if it can take none of them.
     std::vector<std::vector<size_t>> one_of_;
 };
-/// Whether the offset @p at is in a module, an interface, a package or a program.
-bool in_design_unit(std::string_view text, size_t at);
+/// Whether the offset @p at is in a package.
+bool in_package(std::string_view text, size_t at);
 
 /// The `define on line @p line of @p text, 1-based, with all lines it goes on for
 /// and what stands before it blanked; empty if there is none.

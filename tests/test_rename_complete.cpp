@@ -3492,6 +3492,57 @@ TEST_CASE("only a `.*` of a module that can have the name counts for its rename"
     CHECK(renamed_from_first("rare", files) == "refused");
 }
 
+TEST_CASE("a module in a header sees the names around the `include` in a branch that is off",
+          "[rename-complete][off-include]") {
+    const auto off = [](const std::string& text) { return "`ifdef OFF\n" + text + "\n`endif\n"; };
+    const auto module = [](const std::string& name, const std::string& clk, const std::string& body) {
+        return "module " + name + "(input logic " + clk + ");\n" + body + "endmodule\n";
+    };
+    const std::string n = "`include \"n.svh\"\n",
+                      chk = "module chk;\n assert property (@(posedge clk) 1);\nendmodule\n";
+    using File = std::pair<std::string, std::string>;
+    const auto p = [&](const std::string& clk, const std::string& body = "") {
+        return File{"p.sv", module("p", clk, off(body.empty() ? n : body))};
+    };
+    const auto q = [&](const std::string& clk) { return File{"q.sv", module("q", clk, n)}; };
+    struct Case {
+        std::string places;
+        std::vector<File> files;
+    };
+    const Case cases[] = {
+        // Read where another module `include`s it, too: both change with it.
+        {"n.svh:2 p.sv:1 q.sv:1 ", {p("<clk>"), q("clk"), {"n.svh", chk}}},
+        {"n.svh:2 p.sv:1 q.sv:1 ", {q("<clk>"), p("clk"), {"n.svh", chk}}},
+        // In the filelist, with another module that has the name, or nowhere else.
+        {"n.sv:2 p.sv:1 ", {p("<clk>", "`include \"n.sv\""), {"n.sv", chk}}},
+        {"n.svh:2 p.sv:1 ", {p("<clk>"), {"n.svh", chk}}},
+        // Further in, or further out.
+        {"n.svh:2 p.sv:1 q.sv:1 ",
+         {p("<clk>"), q("clk"), {"n.svh", "interface i;\n module chk; assign a = clk; endmodule\nendinterface\n"}}},
+        {"f.svh:1 p.sv:1 q.sv:1 ",
+         {p("<clk>"), q("clk"), {"n.svh", "module chk;\n`include \"f.svh\"\nendmodule\n"},
+          {"f.svh", "assert property (@(posedge clk) 1);\n"}}},
+        {"f.svh:2 p.sv:1 q.sv:1 r.sv:1 ",
+         {p("<clk>"), q("clk"), {"n.svh", "`ifdef MORE\n`include \"f.svh\"\n`endif\n"}, {"f.svh", chk},
+          {"r.sv", module("r", "clk", "`include \"f.svh\"\n")}}},
+        // Of a name of its own, and in a package, it is not.
+        {"p.sv:1 ", {p("<clk>"), q("clk"), {"n.svh", module("chk", "clk", " assign a = clk;\n")}}},
+        {"p.sv:4 ",
+         {{"p.sv", off("`include \"n.svh\"") + module("p", "<clk>", "")},
+          {"q.sv", n},
+          {"n.svh", "package k;\n int clk; int b = clk;\nendpackage\n"}}},
+        // At the top of a file it is in no module.
+        {"p.sv:4 ",
+         {{"p.sv", off("`include \"n.svh\"") + module("p", "<clk>", "")},
+          {"q.sv", n},
+          {"n.svh", module("chk", "clk", " assign a = clk;\n")}}},
+    };
+    for (const auto& each : cases) {
+        CAPTURE(each.files.front().second, each.files.back().second);
+        CHECK(renamed_from_first("clk", each.files) == each.places);
+    }
+}
+
 TEST_CASE("a header that the guard keeps out of one branch, read in another, is of both",
           "[rename-complete][off-include]") {
     const std::string guarded =
